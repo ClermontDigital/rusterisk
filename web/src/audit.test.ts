@@ -157,11 +157,12 @@ test("calls that have no entry of their own are counted, for a phone or for all 
     "6 more calls from this phone have no entry of their own. For 6 of them a phone line was " +
       "tried.",
   ]);
-  assert.deepEqual(added(1, 0, NOBODY), [
-    "1 more call from a phone that has not signed in has no entry of its own.",
-  ]);
-  assert.deepEqual(added(6, 0, NOBODY), [
-    "6 more calls from phones that have not signed in have no entry of their own.",
+  // The entry has one address, and these calls may have come from others.
+  const OTHERS =
+    "Phones that have not signed in are counted together, so others may have called as well.";
+  assert.deepEqual(added(1, 0, NOBODY), [`1 more call has no entry of its own. ${OTHERS}`]);
+  assert.deepEqual(added(6, 2, NOBODY), [
+    `6 more calls have no entry of their own. For 2 of them a phone line was tried. ${OTHERS}`,
   ]);
 });
 
