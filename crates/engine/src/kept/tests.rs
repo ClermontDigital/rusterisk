@@ -17,6 +17,7 @@ use crate::{
 
 const CURRENT: &str = "sites/1/current.json";
 const PREVIOUS: &str = "sites/1/previous.json";
+const EMERGENCY: &str = "sites/1/emergency.json";
 const DAY: u64 = 24 * 60 * 60;
 
 fn at(seconds: u64) -> Duration {
@@ -1521,6 +1522,74 @@ fn with_only_a_small_site_it_tries_the_last_ones_again() {
     let (kept, site) = start_on(&machine, &files);
     assert_eq!((told(site), kept.failed_with()), (cut(2), Some(2)));
     assert!(!files.all().iter().any(|path| path == CURRENT));
+}
+
+/// The small site of the format before.
+const BEFORE: &str = "sites/0/emergency.json";
+
+/// An update has brought it, and the server is not there.
+#[test]
+fn the_first_start_with_a_new_format_takes_the_small_site_of_the_one_before() {
+    let of_before = two_sites();
+    let read = |files: &MadeUp, path| files::read(files, path, SITE_BYTES).unwrap();
+    let files = MadeUp::default();
+    for (from, to) in [(EMERGENCY, BEFORE), (LIST, LIST)] {
+        let content = read(&of_before, from).unwrap();
+        files::replace(&files, to, &content).unwrap();
+    }
+    let small = read(&files, BEFORE);
+    let (_, site) = start(&files);
+    let site = site.unwrap();
+    assert!(!site.trunks.is_empty() && !site.emergency.is_empty() && has_phones(&site));
+    assert_eq!(told(Some(site)), only_small(2));
+    // Whoever goes back to the older engine finds it as it was.
+    assert_eq!(read(&files, BEFORE), small);
+
+    // One of its own counts more.
+    let with_one = copy(&files);
+    let (mut kept, _) = start(&with_one);
+    kept.uses(at(5), new_site(3));
+    kept.due(at(65));
+    assert_eq!(found(&with_one), whole(3));
+    break_file(&with_one, CURRENT);
+    assert_eq!(found(&with_one), only_small(3));
+
+    // The engine can fail with it as well, and then it does not come back at every start.
+    fail_until(&files, |_, site| site.is_none());
+    assert_eq!(found(&files), None);
+    assert_eq!(read(&files, BEFORE), small);
+}
+
+/// Somebody has gone back to the older engine for a while, or this format has a site that nobody
+/// can read.
+#[test]
+fn a_line_that_was_taken_away_does_not_come_back_with_the_format_before() {
+    let small = files::read(&two_sites(), EMERGENCY, SITE_BYTES).unwrap();
+    let add = |files: &MadeUp, path: &str, content: &[u8]| {
+        files::replace(files, path, content).unwrap();
+    };
+    let add_small = |files: &MadeUp| add(files, BEFORE, small.as_ref().unwrap());
+    let mut without_line = site();
+    without_line.trunks.clear();
+    let files = MadeUp::default();
+    let (mut kept, _) = start(&files);
+    kept.uses(at(5), sent(Arc::new(without_line)));
+    add_small(&files);
+    break_file(&files, CURRENT);
+    assert_eq!(found(&files), None);
+
+    for path in Place::ALL.iter().flat_map(|it| [it.path(), it.aside()]) {
+        let files = MadeUp::default();
+        add_small(&files);
+        assert_eq!(found(&files), only_small(2));
+        add(&files, &path, b"{}");
+        assert_eq!(found(&files), None, "{path}");
+    }
+
+    let files = MadeUp::default();
+    add_small(&files);
+    files.hide_names();
+    assert_eq!(told(start(&files).1), None);
 }
 
 #[test]
