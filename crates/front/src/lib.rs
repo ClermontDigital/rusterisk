@@ -15,6 +15,7 @@ mod certificates;
 mod connection;
 mod der;
 mod health;
+mod leaving;
 pub mod limits;
 mod log;
 #[cfg(test)]
@@ -47,11 +48,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::io::Errno;
+use rustix::{io::Errno, net::sockopt};
 use rustls::crypto::{CryptoProvider, SecureRandom, aws_lc_rs::default_provider};
 use steady::{Pulse, Watchdog};
 use tokio::{
-    net::{TcpListener, TcpSocket},
+    net::{TcpListener, TcpSocket, TcpStream},
     runtime,
     signal::unix::{SignalKind, signal},
     task::yield_now,
@@ -61,6 +62,7 @@ use tokio::{
 use crate::{
     certificates::{Keeper, Shown},
     connection::{Visit, serve},
+    leaving::Leaving,
     limits::Numbers,
     log::Log,
     places::Places,
@@ -87,14 +89,18 @@ struct Front {
     /// Where the engine or the server listens.
     socket: PathBuf,
     places: Places,
+    /// Connections that have ended in the ordinary way, and are kept for a moment longer.
+    leaving: Leaving,
     log: Log,
     problem: Problem,
     /// What a handshake needs, as it is since the last look at the certificates.
     tls: Mutex<Arc<Tls>>,
     leaves: AtomicBool,
-    /// Whether the log knows that the kernel has refused a time or a size for a connection.
+    /// Whether the log knows that the kernel has refused a time or a size for a connection, or
+    /// to keep nothing of one.
     no_time: AtomicBool,
     no_size: AtomicBool,
+    no_letting_go: AtomicBool,
     /// Since when it runs.
     began: Instant,
 }
@@ -108,12 +114,14 @@ impl Front {
             socket,
             // Behind desk phones the engine decides who stays. Behind pages nobody does.
             places: Places::new(numbers.places, role == Role::Web),
+            leaving: Leaving::default(),
             log,
             problem: Problem::default(),
             tls: Mutex::new(Arc::new(tls)),
             leaves: AtomicBool::new(false),
             no_time: AtomicBool::new(false),
             no_size: AtomicBool::new(false),
+            no_letting_go: AtomicBool::new(false),
             began: Instant::now(),
         }
     }
@@ -238,8 +246,21 @@ fn listen(at: SocketAddrV4, numbers: &Numbers) -> io::Result<TcpListener> {
     // How much the kernel keeps for each client. Whoever connects gets these sizes from here.
     socket.set_recv_buffer_size(u32::try_from(numbers.kernel_in).unwrap_or(u32::MAX))?;
     socket.set_send_buffer_size(u32::try_from(numbers.kernel_out).unwrap_or(u32::MAX))?;
+    // And when the front lets go of a connection, the kernel keeps nothing of it: unless the
+    // client has ended it as well by then, it is reset. Whoever connects gets this from here
+    // too, so there is no moment at which a connection is without it, and nothing takes it
+    // back.
+    socket.set_zero_linger()?;
     socket.bind(SocketAddr::V4(at))?;
     socket.listen(limits::BACKLOG)
+}
+
+/// Says to one connection what `listen` says for all of them: the kernel keeps nothing of it
+/// once the front lets go of it. Linux hands that on from the listener, and there this changes
+/// nothing. It is said to each connection as well, so that it does not rest on what a kernel
+/// hands on.
+fn keep_nothing(tcp: &TcpStream) -> Result<(), Errno> {
+    sockopt::set_socket_linger(tcp, Some(Duration::ZERO))
 }
 
 /// Takes new connections for as long as the front runs.
@@ -268,6 +289,12 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
                 continue;
             }
         };
+        // Before anything else is done with it, so that one that is refused has it too.
+        if let Err(error) = keep_nothing(&tcp) {
+            let what = "the setting by which it keeps nothing of a connection that the front \
+                        lets go of";
+            front.kernel_refused(&front.no_letting_go, what, error);
+        }
         let SocketAddr::V4(peer) = peer else {
             continue;
         };
@@ -450,6 +477,8 @@ fn run(settings: Settings, queue: &steady::Log) -> Result<(), Failed> {
             passing.beat();
             // So that a count of lines that were left out does not wait for the next connection.
             front.log.look();
+            // And those that have ended in the ordinary way do not wait for the next one either.
+            front.leaving.look(Instant::now());
             let ends = poll_fn(|cx| {
                 if asked.poll_recv(cx).is_ready() || interrupted.poll_recv(cx).is_ready() {
                     return Poll::Ready(Ok(()));
@@ -495,18 +524,39 @@ impl Drop for LastWords {
     }
 }
 
+/// What the first steps of the program have made. When it goes, the last lines get their
+/// moment.
+pub struct Begun {
+    queue: steady::Log,
+    _last_words: LastWords,
+}
+
+/// The first steps of the program, in the order that counts: the thread that writes the log,
+/// the moment that the last lines get, and then the hook, before anything else. From here on
+/// no fault of ours writes for itself, in whatever thread it happens.
+///
+/// It is a function of its own for the one test that holds this, which needs a program of its
+/// own, because a hook is for a whole program. Without the thread that writes there is nothing.
+pub fn begin(output: impl io::Write + Send + 'static) -> Option<Begun> {
+    let queue = steady::Log::default();
+    queue.write_to(output).ok()?;
+    let last_words = LastWords(queue.clone());
+    panics::limit(queue.clone());
+    Some(Begun {
+        queue,
+        _last_words: last_words,
+    })
+}
+
 /// The whole program: reads the environment, runs until it is asked to end, and says why if it
 /// ends for another reason. With the word `healthcheck` it asks the front that runs already
 /// whether it is well, and ends with the answer.
 pub fn main() -> ExitCode {
-    let queue = steady::Log::default();
-    if queue.write_to(io::stderr()).is_err() {
+    let Some(begun) = begin(io::stderr()) else {
         // Without the thread that writes, nothing can be said.
         return ExitCode::FAILURE;
-    }
-    let _last_words = LastWords(queue.clone());
-    // Before anything else, so that no fault of ours ever writes for itself.
-    panics::limit(queue.clone());
+    };
+    let queue = &begun.queue;
 
     let mut words = env::args_os().skip(1);
     let asks = match (words.next(), words.next()) {
@@ -520,13 +570,13 @@ pub fn main() -> ExitCode {
             // The front that runs beside this program has the same environment.
             health::check(&settings).map_err(Failed::NotWell)
         } else {
-            run(settings, &queue)
+            run(settings, queue)
         }
     });
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            log::line(&queue, format_args!("rusterisk-front: {error}"));
+            log::line(queue, format_args!("rusterisk-front: {error}"));
             ExitCode::FAILURE
         }
     }
@@ -534,6 +584,8 @@ pub fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
     use crate::log::heard::Heard;
 
@@ -621,6 +673,57 @@ mod tests {
         assert!(took >= every * limits::LOOKS, "{took:?}");
         // The other one stood still for as long, less one look: nothing is said of it yet.
         assert_eq!(heard.said(), "");
+    }
+
+    /// The two looks at a connection of which the kernel is to keep nothing: the kernel says
+    /// so when it is asked, and the client is reset when the front just drops the connection,
+    /// whatever the client does.
+    fn nothing_is_kept(ours: TcpStream, client: &std::net::TcpStream) {
+        assert_eq!(ours.linger().unwrap(), Some(Duration::ZERO));
+        drop(ours);
+        let end = leaving::testing::end_of(client);
+        let reset = |error: &io::Error| error.kind() == io::ErrorKind::ConnectionReset;
+        assert!(end.as_ref().is_err_and(reset), "{end:?}");
+    }
+
+    /// Whoever connects has it from the listener that the kernel keeps nothing of a
+    /// connection once the front lets go of it, behind both fronts. Linux hands on what the
+    /// listener was told as it is, and a front runs on Linux. Other systems make a time of
+    /// their own of it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_the_front_lets_go_of_is_reset() {
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            for role in [Role::Phones, Role::Web] {
+                let own = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+                let listener = listen(own, role.numbers()).unwrap();
+                let at = listener.local_addr().unwrap();
+                let client = leaving::testing::client_of(at);
+                let (ours, _) = listener.accept().await.unwrap();
+                nothing_is_kept(ours, &client);
+            }
+        });
+    }
+
+    /// Each connection is told the same itself as soon as it has come, so that this does not
+    /// rest on what a kernel hands on. Here the listener was told nothing, and the connection
+    /// that has been told is reset all the same.
+    #[test]
+    fn a_connection_that_is_told_so_itself_is_reset_as_well() {
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            let socket = TcpSocket::new_v4().unwrap();
+            let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            socket.bind(own).unwrap();
+            let listener = socket.listen(1).unwrap();
+            let at = listener.local_addr().unwrap();
+            let client = leaving::testing::client_of(at);
+            let (ours, _) = listener.accept().await.unwrap();
+            assert_eq!(ours.linger().unwrap(), None);
+            assert_eq!(keep_nothing(&ours), Ok(()));
+            nothing_is_kept(ours, &client);
+        });
     }
 
     fn ends_by_a_fault(queue: &steady::Log) {

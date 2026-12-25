@@ -143,6 +143,7 @@ fn entries() -> Vec<Entry> {
         connected: false,
         more: u32::MAX,
         more_tried: u32::MAX,
+        more_connected: u32::MAX,
         waited: u32::MAX,
     };
     let mut entries = vec![
@@ -286,9 +287,11 @@ fn events() -> Vec<Event> {
 fn status(phones: usize) -> EngineStatus {
     let mut random = Repeatable::new(4);
     // As long as each part can be.
+    let address: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
     let phone = |n| PhoneStatus {
         device: DeviceId::generate(&mut random),
-        address: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap(),
+        address,
+        also_at: (n < limits::SECOND_PLACES_TOLD).then_some(address),
         since: at(0) + jiff::SignedDuration::from_nanos(123_456_789),
         encrypted: false,
         model: PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
@@ -371,6 +374,7 @@ fn how_messages_look() {
             connected: true,
             more: 7,
             more_tried: 2,
+            more_connected: 1,
             waited: 20,
         },
     };
@@ -381,7 +385,7 @@ fn how_messages_look() {
             r#"{"Emergency":{"record":"00112233445566778899aabbccddeeff","#,
             r#""by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","dialled":"000","#,
             r#""office":1,"tried":{"trunk":1,"shown":"+61733334444"},"connected":true,"#,
-            r#""more":7,"more_tried":2,"waited":20}}}}"#
+            r#""more":7,"more_tried":2,"more_connected":1,"waited":20}}}}"#
         )
     );
     let ticket = Order::Ticket {
@@ -394,9 +398,10 @@ fn how_messages_look() {
         "0f".repeat(32)
     );
     assert_eq!(json(&ticket), expected);
-    let phone = PhoneStatus {
+    let mut phone = PhoneStatus {
         device: device(),
         address: "192.168.1.20".parse().unwrap(),
+        also_at: None,
         since: at(0),
         encrypted: false,
         model: PhoneModel::of("Example T1 2.0"),
@@ -410,6 +415,10 @@ fn how_messages_look() {
             r#""replies":true}"#
         )
     );
+    phone.also_at = Some("203.0.113.9".parse().unwrap());
+    let said = r#""address":"192.168.1.20","also_at":"203.0.113.9","since":"#;
+    let phone = serde_json::to_string(&phone).unwrap();
+    assert!(phone.contains(said), "{phone}");
     // The file says exactly what a site looks like.
     let site: serde_json::Value = serde_json::from_str(SMALL).unwrap();
     assert_eq!(serde_json::to_value(small()).unwrap(), site);
@@ -598,17 +607,22 @@ fn an_entry_of_a_newer_engine_is_kept() {
     assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Err(expected));
 }
 
-/// Such as one who came in by a way that this server does not know yet. What comes after that entry
-/// is read as always.
+/// Such as a caller who came in by a way that this server does not know yet, or a new reason why a
+/// call ended. What comes after that entry is read as always.
 #[test]
-fn a_caller_that_only_a_newer_engine_knows_holds_up_nothing() {
-    let entry = concat!(
+fn a_word_that_only_a_newer_engine_knows_holds_up_nothing() {
+    let caller = concat!(
         r#"{"Emergency":{"address":"203.0.113.9","by":{"StrangerByMast":"d3f9c2a81b7e4d605"},"#,
         r#""connected":false,"dialled":"000","office":null,"#,
         r#""record":"00112233445566778899aabbccddeeff","tried":null}}"#,
     );
-    let read = |entry: &str| {
-        let journal = r#"{"Journal":{"store":"Emergency","seq":1,"at":"2026-12-24T01:00:00Z","#;
+    let reason = concat!(
+        r#"{"Ended":{"rang":0,"record":"00112233445566778899aabbccddeeff","#,
+        r#""talked":0,"why":"LineFull"}}"#,
+    );
+    let read = |store: Store, entry: &str| {
+        let journal =
+            format!(r#"{{"Journal":{{"store":"{store:?}","seq":1,"at":"2026-12-24T01:00:00Z","#);
         let json = format!(r#"{journal}"entry":{entry}}}}}"#);
         let mut reader = Reader::<Event>::new();
         reader.add(&frame(json.as_bytes()));
@@ -617,15 +631,25 @@ fn a_caller_that_only_a_newer_engine_knows_holds_up_nothing() {
         assert_eq!(reader.next().unwrap(), Some(Ok(Event::Alive)));
         first
     };
-    let expected = Unreadable::Entry {
-        store: Store::Emergency,
-        seq: 1,
-        at: "2026-12-24T01:00:00Z".parse().unwrap(),
-        json: entry.into(),
-    };
-    assert_eq!(read(entry), Err(expected));
-    // Nothing else in it was wrong.
-    assert!(read(&entry.replace("StrangerByMast", "StrangerOverTls")).is_ok());
+    for (store, entry, unknown, known) in [
+        (
+            Store::Emergency,
+            caller,
+            "StrangerByMast",
+            "StrangerOverTls",
+        ),
+        (Store::Calls, reason, "LineFull", "DeviceFull"),
+    ] {
+        let expected = Unreadable::Entry {
+            store,
+            seq: 1,
+            at: "2026-12-24T01:00:00Z".parse().unwrap(),
+            json: entry.into(),
+        };
+        assert_eq!(read(store, entry), Err(expected));
+        // Nothing else in it was wrong.
+        assert!(read(store, &entry.replace(unknown, known)).is_ok());
+    }
 }
 
 #[test]
@@ -766,6 +790,18 @@ fn an_older_and_a_newer_status_are_understood() {
     assert_eq!(read(&older), expected);
     let newer = json.replacen('{', r#"{"later":[1],"#, 1);
     assert_eq!(read(&newer), status(0));
+
+    // The same for each phone.
+    let json = serde_json::to_string(&status(1)).unwrap();
+    let also_at = r#""also_at":"2001:db8:ffff:ffff:ffff:ffff:ffff:ffff","#;
+    let older = json.replace(also_at, "");
+    assert_ne!(older, json);
+    let mut expected = status(1);
+    expected.phones[0].also_at = None;
+    assert_eq!(read(&older), expected);
+    let newer = json.replace(also_at, &format!(r#"{also_at}"later":[1],"#));
+    assert_ne!(newer, json);
+    assert_eq!(read(&newer), status(1));
 }
 
 /// Engines before this one wrote each attempt at once, and said nothing of others or of waiting.
@@ -781,6 +817,7 @@ fn an_older_and_a_newer_attempt_are_understood() {
         connected,
         more: 0,
         more_tried: 0,
+        more_connected: 0,
         waited: 0,
     };
     let json = serde_json::to_string(&entry(false)).unwrap();
@@ -791,7 +828,11 @@ fn an_older_and_a_newer_attempt_are_understood() {
         assert_ne!(other, json);
         serde_json::from_str::<Entry>(&other).unwrap()
     };
-    let older = [r#","more":0,"more_tried":0,"waited":0"#, r#","waited":0"#];
+    let older = [
+        r#","more":0,"more_tried":0,"more_connected":0,"waited":0"#,
+        r#","more_connected":0,"waited":0"#,
+        r#","more_connected":0"#,
+    ];
     for fields in older {
         assert_eq!(with(fields, ""), entry(false));
     }

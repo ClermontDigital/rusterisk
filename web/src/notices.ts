@@ -22,6 +22,8 @@ export interface Notice {
   text: string;
   /** What it is about, when that can be more than one. */
   items?: string[];
+  /** Whether the items change so often that nobody wants to hear each change. */
+  areRestless?: boolean;
   /** Whether it has the button that gives the call engine the last change again. */
   canTryAgain?: boolean;
 }
@@ -115,6 +117,7 @@ export function notices(
     ...settings(known),
     ...waking(known, paired),
     ...voicemail(known),
+    ...secondPlaces(known),
   ];
 }
 
@@ -582,4 +585,49 @@ function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice
     });
   }
   return list;
+}
+
+/** The engine names no more than this at a time, so there can be others. */
+const MOST_SECOND_PLACES = 20;
+
+/**
+ * A hint, because only the office can know the other phone. The words and their order stay the same
+ * while the two addresses change places, or a screen reader would read all of it again each time.
+ */
+function secondPlaces({ second_places: places }: Status): Notice[] {
+  const all = [...(places ?? [])].sort(
+    (a, b) => Number(a.extension) - Number(b.extension) || (a.username < b.username ? -1 : 1),
+  );
+  if (all.length === 0) return [];
+  // The status has no more than that. If it ever has, they must not fill the page.
+  const phones = all.slice(0, MOST_SECOND_PLACES);
+  const between = new Map<string, string[]>();
+  for (const { username, extension, address, also_at } of phones) {
+    const both = `the network addresses ${sentenceList([address, also_at].sort())}`;
+    between.set(both, [...(between.get(both) ?? []), `${username} of extension ${extension}`]);
+  }
+  const items = [...between].map(([both, names]) =>
+    names.length === 1
+      ? `The phone ${sentenceList(names)}, from ${both}`
+      : `${names.length} phones, all from ${both}: ${sentenceList(names)}`,
+  );
+  if (all.length > phones.length) items.push(`${all.length - phones.length} more`);
+  const atLeast = all.length < MOST_SECOND_PLACES ? "" : "At least ";
+  return [
+    {
+      id: "second-places",
+      title:
+        all.length === 1
+          ? "A desk phone signs in from two places"
+          : `${atLeast}${all.length} desk phones sign in from two places`,
+      text:
+        "A password in two phones lets only one of them ring at a time. If both are yours, add a " +
+        "desk phone for one of them, and enter the new username and password in it. This notice " +
+        "then goes away after a day. If you do not know the other phone, somebody else can make " +
+        "and take calls with your extension. Add a desk phone to it, enter the new username and " +
+        "password in your phone, and then remove the one with the username that is named here.",
+      items,
+      areRestless: true,
+    },
+  ];
 }

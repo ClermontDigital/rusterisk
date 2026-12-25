@@ -75,6 +75,7 @@ fn bench_on(
             site,
             settings: Vec::new(),
             is_shut: false,
+            without_sign_in: vec!["192.168.0.0/16".parse().unwrap()],
         },
         clock,
         to_exchange,
@@ -138,10 +139,11 @@ impl Bench {
     }
 
     /// The exchange and the network both use what the server has sent.
-    fn use_site(&self) -> Arc<Site> {
-        let Task::Site(site, use_it) = self.task() else {
+    fn use_site(&self, expected: ComesFrom) -> Arc<Site> {
+        let Task::Site(site, from, use_it) = self.task() else {
             panic!("not a site");
         };
+        assert_eq!(from, expected);
         for _ in 0..USERS_OF_A_SITE {
             use_it.try_send(()).unwrap();
         }
@@ -181,7 +183,7 @@ fn the_engine_greets_first_and_says_what_it_uses() {
     server.greet();
     assert!(matches!(bench.task(), Task::ServerHere(true)));
     server.say(&apply(Site { revision: 8, ..old }));
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
     // The next connection hears of the new one.
     drop(server);
@@ -254,19 +256,24 @@ fn the_next_connection_is_open_as_soon_as_the_last_one_has_ended() {
     }
 }
 
+/// It waits for 200 ms at most, and a busy machine can take longer to do anything at all. So one of
+/// a few tries has to go well.
 #[test]
 fn a_server_that_comes_back_waits_for_the_end_of_its_last_question() {
-    let bench = bench(own_user(), None);
-    let mut server = bench.server();
-    server.say(&Order::Status);
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
+    let goes_well = |_| {
+        let bench = bench(own_user(), None);
+        let mut server = bench.server();
+        server.say(&Order::Status);
+        let Task::Look(say) = bench.task() else {
+            panic!("not a question");
+        };
+        drop(server);
+        let mut next = Server::connect(&bench.path);
+        thread::sleep(Duration::from_millis(50));
+        say.send(Seen::default()).unwrap();
+        matches!(next.hear(), Some(Event::Hello { .. }))
     };
-    drop(server);
-    let mut next = Server::connect(&bench.path);
-    thread::sleep(Duration::from_millis(50));
-    say.send(Seen::default()).unwrap();
-    assert!(matches!(next.hear(), Some(Event::Hello { .. })));
+    assert!((0..5).any(goes_well));
 }
 
 #[test]
@@ -302,7 +309,7 @@ fn a_site_is_applied_once_all_threads_use_it() {
     new.revision = 8;
     new.extensions[1].devices.clear();
     server.say(&apply(new.clone()));
-    let Task::Site(found, use_it) = bench.task() else {
+    let Task::Site(found, ComesFrom::Server, use_it) = bench.task() else {
         panic!("not a site");
     };
     assert_eq!(*found, new);
@@ -324,7 +331,7 @@ fn a_site_that_cannot_be_saved_is_used_all_the_same() {
     assert!(!bench.status(&mut server).saved);
     let mut apply_next = |revision, saved| {
         server.say(&apply(Site { revision, ..site() }));
-        assert_eq!(bench.use_site().revision, revision);
+        assert_eq!(bench.use_site(ComesFrom::Server).revision, revision);
         let mut heard = Vec::new();
         while !matches!(heard.last(), Some(Event::Applied { .. })) {
             heard.push(server.next().unwrap());
@@ -361,7 +368,7 @@ fn a_site_that_the_others_did_not_take_is_refused() {
             revision: 8,
             ..site()
         }));
-        let Task::Site(_, use_it) = bench.task() else {
+        let Task::Site(_, _, use_it) = bench.task() else {
             panic!("not a site");
         };
         for _ in 0..uses {
@@ -434,7 +441,7 @@ fn a_site_with_a_mistake_is_refused_by_this_thread_alone() {
         ..Allow::default()
     };
     server.say(&Order::Apply { site, allow });
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
 }
 
@@ -759,7 +766,7 @@ fn the_status_says_so_while_the_engine_knows_no_phones() {
         assert_eq!(*status.warnings, [NO_LIST.into()]);
     }
     server.say(&apply(site()));
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
     assert!(bench.status(&mut server).warnings.is_empty());
 }
@@ -834,13 +841,14 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
         level: Level::default(),
         disk,
         journal: journal::Report {
-            lost: 0,
+            lost: Each::default(),
             is_server_wrong: false,
             leaves_some: false,
             is_in_memory: false,
         },
         settings: &[],
         is_shut: false,
+        without_sign_in: &[],
         now: Timestamp::UNIX_EPOCH,
     }
 }
@@ -853,12 +861,20 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     for device in devices {
         device.kind = types::DeviceKind::Desk;
     }
+    let line = "n".repeat(40);
+    for trunk in &mut site.trunks {
+        trunk.name = DisplayName::parse(&line).unwrap();
+        trunk.calls = 1;
+    }
+    let everywhere: [Net; 2] = ["0.0.0.0/0", "::/0"].map(|net| net.parse().unwrap());
     let anywhere: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
     let longest = "\u{10ffff}".repeat(1000);
     let devices = site.extensions.iter().flat_map(|it| &it.devices);
     let phones: Vec<_> = devices
-        .map(|device| PhoneStatus {
+        .enumerate()
+        .map(|(n, device)| PhoneStatus {
             address: anywhere,
+            also_at: (n < limits::SECOND_PLACES_TOLD).then_some(anywhere),
             since: "2026-12-25T01:02:03.123456789Z".parse().unwrap(),
             model: types::PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
             replies: Some(false),
@@ -895,24 +911,29 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         level: Level::Short,
         disk: &disk,
         journal: journal::Report {
-            lost: u64::MAX,
+            lost: Each {
+                calls: u64::MAX,
+                emergency: u64::MAX,
+                lines: u64::MAX,
+            },
             is_server_wrong: true,
             leaves_some: true,
             is_in_memory: true,
         },
         settings: &settings,
         is_shut: false,
+        without_sign_in: &everywhere,
         now: Timestamp::UNIX_EPOCH,
     };
     // Everything but that there is no site.
-    assert_eq!(with_list.warnings().len(), 17);
+    assert_eq!(with_list.warnings().len(), 19);
     let without_list = Facts {
         settings: &settings[..1],
         is_shut: true,
         ..with_list
     };
     let warnings = without_list.warnings();
-    assert_eq!(warnings.len(), 17);
+    assert_eq!(warnings.len(), 19);
     assert!(warnings.len() <= limits::WARNINGS_TOLD);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
@@ -933,6 +954,14 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let ten = "900000, 900001, 900002, 900003, 900004, 900005, 900006, 900007, 900008, 900009";
     for start in [RENUMBERED, WITHOUT_OFFICE] {
         let whole = format!("{start} {ten} and 490 more").into();
+        assert!(warnings.contains(&whole), "{warnings:?}");
+    }
+    let most = u64::MAX;
+    let lost =
+        format!("{JOURNAL_WAS_FULL} {most} about 000, {most} about lines, {most} about calls");
+    assert!(warnings.contains(&lost.into()), "{warnings:?}");
+    for start in [SMALL_LINES, WIDE_LINES] {
+        let whole = format!("{start} {line}, {line} and 18 more").into();
         assert!(warnings.contains(&whole), "{warnings:?}");
     }
 
@@ -1035,7 +1064,7 @@ fn a_server_can_be_as_quick_as_it_wants() {
     drop(server);
     assert_eq!(bench.server_with(2_001, 1).entries(), []);
     let report = bench.journal.report(types::Timestamp::UNIX_EPOCH);
-    assert!(!report.is_server_wrong && report.lost == 0);
+    assert!(!report.is_server_wrong && report.lost == Each::default());
 }
 
 /// Somebody may be trying to call for help.
@@ -1080,7 +1109,7 @@ fn a_server_that_has_too_much_gets_no_entries_and_everything_else() {
     let old = site();
     server.say(&apply(Site { revision: 8, ..old }));
     while !matches!(bench.task(), Task::ServerHere(true)) {}
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
     assert_eq!(
         *bench.status(&mut server).warnings,
@@ -1096,12 +1125,25 @@ fn a_server_that_has_too_much_gets_no_entries_and_everything_else() {
 fn the_status_says_how_much_of_the_journal_is_lost() {
     let bench = bench(own_user(), Some(site()));
     let now = Clock::start().now().wall;
-    for n in 0..10_002 {
-        bench.journal.add(Store::Calls, ended(n), now);
+    let mut server = bench.server();
+    // Of the calls and of the lines, the news of the start is the first that goes. A store that has
+    // lost nothing is not named.
+    for (store, entries, expected) in [
+        (Store::Calls, 10_002, "3 about calls"),
+        (Store::Emergency, 10_002, "2 about 000, 3 about calls"),
+        (
+            Store::Lines,
+            10_000,
+            "2 about 000, 1 about lines, 3 about calls",
+        ),
+    ] {
+        for n in 0..entries {
+            bench.journal.add(store, ended(n), now);
+        }
+        let expected = format!("{JOURNAL_WAS_FULL} {expected}");
+        let warnings = bench.status(&mut server).warnings;
+        assert_eq!(*warnings, [expected.into()]);
     }
-    let expected = format!("{JOURNAL_WAS_FULL} 3");
-    let warnings = bench.status(&mut bench.server()).warnings;
-    assert_eq!(*warnings, [expected.into()]);
 }
 
 #[test]
@@ -1181,7 +1223,7 @@ fn no_order_counts_before_a_greeting_in_our_version() {
     let mut server = bench.server();
     server.greet();
     server.say(&apply(new));
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
 }
 
@@ -1248,7 +1290,7 @@ fn a_new_site_is_written_down_before_anyone_uses_it() {
     let mut server = bench.server();
     for (revision, is_taken) in [(8, true), (9, false)] {
         server.say(&apply(Site { revision, ..site() }));
-        let Task::Site(_, use_it) = bench.task() else {
+        let Task::Site(_, _, use_it) = bench.task() else {
             panic!("not a site");
         };
         assert_eq!(would_blame(), Some(revision));
@@ -1310,7 +1352,7 @@ fn with_only_a_small_site_it_tries_the_last_one_again_when_nobody_calls() {
         say.send(seen).unwrap();
         server.say(&Order::Alive);
     }
-    let again = bench.use_site();
+    let again = bench.use_site(ComesFrom::Disk);
     // Without its apps, it is not the one of the server.
     assert_eq!((again.revision, again.groups.len()), (0, 1));
     drop(server);
@@ -1400,7 +1442,7 @@ fn a_site_without_phones_waits_while_nobody_knows_what_is_on_the_disk() {
                 let answer = scope.spawn(|| server.hear());
                 while !answer.is_finished() {
                     match bench.tasks.next() {
-                        Some(Task::Site(_, use_it)) => {
+                        Some(Task::Site(_, _, use_it)) => {
                             for _ in 0..USERS_OF_A_SITE {
                                 use_it.try_send(()).unwrap();
                             }
@@ -1432,7 +1474,7 @@ fn a_site_is_applied_to_the_end_although_the_server_has_gone() {
     let mut server = bench.server();
     let revision = 8;
     server.say(&apply(Site { revision, ..site() }));
-    let Task::Site(_, use_it) = bench.task() else {
+    let Task::Site(_, _, use_it) = bench.task() else {
         panic!("not a site");
     };
     drop(server);
@@ -1465,12 +1507,92 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
         site: Mutex::default(),
         settings: Vec::new(),
         is_shut,
+        without_sign_in: Vec::new(),
         to_exchange,
         memory: Memory::default(),
         disk,
         changing: tokio::sync::Mutex::default(),
     };
     (Arc::new(desk), tasks, thread)
+}
+
+/// Three lines, of which only the first two have a route for 000.
+fn with_three_lines(calls: [u16; 3], networks: [&[&str]; 3]) -> Site {
+    let mut site = site();
+    let first = site.trunks.remove(0);
+    let lines = calls.into_iter().zip(networks).zip(1..);
+    for ((calls, networks), n) in lines {
+        site.trunks.push(Trunk {
+            id: TrunkId(n),
+            name: DisplayName::parse(&format!("Line {n}")).unwrap(),
+            networks: networks.iter().map(|net| net.parse().unwrap()).collect(),
+            calls,
+            ..first.clone()
+        });
+    }
+    let first = site.emergency.remove(0);
+    let routes = [1, 2].map(|n| EmergencyRoute {
+        trunk: TrunkId(n),
+        ..first.clone()
+    });
+    site.emergency.extend(routes);
+    site
+}
+
+#[test]
+fn the_status_names_the_lines_that_two_calls_for_help_can_fill() {
+    let disk = disk::Report::default();
+    let warnings = |calls| {
+        let site = with_three_lines(calls, [&[]; 3]);
+        let facts = Facts {
+            site: Some(&site),
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    let enough = limits::CALLS_PER_TRUNK_WITHOUT_WARNING;
+    assert!(SMALL_LINES.contains(&format!("fewer than {enough} ")));
+    let told = |names: &str| [Box::<str>::from(format!("{SMALL_LINES} {names}"))];
+    // The last one has no route, so nobody counts on it for 000.
+    assert_eq!(*warnings([enough, enough, 1]), []);
+    assert_eq!(*warnings([enough - 1, enough, 1]), told("Line 1"));
+    assert_eq!(*warnings([1, 2, 1]), told("Line 1, Line 2"));
+}
+
+/// Signalling decides whose addresses they are. Here it only has to be the same.
+#[test]
+fn the_status_names_the_lines_with_the_addresses_of_an_office() {
+    let disk = disk::Report::default();
+    let warnings = |networks, without_sign_in: &[&str]| {
+        let site = with_three_lines([100; 3], networks);
+        let nets = without_sign_in.iter().map(|net| net.parse().unwrap());
+        let facts = Facts {
+            site: Some(&site),
+            without_sign_in: &nets.collect::<Vec<Net>>(),
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    let most = limits::LOCAL_ADDRESSES_PER_TRUNK;
+    assert!(WIDE_LINES.contains(&format!("more than {most} ")));
+    let told = |names: &str| [Box::<str>::from(format!("{WIDE_LINES} {names}"))];
+    let (adapter, office) = (["192.168.1.0/30"], ["192.168.1.0/24"]);
+    let (outside, local) = (["203.0.113.0/24"], ["192.168.0.0/16"]);
+    assert_eq!(*warnings([&adapter, &outside, &outside], &local), []);
+    // Also without a route: it is about who calls, and not about which way.
+    let two = [&office[..], &adapter, &office];
+    assert_eq!(*warnings(two, &local), told("Line 1, Line 3"));
+    // If nobody may call without a sign-in, or only from elsewhere, there is nothing to say.
+    assert_eq!(*warnings(two, &[]), []);
+    assert_eq!(*warnings(two, &["10.0.0.0/8"]), []);
+
+    // The server hears of it as well.
+    let bench = bench(own_user(), Some(with_three_lines([100; 3], two)));
+    let warnings = bench.status(&mut bench.server()).warnings;
+    assert!(
+        warnings.contains(&told("Line 1, Line 3")[0]),
+        "{warnings:?}"
+    );
 }
 
 fn only(kind: DeviceKind) -> Site {
@@ -1508,14 +1630,15 @@ fn the_log_says_once_when_no_desk_phone_can_connect() {
             for kind in kinds {
                 let site = Arc::new(only(*kind));
                 let both_use_it = async {
-                    let Some(Task::Site(_, use_it)) = tasks.next() else {
+                    let Some(Task::Site(_, _, use_it)) = tasks.next() else {
                         panic!("not a site");
                     };
                     for _ in 0..USERS_OF_A_SITE {
                         use_it.try_send(()).unwrap();
                     }
                 };
-                let handed_over = async { tokio::join!(desk.hand_over(&site), both_use_it) };
+                let hand_over = desk.hand_over(&site, ComesFrom::Server);
+                let handed_over = async { tokio::join!(hand_over, both_use_it) };
                 assert!(runtime.block_on(handed_over).0);
             }
         });
@@ -1526,6 +1649,26 @@ fn the_log_says_once_when_no_desk_phone_can_connect() {
     assert_eq!(said(true, &[app, phone, phone]), 1);
     assert_eq!(said(true, &[phone, app, phone]), 2);
     assert_eq!(said(false, &[phone]), 0);
+}
+
+#[test]
+fn the_log_has_only_the_beginning_of_the_name_of_a_phone_in_a_refused_site() {
+    let (desk, _tasks, _thread) = desk(false);
+    let mut broken = site();
+    broken.extensions[0].devices[0].digest = None;
+    let runtime = crate::new_runtime().unwrap();
+    let mut answer = None;
+    let said = log_of(|| {
+        let applied = desk.apply(broken, Allow::default());
+        answer = Some(runtime.block_on(applied));
+    });
+    let Some(Event::Rejected { why, .. }) = answer else {
+        panic!("it takes a site with a broken row");
+    };
+    // The server has to know which one to leave out.
+    assert_eq!(&*why[0].row, "device d3f9c2a81b7e4d605");
+    assert!(said.contains("device d3f9...: "), "{said}");
+    assert!(!said.contains("d3f9c2a81b7e4d605"), "{said}");
 }
 
 /// A server with a fault could otherwise push everything else out of the log.

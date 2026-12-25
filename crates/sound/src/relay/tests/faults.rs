@@ -199,7 +199,19 @@ fn goes_on_after_a_panic(lanes: [Lane; 2]) {
     });
     let events = std::mem::take(&mut bench.out.events);
     assert_eq!(events, unusable(caller, id, Unusable::Malformed));
+    assert_eq!(bench.order(make(caller, id, Some(trunk))), []);
     bench.hear_each_other(6000, 6000);
+
+    // What was agreed in it before the step stays.
+    let id = their(2);
+    assert_eq!(bench.order(take_offer(caller, id, offer.as_str())), []);
+    bench.ours(caller, id, Some(trunk));
+    bench.hear_each_other(7000, 6000);
+    let Bench { sound, out, .. } = &mut bench;
+    sound.round(caller, id, Some(trunk), out, |_, _| panic!("on purpose"));
+    let events = std::mem::take(&mut bench.out.events);
+    assert_eq!(events, unusable(caller, id, Unusable::Malformed));
+    bench.hear_each_other(7000, 6000);
     bench.report();
     assert_eq!(bench.sound.timers.len(), 2);
 }

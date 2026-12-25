@@ -16,19 +16,21 @@ use std::{
 use link::{Broken, DeskPhones, FORMAT, KeptSite, Renumbered, Site};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
-use types::{FileSum, Now, Registration, Timestamp, limits};
+use types::{FileSum, Now, Timestamp, limits};
 
 use self::{
     phones::Phones,
     record::{LeavesOut, Named, Record, Trying},
 };
 use crate::{
-    complaints::first_names,
+    complaints::{Discreet, first_names},
     files::{self, Files},
 };
 
 mod phones;
 mod record;
+
+pub use self::phones::Places;
 
 /// A site is good once the engine has run with it for this long.
 const GOOD_AFTER: Duration = Duration::from_secs(60);
@@ -42,8 +44,6 @@ const FIRST_TRY: Duration = Duration::from_secs(10 * 60);
 const NEXT_TRIES: Duration = Duration::from_secs(60 * 60);
 
 const SITES: &str = "sites";
-const EMERGENCY: &str = "emergency.json";
-const EMERGENCY_ASIDE: &str = "emergency.aside.json";
 /// The desk phones of the last site that the server has sent.
 const LIST: &str = "devices.json";
 const LIST_ASIDE: &str = "devices.aside.json";
@@ -75,20 +75,19 @@ impl Place {
         }
     }
 
+    /// Each format has its own, so whoever goes back to an older engine finds all three of it.
     fn path(self) -> String {
-        match self {
-            Self::Small => EMERGENCY.into(),
-            _ => format!("{SITES}/{FORMAT}/{}.json", self.name()),
-        }
+        self.path_in(FORMAT)
+    }
+
+    fn path_in(self, format: u16) -> String {
+        format!("{SITES}/{format}/{}.json", self.name())
     }
 
     /// For a site that was left out, so that a person can still look at it. There is only the last
     /// one.
     fn aside(self) -> String {
-        match self {
-            Self::Small => EMERGENCY_ASIDE.into(),
-            _ => format!("{SITES}/{FORMAT}/{}.aside.json", self.name()),
-        }
+        format!("{SITES}/{FORMAT}/{}.aside.json", self.name())
     }
 
     /// The one to try when the engine has failed with this one.
@@ -448,12 +447,35 @@ impl<F: Files> Kept<F> {
                 self.set_aside(LIST, LIST_ASIDE);
             } else {
                 warn!("the engine has failed with the small site too, and goes on without any");
-                self.set_aside(EMERGENCY, EMERGENCY_ASIDE);
+                self.set_aside(&Place::Small.path(), &Place::Small.aside());
                 self.record.has_tried_small = false;
             }
         }
+        self.take_over_small();
         let small = self.read_site(Source::Place(Place::Small));
         small.or_else(|| small_again(self))
+    }
+
+    /// The first start with a new format finds no site of its own. Until the server has sent one,
+    /// the small one of the format before is enough to call for help. It becomes one of this
+    /// format, so if the engine fails with it, that one goes aside like any other.
+    ///
+    /// Whatever there is of this format is newer, also if nobody can read it. A line that it does
+    /// not have any more must not come back.
+    fn take_over_small(&self) {
+        let mut ours = Place::ALL.iter().flat_map(|it| [it.path(), it.aside()]);
+        if ours.any(|path| self.is_there(&path).unwrap_or(true)) {
+            return;
+        }
+        let [own, before] = [FORMAT, FORMAT - 1].map(|format| Place::Small.path_in(format));
+        let take_over = || {
+            let small = files::read(&self.files, &before, SITE_BYTES)?;
+            let small = small.map(|json| files::replace(&self.files, &own, &json));
+            small.transpose()
+        };
+        if let Ok(Some(())) = with_care(&before, take_over) {
+            info!("this format has no site yet, so the small one of the format before is in use");
+        }
     }
 
     fn set_aside(&mut self, path: &str, aside: &str) {
@@ -465,9 +487,14 @@ impl<F: Files> Kept<F> {
     }
 
     fn has_file(&self, path: &str) -> bool {
+        self.is_there(path).unwrap_or_default()
+    }
+
+    /// The error is that the disk does not say.
+    fn is_there(&self, path: &str) -> io::Result<bool> {
         let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
-        let names = self.files.names(folder).unwrap_or_default();
-        names.iter().any(|name| name == file)
+        let names = self.files.names(folder)?;
+        Ok(names.iter().any(|name| name == file))
     }
 
     /// What was left out of this place, or could not even be read.
@@ -526,7 +553,7 @@ impl<F: Files> Kept<F> {
             if let Some(rule) = &breaks {
                 warn!(
                     file = path,
-                    %rule,
+                    rule = %Discreet(rule),
                     "a site on the disk breaks a rule, and is used all the same"
                 );
             }
@@ -603,7 +630,8 @@ impl<F: Files> Kept<F> {
 
     /// Whether there may be a small site to try again. If it never had a line, there is none.
     fn has_small_again(&self) -> bool {
-        let may_be_there = || self.record.reads_nothing || self.has_file(EMERGENCY_ASIDE);
+        let aside = Place::Small.aside();
+        let may_be_there = || self.record.reads_nothing || self.has_file(&aside);
         self.in_use.is_none() && may_be_there()
     }
 
@@ -748,15 +776,15 @@ impl<F: Files> Kept<F> {
     }
 
     /// Where the last engine has seen phones.
-    pub fn read_phones(&self, now: Timestamp) -> Vec<Registration> {
+    pub fn read_phones(&self, now: Timestamp) -> Places {
         Phones::read(&self.files, now).unwrap_or_else(|error| {
             warn!(%error, "nobody knows where the phones are, so they have to sign in again");
-            Vec::new()
+            Places::default()
         })
     }
 
     /// Where the phones are now.
-    pub fn set_phones(&mut self, now: Now, phones: Vec<Registration>) {
+    pub fn set_phones(&mut self, now: Now, phones: Places) {
         if self.has_phones {
             self.phones.set(now, phones, self.is_ending);
         }
@@ -993,9 +1021,10 @@ impl<F: Files> Kept<F> {
             return Ok(());
         }
         let json = serde_json::to_vec(&in_use.site.for_emergency())?;
-        let old = files::read(&self.files, EMERGENCY, SITE_BYTES);
+        let path = Place::Small.path();
+        let old = files::read(&self.files, &path, SITE_BYTES);
         if !old.is_ok_and(|old| old.as_ref() == Some(&json)) {
-            files::replace(&self.files, EMERGENCY, &json)?;
+            files::replace(&self.files, &path, &json)?;
         }
         if let Some(in_use) = &mut self.in_use {
             in_use.has_small = self.is_good;

@@ -11,15 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::{Renumbered, Site};
+use link::{Entry, Renumbered, Site};
 use tokio::{sync::oneshot, time};
 use tracing::info;
-use types::{Now, Registration, Timestamp};
+use types::{Now, Timestamp};
 
 use crate::{
     files::{Files, InUse, reserve::Reserve},
     journal::{Book, Past, shelf::Shelf},
-    kept::{Chosen, Kept},
+    kept::{Chosen, Kept, Places},
     world::{self, Clock, SystemRandom},
 };
 
@@ -37,7 +37,7 @@ struct Wanted {
     uses: Option<(Chosen, oneshot::Sender<bool>)>,
     takes_back: bool,
     next: Option<Next>,
-    phones: Option<(Now, Vec<Registration>)>,
+    phones: Option<(Now, Places)>,
     /// It has something for the disk.
     journal: Option<Arc<Mutex<Book>>>,
 }
@@ -88,6 +88,9 @@ pub struct Report {
 struct State {
     wanted: Wanted,
     report: Report,
+    /// What the engine has begun without, because the disk was so slow or there was no site. And
+    /// since when it waits.
+    late: Option<(Instant, Before)>,
     /// Since when the thread waits for the disk. `None`: it waits for something to do.
     busy_since: Option<Instant>,
     /// Nobody can want anything any more.
@@ -104,6 +107,12 @@ impl Shared {
     /// Nobody holds it while something is written.
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the network has said until now, it has said without this.
+    fn comes_late(&self, before: Before) {
+        let mut state = self.state();
+        (state.late, state.wanted.phones) = (Some((Instant::now(), before)), None);
     }
 }
 
@@ -156,9 +165,26 @@ impl Disk {
         self.ask(uses).await.unwrap_or_default()
     }
 
-    /// Where the phones are now.
-    pub fn phones(&self, now: Now, phones: Vec<Registration>) {
-        self.want(|wanted| wanted.phones = Some((now, phones)));
+    /// Where the phones are now. This does not count as long as nobody has asked for `late`, because
+    /// it would take the place of what is in there.
+    pub fn phones(&self, now: Now, phones: Places) {
+        let mut state = self.shared.state();
+        if state.late.is_none() {
+            state.wanted.phones = Some((now, phones));
+            self.shared.changed.notify_all();
+        }
+    }
+
+    /// What the disk has said only after the engine has begun, or before there was a site.
+    pub fn late(&self) -> Option<Before> {
+        let (since, mut before) = self.shared.state().late.take()?;
+        before.places.go_on(since.elapsed());
+        Some(before)
+    }
+
+    /// `late` gives it, to whoever asks once there is a site.
+    pub fn comes_late(&self, before: Before) {
+        self.shared.comes_late(before);
     }
 
     /// There is something new in it.
@@ -194,11 +220,19 @@ impl Disk {
     }
 }
 
+/// What the network has to know of the last engine.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Before {
+    pub places: Places,
+    /// The calls for help, the oldest first.
+    pub attempts: Vec<(Timestamp, Entry)>,
+}
+
 /// What the last engine has left.
 #[derive(Default)]
 pub struct Found {
     pub site: Option<Arc<Site>>,
-    pub phones: Vec<Registration>,
+    pub before: Before,
     /// `None`: whatever happens is only in memory.
     pub journal: Option<Past>,
 }
@@ -209,18 +243,21 @@ pub struct AtStart {
     opened: oneshot::Receiver<Result<(), InUse>>,
     read: oneshot::Sender<(Clock, bool)>,
     found: oneshot::Receiver<Found>,
+    /// For all answers together, because whoever calls meanwhile waits as well.
     patience: Duration,
 }
 
 impl AtStart {
     /// Fails if another engine has the folder.
     pub async fn open(&mut self) -> Result<(), InUse> {
-        if let Ok(Ok(opened)) = time::timeout(self.patience, &mut self.opened).await {
-            return opened;
+        let start = Instant::now();
+        let opened = time::timeout(self.patience, &mut self.opened).await;
+        self.patience = self.patience.saturating_sub(start.elapsed());
+        match opened {
+            Ok(Ok(opened)) => opened,
+            // Without an answer, the engine goes on by itself.
+            _ => Ok(()),
         }
-        // The phones have waited long enough for it.
-        self.patience = Duration::ZERO;
-        Ok(())
     }
 
     /// Counts as a start, unless the site comes from elsewhere. `None`: the disk does not answer.
@@ -277,9 +314,13 @@ impl Opening {
         };
         // Before a site is chosen, so that the next start knows that the engine was still reading.
         let shelf = open_shelf(&kept);
-        let (shelf, journal) = shelf.unzip();
+        let (shelf, mut journal) = shelf.unzip();
         let site = needs_site.then(|| kept.choose()).flatten();
-        let phones = kept.read_phones(clock.now().wall);
+        let attempts = journal.as_mut().map(|past| mem::take(&mut past.attempts));
+        let before = Before {
+            places: kept.read_phones(clock.now().wall),
+            attempts: attempts.unwrap_or_default(),
+        };
         let mut thread = DiskThread::new(kept, clock, self.shared);
         thread.shelf = shelf;
         // As soon as somebody hears that there is no site, one from the server can come.
@@ -287,10 +328,11 @@ impl Opening {
         thread.publish();
         let found = Found {
             site,
-            phones,
+            before,
             journal,
         };
-        if self.found.send(found).is_err() {
+        if let Err(found) = self.found.send(found) {
+            thread.shared.comes_late(found.before);
             thread.kept.came_too_late(clock.now().since_start);
             // The journal has begun without it, and its numbers have nothing to do with those.
             thread.shelf = None;

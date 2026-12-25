@@ -64,7 +64,7 @@ pub struct Folder {
     _lock: Option<Arc<File>>,
 }
 
-/// Another engine has the folder.
+/// Another engine has the folder, or the socket.
 #[derive(Debug)]
 pub struct InUse;
 
@@ -88,14 +88,8 @@ impl Folder {
         if let Err(error) = fchmod(opened, FOLDER_OF_OWNER) {
             warn!(%folder, %error, "others may be able to read what the engine keeps");
         }
-        let lock = match lock(opened) {
-            Ok(lock) => Some(Arc::new(lock)),
-            Err(TryLockError::WouldBlock) => return Err(InUse),
-            Err(TryLockError::Error(error)) => {
-                warn!(%folder, %error, "cannot keep other engines out");
-                None
-            }
-        };
+        let lock = keep_others_out(path, lock(opened, Path::new(LOCK)))?;
+        let lock = lock.map(Arc::new);
         Ok(Self { root, _lock: lock })
     }
 
@@ -117,8 +111,29 @@ impl Folder {
     }
 }
 
-fn lock(root: impl AsFd) -> Result<File, TryLockError> {
-    let open = |how| openat(root.as_fd(), LOCK, how | ANY, OWNER_ONLY);
+/// Nobody else opens this socket as long as this file is open. A disk can take so long that the
+/// engine goes on without an answer about its folder, and the socket is not on that disk. `None`:
+/// the system cannot do that here.
+pub fn lock_beside(socket: &Path) -> Result<Option<File>, InUse> {
+    let mut path = socket.as_os_str().to_owned();
+    path.push(".lock");
+    keep_others_out(socket, lock(CWD, Path::new(&path)))
+}
+
+/// Without a lock, the engine still has to work.
+fn keep_others_out(place: &Path, lock: Result<File, TryLockError>) -> Result<Option<File>, InUse> {
+    match lock {
+        Ok(lock) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Err(InUse),
+        Err(TryLockError::Error(error)) => {
+            warn!(place = %place.display(), %error, "cannot keep other engines out");
+            Ok(None)
+        }
+    }
+}
+
+fn lock(folder: impl AsFd, path: &Path) -> Result<File, TryLockError> {
+    let open = |how| openat(folder.as_fd(), path, how | ANY, OWNER_ONLY);
     // The first one fails on a disk that can only be read.
     let lock = open(OFlags::RDWR | OFlags::CREATE).or_else(|_| open(OFlags::RDONLY));
     let lock = lock.map_err(|error| TryLockError::Error(error.into()))?;
