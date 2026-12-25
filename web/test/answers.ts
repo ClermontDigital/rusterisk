@@ -5,13 +5,16 @@ import real from "../../server/tests/answers.json" with { type: "json" };
 import type {
   Account,
   Applied,
+  AuditEntry,
   AuditPage,
   Enrolment,
   Extension,
   Invitation,
+  LinesApplied,
   LinkedMessage,
   NewExtension,
   NewPhone,
+  Office,
   Pairing,
   RecoveryCodes,
   SessionState,
@@ -58,7 +61,9 @@ interface Answers {
   "GET extensions/101/voicemail": Written<Voicemail>;
   "GET voicemail-link": Written<LinkedMessage>;
   "GET audit": Written<AuditPage>;
+  "audit entry of offices/1": Written<AuditEntry>;
   "GET accounts": Written<Account[]>;
+  "GET offices": Written<Office[]>;
   "POST extensions": Written<NewExtension>;
   "POST extensions/101/devices": Written<NewPhone>;
   "POST extensions/101/pairing": Written<Pairing>;
@@ -67,12 +72,15 @@ interface Answers {
   "POST account/authenticator/finish": Written<RecoveryCodes>;
   "PATCH extensions/101": Applied;
   "PATCH extensions/101/voicemail": Applied;
+  "PATCH offices/1": Written<LinesApplied>;
   "DELETE devices/d1": Applied;
   "DELETE extensions/101": Applied;
   "POST extensions/101/new-person": Applied;
   "POST engine/try-again": Applied;
   /** The form of every refusal. */
   error: { error: { code: string; message: string } };
+  /** `field` is there when one field of the request is wrong. */
+  "errors of offices/1": { error: { code: string; message: string; field?: string } }[];
 }
 
 export const REAL: Answers = real;
