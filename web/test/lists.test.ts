@@ -748,6 +748,39 @@ test("a call whose time puts it far down is named above the list", async () => {
   assert.ok(page.says(`Look under ${days()[1]} and ${days()[2]}. Their times may be wrong,`));
 });
 
+test("what has a time that cannot be right stands above all days, as in the record", async () => {
+  const entry = (id: number, at: string, clock_wrong: boolean): AuditEntry => ({
+    id,
+    at,
+    clock_wrong,
+    refused: false,
+    action: "delete_extension",
+    who: { kind: "account", name: "anna" },
+    address: null,
+    extension: String(100 + id),
+    device: null,
+    account: null,
+    number: null,
+    call: null,
+  });
+  const entries = [
+    entry(4, "2026-01-31T09:30:00Z", false),
+    entry(3, "2031-03-03T09:30:00Z", true),
+    entry(2, "2031-03-05T09:30:00Z", true),
+    entry(1, "2026-01-29T09:30:00Z", false),
+  ];
+  const page = open("/activity", server({ "GET audit": () => ({ entries, more: false }) }));
+  await page.sees("extension 101");
+  const days = [...document.querySelectorAll(".day")].map((day) => ({
+    name: words(day.querySelector("h2")),
+    entries: [...day.querySelectorAll("li")].map((li) => /xtension (\d+)/.exec(words(li))?.[1]),
+    times: day.querySelectorAll("time").length,
+  }));
+  assert.deepEqual(days[0], { name: "Time not known", entries: ["103", "102"], times: 0 });
+  assert.deepEqual(days.map(({ entries }) => entries).slice(1), [["104"], ["101"]]);
+  assert.ok(page.says("If it was wrong, an entry can stand under another day."));
+});
+
 test("the page Activity can show only the calls to emergency numbers", async () => {
   const isCall = (id: number) => [5, 3, 2].includes(id);
   const entry = (id: number): AuditEntry => ({

@@ -196,12 +196,19 @@ export interface EmergencyCall {
   /** How many calls have no entry of their own, and for how many of those a line was tried. */
   more: number;
   more_tried: number;
+  /**
+   * How many answered calls had the entry left out that says so. They are no part of `more`, and
+   * some can be missing. A server may not say.
+   */
+  more_connected?: number;
 }
 
 export interface AuditEntry {
   id: number;
   /** When it was written down. A call can have been up to 20 minutes before that. */
   at: string;
+  /** Whether that is later than it can be, by the server's clock. A server may not say. */
+  clock_wrong?: boolean;
   refused: boolean;
   action: string;
   who: { kind: string; name: string | null };

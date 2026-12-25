@@ -1,14 +1,14 @@
 // The audit record in plain words.
 
 import type { AuditEntry, EmergencyCall } from "./api.ts";
-import { daysBetween } from "./time.ts";
+import { dateAndTime, daysBetween } from "./time.ts";
 
 export type Kind = "change" | "refused" | "emergency";
 
 export interface Line {
   kind: Kind;
   text: string;
-  /** What else there is to know about a call to an emergency number, in whole sentences. */
+  /** What else there is to know, in whole sentences. */
   notes: string[];
 }
 
@@ -26,6 +26,7 @@ export function outOfPlace(entries: AuditEntry[]): AuditEntry[] {
   const lower: AuditEntry[] = [];
   let latest = 0;
   for (const entry of [...entries].reverse()) {
+    if (entry.clock_wrong) continue;
     const time = Date.parse(timeOf(entry));
     const isLower = daysBetween(time, latest) > 1;
     if (isLower && describe(entry).kind === "emergency") lower.unshift(entry);
@@ -57,11 +58,19 @@ function who({ who }: AuditEntry): string {
 
 /** Every entry can be read on its own, so nothing here depends on the one before it. */
 export function describe(entry: AuditEntry): Line {
-  if (entry.refused) return { kind: "refused", text: refusal(entry), notes: [] };
+  const notes = entry.clock_wrong ? [withoutTime(entry)] : [];
+  if (entry.refused) return { kind: "refused", text: refusal(entry), notes };
   if (entry.action.startsWith("emergency_")) {
-    return { kind: "emergency", text: emergency(entry), notes: notes(entry) };
+    return { kind: "emergency", text: emergency(entry), notes: [...notes, ...aboutCall(entry)] };
   }
-  return { kind: "change", text: change(entry), notes: [] };
+  return { kind: "change", text: change(entry), notes };
+}
+
+function withoutTime(entry: AuditEntry): string {
+  return (
+    "This did happen, but nobody knows when, because a clock was wrong then or is wrong now. The " +
+    `clock said ${dateAndTime(timeOf(entry))}.`
+  );
 }
 
 function change(entry: AuditEntry): string {
@@ -177,8 +186,9 @@ function emergency(entry: AuditEntry): string {
       return `${from} called ${number}, and the call connected`;
     case "emergency_call_tried":
       return (
-        `${from} called ${number}. A phone line was tried. If it answered, another entry says ` +
-        "so. Without one, the call most likely did not connect"
+        `${from} called ${number}. A phone line was tried. If somebody answered, another entry ` +
+        "says so, or a later one counts the call. Without either, it is not known here if " +
+        "somebody answered"
       );
     case "emergency_call_failed":
       return (
@@ -195,12 +205,15 @@ function emergency(entry: AuditEntry): string {
   }
 }
 
-function notes({ call, who }: AuditEntry): string[] {
+function aboutCall({ call, clock_wrong, who }: AuditEntry): string[] {
+  const isOnePhone = who.kind === "device";
+  const connected = call?.more_connected ?? 0;
   const list: string[] = [];
-  if (!call?.at) {
+  if (!call?.at && !clock_wrong) {
     list.push("The time shown is when this was written down. The call can have been earlier.");
   }
-  if (call && call.more > 0) list.push(withoutEntry(call, who.kind === "device"));
+  if (call && call.more > 0) list.push(withoutEntry(call, isOnePhone));
+  if (connected > 0) list.push(answered(connected, isOnePhone));
   return list;
 }
 
@@ -214,4 +227,14 @@ function withoutEntry({ more, more_tried: tried }: EmergencyCall, isOnePhone: bo
   const whose = isOnePhone ? "this phone" : "phones that have not signed in";
   const lines = tried === 0 ? "" : ` For ${tried} of them a phone line was tried.`;
   return `${more} more calls from ${whose} have no entry of their own.${lines}`;
+}
+
+/** What waited to be written down when the call engine broke down is missing, so "at least". */
+function answered(count: number, isOnePhone: boolean): string {
+  if (count === 1) {
+    const whose = isOnePhone ? "this phone" : "a phone that has not signed in";
+    return `At least 1 earlier call from ${whose} was answered. It is not known here when.`;
+  }
+  const whose = isOnePhone ? "this phone" : "phones that have not signed in";
+  return `At least ${count} earlier calls from ${whose} were answered. It is not known here when.`;
 }
