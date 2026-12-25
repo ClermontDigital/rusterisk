@@ -407,7 +407,8 @@ impl Help {
     }
 
     pub fn due(&mut self, office: &mut Office) -> Outcome {
-        let is_over = |time: Duration| time <= office.now;
+        let now = office.now;
+        let is_over = |time: Duration| time <= now;
         if self.ends().is_some_and(is_over) || self.begins_by.is_some_and(is_over) {
             return Err(Cause::NoTrunk);
         }
