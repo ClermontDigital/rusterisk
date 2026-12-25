@@ -32,8 +32,8 @@ fn entries(out: &[Output]) -> Vec<Short> {
     entries.collect()
 }
 
-/// Call `n` for help. Whatever the journal has of it, the phone is told at once that there is no
-/// line.
+/// Call `n` for help, from a text phone. Whatever the journal has of it, the phone is told at once
+/// that there is no line.
 fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<Short> {
     let leg = LegId {
         lane: Lane::Emergency,
@@ -45,7 +45,7 @@ fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<Short
         from: from.clone(),
         address: address.into(),
         is_at_home: matches!(from, Caller::Device(_)) && address != SOMEWHERE,
-        dialled: Dialled::parse("000").unwrap(),
+        dialled: Dialled::parse("106").unwrap(),
         unknown: None,
         shown: None,
         sdp: None,

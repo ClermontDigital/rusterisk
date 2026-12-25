@@ -22,7 +22,7 @@ use types::{
     limits::{
         DEVICES, RECORD_A_DAY, RECORD_DAY, RECORD_MOST, RECORD_SELDOM, RECORD_THEN_EVERY,
         RECORD_WHOLE_OF_ADDRESS, RECORD_WHOLE_OF_DEVICE, RECORD_WHOLE_OF_STRANGERS, RECORD_WITHIN,
-        STRANGERS_COUNTED,
+        SENTENCE_PROTECTED, SENTENCE_PROTECTED_WITHIN, STRANGERS_COUNTED,
     },
 };
 
@@ -115,6 +115,20 @@ struct Count {
     /// Calls that are over and have no entry, since the last one that was written.
     more: u32,
     more_tried: u32,
+    sentence: Sentence,
+}
+
+/// How long somebody has heard that no line can take their call. It is time and not a number of
+/// calls, so somebody who hangs up after a moment and dials again loses nothing by it.
+#[derive(Debug, Default)]
+struct Sentence {
+    /// The 10 minutes.
+    began: Duration,
+    /// How much there was in them until `counted`.
+    used: Duration,
+    counted: Duration,
+    /// How many of their calls hear it since then.
+    calls: u32,
 }
 
 #[derive(Debug)]
@@ -191,6 +205,38 @@ impl Crowd {
             Whose::Local(address) => self.local.over(address.as_ref(), record),
             Whose::OverTls(given) => self.over_tls.over(given.as_ref(), record),
         }
+    }
+
+    /// Whether whoever this is has some of the time left in which nobody takes a place from them.
+    /// Somebody that nothing is known about has all of it.
+    pub fn has_time(&mut self, now: Duration, whose: &Whose) -> bool {
+        let sentence = self.sentence(whose);
+        sentence.is_none_or(|sentence| sentence.has_time(clock(now)))
+    }
+
+    /// One more of their calls hears the sentence.
+    pub fn listens(&mut self, now: Duration, whose: &Whose) {
+        if let Some(sentence) = self.sentence(whose) {
+            sentence.begins(clock(now));
+        }
+    }
+
+    /// And one does not hear it any more.
+    pub fn has_listened(&mut self, now: Duration, whose: &Whose) {
+        if let Some(sentence) = self.sentence(whose) {
+            sentence.ends(clock(now));
+        }
+    }
+
+    /// It makes no place in a table for anybody.
+    fn sentence(&mut self, whose: &Whose) -> Option<&mut Sentence> {
+        let count = match whose {
+            Whose::Here(id) => &mut self.devices.get_mut(id)?.here.count,
+            Whose::Elsewhere(id) => &mut self.devices.get_mut(id)?.elsewhere.count,
+            Whose::Local(address) => self.local.single.get_mut(address.as_ref()?)?,
+            Whose::OverTls(given) => self.over_tls.single.get_mut(given.as_ref()?)?,
+        };
+        Some(&mut count.sentence)
     }
 
     /// When to call `due`.
@@ -612,6 +658,39 @@ impl Count {
     fn is_free(&self, now: Duration) -> bool {
         let waits = !self.open.is_empty() || self.last_over.is_some();
         !waits && now >= self.last_heard.saturating_add(RECORD_DAY)
+    }
+}
+
+impl Sentence {
+    fn is_over(&self, now: Duration) -> bool {
+        now >= self.began.saturating_add(SENTENCE_PROTECTED_WITHIN)
+    }
+
+    fn used(&self, now: Duration) -> Duration {
+        let since = now.saturating_sub(self.counted);
+        self.used.saturating_add(since.saturating_mul(self.calls))
+    }
+
+    fn has_time(&self, now: Duration) -> bool {
+        self.is_over(now) || self.used(now) < SENTENCE_PROTECTED
+    }
+
+    /// The 10 minutes begin with a call, and not when the last ones were over.
+    fn begins(&mut self, now: Duration) {
+        self.count(now);
+        if self.is_over(now) {
+            (self.began, self.used) = (now, Duration::ZERO);
+        }
+        self.calls = self.calls.saturating_add(1);
+    }
+
+    fn ends(&mut self, now: Duration) {
+        self.count(now);
+        self.calls = self.calls.saturating_sub(1);
+    }
+
+    fn count(&mut self, now: Duration) {
+        (self.used, self.counted) = (self.used(now), now);
     }
 }
 
