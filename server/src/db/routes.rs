@@ -1,6 +1,6 @@
 //! Routes for calls to emergency services: which lines have one, and what a change means for them.
 //!
-//! A line has a route if somebody is rung when emergency services call back. Lines without one are
+//! A line has a route if it says who is rung when emergency services call back. Lines without one are
 //! tried as well, after the others of the same office. So an office without a route has nobody who
 //! has thought about this, and one without a line shows the number of another office.
 

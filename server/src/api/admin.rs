@@ -55,8 +55,8 @@ pub struct StatusView {
     ignored_settings: Vec<&'static str>,
     /// The lines with a password that nobody can read any more. Null while nobody knows.
     line_password: Option<Vec<LineNameView>>,
-    /// The lines on which nobody can be rung when emergency services call back, because the
-    /// extension for that has no phone. Null while nobody knows.
+    /// The lines whose extension for calls back from emergency services has no phone. Null while
+    /// nobody knows.
     callback_without_phone: Option<Vec<NobodyRingsView>>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,

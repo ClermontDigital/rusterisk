@@ -103,7 +103,7 @@ pub enum Warning {
     Disk(u8),
     /// Nobody can read any more what these lines sign in with.
     LinePassword(Vec<DisplayName>),
-    /// When emergency services call back on these lines, there is no phone to ring.
+    /// The extension that is to be rung on these lines when emergency services call back has none.
     CallbackWithoutPhone(Vec<NobodyRings>),
 }
 
