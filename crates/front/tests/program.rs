@@ -513,6 +513,8 @@ fn a_browser_that_has_ended_holds_nothing_behind_the_front() {
     );
 }
 
+/// Nothing waits for this phone when the engine closes it, so its place is free at once. When
+/// a piece waits, it is free within a second, which the test after this one holds.
 #[test]
 fn a_phone_that_the_engine_has_closed_gives_its_place_back_at_once() {
     let site = Site::new("phones");
@@ -550,7 +552,8 @@ fn a_phone_that_the_engine_has_closed_gives_its_place_back_at_once() {
 }
 
 /// The engine decides who stays, whatever the phone does with what was sent to it. Here the
-/// engine has said more than the kernel keeps for a phone, so a piece waits in the front.
+/// engine has said more than the kernel keeps for a phone, so a piece waits in the front, and
+/// the place is free within a second of the engine's close.
 #[test]
 fn a_phone_gives_its_place_back_whether_it_has_taken_what_was_sent_or_not() {
     let site = Site::new("phones");

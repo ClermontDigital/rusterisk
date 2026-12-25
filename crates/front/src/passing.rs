@@ -11,10 +11,10 @@
 //!
 //! When one side ends, what waits for the other one is still sent, for a while. So a server
 //! that answers before it has read a whole question, and ends, has its answer passed on. But a
-//! desk phone that the engine has closed gives its place back at once, whether it has taken
-//! what was sent to it or not, and a piece that waits for a desk phone has only so long. A
-//! browser that has ended gives its place back at once as well: its connection to the server is
-//! closed with it, both ways.
+//! desk phone that the engine has closed gives its place back whether it has taken what was
+//! sent to it or not: at once when nothing waits for it, and within a second when a piece
+//! does. And a piece that waits for a desk phone has only so long. A browser that has ended
+//! gives its place back at once: its connection to the server is closed with it, both ways.
 //!
 //! A client that could be told that this is the end, with everything that was for it in the
 //! kernel, has ended in the ordinary way, and is given back to whoever called. Every other
