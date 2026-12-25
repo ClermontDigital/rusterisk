@@ -208,7 +208,7 @@ export function SpecialDays({ hours, zone, onChanged, onClose }: Props & { hours
           />
           <Field
             label="Name"
-            hint="Such as Christmas Day. Nobody needs one."
+            hint="Such as Christmas Day. It can stay empty."
             required={false}
             value={name}
             onChange={setName}
