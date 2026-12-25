@@ -209,7 +209,7 @@ impl Village {
                 let from = anyone(who);
                 if !matches!(from, Caller::Trunk(_)) {
                     self.last += 1;
-                    let dialled = Dialled::parse(number.get(&DIALLED)).unwrap();
+                    let dialled = Dialled::parse(number.get::<&str>(&DIALLED)).unwrap();
                     self.sip.call(theirs(self.last), from, dialled, can);
                 }
             }
@@ -222,7 +222,7 @@ impl Village {
                 }
             }
             Act::ComesIn { line, number, can } => {
-                self.comes_in(line.get(&LINES).0, number.get(&CALLED), can);
+                self.comes_in(line.get(&LINES).0, number.get::<&str>(&CALLED), can);
             }
             Act::Arrives { leg } => {
                 if let Some(leg) = self.one_of_sip(leg) {
