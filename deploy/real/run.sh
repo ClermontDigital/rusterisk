@@ -108,7 +108,7 @@ short() { # the name that the test knows an image by
   esac
 }
 env_file() {
-  printf 'RUSTERISK_NAME=pbx.example\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\n' \
+  printf 'RUSTERISK_NAME=pbx.example\nRUSTERISK_PLACE=office\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\n' \
     "$O" "$E" "$H"
 }
 
@@ -623,6 +623,15 @@ if [ "$part" = update-server ]; then
   umount "$top/trial"
   by_word
   want 'then what it says' "$(state)" "$OLD"
+  fresh
+  sed -i '/^RUSTERISK_PLACE=/d' .env
+  before=$(all)
+  update
+  end=$?
+  want 'a line that compose.yaml needs is missing in .env: update-server stops before it stops the server, and nothing has happened' \
+    "$([ "$end" != 0 ] && echo stopped) $([ "$(all)" = "$before" ] && echo same)" 'stopped same'
+  has 'it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'
+  want 'and Docker names the line above that' "$(grep -c RUSTERISK_PLACE "$W/out" | sed 's/^[1-9][0-9]*$/named/')" named
 
   section 'A full disk'
   fresh
@@ -802,6 +811,15 @@ if [ "$part" = back-server ]; then
     want "back-server $x" $? 1
     want 'and nothing has happened' "$(all)" "$before"
   done
+  fresh
+  update
+  sed -i '/^RUSTERISK_PLACE=/d' .env
+  before=$(all)
+  back
+  end=$?
+  want 'a line that compose.yaml needs is missing in .env while a trial is on: back-server stops before it removes the new server, and nothing has happened' \
+    "$([ "$end" != 0 ] && echo stopped) $([ "$(all)" = "$before" ] && echo same)" 'stopped same'
+  has 'it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'
   fresh
   before=$(all)
   back
@@ -1050,6 +1068,16 @@ if [ "$part" = replace ]; then
   want 'without yes' $? 1
   has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"
   want 'and nothing has happened' "$(all)" "$before"
+  sed -i '/^RUSTERISK_PLACE=/d' .env
+  before=$(all)
+  swap yes engine "$F"
+  end=$?
+  want 'a line that compose.yaml needs is missing in .env: replace stops before it asks about calls or for a yes, and nothing has happened' \
+    "$([ "$end" != 0 ] && echo stopped) $([ "$(all)" = "$before" ] && echo same)" 'stopped same'
+  has 'it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'
+  want 'Docker names the line above that, and the script says nothing of a way back or of an engine that may be down' \
+    "$(grep -c RUSTERISK_PLACE "$W/out" | sed 's/^[1-9][0-9]*$/named/') $(grep -c 'For going back\|may be down\|Nobody knows' "$W/out")" 'named 0'
+  fresh
 
   section 'A new engine, and back'
   swap yes engine "$F"
