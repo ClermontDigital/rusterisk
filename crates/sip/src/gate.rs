@@ -58,10 +58,6 @@ impl Gate {
     /// Whether a phone that has not signed in can be there. The address of a trunk is not one of a
     /// phone. This is only for calls for help: whoever has a password signs in from there as from
     /// everywhere else.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nobody can call without a sign-in yet")
-    )]
     pub fn may_be_a_phone(&self, address: IpAddr) -> bool {
         self.is_local(address) && !self.trunks.iter().any(|net| net.contains(address))
     }

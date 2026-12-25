@@ -235,7 +235,7 @@ fn calls_of_phones_take_no_room_from_strangers() {
 
 /// How many calls the exchange has heard of that nobody took, in how many events.
 #[track_caller]
-fn counts_in_vain(world: &mut World) -> (u32, usize) {
+pub fn counts_in_vain(world: &mut World) -> (u32, usize) {
     let counts = world.events.drain(..).filter_map(|event| match event {
         SignalEvent::InVain { count, .. } => Some(count),
         SignalEvent::Called { .. } => None,
@@ -339,7 +339,7 @@ fn call_of_stranger(world: &mut World, address: &str) -> SignalEvent {
     let from = types::Caller::Stranger(WayIn::LocalNetwork);
     let address = address.parse().unwrap();
     let whose = Whose::new(&from, address, false).unwrap();
-    world.sip.dials.take(world.now, &whose);
+    world.sip.dials.take(world.now, &whose, None);
     SignalEvent::Called {
         leg: LegId {
             lane: Lane::Emergency,
@@ -432,23 +432,38 @@ fn before_a_stop_the_exchange_hears_of_everything_that_waits() {
 
 /// So nobody takes up memory who only sends something, and no phone that signs in.
 #[test]
-fn only_a_call_for_help_with_a_good_signature_is_counted() {
+fn only_a_call_for_help_that_answers_a_challenge_is_counted() {
     let mut world = World::new();
     let counts = |world: &World| format!("{:?}", world.sip.dials);
     let nobody = counts(&world);
     let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
-    for n in 10..40 {
+    let mut anna = Phone::anna();
+    anna.invite(&mut world, "102");
+    world.got_one(ANNA_AT, "100");
+    world.event();
+    for n in 20..50 {
         let at = format!("192.168.1.{n}:5060");
         let mut phone = Phone::new(ANNA, "not hers", &at);
+        for (method, uri) in [
+            ("INVITE", "sip:102@192.168.1.2"),
+            ("REGISTER", "sip:192.168.1.2"),
+        ] {
+            phone.signed(&mut world, method, uri, "<sip:a@a>", &more);
+            world.got_one(&at, "401");
+        }
+        // The challenge of somebody else.
+        phone.nonce.clone_from(&anna.nonce);
         phone.signed(&mut world, "INVITE", NUMBER, "<sip:000@a>", &more);
         world.got_one(&at, "401");
     }
     Phone::ben().register(&mut world);
-    let mut anna = Phone::anna();
-    anna.invite(&mut world, "102");
     assert_eq!(counts(&world), nobody);
-    anna.invite(&mut world, "000");
-    assert_ne!(counts(&world), nobody);
+    for phone in [&mut anna, &mut Phone::new(ANNA, "not hers", BEN_AT)] {
+        let before = counts(&world);
+        phone.invite(&mut world, "000");
+        world.got_one(&phone.at, "100");
+        assert_ne!(counts(&world), before);
+    }
 }
 
 #[test]
