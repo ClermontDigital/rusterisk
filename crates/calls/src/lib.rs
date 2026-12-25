@@ -14,10 +14,6 @@ mod call;
 mod complaints;
 mod emergency;
 mod exchange;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no line can take a call for help yet")
-)]
 mod help;
 mod leg;
 mod places;

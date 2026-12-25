@@ -129,6 +129,7 @@ impl SoundEvent {
             Self::Ours { leg, .. }
             | Self::NoNews { leg, .. }
             | Self::Unusable { leg, .. }
+            | Self::Agreed { leg, .. }
             | Self::Failed { leg }
             | Self::Direction { leg, .. }
             | Self::FirstSound { leg }
@@ -299,7 +300,7 @@ mod tests {
         ]
     }
 
-    fn sound_events(leg: LegId) -> [SoundEvent; 10] {
+    fn sound_events(leg: LegId) -> [SoundEvent; 11] {
         let (sdp, id) = (sdp(), ID);
         [
             SoundEvent::Ours { leg, id, sdp },
@@ -309,6 +310,7 @@ mod tests {
                 id,
                 why: Unusable::Malformed,
             },
+            SoundEvent::Agreed { leg, id },
             SoundEvent::Failed { leg },
             SoundEvent::Direction {
                 leg,
