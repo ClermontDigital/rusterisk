@@ -778,10 +778,7 @@ impl Exchange {
                 self.leg(now, leg, out, |call, office| call.unusable(leg, id, office));
             }
             SoundEvent::Agreed { leg, id } => {
-                self.leg(now, leg, out, |call, office| {
-                    call.agreed(leg, id, office);
-                    Ok(())
-                });
+                self.leg(now, leg, out, |call, office| call.agreed(leg, id, office));
             }
             SoundEvent::Failed { leg } => {
                 self.leg(now, leg, out, |call, office| {
