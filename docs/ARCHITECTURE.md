@@ -22,7 +22,7 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 | Which phones of a kept site count | Works. The engine uses a site from its disk whole only if it is the last one that the server has sent. Of any other, only the desk phones count that are still in `devices.json`. See "What the engine keeps on its disk" |
 | Offices, lines, outside numbers, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
 | Emergency calls | A call from a phone that is signed in gets 503 at once, and is in an entry of its own, or in the `more` of a later one, see "The record". Room for these calls is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
-| G.722, the exchange between the two kinds of G.711, what happens to a call without sound | Not in the engine yet |
+| G.722, what happens to a call without sound | Not in the engine yet |
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | Works in the engine, for `Started`, `Began`, `Rings`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
@@ -789,22 +789,23 @@ The engine speaks SIP over UDP with desk phones. **Planned:** over UDP with trun
 
 ## Sound
 
-Each packet is passed on when it arrives. Nothing is converted, and nothing is stored. **Planned:** the two kinds of G.711 are exchanged with a table, see below, and a message that someone leaves is stored. A lost packet stays a gap with its number, so that the phone can hide it as usual.
+Each packet is passed on when it arrives, and nothing is stored. Only the two kinds of G.711 are exchanged, if the phones have not agreed on the same one, see below. **Planned:** a message that someone leaves is stored. A lost packet stays a gap with its number, so that the phone can hide it as usual.
 
 | Codec | For |
 |---|---|
 | G.711, A-law and µ-law | Everyone, and the only one for lines |
 | G.722 | Desk phones, the app and browsers, between each other |
 
+**A-law and µ-law are exchanged with a table,** 256 bytes each way, with the values of G.711. **Planned:** for the choice of a codec the two count as one.
+
 **Planned,** so that nobody hears silence without a converter:
 
 - **Every offer of ours to a phone names both kinds of G.711,** whatever the other phone has answered. Some phones answer with one codec only, and G.722 alone fits no line.
 - **A line is only ever offered G.711,** and never gets a new offer because of the codec, because providers often refuse that.
-- **A-law and µ-law are exchanged with a table,** 256 bytes each way. For the choice of a codec the two count as one.
 - **Our own sentences and the music are in the program twice,** in A-law and in G.722. So holding a call needs no new offer.
 - **To record somebody or to play their own greeting takes G.711.** If the engine answers itself, its answer says so. If a call comes in by transfer, the phone gets a new offer first, and if it refuses, the call goes back.
 
-An answer names every codec that both phones can do, the one in use first, because each side may send any of them. Sound in a codec that the other phone has given up is not passed on.
+An answer names every codec that both phones can do, the one in use first, because each side may send any of them. If a phone has given up one kind of G.711, it hears the other one instead. Anything else that it has given up is not passed on.
 
 Keypad digits follow RFC 4733. The app encrypts its sound (DTLS-SRTP), and its certificate has to match what it said over its connection. Desk phones over UDP do not encrypt, so they belong on a local network, or behind a VPN.
 
