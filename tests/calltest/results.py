@@ -55,6 +55,7 @@ BOTH = {
     "b14": "Every place of the front is taken and nobody reads. Its memory stays small",
     "b15": "Without the engine, the front for desk phones is well, and lets phones go in 5 seconds",
     "b16": "The front is full, and 100 newcomers at once all get their page, 40 times",
+    "b17": "Clients hang up in the middle, and the front gives each place to the next one at once",
     "b18": "The server is away. Whoever comes waits for it for 5 seconds, and then has the page",
     "b19": "Somebody does not read. The server lets go after 30 seconds, and the front 10 later",
     "b20": "A full front is killed, and as many people come to the next one. It has room for all",

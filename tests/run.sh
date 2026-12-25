@@ -62,7 +62,8 @@ fi
 clean_up() {
   docker rm --force "$run-engine" "$run-server" "$run-front" "$run-guest" "$run-guest-front" \
     "$run-phones-front" "$run-busy-front" "$run-holder" "$run-memory" "$run-crowd-"{1..4} \
-    "$run-newcomers-"{1..4} "$run-passwords" "$run-phones" >/dev/null 2>&1 || true
+    "$run-newcomers-"{1..4} "$run-leavers-"{1..4} "$run-passwords" "$run-phones" \
+    >/dev/null 2>&1 || true
   docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" "$run-web" \
     "$run-guest-web" "$run-desks" "$run-tls-web" "$run-tls-phones" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
@@ -314,7 +315,7 @@ carry_out() {
     clients-go)
       docker logs "$run-busy-front" >>"$scratch/server.log" 2>&1 || true
       docker rm --force "$run-memory" "$run-crowd-"{1..4} "$run-newcomers-"{1..4} \
-        "$run-passwords" "$run-busy-front" || true
+        "$run-leavers-"{1..4} "$run-passwords" "$run-busy-front" || true
       ;;
     # Whether Docker asks it how it is. No other word gets from a test to Docker.
     front)
@@ -427,7 +428,7 @@ watch() {
 }
 
 # So many clients of a front, each with an address of its own, and what they are told. See
-# calltest/crowd.py and calltest/newcomers.py.
+# calltest/crowd.py, calltest/newcomers.py and calltest/leavers.py.
 start_clients() {
   local n
   for n in $(seq "$2"); do
