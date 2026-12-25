@@ -1,6 +1,6 @@
 //! Calls out on a phone line.
 
-use link::{NumberFormat, ShownIn, Trunk, TrunkSignIn, check, sample};
+use link::{NumberFormat, ShownIn, Trunk, TrunkPassword, TrunkSignIn, check, sample};
 use types::{
     CallId, Dialled, FullNumber, OfferId, Presence, Refusal, Side, ToSend, TrunkId, limits,
 };
@@ -173,7 +173,10 @@ pub fn unfit(site: &Site, message: &Got) -> Option<String> {
         return Some("the name of the call".into());
     }
     let is_told = |line: &&Trunk| {
-        let password = line.sign_in.as_ref().map(|it| it.password.expose());
+        let password = match line.sign_in.as_ref().map(|it| &it.password) {
+            Some(TrunkPassword::This(password)) => Some(password.expose()),
+            Some(TrunkPassword::Kept) | None => None,
+        };
         text.contains(line.name.as_str()) || password.is_some_and(|it| text.contains(it))
     };
     let line = site.trunks.iter().find(is_told)?;
@@ -188,7 +191,7 @@ fn what_no_line_may_read() {
     };
     other.sign_in = Some(TrunkSignIn {
         user: "office".into(),
-        password: Secret::parse("a word of ours").unwrap(),
+        password: TrunkPassword::This(Secret::parse("a word of ours").unwrap()),
         register: true,
     });
     let site = with(vec![line(), other]);
