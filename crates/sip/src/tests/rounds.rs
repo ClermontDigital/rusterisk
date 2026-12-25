@@ -1298,7 +1298,12 @@ fn a_device_can_call_for_help_twenty_times_a_second() {
         anna.invite(&mut world, "000");
         if n < limits::REQUESTS_PER_SECOND {
             world.got_one(ANNA_AT, "100");
-            assert!(matches!(world.event(), SignalEvent::Called { .. }));
+            let SignalEvent::Called { leg, .. } = world.event() else {
+                panic!("no call");
+            };
+            // Only a few have room at once.
+            world.end(leg, Cause::NoTrunk);
+            world.got_one(ANNA_AT, "503");
         } else {
             world.got_one(ANNA_AT, "500");
             world.no_event();
@@ -1316,6 +1321,8 @@ fn a_device_can_call_for_help_twenty_times_a_second() {
     world.got_one(BEN_AT, "100");
     world.event();
     world.wait(1.0);
+    // Her phone has not said that it got those.
+    world.packets.clear();
     anna.invite(&mut world, "000");
     world.got_one(ANNA_AT, "100");
     world.event();
