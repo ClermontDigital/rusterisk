@@ -15,13 +15,14 @@ use types::{
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     complaints::{Complaints, Reports},
-    emergency::{About, Help, Try},
+    emergency::{About, Dial, Help, Try},
     help,
     leg::{End, Leg, Office, Place},
     places::{Listener, New, Room, Stage, Who},
     plan::{OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner, plan},
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
+    redials::Redials,
     room::Rooms,
     round::Party,
 };
@@ -225,6 +226,8 @@ pub struct Exchange {
     next_check: Duration,
     /// Who has called for help.
     crowd: Crowd,
+    /// And how often in the last minute.
+    redials: Redials,
     /// What was made for them on full lines.
     rooms: Rooms,
     has_stopped: bool,
@@ -265,6 +268,7 @@ impl Exchange {
             timers: BTreeSet::new(),
             next_check: CHECK_EVERY,
             crowd: Crowd::default(),
+            redials: Redials::default(),
             rooms: Rooms::default(),
             has_stopped: false,
             caught: 0,
@@ -686,8 +690,18 @@ impl Exchange {
         match self.find_place(now, can_hear, &arrival, whose.as_ref(), &mut entries) {
             Ok((listener, over)) => {
                 for n in over {
+                    if let Some(help) = self.help.get_mut(&n)
+                        && help.listener.who == listener.who
+                    {
+                        help.hangs_up();
+                    }
                     self.end_help(now, n, Cause::MadeRoom, out);
                 }
+                // Whoever gets no line has nothing to wait for.
+                let is_tried = listener.has_place && !self.site.trunks.is_empty();
+                let goes_out = whose.as_ref().filter(|_| is_tried).and_then(|whose| {
+                    self.dial_again(now, arrival.record, |redials| redials.goes_out(now, whose))
+                });
                 let shown = self.ask(now, arrival.record, "what its phone shows", |exchange| {
                     not_connected(&exchange.site, number)
                 });
@@ -696,6 +710,7 @@ impl Exchange {
                     can_hear,
                     shown: shown.flatten(),
                     whose,
+                    goes_out: goes_out.unwrap_or(now),
                     entry,
                 };
                 self.begin_help(now, arrival, kind, listener, about, out);
@@ -822,6 +837,12 @@ impl Exchange {
             self.count(now, out, |crowd, _| match listens {
                 true => crowd.listens(now, whose),
                 false => crowd.has_listened(now, whose),
+            });
+        }
+        if let (Some(whose), Some(dial)) = (whose, report.dial) {
+            self.dial_again(now, record, |redials| match dial {
+                Dial::HungUp => redials.hung_up(now, whose),
+                Dial::Answered => redials.answered(whose),
             });
         }
         let is_over = after != After::GoesOn;
@@ -967,6 +988,30 @@ impl Exchange {
         };
         let has_time = self.count(now, out, |crowd, _| crowd.has_time(now, whose));
         has_time.unwrap_or(true)
+    }
+
+    /// Works on the record of those who dial again. `None`: that broke, and it begins anew. Then
+    /// nobody waits.
+    fn dial_again<T>(
+        &mut self,
+        now: Duration,
+        record: RecordId,
+        work: impl FnOnce(&mut Redials) -> T,
+    ) -> Option<T> {
+        let work = || {
+            #[cfg(test)]
+            crate::leg::burn(&mut self.fuse);
+            let result = work(&mut self.redials);
+            #[cfg(test)]
+            crate::leg::burn(&mut self.fuse);
+            result
+        };
+        let result = catch_unwind(AssertUnwindSafe(work)).ok();
+        if result.is_none() {
+            self.redials = Redials::default();
+            self.no_answer(now, record, "how often its phone has dialled");
+        }
+        result
     }
 
     fn end_help(&mut self, now: Duration, n: u64, why: Cause, out: &mut Vec<Output>) {

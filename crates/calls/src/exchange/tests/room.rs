@@ -63,20 +63,20 @@ impl Bench {
     }
 
     /// The leg of the line that is tried for this caller.
-    fn line_of(&self, caller: LegId) -> LegId {
+    pub fn line_of(&self, caller: LegId) -> LegId {
         let call = self.exchange.legs[&caller].call;
         let legs = self.exchange.legs.iter();
         let legs = legs.filter(|(leg, known)| known.call == call && **leg != caller);
         *legs.map(|(leg, _)| leg).max().unwrap()
     }
 
-    fn milliseconds(&mut self, count: u64) -> Vec<Output> {
+    pub fn milliseconds(&mut self, count: u64) -> Vec<Output> {
         self.now += Duration::from_millis(count);
         self.wait(0)
     }
 
     /// Whether a line is tried for this caller.
-    fn is_tried(&self, caller: LegId) -> bool {
+    pub fn is_tried(&self, caller: LegId) -> bool {
         let help = |known: &Known| self.exchange.help[&known.call].parties().count() > 1;
         self.exchange.legs.get(&caller).is_some_and(help)
     }
@@ -180,7 +180,8 @@ fn whoever_dials_again_and_again_ends_one_call() {
             assert!(!bench.has_room(ONE), "{most}: call {n}");
             bench.gone(urgent(n), Gone::Cancelled);
             assert!(!bench.has_room(ONE), "{most}: call {n}");
-            bench.wait(5);
+            // Whoever dials more often than this has to wait.
+            bench.wait(11);
         }
         assert_eq!(ended, [(1010, Cause::MadeRoom)], "{most}");
         assert_eq!(bench.ordinary_calls(), 9);

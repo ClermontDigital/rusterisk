@@ -5,6 +5,7 @@ use types::{Clip, ToSend};
 
 use super::{
     emergency::{HELP, play, urgent},
+    places::{One, stranger},
     *,
 };
 
@@ -138,7 +139,7 @@ pub fn called(out: &[Output]) -> Vec<u32> {
 }
 
 impl Bench {
-    fn with_lines(count: u32) -> Self {
+    pub fn with_lines(count: u32) -> Self {
         Self::at(site_with_lines(count))
     }
 
@@ -185,7 +186,7 @@ impl Bench {
         bench
     }
 
-    fn agreed(&mut self, leg: LegId) -> Vec<Output> {
+    pub fn agreed(&mut self, leg: LegId) -> Vec<Output> {
         self.sound(SoundEvent::Agreed { leg, id: U0 })
     }
 
@@ -1049,14 +1050,20 @@ fn the_log_says_once_for_each_call_which_lines_were_tried() {
     // Many at once do not push out what else is in the log.
     let lines = log_of(|| {
         let mut bench = Bench::with_lines(1);
-        for n in 1..=1000 {
-            bench.call_from(urgent(n), caller(), "000");
-            bench.gone(urgent(n), Gone::Cancelled);
+        // Each of them at an address of its own.
+        for n in 1..=1001_u16 {
+            if n == 1001 {
+                bench.now += Duration::from_secs(10);
+            }
+            let [high, low] = n.to_be_bytes();
+            let one = One {
+                address: [10, 0, high, low],
+                ..stranger(1)
+            };
+            bench.dial_only(n.into(), &one);
+            bench.gone(urgent(n.into()), Gone::Cancelled);
             bench.now += Duration::from_millis(10);
         }
-        bench.now += Duration::from_secs(10);
-        bench.call_from(urgent(1001), caller(), "000");
-        bench.gone(urgent(1001), Gone::Cancelled);
     });
     let most = limits::EMERGENCY_CALLS;
     assert_eq!(lines.len(), most + 1, "{lines:?}");
