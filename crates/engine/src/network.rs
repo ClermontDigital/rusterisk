@@ -475,7 +475,7 @@ struct Troubles {
 mod tests {
     use std::future::{pending, ready};
 
-    use types::{Caller, ContactState, Dialled};
+    use types::{Caller, ContactState, Dialled, WayIn};
 
     use super::*;
     use crate::{
@@ -877,7 +877,7 @@ mod tests {
             bench.says(SignalEvent::Called {
                 leg: called,
                 record: record(),
-                from: Caller::Stranger,
+                from: Caller::Stranger(WayIn::LocalNetwork),
                 address: HERE.into(),
                 dialled: Dialled::parse("000").unwrap(),
                 unknown: None,

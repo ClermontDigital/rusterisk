@@ -11,7 +11,7 @@ use types::{
 
 use crate::{
     Out, Path,
-    asking::{Asking, News, Said, device_of_tag},
+    asking::{Asking, News, Outside, Said, device_of_tag},
     dialog::tag_of_branch,
     message::{Address, Bad, Name, Request, Response, Uri, WRONG_CONTACT, read_place, seconds},
     transaction::GIVE_UP,
@@ -89,11 +89,11 @@ impl Contact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     Nothing,
-    /// It is here, still or for the first time. `same_phone`: whatever it was doing, it goes on.
-    /// `anew`: it has begun to count its registrations from the start. Phones do that when they are
-    /// switched on.
+    /// It is here, still or for the first time. `was_at`: where the same phone was until now, and
+    /// its calls go with it. `anew`: at the same address, it has begun to count its registrations
+    /// from the start. Phones do that when they are switched on.
     Here {
-        same_phone: bool,
+        was_at: Option<Path>,
         anew: bool,
     },
     Gone,
@@ -138,10 +138,10 @@ impl Registrar {
         }
         let wish = wish(request).map_err(|why| (400u16, why))?;
         let old = self.contacts.get(device);
-        let same_phone = old.is_some_and(|old| {
-            old.call_id == request.call_id || old.path.sender() == path.sender()
-        });
-        let known = old.filter(|old| !old.call_id.is_empty());
+        let same_phone = old.filter(|old| old.call_id == request.call_id);
+        let was_at = same_phone.map(|old| old.path);
+        let known = old.filter(|old| old.path.sender() == path.sender());
+        let known = known.filter(|old| !old.call_id.is_empty());
         let anew = known.is_some_and(|old| old.call_id != request.call_id);
         // An older request that was overtaken by a newer one must not undo it. Later on, a lower
         // number means that the phone was switched off and has begun to count again.
@@ -179,9 +179,6 @@ impl Registrar {
                         Some(old.and_then(|old| old.asking).unwrap_or_else(new))
                     }
                 };
-                if let Some(said) = self.said.get_mut(device) {
-                    said.back(device, path);
-                }
                 let contact = Contact {
                     id,
                     uri,
@@ -196,7 +193,7 @@ impl Registrar {
                     asking,
                 };
                 self.contacts.insert(device.clone(), contact);
-                Change::Here { same_phone, anew }
+                Change::Here { was_at, anew }
             }
             // A phone that has moved can still take back where it was before.
             Wish::Leave(places) => {
@@ -322,10 +319,16 @@ impl Registrar {
         self.keep_only(|_, contact| contact.ends() > now)
     }
 
-    /// Asks those whose turn it is.
-    pub fn ask(&mut self, now: Duration, office: SocketAddr, out: &mut Out) {
+    /// Asks those whose turn it is. Gives those that should have replied by now, and where.
+    pub fn ask(
+        &mut self,
+        now: Duration,
+        office: SocketAddr,
+        out: &mut Out,
+    ) -> Vec<(DeviceId, Path)> {
+        let mut late = Vec::new();
         if self.next.is_none_or(|next| next > now) {
-            return;
+            return late;
         }
         for (device, contact) in &mut self.contacts {
             let (uri, path) = (&contact.uri, contact.path);
@@ -334,37 +337,88 @@ impl Registrar {
                 continue;
             };
             let news = asking.due(now, uri, path, office, out);
-            if news == News::Nothing {
-                continue;
+            match news {
+                News::Nothing => {}
+                News::Late => late.push((device.clone(), path)),
+                News::Mute => {
+                    let said = self.said.entry(device.clone()).or_default();
+                    said.mute(device, path);
+                }
+                News::Gone => {
+                    let said = self.said.entry(device.clone()).or_default();
+                    said.gone(now, device, path);
+                    // Whoever replies there after this may be another device.
+                    contact.wanted_until = contact.until;
+                    let (contact, state) = (contact.id, ContactState::Failed);
+                    out.events.push(SignalEvent::Contact { contact, state });
+                }
             }
-            let said = self.said.entry(device.clone()).or_default();
-            if news == News::Mute {
-                said.mute(device, path);
-                continue;
-            }
-            said.gone(now, device, path);
-            // Whoever replies there after this may be another device.
-            contact.wanted_until = contact.until;
-            let (contact, state) = (contact.id, ContactState::Failed);
-            out.events.push(SignalEvent::Contact { contact, state });
         }
         self.look_ahead();
+        late
+    }
+
+    /// Asks this phone now, if it is signed in at the address of this path.
+    pub fn ask_now(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        path: Path,
+        office: SocketAddr,
+        out: &mut Out,
+    ) {
+        let contact = self.contacts.get_mut(device);
+        let contact = contact.filter(|it| it.path.sender() == path.sender());
+        if let Some(contact) = contact
+            && let Some(asking) = &mut contact.asking
+        {
+            asking.at_once(now, &contact.uri, contact.path, office, out);
+            self.look_ahead();
+        }
+    }
+
+    /// What this phone has said since then, if it is at the address of this path. If the device is
+    /// signed in at another one, that says nothing about this phone. One that has lost its power is
+    /// signed out after a while. Then it still counts that it was silent before.
+    pub fn outside(&self, device: &DeviceId, path: Path, since: Duration) -> Outside {
+        let contact = self.contacts.get(device);
+        let contact = contact.filter(|it| it.path.sender() == path.sender());
+        if let Some(contact) = contact {
+            let asking = contact.asking.as_ref();
+            return asking.map_or(Outside::Unknown, |asking| asking.outside(since));
+        }
+        let said = self.said.get(device);
+        match said.is_some_and(|said| said.is_silent_at(path)) {
+            true => Outside::Silent,
+            false => Outside::Unknown,
+        }
     }
 
     /// Whether this is the reply of a phone that we have asked.
-    pub fn replied(&mut self, path: Path, response: &Response, out: &mut Out) -> bool {
+    pub fn replied(
+        &mut self,
+        now: Duration,
+        path: Path,
+        response: &Response,
+        out: &mut Out,
+    ) -> bool {
         let device = tag_of_branch(&response.branch).and_then(device_of_tag);
         let contact = device.as_ref().and_then(|device| self.contacts.get(device));
         let asking = contact.and_then(|contact| contact.asking.as_ref());
         if !asking.is_some_and(|asking| asking.is_reply(response)) {
             return false;
         }
-        device.is_some_and(|device| self.is_there(&device, path, Asking::replied, out))
+        let replied = |asking: &mut Asking| asking.replied(now);
+        device.is_some_and(|device| self.is_there(&device, path, replied, out))
     }
 
-    /// The phone has signed something.
-    pub fn heard(&mut self, device: &DeviceId, path: Path, out: &mut Out) {
-        self.is_there(device, path, Asking::heard, out);
+    /// The phone has signed something, or has answered a call. If it is signed out by now, or is at
+    /// another address, what is known of its silence is over as well.
+    pub fn heard(&mut self, now: Duration, device: &DeviceId, path: Path, out: &mut Out) {
+        if let Some(said) = self.said.get_mut(device) {
+            said.back(device, path);
+        }
+        self.is_there(device, path, |asking| asking.heard(now), out);
     }
 
     /// Only if that came from the place that we know. Gives whether it did.
@@ -372,7 +426,7 @@ impl Registrar {
         &mut self,
         device: &DeviceId,
         path: Path,
-        how: fn(&mut Asking) -> bool,
+        how: impl FnOnce(&mut Asking) -> bool,
         out: &mut Out,
     ) -> bool {
         let contact = self.contacts.get_mut(device);

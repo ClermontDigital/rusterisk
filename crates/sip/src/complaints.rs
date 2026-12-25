@@ -77,6 +77,12 @@ impl Strangers {
     }
 }
 
+/// What the log may say of the name of a phone. That is half a secret, so no line has all of it,
+/// whether or not the site has such a phone.
+pub fn short(name: &str) -> String {
+    format!("{}...", clean(name, 4))
+}
+
 /// The beginning of a text from outside, without anything that could pass for another line.
 pub fn clean(text: &str, most: usize) -> String {
     let safe = |c: char| if c.is_ascii_graphic() { c } else { '?' };
