@@ -30,7 +30,7 @@ async def come(front):
             head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
             await reader.readexactly(int(re.search(r"content-length: (\d+)", head)[1]))
             writer.close()
-    except (OSError, EOFError) as e:  # also when it takes too long
+    except Exception as e:  # also when it takes too long. Whatever it is, the test says so
         return repr(e)
     status = head.split()[1]
     return time.monotonic() - started if status == "200" else status
