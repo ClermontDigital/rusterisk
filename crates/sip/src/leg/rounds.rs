@@ -79,7 +79,7 @@ impl Leg {
 
     pub fn accept(&mut self, id: OfferId, sdp: &Sdp, cx: &mut Context<'_>) {
         if self.is_open() && self.rounds.now == Some(id) {
-            self.say_yes(sdp, cx);
+            self.say_yes(None, sdp, cx);
         }
     }
 
