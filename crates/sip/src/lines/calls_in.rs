@@ -5,10 +5,13 @@ use std::{sync::Arc, time::Duration};
 
 use link::{Site, Trunk};
 use tracing::warn;
-use types::{Caller, Cause, Dialled, FullNumber, Lane, LegId, Maker, RecordId, Shown, SignalEvent};
+use types::{
+    Caller, Cause, Dialled, FullNumber, Lane, LegId, Maker, RecordId, Shown, SignalEvent,
+    limits::CALL_BACKS_LET_THROUGH,
+};
 
 use crate::{
-    Out, Path, Sip,
+    LetThrough, NewCalls, Out, Path, Sip,
     gate::For,
     leg::{Context, Leg, Party, Whom, code_for},
     lines,
@@ -58,7 +61,8 @@ impl Sip {
             self.reply(415, path, request, out);
             return;
         }
-        if self.refuses_ordinary || !self.has_room(Lane::Ordinary, None) {
+        let CalledNumber { ours, unknown } = called(request, line, &site);
+        if !self.is_let_in(&ours) || !self.has_room(Lane::Ordinary, None) {
             if let Some(unsaid) = self.no_place.add(now) {
                 warn!(unsaid, line = %line.id, "a call on a phone line gets no place");
             }
@@ -66,7 +70,6 @@ impl Sip {
             self.reply(no, path, request, out);
             return;
         }
-        let CalledNumber { ours, unknown } = called(request, line, &site);
         let shown = calling(request, line, &site);
         // Of several parts, only the offer matters.
         let plain = request.plain();
@@ -107,6 +110,22 @@ impl Sip {
         });
         self.gate.keep(For::Leg(id), line.id);
         self.legs.put(now, leg);
+        if self.new_calls != NewCalls::All {
+            self.let_through.calls.push(id);
+        }
+    }
+
+    /// Whether a call for this number of ours is taken now.
+    fn is_let_in(&mut self, number: &FullNumber) -> bool {
+        match self.new_calls {
+            NewCalls::All => true,
+            NewCalls::CallsBack => {
+                let LetThrough { numbers, calls } = &mut self.let_through;
+                calls.retain(|leg| self.legs.is_open(*leg));
+                numbers.contains(number) && calls.len() < CALL_BACKS_LET_THROUGH
+            }
+            NewCalls::OnlyForHelp => false,
+        }
     }
 }
 

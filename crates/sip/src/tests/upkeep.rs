@@ -16,7 +16,7 @@ fn a_busy_engine_takes_only_calls_for_help() {
     let uri = "sip:101@192.168.1.2";
     let contact = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
     let invite = ben.request("INVITE", uri, &format!("<{uri}>"), &contact);
-    world.sip.busy(true);
+    world.sip.take(NewCalls::OnlyForHelp);
     for _ in 0..2 {
         world.send(BEN_AT, &invite);
         world.got_one(BEN_AT, "503");
@@ -40,7 +40,7 @@ fn a_busy_engine_takes_only_calls_for_help() {
     };
     assert_eq!(leg.lane, Lane::Emergency);
 
-    world.sip.busy(false);
+    world.sip.take(NewCalls::All);
     ben.invite(&mut world, "101");
     world.got_one(BEN_AT, "100");
     world.event();

@@ -12,7 +12,7 @@ use std::{
 
 use calls::{Earlier, Input};
 use link::{Entry, LineStatus, PhoneStatus, Site};
-use sip::{LineAt, LineLook, Out, Path, Sip};
+use sip::{LineAt, LineLook, NewCalls, Out, Path, Sip};
 use tokio::{
     net::UdpSocket,
     sync::{Notify, mpsc, oneshot, watch},
@@ -128,8 +128,8 @@ pub trait Signalling: Send + 'static {
     fn legs(&self) -> usize;
     /// Those that have not ended, the ones for help first.
     fn open(&self) -> Vec<LegId>;
-    /// Whether to refuse new ordinary calls.
-    fn busy(&mut self, refuse_ordinary: bool);
+    /// Which new calls to take from now on.
+    fn take(&mut self, new_calls: NewCalls);
     /// Only after a panic in one of the functions that take `out`, and with the same `out`.
     fn recover(&mut self, out: &mut Out);
 }
@@ -237,8 +237,8 @@ impl Signalling for Sip {
         Sip::open(self)
     }
 
-    fn busy(&mut self, refuse_ordinary: bool) {
-        Sip::busy(self, refuse_ordinary);
+    fn take(&mut self, new_calls: NewCalls) {
+        Sip::take(self, new_calls);
     }
 
     fn recover(&mut self, out: &mut Out) {
@@ -317,7 +317,7 @@ pub struct State {
     contacts: BTreeMap<ContactId, SignalEvent>,
     /// The last word about each line that is not as it was.
     lines: BTreeMap<TrunkId, SignalEvent>,
-    is_busy: bool,
+    new_calls: NewCalls,
     /// When the disk last heard of the phones, counted from the start.
     told_disk: Duration,
     shares: Shares,
@@ -614,16 +614,16 @@ impl<S: Signalling> NetworkThread<S> {
 
     /// Refused before anything is kept of them, new calls cost the least.
     fn look_at_the_crowd(&mut self) {
-        let is_busy = self.crowd.is_here();
-        if is_busy == self.state.is_busy {
+        let new_calls = self.crowd.new_calls();
+        let before = mem::replace(&mut self.state.new_calls, new_calls);
+        if new_calls == before {
             return;
         }
-        self.state.is_busy = is_busy;
-        self.signalling.busy(is_busy);
-        if is_busy {
-            warn!("refusing new calls, because the engine does not keep up. Not calls for help");
-        } else {
+        self.signalling.take(new_calls);
+        if new_calls == NewCalls::All {
             info!("new calls are possible again");
+        } else if before == NewCalls::All {
+            warn!("refusing new calls, because the engine does not keep up. Not calls for help");
         }
     }
 
@@ -806,7 +806,7 @@ mod tests {
         Due,
         /// With how many packets and events there were by then.
         Recovered(usize, usize),
-        Busy(bool),
+        Take(NewCalls),
         /// With its revision.
         Site(u64, ComesFrom),
         /// How many phones, and how many homes.
@@ -1026,8 +1026,8 @@ mod tests {
             self.due
         }
 
-        fn busy(&mut self, refuse_ordinary: bool) {
-            self.told.add(Told::Busy(refuse_ordinary));
+        fn take(&mut self, new_calls: NewCalls) {
+            self.told.add(Told::Take(new_calls));
         }
 
         /// Nothing stays of what broke, and one leg is gone.
@@ -1943,15 +1943,15 @@ mod tests {
         let path = Path::Udp { socket: 0, remote };
         // Also while it is the lane for calls for help that is full.
         for lane in LANES {
-            for is_busy in [true, false] {
-                match is_busy {
-                    true => bench.fill(lane),
-                    false => drop(bench.heard()),
+            for new_calls in [NewCalls::CallsBack, NewCalls::All] {
+                match new_calls {
+                    NewCalls::All => drop(bench.heard()),
+                    _ => bench.fill(lane),
                 }
                 phone.send_to(b"x", bench.address).unwrap();
                 bench.thread.sockets.phones.readable().await.unwrap();
                 bench.thread.read(&mut [0; 9]);
-                let expected = [Told::Busy(is_busy), Told::Received(path, 1)];
+                let expected = [Told::Take(new_calls), Told::Received(path, 1)];
                 assert_eq!(bench.told.take(), expected);
             }
         }

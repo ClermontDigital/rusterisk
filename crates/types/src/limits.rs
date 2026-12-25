@@ -302,6 +302,8 @@ pub const CALL_BACK_WITHIN: Duration = DAY;
 /// all others.
 pub const CALL_BACK_FIRST: Duration = Duration::from_secs(60 * 60);
 pub const CALL_BACKS_FIRST: usize = 2;
+/// So many of them at once come in although memory is short, on all lines together.
+pub const CALL_BACKS_LET_THROUGH: usize = 4;
 /// How long everybody rings who can take such a call.
 pub const CALL_BACK_RINGS: Duration = Duration::from_secs(2 * 60);
 /// What is kept of the attempts of strangers for that, on local networks and over TLS each: the

@@ -225,11 +225,31 @@ pub struct Sip {
     no_place: Complaints,
     breaks: Complaints,
     cannot_call: Complaints,
-    refuses_ordinary: bool,
+    new_calls: NewCalls,
+    let_through: LetThrough,
     /// Whether the site is only what was left of one. Its revision is 0 then.
     is_rest: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
+}
+
+/// Which new calls are taken. Those for help always are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NewCalls {
+    #[default]
+    All,
+    /// Of ordinary ones, only a few that emergency services may be making. See
+    /// `SignalOrder::LetThrough`.
+    CallsBack,
+    OnlyForHelp,
+}
+
+/// See `SignalOrder::LetThrough`.
+#[derive(Debug, Default)]
+struct LetThrough {
+    numbers: Vec<FullNumber>,
+    /// Those that have come in like that.
+    calls: Vec<LegId>,
 }
 
 impl Sip {
@@ -264,7 +284,8 @@ impl Sip {
             no_place: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             breaks: Complaints::default(),
             cannot_call: Complaints::default(),
-            refuses_ordinary: false,
+            new_calls: NewCalls::All,
+            let_through: LetThrough::default(),
             is_rest: site.revision == 0,
             made: 0,
             settings,
@@ -597,8 +618,7 @@ impl Sip {
                     self.ask_outside(now, leg, out);
                 }
             }
-            // No call comes from a trunk yet.
-            SignalOrder::LetThrough { .. } => {}
+            SignalOrder::LetThrough { numbers } => self.let_through.numbers = numbers,
             SignalOrder::Check { lane, legs } => self.compare(now, lane, &legs, out),
         }
     }
@@ -704,9 +724,9 @@ impl Sip {
         });
     }
 
-    /// While this is on, new ordinary calls are refused before anything is kept of them.
-    pub fn busy(&mut self, refuse_ordinary: bool) {
-        self.refuses_ordinary = refuse_ordinary;
+    /// From now on only these are taken. All other ones are refused before anything is kept of them.
+    pub fn take(&mut self, new_calls: NewCalls) {
+        self.new_calls = new_calls;
     }
 
     /// How many legs of this lane there are, also those that only finish their last messages.
@@ -1348,7 +1368,7 @@ impl Sip {
             false => Whom::Phone,
         };
         let no_place = leg::code_for(Cause::Full, whom);
-        if self.refuses_ordinary && !is_emergency {
+        if self.new_calls != NewCalls::All && !is_emergency {
             self.reply(no_place, path, request, out);
             return;
         }
