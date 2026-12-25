@@ -3,12 +3,11 @@
 use std::{
     mem,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
     time::Duration,
 };
 
 use types::{
-    Lane, LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable,
+    Lane, LegId, Now, OfferId, Random, Sdp, Side, Unusable,
     limits::{
         EMERGENCY_QUIET_BEFORE_ASKING, QUIET_BEFORE_ASKING, SOUND_PACKET_BYTES,
         SOUND_PACKETS_PER_SECOND,
@@ -21,7 +20,7 @@ use crate::{
     rtcp,
     rtp::{Frame, HEADER, Header, Incoming, Outgoing},
     sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
-    way::Way,
+    way::{Peer, Way},
 };
 
 /// When packets of a clip are later than this, the clip goes on from there. Otherwise they all come
@@ -97,13 +96,14 @@ impl Round {
     }
 }
 
-/// Where a phone wants its packets, and in which round it said so.
+/// Where a phone wants its packets, and in which round it said so. `None` where that does not
+/// count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Named {
     round: OfferId,
     /// Before that the phone may not know our port, so what comes there may not be its sound.
     is_agreed: bool,
-    sound: SocketAddr,
+    sound: Option<SocketAddr>,
     reports: Option<SocketAddr>,
 }
 
@@ -135,10 +135,9 @@ pub struct Leg {
     pub is_faulty: bool,
     /// Ours. The one after it is for reports.
     port: u16,
-    office: IpAddr,
-    signed_in_from: IpAddr,
-    /// Where else a phone may be, if it says so.
-    local: Arc<[Net]>,
+    /// Our address, as this phone or line is told.
+    ours: IpAddr,
+    peer: Peer,
     session: u32,
     version: u32,
     /// The last thing that we said.
@@ -175,8 +174,8 @@ impl Leg {
     pub fn new(
         now: Duration,
         id: LegId,
-        (office, port): (IpAddr, u16),
-        (signed_in_from, local): (IpAddr, Arc<[Net]>),
+        (ours, port): (IpAddr, u16),
+        peer: Peer,
         random: &mut dyn Random,
     ) -> Self {
         Self {
@@ -193,9 +192,8 @@ impl Leg {
             #[cfg(test)]
             is_faulty: false,
             port,
-            office,
-            signed_in_from: signed_in_from.to_canonical(),
-            local,
+            ours,
+            peer,
             session: u32::from_be_bytes(some(random)),
             version: 1,
             said: None,
@@ -482,19 +480,29 @@ impl Leg {
     pub fn follow(&mut self) {
         let named = self.current().and_then(|round| {
             let theirs = round.theirs.as_ref()?;
-            let is_local = |ip: &IpAddr| self.local.iter().any(|net| net.contains(*ip));
-            let address = theirs.address.filter(is_local);
-            let at = |port| SocketAddr::new(address.unwrap_or(self.signed_in_from), port);
+            let address = self.peer.named(theirs.address);
+            let at = |port| Some(SocketAddr::new(address?, port));
             Some(Named {
                 round: round.id,
                 is_agreed: round.is_agreed(),
                 sound: at(theirs.port),
-                reports: theirs.reports_port.map(at),
+                reports: theirs.reports_port.and_then(at),
             })
         });
         if named != self.named {
             self.named = named;
-            self.sound.begin(named.map(|named| named.sound));
+            let theirs = self.theirs().filter(|it| it.direction.hears);
+            if named.is_some_and(|named| named.sound.is_none())
+                && let Some(address) = theirs.and_then(|theirs| theirs.address)
+            {
+                let leg = self.id;
+                tracing::warn!(
+                    ?leg,
+                    %address,
+                    "a line wants its sound at an address that is not in its networks"
+                );
+            }
+            self.sound.begin(named.and_then(|named| named.sound));
             self.reports.begin(named.and_then(|named| named.reports));
         }
     }
@@ -588,7 +596,7 @@ impl Leg {
         let is_answer = round.offer_by == Side::Them;
         let offer = round.theirs.as_ref().filter(|_| is_answer);
         let mut origin = Origin {
-            address: self.office,
+            address: self.ours,
             port: self.port,
             session: self.session,
             version: self.version,
@@ -606,12 +614,15 @@ impl Leg {
         Ok(sdp)
     }
 
-    /// Sound comes from the address that a phone signed in from, or from the one in its SDP if that
-    /// is on a local network. Gives the usual form of the sender.
+    /// The address that it has named, if that counts.
+    fn named_address(&self) -> Option<IpAddr> {
+        self.named?.sound.map(|sound| sound.ip())
+    }
+
+    /// Gives the usual form of the sender. `None` if the packet is not from this phone or line.
     fn sender(&self, from: SocketAddr, packet: &[u8]) -> Option<SocketAddr> {
         let address = from.ip().to_canonical();
-        let named = self.named.map(|named| named.sound.ip());
-        let is_known = address == self.signed_in_from || Some(address) == named;
+        let is_known = self.peer.may_be_at(address, self.named_address());
         let is_good = is_known && from.port() != 0 && packet.len() <= SOUND_PACKET_BYTES;
         is_good.then(|| SocketAddr::new(address, from.port()))
     }
@@ -654,12 +665,16 @@ impl Leg {
         rounds.find_map(|round| round.codec_of(number))
     }
 
-    /// Where its sound goes. `None` if it is on hold.
+    /// Where its sound goes. `None` if it is on hold, or if nobody knows yet where a line is.
     fn hears_at(&self) -> Option<SocketAddr> {
         let theirs = self.theirs().filter(|it| it.direction.hears)?;
         // It must not miss the beginning, so this does not wait for its first packet.
-        let at_first = SocketAddr::new(self.signed_in_from, theirs.port);
-        Some(self.sound.found().unwrap_or(at_first))
+        let at_first = || Some(SocketAddr::new(self.address_at_first()?, theirs.port));
+        self.sound.found().or_else(at_first)
+    }
+
+    fn address_at_first(&self) -> Option<IpAddr> {
+        self.peer.at_first(self.named_address())
     }
 
     /// Lets this phone hear a frame that lies in `packet`, unless it hears a clip.
@@ -697,9 +712,12 @@ impl Leg {
         assert!(!self.is_faulty, "on purpose");
         let theirs = self.theirs()?;
         let sound = self.sound.found().map(|sound| sound.ip());
-        let address = sound.unwrap_or(self.signed_in_from);
-        let at_first = |port| SocketAddr::new(address, port);
-        let to = self.reports.found().or(theirs.reports_port.map(at_first))?;
+        let address = sound.or_else(|| self.address_at_first());
+        let at_first = |port| Some(SocketAddr::new(address?, port));
+        let to = self
+            .reports
+            .found()
+            .or(theirs.reports_port.and_then(at_first))?;
         let sent = self.outgoing.report(now.since_start);
         let heard = self.incoming.report(now.since_start);
         let is_useful = match is_last {
