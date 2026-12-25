@@ -9,7 +9,16 @@ import { apart, suggestNumber } from "../extensions.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { useStatusNow } from "../status.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
-import { Button, errorFor, Field, FormError, NAME_ERRORS, NAME_RULE, Submit } from "./form.tsx";
+import {
+  Button,
+  errorFor,
+  Field,
+  FormError,
+  NAME_ERRORS,
+  NAME_RULE,
+  NUMBER_ERRORS,
+  Submit,
+} from "./form.tsx";
 import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
 import { DoneIcon, WarningIcon } from "./icons.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
@@ -20,8 +29,6 @@ interface Props {
   onChanged: () => void;
   onClose: () => void;
 }
-
-const NUMBER_ERRORS = ["invalid_number", "emergency_number", "outside_number", "extension_exists"];
 
 export function AddExtension({ all, onChanged, onClose }: Props & { all: Extension[] }) {
   const site = useSite();

@@ -329,7 +329,7 @@ pub struct ExtensionView {
     /// How long the phones ring.
     seconds: u8,
     /// Where a call goes that nobody has taken by then. Null: it ends.
-    then: Option<TargetView>,
+    next: Option<TargetView>,
 }
 
 /// Leaves the digest out: it is as good as the password.
@@ -350,7 +350,7 @@ impl ExtensionView {
             devices: extension.devices.iter().map(DeviceView::from).collect(),
             nearly_full: extension.nearly_full,
             seconds: extension.seconds.get(),
-            then: extension.then.and_then(|then| numbers.target(then)),
+            next: extension.then.and_then(|then| numbers.target(then)),
         }
     }
 }

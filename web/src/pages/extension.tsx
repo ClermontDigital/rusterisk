@@ -4,6 +4,7 @@ import { api, type Device, type Extension } from "../api.ts";
 import { APPS } from "../engine.ts";
 import { ifUnanswered } from "../errors.ts";
 import { exactPhoneName, phoneName, platformName } from "../extensions.ts";
+import { afterRinging, targetName } from "../groups.ts";
 import { useSite } from "../site.ts";
 import { date, dateAndTime } from "../time.ts";
 import { CloseButton, Dialog } from "../ui/dialog.tsx";
@@ -14,6 +15,7 @@ import {
   RenameExtension,
 } from "../ui/extension-dialogs.tsx";
 import { Button, FormError, LoadState, Submit } from "../ui/form.tsx";
+import { ChangeUnanswered } from "../ui/group-dialogs.tsx";
 import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
 import { closeAndFocusTitle, Link, navigate, PageTitle } from "../ui/navigation.tsx";
@@ -27,12 +29,14 @@ type Open =
   | { dialog: "new-person" }
   | { dialog: "delete" }
   | { dialog: "pair" }
+  | { dialog: "unanswered" }
   | { dialog: "remove"; device: Device };
 
 export function ExtensionPage({ number }: { number: string }) {
   const site = useSite();
   const loaded = useLoad(api.extensions);
   const { data, reload } = loaded;
+  const groups = useLoad(api.groups);
   const loadVoicemail = useCallback(
     (background: boolean, signal: AbortSignal) => api.voicemail(number, background, signal),
     [number],
@@ -73,7 +77,8 @@ export function ExtensionPage({ number }: { number: string }) {
       </>
     );
   }
-  const { name, devices } = extension;
+  const { name, devices, seconds, next = null } = extension;
+  const places = { extensions: data ?? [], groups: groups.data ?? [] };
   return (
     <>
       <p className="back">
@@ -118,6 +123,24 @@ export function ExtensionPage({ number }: { number: string }) {
       </div>
       {!APPS.canConnect && <p className="hint">Mobile phones cannot take calls yet.</p>}
 
+      {seconds !== undefined && (
+        <>
+          <h2>When nobody answers</h2>
+          {devices.length > 0 && <p>{afterRinging(seconds, next, places)}</p>}
+          {devices.length === 0 && next !== null && (
+            <p>Calls go straight to {targetName(next, places)}, because there is no phone here.</p>
+          )}
+          <LoadState loaded={groups} />
+          {groups.data !== null && (
+            <div className="buttons">
+              <Button onClick={() => setOpen({ dialog: "unanswered" })}>
+                Change what happens then
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+
       <VoicemailOf extension={extension} loaded={voicemail} />
 
       {open?.dialog === "rename" && (
@@ -136,6 +159,14 @@ export function ExtensionPage({ number }: { number: string }) {
       )}
       {open?.dialog === "delete" && (
         <DeleteExtension extension={extension} onChanged={() => navigate("/")} onClose={close} />
+      )}
+      {open?.dialog === "unanswered" && (
+        <ChangeUnanswered
+          extension={extension}
+          places={places}
+          onChanged={reload}
+          onClose={close}
+        />
       )}
       {open?.dialog === "pair" && (
         <PairDialog extension={extension} onPaired={reload} onClose={close} />
