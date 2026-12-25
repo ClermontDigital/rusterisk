@@ -284,6 +284,8 @@ pub const LEAST_MINUTES: u32 = 2;
 pub const OWN_REQUEST_BYTES: usize = 1300;
 /// What is kept free in it for its signature: the name of the caller goes first.
 pub const SIGNATURE_BYTES: usize = 300;
+/// On the port of a line, to whatever belongs to no call there.
+pub const LINE_REPLIES_PER_SECOND: usize = 100;
 /// The longest ordinary call to the outside in a build for trials, which can call one number.
 pub const TRIAL_CALL: Duration = Duration::from_secs(10 * 60);
 /// Of a number that is sent to a trunk. A `+` in front is not counted.
