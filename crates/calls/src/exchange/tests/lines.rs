@@ -1300,7 +1300,7 @@ fn the_log_says_once_for_each_call_which_lines_were_tried() {
             bench.gone(urgent(n.into()), Gone::Cancelled);
         }
         bench.help();
-        let last = line(101);
+        let last = self::line(101);
         bench.ours(last, U0);
         bench.takes(last);
         bench.ends_with(last);

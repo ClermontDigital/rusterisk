@@ -527,6 +527,7 @@ mod tests {
         let page = include_str!("../../../web/index.html");
         let (_, words) = page.split_once("<p class=\"inside\">").unwrap();
         let (words, _) = words.split_once("</p>").unwrap();
+        let (_picture, words) = words.split_once("</svg>").unwrap();
         let words = words.replace("<strong>", "").replace("</strong>", "");
         let words: Vec<_> = words.split_whitespace().collect();
         assert_eq!(words.join(" "), FIRST_WORDS);
