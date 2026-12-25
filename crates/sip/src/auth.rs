@@ -21,6 +21,7 @@ use types::{DeviceId, DeviceKind, REALM, Random, SipDigest, limits};
 use crate::{
     complaints::{Complaints, short},
     message::{Echo, Name, Request, Uri, split},
+    pace::Pace,
 };
 
 /// How long the ID of a device is. It is the username of a phone.
@@ -62,17 +63,15 @@ struct Device {
 
 #[derive(Debug, Clone, Default)]
 struct Asks {
-    ordinary: Asked,
-    calls_for_help: Asked,
-    in_calls_for_help: Asked,
+    ordinary: Pace,
+    in_calls_for_help: Pace,
 }
 
 /// What a device can ask for. Each has a count of its own, so that nothing else can use up the room
-/// of a call for help.
+/// of a call for help. How often it can begin one, `dials` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wish {
     Ordinary,
-    CallForHelp,
     InCallForHelp,
 }
 
@@ -271,10 +270,9 @@ impl Auth {
         };
         let asked = match wish {
             Wish::Ordinary => &mut asks.ordinary,
-            Wish::CallForHelp => &mut asks.calls_for_help,
             Wish::InCallForHelp => &mut asks.in_calls_for_help,
         };
-        asked.take(now)
+        asked.take(now, limits::REQUESTS_PER_SECOND)
     }
 
     fn nonce(&self, made_at: u32, serial: u64, address: IpAddr) -> String {
@@ -341,25 +339,6 @@ fn whole_seconds(now: Duration) -> u32 {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// When a device has begun something within the last second.
-#[derive(Debug, Clone, Default)]
-struct Asked(VecDeque<Duration>);
-
-impl Asked {
-    fn take(&mut self, now: Duration) -> bool {
-        const WITHIN: Duration = Duration::from_secs(1);
-        let is_over = |time: &Duration| time.saturating_add(WITHIN) <= now;
-        while self.0.front().is_some_and(is_over) {
-            self.0.pop_front();
-        }
-        let has_room = self.0.len() < limits::REQUESTS_PER_SECOND;
-        if has_room {
-            self.0.push_back(now);
-        }
-        has_room
-    }
 }
 
 /// A device, and an address that has answered a challenge in its name.
