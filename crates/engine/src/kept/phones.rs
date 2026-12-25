@@ -452,7 +452,7 @@ mod tests {
             .for_each(|phone| phone.contact = "\"".repeat(CONTACT_BYTES).into());
         // The network keeps the homes of the last site as well, for a while.
         let longest = Home {
-            address: "fd00:1111:2222:3333:4444:5555:6666:7777".parse().unwrap(),
+            address: Where::Direct("fd00:1111:2222:3333:4444:5555:6666:7777".parse().unwrap()),
             ..home(1, u64::MAX)
         };
         let homes = vec![longest; types::limits::PHONES_SIGNED_IN];
