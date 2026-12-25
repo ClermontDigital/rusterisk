@@ -9,9 +9,9 @@
 //!
 //! A phone that hears a recording has no other one. Then it gets its answers at once, and no offer.
 
-use std::time::Duration;
+use std::{mem, time::Duration};
 
-use types::{OfferId, Rejection, Sdp, Side, SignalOrder, SoundOrder};
+use types::{Clip, OfferId, Rejection, Sdp, Side, SignalOrder, SoundKind, SoundOrder};
 
 use crate::leg::{End, Leg, Office};
 
@@ -51,6 +51,10 @@ pub struct Party {
     answered: Option<Answered>,
     /// The number of our next round.
     next: u32,
+    /// Its phone has put the call on hold, so the other one has nobody to listen to.
+    holds: bool,
+    /// It hears music, because the other one holds the call.
+    hears_music: bool,
 }
 
 /// There is one at a time for each phone, because sound takes no other one.
@@ -99,6 +103,8 @@ impl Party {
             round: None,
             answered: None,
             next,
+            holds: false,
+            hears_music: false,
         }
     }
 
@@ -127,6 +133,32 @@ impl Party {
             stage: Stage::Offered,
             tells,
             until: now.saturating_add(ROUND_TIME),
+        });
+    }
+
+    // Music.
+
+    /// Its phone has said what it does with its sound from now on. A line that does not listen but
+    /// speaks has its own music, and that is what the other one hears.
+    pub fn turned(&mut self, sends: bool, hears: bool) {
+        let is_line = matches!(self.end.sound, SoundKind::Trunk { .. });
+        self.holds = !hears && !(is_line && sends);
+    }
+
+    /// Whoever listens while the other one holds the call hears music, and nothing else.
+    pub fn hears_music(&mut self, other: &Self, office: &mut Office) {
+        let hears_music = other.holds && !self.holds;
+        if mem::replace(&mut self.hears_music, hears_music) == hears_music {
+            return;
+        }
+        let leg = self.leg.id;
+        office.sound(match hears_music {
+            true => SoundOrder::Play {
+                leg,
+                clips: vec![Clip::Hold],
+                repeat: true,
+            },
+            false => SoundOrder::Silence { leg },
         });
     }
 

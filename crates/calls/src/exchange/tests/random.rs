@@ -478,7 +478,10 @@ impl Town {
             has_stopped: false,
             last_leg: 0,
             sip: Sip::default(),
-            sound: Sound::default(),
+            sound: Sound {
+                tells_who_holds: true,
+                ..Sound::default()
+            },
             to_sip: Lanes::default(),
             to_sound: Lanes::default(),
             are_wrong: BTreeSet::new(),
@@ -760,6 +763,9 @@ impl Town {
 
     /// Nothing is open, and each phone thinks what sound thinks.
     fn check_rest(&self) {
+        for call in self.bench.exchange.calls.values() {
+            self.sound.check_music(call);
+        }
         for (caller, phone) in self.talking() {
             for (leg, other) in [(caller, phone), (phone, caller)] {
                 let known = &self.bench.exchange.legs[&leg];
@@ -806,6 +812,7 @@ impl Town {
                 }
                 Output::Sound(order) => self.to_sound[index(order.lane())].push_back(order),
                 Output::Journal(..) => {}
+                Output::Message(order) => panic!("nobody keeps messages: {order:?}"),
                 Output::Tell(event) => panic!("nothing to tell yet: {event:?}"),
             }
         }
@@ -895,6 +902,7 @@ impl Town {
                 | SoundEvent::NoNews { leg, .. }
                 | SoundEvent::Unusable { leg, .. }
                 | SoundEvent::Ready { leg }
+                | SoundEvent::Direction { leg, .. }
                 | SoundEvent::Failed { leg },
             ) => *leg,
             other => panic!("{other:?}"),
@@ -936,6 +944,7 @@ impl Town {
                 assert!(known.is_joined, "{leg:?} has agreed on nothing yet");
                 None
             }
+            Input::Sound(SoundEvent::Direction { .. }) => None,
             Input::Sound(SoundEvent::Failed { .. }) => Some(Cause::Broken),
             // What was agreed before still counts, if anything was.
             _ => (!known.is_joined).then_some(Cause::NoCodec),
@@ -979,6 +988,7 @@ impl Town {
                 }
                 false
             }
+            Input::Sound(SoundEvent::Direction { .. }) => false,
             Input::Sound(SoundEvent::Unusable { .. }) => !is_told,
             Input::Sound(SoundEvent::Failed { .. }) => true,
             other => panic!("{other:?}"),
@@ -1454,8 +1464,17 @@ impl Town {
                 clips,
                 repeat: true,
             } => {
-                assert!(self.is_alive(*leg) && self.ledger[leg].help.is_some());
-                assert_eq!(*clips, [Clip::NoEmergency]);
+                assert!(self.is_alive(*leg));
+                let known = &self.ledger[leg];
+                let clip = match known.help {
+                    Some(_) => Clip::NoEmergency,
+                    None => Clip::Hold,
+                };
+                assert!(known.help.is_some() || known.is_joined);
+                assert_eq!(*clips, [clip]);
+            }
+            SoundOrder::Silence { leg } => {
+                assert!(self.is_alive(*leg) && self.ledger[leg].is_joined);
             }
             SoundOrder::MakeOffer { leg, id, like } => {
                 let like = like.unwrap();

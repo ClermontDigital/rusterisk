@@ -193,7 +193,10 @@ impl Village {
             bench,
             sites: [all, fewer, none].map(Arc::new),
             sip: Sip::default(),
-            sound: Sound::default(),
+            sound: Sound {
+                tells_who_holds: true,
+                ..Sound::default()
+            },
             to_sip: Lanes::default(),
             to_sound: Lanes::default(),
             last: 0,
@@ -304,6 +307,9 @@ impl Village {
 
     fn settle(&mut self) {
         while (0..8).any(|queue| self.goes_on(queue)) {}
+        for call in self.bench.exchange.calls.values() {
+            self.sound.check_music(call);
+        }
     }
 
     /// Says whether there was anything in the queue.
@@ -431,6 +437,7 @@ impl Village {
                 assert!(self.journal.remove(&record));
             }
             Output::Journal(..) | Output::Tell(_) => {}
+            Output::Message(order) => panic!("nobody keeps messages: {order:?}"),
         }
     }
 

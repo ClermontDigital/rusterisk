@@ -7,6 +7,7 @@ mod clip;
 mod complaints;
 mod g711;
 mod leg;
+mod music;
 mod relay;
 mod rtcp;
 mod rtp;
