@@ -820,6 +820,8 @@ impl Db {
                 office_id: row.try_get("office_id")?,
                 group: row.try_get("group_name")?,
                 group_id: row.try_get("group_id")?,
+                hours: row.try_get("hours")?,
+                hours_id: row.try_get("hours_id")?,
                 line: row.try_get("line")?,
                 line_id: row.try_get("line_id")?,
                 changes: changes(row)?,
