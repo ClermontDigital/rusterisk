@@ -421,8 +421,9 @@ async fn a_new_person_keeps_the_place_in_a_group() {
     unanswered(&db, "102", to("101")).await.unwrap();
     let before = groups(&db).await;
     let id = stored(&db).await.extensions[0].id;
-    let person = db.new_person(&Caller::admin(), &number("101"), &called("Kim"));
-    person.await.unwrap();
+    db.new_person(&Caller::admin(), &number("101"), &called("Kim"))
+        .await
+        .unwrap();
     let now = stored(&db).await;
     assert_ne!(now.extensions[0].id, id);
     assert_eq!(groups(&db).await, before);
