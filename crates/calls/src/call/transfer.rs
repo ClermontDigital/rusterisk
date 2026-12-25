@@ -169,7 +169,7 @@ impl Call {
             record: self.record,
             shown: self.shown.clone(),
             is_confirmed: self.is_confirmed,
-            is_reached: self.is_reached,
+            hears_us: self.hears_us,
             has_answer: true,
             kept_until: self.kept_until,
             longest: self.longest,
@@ -202,7 +202,7 @@ impl Call {
         if leg == self.caller.leg.id {
             mem::swap(&mut self.caller, &mut other.party);
             self.shown = shown_of(office.site, &self.caller.end.who);
-            (self.is_confirmed, self.is_reached) = (true, true);
+            (self.is_confirmed, self.hears_us) = (true, true);
         }
         let Party { leg, end, .. } = other.party;
         self.left = end.device().cloned().map(|device| Left {
