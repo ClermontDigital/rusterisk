@@ -86,8 +86,12 @@ case ${1:-} in
     set -- $(told calls 'none 0')
     round=$1
     shift
-    echo x >> "/tmp/asked.$round"
-    asked=$(wc -l < "/tmp/asked.$round")
+    # Where it counts how often it was asked: in /tmp, or where the server has its socket when
+    # nothing else in the container can be written.
+    count=/tmp/asked.$round
+    [ -w /tmp ] || count=/run/web/asked.$round
+    echo x >> "$count"
+    asked=$(wc -l < "$count")
     n=1
     for answer in "$@"; do
       if [ "$n" -le "$asked" ]; then code=$answer; fi
