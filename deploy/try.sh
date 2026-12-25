@@ -100,7 +100,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'nobody knows any more after the question' replace '/^test "\$site" = "\$known"$/d'
   broken 'somebody knows again after the question' replace 's/^test "\$site" = "\$known"$/test "$site" = 0 || test "$known" != 0/'
   broken 'the same, and the engine has another site' replace 's/case \$code in 9|10) runs/case $code in 9) runs/'
-  broken 'the old one comes back during a call to 000' replace 's/^\(  next="A call to 000 is up, so the new [^;]*\); ! held || false$/\1/'
+  broken 'the old one comes back during a call to 000' replace 's/^\(  next="A call to 000 is up, so [^;]*\); ! held || false$/\1/'
   broken 'a new engine that is not healthy is not asked about' replace 's/ || { test "\$ok" = no && runs; }; }/; }/'
   broken 'calls is asked about an engine of which nothing runs' replace 's/ || { test "\$ok" = no && runs; }; }/ || test "$ok" = no; }/'
   broken 'calls is asked twice after the swap' replace 's/^  next="Nobody can say/  ask; &/'
@@ -450,7 +450,7 @@ for x in 137 1; do fresh; export AT_FIRST=$x CALLS=$((138-x)) FROM_ASK=2; swap y
 fresh; export CALLS=1 FROM_ASK=2; swap yes engine "$F"; want 'the engine goes away during the question' "$? $(engine)" '1 r/e r/e'; want 'and nothing was replaced' "$(grep -c 'compose up' "$W/log")" 0; has 'and it says so' "$W/out" 'Begin again'
 fresh; export AT_FIRST=1 CALLS=0 FROM_ASK=2; swap yes engine "$F"; want 'the engine comes back during the question' "$? $(engine) $(grep -c 'compose up' "$W/log")" '1 r/e r/e 0'; has 'and it says so' "$W/out" 'Begin again'
 fresh; export CALLS=1; swap yes engine "$F"; want 'and again, now that the question says so' "$? $(engine)" '0 r/f r/f'
-fresh; export CALLS=10 FROM_ASK=3; swap yes engine "$F"; want 'a call to 000 on the new engine without a site is not ended, and calls was asked once after the swap' "$? $(engine) $(asks)" '1 r/f r/e 3'; has 'and it names the way back' "$W/out" "When that call is over, type: ./replace engine $E"
+fresh; export CALLS=10 FROM_ASK=3; swap yes engine "$F"; want 'a call to 000 on the new engine without a site is not ended, and calls was asked once after the swap' "$? $(engine) $(asks)" '1 r/f r/e 3'; has 'and it says so, and names the way back' "$W/out" "A call to 000 is up, so engine stays as it is now. When that call is over, type: ./replace engine $E"
 for x in 9 10; do fresh; export SICK=1 CALLS=$x FROM_ASK=3; swap yes engine "$F"; want "a call to 000 on a new engine that is not healthy is not ended ($x)" "$? $(engine) $(asks)" '1 r/f r/e 3'; has 'and it names the way back' "$W/out" "When that call is over, type: ./replace engine $E"; done
 again; unset SICK FROM_ASK; swap yes engine "$E"; want 'and then what it says' "$? $(engine)" '0 r/e r/e'
 fresh; export FAIL='compose up'; swap yes engine "$F"; want 'nothing starts' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"

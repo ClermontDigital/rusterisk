@@ -1172,7 +1172,7 @@ if [ "$part" = replace ]; then
   calls 0 0 10
   swap yes engine "$F"
   want 'a call to 000 on a new engine without a site is not ended' "$? $(engine)" '1 yes f e'
-  has 'it names the way back' "$W/out" "When that call is over, type: ./replace engine $E"
+  has 'it says so, and names the way back' "$W/out" "A call to 000 is up, so engine stays as it is now. When that call is over, type: ./replace engine $E"
   forget
   swap yes engine "$E"
   want 'then what it says' "$? $(engine)" '0 yes e e'
