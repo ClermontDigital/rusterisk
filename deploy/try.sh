@@ -289,6 +289,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the lines of .env are not filled in for what Compose prints' $y 's/ | (if \$by == "compose" then filled else \. end) | flat) as \$ought$/ | flat) as $ought/'
   broken 'the lines of a key count before they have lost their "#"' $y 's/(if \$keys == "yes" then with_keys else \. end)/with_keys/'
   broken 'the list names no network for a bridge' $y 's/^def bridge(\$net): .*/def bridge($net): {driver: "bridge"};/'
+  broken 'what stands below the name of a network at a service passes' $y 's/ and all(\.networks\[\]; \. == null or \. == {})//'
   broken 'the list does not say that nothing of a container can be written' $y '/^  read_only: true,$/d'
   broken 'the list gives a front twice the memory' $y 's/^def front(\$name; \$user; \$files): every + memory(128)/def front($name; $user; $files): every + memory(256)/'
   y=example.env
@@ -717,6 +718,7 @@ want 'and so is one that the list names for another service only' "$(with "${pho
 want 'a key that is missing is found' "$(with "${phones}{/^    cpus: 1\$/d;}")" 'services > phones > cpus is not there, and the list has 1'
 want 'a value that differs is found' "$(with "${web}s/^    mem_limit: 128m\$/    mem_limit: 256m/")" 'services > web > mem_limit is 268435456, and the list has 134217728'
 want 'a mount that does not say whether Docker makes its folder is found' "$(with "${engine}{/^          create_host_path: false\$/d;}")" 'services > engine > volumes > /var/lib/engine > bind > create_host_path is not there, and the list has false'
+want 'what stands below the name of a network at a service is found' "$(with "${web}s/^    networks: \[web\]\$/    networks:${nl}      web:${nl}        aliases: [pages]/" | tr '\n' ' ')" 'services > web > networks is not there, and the list has ["web"] services > web > networks > web > aliases is ["pages"], and the list does not name it '
 want 'a service that the list does not name is found' "$(with "s/^networks:\$/  other:${nl}    image: registry.example\/other${nl}${nl}&/")" 'services > other > image is "registry.example/other", and the list does not name it'
 want 'a key at the top that the list does not name is found' "$(with "s/^name: rusterisk\$/&${nl}include: [more.yaml]/")" 'include is ["more.yaml"], and the list does not name it'
 want 'a file that takes a part from another place in it is not read' "$([ -n "$(with "${engine}s/^    cap_drop: \[ALL\]\$/    cap_drop: \&drop [ALL]/;${web}s/^    cap_drop: \[ALL\]\$/    cap_drop: *drop/")" ] && echo refused)" refused
