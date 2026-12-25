@@ -17,10 +17,10 @@ import {
   othersOf,
   saidOf,
   settingsIn,
-  shownNumber,
   whatCanBeCalled,
 } from "../lines.ts";
 import { onlyNew } from "../only-new.ts";
+import { shownNumber } from "../our-numbers.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { ConfirmStep, useTwoSteps } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
@@ -41,31 +41,33 @@ interface Props {
 }
 
 interface NameProps extends Props {
-  /** Such as "the line Reception". */
-  what: string;
+  title: string;
   name: string;
+  /** Whether it can go without one. */
+  isOptional?: boolean;
   save: (name: string) => Promise<{ applied: boolean }>;
 }
 
 /** A name costs nothing and changes no call, so nobody has to confirm it. */
-function Rename({ what, name: before, save, onChanged, onClose }: NameProps) {
+export function Rename({ title, name: before, isOptional, save, onChanged, onClose }: NameProps) {
   const site = useSite();
   const [name, setName] = useState(before);
   const action = useAction(async () => {
     const { applied } = await save(name.trim());
     site.refreshStatus();
-    const done = `The new name is ${apart(name.trim())}.`;
+    const done = name.trim() ? `The new name is ${apart(name.trim())}.` : "It has no name now.";
     site.say(applied ? done : `${done} ${WHILE_UNUSED}`, applied);
     onChanged();
     onClose();
   });
   const error = errorAt(action.error, "name");
   return (
-    <Dialog title={`Rename ${what}`} onClose={onClose} busy={action.busy}>
+    <Dialog title={title} onClose={onClose} busy={action.busy}>
       <form onSubmit={action.submit}>
         <Field
           label="Name"
-          hint={NAME_RULE}
+          hint={isOptional ? `${NAME_RULE} It can be empty.` : NAME_RULE}
+          required={!isOptional}
           value={name}
           onChange={setName}
           error={error}
@@ -74,8 +76,8 @@ function Rename({ what, name: before, save, onChanged, onClose }: NameProps) {
         />
         <FormError error={error ? null : action.error} />
         <div className="buttons">
-          <Submit action={action} busy="Renaming">
-            Rename
+          <Submit action={action} busy={isOptional ? "Saving" : "Renaming"}>
+            {isOptional ? "Save the name" : "Rename"}
           </Submit>
           <CloseButton>Cancel</CloseButton>
         </div>
@@ -88,7 +90,7 @@ export function RenameLine({ line, ...props }: Props & { line: PhoneLine }) {
   return (
     <Rename
       {...props}
-      what={`the line ${apart(line.name)}`}
+      title={`Rename the line ${apart(line.name)}`}
       name={line.name}
       save={(name) => api.renameLine(line.id, name)}
     />
@@ -99,7 +101,7 @@ export function RenameOffice({ office, ...props }: Props & { office: Office }) {
   return (
     <Rename
       {...props}
-      what={`the office ${apart(office.name)}`}
+      title={`Rename the office ${apart(office.name)}`}
       name={office.name}
       save={(name) => api.renameOffice(office.id, name)}
     />
@@ -122,7 +124,11 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
   const changed = onlyNew(settingsIn(form, password), before);
   const steps = useTwoSteps(async (confirm) => {
     if (Object.keys(changed).length === 0) return onClose();
-    const answer = await naming(changed.networks ?? [], api.changeLine(line.id, changed, confirm));
+    const answer = await naming(
+      "networks",
+      changed.networks ?? [],
+      api.changeLine(line.id, changed, confirm),
+    );
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);

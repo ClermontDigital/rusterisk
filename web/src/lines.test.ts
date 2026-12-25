@@ -13,15 +13,17 @@ import {
   recorded,
   saysAreaCode,
   settingsIn,
-  shownNumber,
   suggestMinutes,
   textForProvider,
 } from "./lines.ts";
+import { shownNumber } from "./our-numbers.ts";
 
 test("numbers are written as people here write them", () => {
   const shown = (number: string) => shownNumber(number).replaceAll("\u00a0", " ");
   assert.equal(shown("+61755501234"), "07 5550 1234");
   assert.equal(shown("+61491570156"), "0491 570 156");
+  assert.equal(shown("+611300975707"), "1300 975 707");
+  assert.equal(shown("+61131234"), "131234");
   for (const other of ["+6491234567", "+61130012345", "1300123456", ""]) {
     assert.equal(shown(other), other);
   }

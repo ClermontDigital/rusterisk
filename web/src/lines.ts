@@ -16,7 +16,9 @@ import {
   type SignInSettings,
 } from "./api.ts";
 import { apart } from "./extensions.ts";
-import { extensionName, fromChoice, type Places, targetName } from "./groups.ts";
+import { fromChoice, type Places } from "./groups.ts";
+import { goesTo } from "./numbers.ts";
+import { shownNumber } from "./our-numbers.ts";
 import { sentenceList } from "./sentence.ts";
 import { WHILE_UNUSED } from "./site.ts";
 
@@ -66,15 +68,6 @@ export function count(amount: number): string {
   return new Intl.NumberFormat("en-AU").format(amount);
 }
 
-/** As people in Australia write it, such as "07 5550 1234". Any other number stays as it is. */
-export function shownNumber(number: string): string {
-  const landline = /^\+61([2378])([0-9]{4})([0-9]{4})$/.exec(number);
-  const mobile = /^\+61(4[0-9]{2})([0-9]{3})([0-9]{3})$/.exec(number);
-  const parts = landline ?? mobile;
-  // With spaces at which no line ends.
-  return parts === null ? number : `0${parts.slice(1).join("\u00a0")}`;
-}
-
 /** Whether a number says itself where it is, so that nobody has to be asked for the area code. */
 export function saysAreaCode(number: string): boolean {
   return /^(\+?61|0)[2378][0-9]{8}$/.test(number.replace(/[\s()-]/g, ""));
@@ -87,19 +80,7 @@ export function networksIn(text: string): string[] {
 
 /** Where calls to a number go, as a whole sentence. */
 export function callsTo(number: string, target: NumberTarget, places: Places): string {
-  const calls = `Calls to ${shownNumber(number)}`;
-  switch (target.kind) {
-    case "not_in_use":
-      return `${calls} go nowhere, because nobody has said where.`;
-    case "closed":
-      return `${calls} go nowhere, because it is closed.`;
-    case "messages": {
-      const whose = extensionName(target.extension, places.extensions);
-      return `${calls} go straight to the voicemail of ${whose}, and nothing rings.`;
-    }
-    default:
-      return `${calls} go to ${targetName(target, places)}.`;
-  }
+  return `Calls to ${shownNumber(number)} go ${goesTo(target, places)}.`;
 }
 
 /** Why calls to emergency services over a line are not certain, each as a whole sentence. */
@@ -151,11 +132,15 @@ export function saidOf(done: string, { applied, lines }: LinesApplied): [string,
 const NOT_USED = "This version of Rusterisk does not use phone lines yet.";
 
 /** What stands above all that is said about lines, so that nobody takes a line for one that works. */
-export function whileNotUsed(state: LinesState, isAny: boolean): string | null {
+export function whileNotUsed(
+  state: LinesState,
+  isAny: boolean,
+  what: "Lines" | "Numbers",
+): string | null {
   if (state !== "not_used_yet") return null;
   const saved = isAny
-    ? "These lines are saved, but not in use."
-    : "Lines can be saved here, but they are not used yet.";
+    ? `These ${what.toLowerCase()} are saved, but not in use.`
+    : `${what} can be saved here, but they are not used yet.`;
   return (
     `${saved} This version of Rusterisk makes and takes no calls on phone lines yet, and calls ` +
     "to 000 do not go out."
@@ -385,6 +370,7 @@ export const FIELDS: Record<string, string> = {
   calls: "Calls at once",
   minutes_a_day: "Minutes a day on this line",
   callback: "Rung when emergency services call back",
+  line: "Line",
   target: "Where calls to the main number go",
   numbers: "Numbers",
   order: "Order of the lines",
@@ -482,11 +468,15 @@ export function errorElsewhere(error: unknown, fields: string[]): unknown {
 }
 
 /** Says with an error about one of several what that one was, because its place helps nobody. */
-export async function naming<T>(sent: string[], answer: Promise<T>): Promise<T> {
+export async function naming<T>(
+  field: "networks" | "numbers" | "numbers.number",
+  sent: string[],
+  answer: Promise<T>,
+): Promise<T> {
   try {
     return await answer;
   } catch (error) {
-    if (!(error instanceof ApiError) || error.details.field !== "networks") throw error;
+    if (!(error instanceof ApiError) || error.details.field !== field) throw error;
     const value = sent[Number(error.details.at)];
     if (value === undefined) throw error;
     const details = { ...error.details, value };

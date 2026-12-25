@@ -51,7 +51,7 @@ export function LinesPage() {
       <LoadState loaded={lines} />
       {data !== null && (
         <>
-          <NotUsed list={data} />
+          <NotUsed list={data} what="Lines" />
           <WhyNoneCanBeAdded list={data} />
         </>
       )}
@@ -158,8 +158,9 @@ export function canAdd({ settings_missing, next_port }: LineList): boolean {
   return settings_missing.length === 0 && next_port !== null;
 }
 
-export function NotUsed({ list }: { list: LineList }) {
-  const text = whileNotUsed(list.lines, list.items.length > 0);
+export function NotUsed({ list, what }: { list: LineList; what: "Lines" | "Numbers" }) {
+  // Each line has a number, so where there are lines there are numbers too.
+  const text = whileNotUsed(list.lines, list.items.length > 0, what);
   if (text === null) return null;
   return (
     <p className="error">
@@ -171,24 +172,27 @@ export function NotUsed({ list }: { list: LineList }) {
 
 export function WhyNoneCanBeAdded({ list }: { list: LineList }) {
   const { settings_missing: missing, next_port, items } = list;
-  if (missing.length > 0) {
-    return (
-      <div className="empty">
-        <h2>{missing.length === 1 ? "A setting is missing" : "Settings are missing"}</h2>
-        <p>
-          Nothing can be added or raised here that can cost money, until whoever runs the server has
-          set {missing.length === 1 ? "this" : "these"}:
-        </p>
-        <ul className="listed">
-          {missing.map((name) => (
-            <li key={name}>{settingFor(name)}</li>
-          ))}
-        </ul>
-      </div>
-    );
-  }
+  if (missing.length > 0) return <SettingsMissing missing={missing} />;
   if (next_port !== null) return null;
   return <p>There are {items.length} lines, and that is the most that there can be.</p>;
+}
+
+export function SettingsMissing({ missing }: { missing: string[] }) {
+  if (missing.length === 0) return null;
+  return (
+    <div className="empty">
+      <h2>{missing.length === 1 ? "A setting is missing" : "Settings are missing"}</h2>
+      <p>
+        Nothing can be added or raised here that can cost money, until whoever runs the server has
+        set {missing.length === 1 ? "this" : "these"}:
+      </p>
+      <ul className="listed">
+        {missing.map((name) => (
+          <li key={name}>{settingFor(name)}</li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 interface RowProps {

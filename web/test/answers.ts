@@ -20,6 +20,7 @@ import type {
   NewGroup,
   NewPhone,
   Office,
+  OurNumber,
   Pairing,
   RecoveryCodes,
   SessionState,
@@ -115,6 +116,13 @@ interface Answers {
   "audit entry of lines/1": Written<AuditEntry>;
   "audit entry of lines/1, which signs in now": Written<AuditEntry>;
   "audit entry of lines/1, with another password": Written<AuditEntry>;
+  "GET numbers": Written<OurNumber[]>;
+  "POST numbers": Written<LinesApplied>;
+  "PATCH numbers": Written<LinesApplied>;
+  "PUT numbers/+61755501235/name": Applied;
+  "DELETE numbers": Written<LinesApplied>;
+  "audit entries of numbers": Written<AuditEntry[]>;
+  "errors about numbers": { error: { code: string; message: string } & Details }[];
   /** The form of every refusal. */
   error: { error: { code: string; message: string } };
   /** `field` is there when one field of the request is wrong. */
