@@ -17,7 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .certificates import AUTHORITY
-from .crowd import BURST, NEXT, PLACES, UNFINISHED
+from .crowd import BURST, NEXT, PLACES, UNFINISHED, Browser
 from .host import host, kill, start, stop
 from .memory import SEEN
 from .office import NAME, Office
@@ -42,6 +42,10 @@ BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
 AWAY = 5  # seconds that a front waits for whoever is behind it
 A_VISITOR_EACH = 0.25  # seconds
+# Seconds without a byte that somebody has taken, until the server ends the connection. Then the front
+# still sends what waits, for so long.
+SERVER_LETS_GO, FRONT_LETS_GO = 30, 10
+MORE = 100_000  # bytes. There is not so much room on the way to the server
 # From the end of a full front until the next one is full: one until the server has its places back,
 # one until somebody counts as stuck, and the rest to come. Those are 64 from each address at once.
 FULL_AGAIN = 4  # seconds
@@ -308,6 +312,41 @@ def who_waited(visits, gone, some_too_long):
     others = f", and {len(let_go)} were let go, the first after {min(let_go):.1f} s" if let_go else ""
     return (f"the first page came {back - gone:.1f} s after the server had gone\n"
             f"{len(waited)} waited for it, for {max(waited):.1f} s at most{others}")
+
+
+def nobody_reads(office):
+    """One of the crowd, all alone. It has a place at the front and one at the server, and goes on
+    asking until it has neither.
+    """
+    asset, _ = the_largest(office)
+    browser = Browser("front", asset)
+    wait_until(browser.ask, 10, "nothing to go any more")
+    stuck_at, enough = browser.went_at, browser.sent + MORE
+
+    def is_heard_again():
+        """What it says has nobody to go to now, so the front takes it all."""
+        with contextlib.suppress(ssl.SSLWantWriteError):
+            while browser.sent < enough:
+                browser.send()
+        return browser.sent >= enough
+
+    def is_let_go():
+        try:
+            browser.send()
+        except ssl.SSLWantWriteError:
+            pass
+        except OSError:
+            return True
+        return False
+
+    wait_until(is_heard_again, SERVER_LETS_GO + 5, "the server to let go of it")
+    alone_at = time.monotonic()
+    wait_until(is_let_go, FRONT_LETS_GO + 5, "the front to let go of it")
+    server, front = alone_at - stuck_at, time.monotonic() - alone_at
+    browser.connection.close()
+    check(abs(server - SERVER_LETS_GO) < 3, f"the server let go of it after {server:.1f} s")
+    check(abs(front - FRONT_LETS_GO) < 2, f"the front let go of it after {front:.1f} s more")
+    return f"the server let go of it after {server:.1f} s, and the front {front:.1f} s later"
 
 
 def full_front_is_killed(office, again):

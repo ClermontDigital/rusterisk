@@ -15,7 +15,7 @@ import time
 from contextlib import closing, contextmanager
 
 from .audio import TONE_A, TONE_B
-from .fronts import (every_place_is_taken, full_front_is_killed, newcomers_at_once,
+from .fronts import (every_place_is_taken, full_front_is_killed, newcomers_at_once, nobody_reads,
                      phones_without_engine, server_is_away)
 from .host import host, kill, start, stop
 from .link import Server
@@ -65,6 +65,7 @@ def everything():
     run("b15", phones_without_engine)
     run("b16", newcomers_at_once, office, AGAIN)
     run("b18", server_is_away, office, AGAIN)
+    run("b19", nobody_reads, office)
     run("b20", full_front_is_killed, office, AGAIN)
 
 
