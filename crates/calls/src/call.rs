@@ -1,11 +1,12 @@
 //! One call, from the first message to the last.
 
-use std::{collections::BTreeSet, iter, mem, net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, iter, mem, time::Duration};
 
 use link::{Extension, Site, Target};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane, LegId,
-    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, limits,
+    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, Where,
+    limits,
 };
 
 use crate::{
@@ -28,7 +29,7 @@ pub struct Arrival {
     pub leg: LegId,
     pub record: RecordId,
     pub from: Caller,
-    pub address: IpAddr,
+    pub address: Where,
     pub is_at_home: bool,
     pub dialled: Dialled,
     pub shown: Option<Shown>,

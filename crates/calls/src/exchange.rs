@@ -724,7 +724,7 @@ impl Exchange {
         let record = Record::of_help(self.new_call(), arrival.record, now);
         // Who that is stands in the entry for the attempt, and nobody asks for it here.
         let who = party(&arrival, None);
-        let end = End::of_device(who, DeviceKind::Desk, arrival.address);
+        let end = End::of_device(who, DeviceKind::Desk, arrival.address.ip());
         let caller = Party::new(Leg::of_caller(arrival.leg), end, 0);
         let help = Help::new(record, caller, listener, whose);
         self.know(&help);
@@ -859,7 +859,7 @@ impl Exchange {
         let record = Record::new(self.new_call(), record, now);
         let began = record.began(from.clone(), dialled);
         out.push(Output::Journal(Store::Calls, began));
-        let caller = End::of_device(from, plan.kind, address);
+        let caller = End::of_device(from, plan.kind, address.ip());
         let caller = Party::new(Leg::of_caller(leg), caller, 0);
         let call = Call::new(record, caller, plan);
         self.know(&call);

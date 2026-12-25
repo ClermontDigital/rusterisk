@@ -18,7 +18,7 @@ use sip::Sip;
 use tracing::Level;
 use types::{
     DeviceId, DigestSum, JournalId, Lane, LegId, Maker, RecordId, Registration, Repeatable,
-    SipDigest, Timestamp,
+    SipDigest, Timestamp, Where,
 };
 
 use crate::{
@@ -110,10 +110,9 @@ pub fn record() -> RecordId {
 pub fn signed_in(device: DeviceId) -> PhoneStatus {
     PhoneStatus {
         device,
-        address: HERE.into(),
+        address: Where::Direct(HERE.into()),
         also_at: None,
         since: Timestamp::UNIX_EPOCH,
-        encrypted: false,
         model: None,
         replies: None,
     }

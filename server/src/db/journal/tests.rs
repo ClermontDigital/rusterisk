@@ -40,7 +40,7 @@ fn emergency(seq: u64, by: ::types::Caller, tried: Option<Tried>, connected: boo
         entry: Ok(Entry::Emergency {
             record: record(),
             by,
-            address: [192, 0, 2, 7].into(),
+            address: ::types::Where::Direct([192, 0, 2, 7].into()),
             dialled: Dialled::parse("112").unwrap(),
             office: Some(OfficeId(1)),
             tried,

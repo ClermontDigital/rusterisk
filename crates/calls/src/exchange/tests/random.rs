@@ -499,7 +499,7 @@ impl Town {
                 let event = SignalEvent::InVain {
                     record: record_of(theirs(self.last_leg)),
                     from: anyone(who),
-                    address: place("101", 1).address,
+                    address: whence(&anyone(who), place("101", 1).address),
                     is_at_home: self.last_leg.is_multiple_of(2),
                     dialled: Dialled::parse(number).unwrap(),
                     count,

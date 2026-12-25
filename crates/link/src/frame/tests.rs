@@ -4,7 +4,7 @@ use proptest::prelude::*;
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
     GivenName, JournalId, KeyHash, OfficeId, PhoneModel, RecordId, Repeatable, RequestId, TrunkId,
-    TrunkState, UseId, WayIn, limits,
+    TrunkState, UseId, WayIn, Where, limits,
 };
 
 use super::*;
@@ -107,7 +107,7 @@ fn orders() -> Vec<Order> {
 }
 
 fn entries() -> Vec<Entry> {
-    let address: IpAddr = "192.168.1.20".parse().unwrap();
+    let address = "192.168.1.20".parse().unwrap();
     let id = UseId::generate(&mut Repeatable::new(6));
     let phone = Party::Extension {
         id: extension(),
@@ -135,8 +135,11 @@ fn entries() -> Vec<Entry> {
     };
     let emergency = |by, office, tried| Entry::Emergency {
         record: record(),
+        address: match by {
+            Caller::Stranger(WayIn::Tls(_)) => Where::Front(address),
+            _ => Where::Direct(address),
+        },
         by,
-        address,
         dialled: dialled(),
         office,
         tried,
@@ -289,10 +292,10 @@ fn status(phones: usize) -> EngineStatus {
     let address: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
     let phone = |n| PhoneStatus {
         device: DeviceId::generate(&mut random),
-        address,
+        // In JSON, no is longer than yes.
+        address: Where::Direct(address),
         also_at: (n < limits::SECOND_PLACES_TOLD).then_some(address),
         since: at(0) + jiff::SignedDuration::from_nanos(123_456_789),
-        encrypted: false,
         model: PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
         replies: [Some(false), None, Some(true)][n % 3],
     };
@@ -363,7 +366,7 @@ fn how_messages_look() {
         entry: Entry::Emergency {
             record: record(),
             by: Caller::Device(device()),
-            address: "192.168.1.20".parse().unwrap(),
+            address: Where::Direct("192.168.1.20".parse().unwrap()),
             dialled: dialled(),
             office: Some(OfficeId(1)),
             tried: Some(Tried {
@@ -381,8 +384,9 @@ fn how_messages_look() {
         concat!(
             r#"{"Journal":{"store":"Emergency","seq":3,"at":"2026-12-23T04:26:40Z","entry":"#,
             r#"{"Emergency":{"record":"00112233445566778899aabbccddeeff","#,
-            r#""by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","dialled":"000","#,
-            r#""office":1,"tried":{"trunk":1,"shown":"+61733334444"},"connected":true,"#,
+            r#""by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","#,
+            r#""encrypted":false,"dialled":"000","office":1,"#,
+            r#""tried":{"trunk":1,"shown":"+61733334444"},"connected":true,"#,
             r#""more":7,"more_tried":2,"waited":20}}}}"#
         )
     );
@@ -398,23 +402,22 @@ fn how_messages_look() {
     assert_eq!(json(&ticket), expected);
     let mut phone = PhoneStatus {
         device: device(),
-        address: "192.168.1.20".parse().unwrap(),
+        address: Where::Direct("192.168.1.20".parse().unwrap()),
         also_at: None,
         since: at(0),
-        encrypted: false,
         model: PhoneModel::of("Example T1 2.0"),
         replies: Some(true),
     };
     assert_eq!(
         serde_json::to_string(&phone).unwrap(),
         concat!(
-            r#"{"device":"d3f9c2a81b7e4d605","address":"192.168.1.20","#,
-            r#""since":"2026-12-23T04:26:40Z","encrypted":false,"model":"Example T1 2.0","#,
-            r#""replies":true}"#
+            r#"{"device":"d3f9c2a81b7e4d605","address":"192.168.1.20","encrypted":false,"#,
+            r#""since":"2026-12-23T04:26:40Z","model":"Example T1 2.0","replies":true}"#
         )
     );
+    phone.address = Where::Front(phone.address.ip());
     phone.also_at = Some("203.0.113.9".parse().unwrap());
-    let said = r#""address":"192.168.1.20","also_at":"203.0.113.9","since":"#;
+    let said = r#""address":"192.168.1.20","encrypted":true,"also_at":"203.0.113.9","since":"#;
     let phone = serde_json::to_string(&phone).unwrap();
     assert!(phone.contains(said), "{phone}");
     // The file says exactly what a site looks like.
@@ -808,7 +811,7 @@ fn an_older_and_a_newer_attempt_are_understood() {
     let entry = |connected| Entry::Emergency {
         record: record(),
         by: Caller::Stranger(WayIn::LocalNetwork),
-        address: "192.168.1.20".parse().unwrap(),
+        address: Where::Direct("192.168.1.20".parse().unwrap()),
         dialled: dialled(),
         office: None,
         tried: None,
@@ -829,6 +832,8 @@ fn an_older_and_a_newer_attempt_are_understood() {
     for fields in older {
         assert_eq!(with(fields, ""), entry(false));
     }
+    // They did not say by which way an address is, because it always was the same one.
+    assert_eq!(with(r#","encrypted":false"#, ""), entry(false));
     let newer = r#""later":[1],"record""#;
     assert_eq!(with(r#""record""#, newer), entry(false));
 }

@@ -40,7 +40,7 @@ fn name(n: u32) -> RecordId {
 struct Call {
     record: RecordId,
     by: Caller,
-    address: IpAddr,
+    address: Where,
     whose: Whose,
 }
 
@@ -158,6 +158,10 @@ impl Diary {
     fn begin(&mut self, by: &Caller, address: IpAddr) -> Call {
         self.calls += 1;
         let is_at_home = matches!(by, Caller::Device(_)) && self.home == Some(address);
+        let address = match by {
+            Caller::Stranger(WayIn::Tls(_)) => Where::Front(address),
+            _ => Where::Direct(address),
+        };
         Call {
             record: name(self.calls),
             by: by.clone(),
@@ -528,6 +532,49 @@ fn a_full_table_of_strangers_is_small() {
         let held = places + calls * (size_of::<Open>() + "000".len() + name);
         assert!(held < 700 * STRANGERS_COUNTED, "{held} bytes");
     }
+}
+
+/// It counts with those who have come the same way, so no place on a local network is used up from
+/// the internet. That is so also for what the disk has of it.
+#[test]
+fn a_device_without_a_place_counts_by_its_way_in() {
+    let mut crowd = Crowd::default();
+    let now = Duration::ZERO;
+    for n in 0..DEVICES {
+        crowd.whose(now, &phone(n), Where::Direct(HOME), true);
+        crowd.device(&device(n));
+    }
+    let one_more = phone(DEVICES);
+    for address in [HOME, AWAY] {
+        for is_at_home in [false, true] {
+            let whose = crowd.whose(now, &one_more, Where::Front(address), is_at_home);
+            assert_eq!(whose, Whose::OverTls(None));
+            assert_eq!(crowd.local.single.len(), 0);
+        }
+    }
+    let earlier = Attempt::new(
+        now,
+        name(1),
+        one_more.clone(),
+        Where::Front(HOME),
+        Dialled::parse("000").unwrap(),
+    );
+    let earlier = Earlier {
+        at: time(now),
+        entry: earlier.entry(now),
+        is_at_home: false,
+    };
+    crowd.remember(now, time(now), vec![earlier]);
+    assert_eq!(crowd.local.single.len(), 0);
+    assert_eq!(crowd.local.all.count.entries, 0);
+    assert_eq!(crowd.over_tls.all.count.entries, 1);
+    for address in [HOME, AWAY] {
+        let whose = crowd.whose(now, &one_more, Where::Direct(address), false);
+        assert_eq!(whose, Whose::Local(Some(address)));
+    }
+    // One that has a place keeps it by either way.
+    let whose = crowd.whose(now, &phone(1), Where::Front(AWAY), false);
+    assert_eq!(whose, Whose::Elsewhere(device(1)));
 }
 
 /// The same for phones that have all called from two places and on every line.
