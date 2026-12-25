@@ -44,6 +44,7 @@ mod numbers;
 mod offices;
 mod push;
 mod restored;
+mod routes;
 mod sent;
 mod voicemail;
 
@@ -58,15 +59,17 @@ pub use self::{
     groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
     journal::{JournalEntry, Seen},
     lines::{
-        Limits, Line, LineChange, LineError, LineRules, LineSignIn, NewLine, NewSignIn, Number,
-        NumberGoesTo, NumberTarget, Place, Provider, Word, are_calls, are_networks,
+        Limits, Line, LineChange, LineError, LineRules, LineSignIn, NewLine, NewSignIn,
+        NobodyRings, Number, NumberGoesTo, NumberTarget, Place, Provider, Word, are_calls,
+        are_networks,
     },
     mail::{Claim, DueMail, DueNotice, Patience},
     numbers::{NUMBERS_AT_ONCE, NewNumber, NewNumbers, NumbersChange},
     offices::Office,
     push::Sleeper,
     restored::{Recipient, Restored},
-    sent::Removed,
+    routes::{Emergency, NoRoute, WhyNoRoute},
+    sent::{Removed, RouteRemoved},
     voicemail::{
         ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
         VoicemailChange, VoicemailSettings, Wanted,
@@ -119,6 +122,12 @@ pub enum DbError {
     /// It cannot go before something else is changed.
     #[error("still in use: {0:?}")]
     InUse(Uses),
+    /// Nobody has said that this is meant.
+    #[error("the last route to emergency services would go: {offices:?}")]
+    LastRoute {
+        why: WhyNoRoute,
+        offices: Vec<NoRoute>,
+    },
     #[error("the extension has as many devices as it can have")]
     TooManyDevices,
     #[error("this is the last account that can sign in")]
@@ -246,6 +255,7 @@ pub struct Stored {
     pub limits: Option<Limits>,
     /// Whether there are any phones at all, valid or not.
     pub has_phones: bool,
+    pub route_removed: RouteRemoved,
     /// What was left out or replaced.
     pub problems: Vec<Broken>,
     /// What is not valid and cannot be left out, so that the engine gets nothing.
@@ -791,6 +801,8 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     stored.lines = read_lines(connection, &mut stored.unusable_lines).await?;
     stored.numbers = read_numbers(connection, &mut stored.problems).await?;
     stored.limits = read_limits(connection, &mut stored.problems).await?;
+    let row = sqlx::query("SELECT route_removed FROM site").fetch_one(connection);
+    stored.route_removed = RouteRemoved::from_stored(row.await?.try_get(0)?);
     Ok(stored)
 }
 

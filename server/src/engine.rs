@@ -1073,14 +1073,16 @@ impl Worker {
             uses_lines: to.uses_lines,
             ..self.settings.facts.clone()
         };
+        let removed = stored.route_removed;
         let allow = Allow {
             // Somebody has removed them all, or they wait. If they were only left out, it is an
             // accident.
             remove_all_phones: start_empty || waits || !stored.has_phones,
             other_database: start_empty,
             // One that uses none gets a site without them, so without routes. It can have kept one
-            // with a route from a release that used them, and would then refuse every change.
-            remove_emergency: start_empty || !to.uses_lines,
+            // with a route from a release that used them, and would then refuse every change. That
+            // the data waits is no reason: if the copy has fewer routes, the engine keeps its site.
+            remove_emergency: start_empty || !to.uses_lines || removed.is_new_for(to.revision),
         };
         let mut described = describe(database, stored, &facts);
         // What is wrong with the site as a whole can come from the settings. The engine says that.
@@ -1097,7 +1099,8 @@ impl Worker {
         // The number is for what the engine should have, whatever it does not like of it.
         let content = described.content().map_err(FrameError::Write);
         let content = content.map_err(Trouble::Write)?;
-        let revision = self.db.revision_of(&content, to.revision, to.set_aside);
+        let known = (to.revision, to.set_aside);
+        let revision = self.db.revision_of(&content, removed, known.0, known.1);
         let revision = revision.await?;
         described.leave_out(&self.refused);
         self.names = described.names;

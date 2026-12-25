@@ -22,6 +22,50 @@ pub struct Removed {
     pub extension: Option<ExtensionNumber>,
 }
 
+/// Whether an office was to lose its last route to emergency services. The engine refuses a site
+/// that takes one away, because that is an accident most of the time, unless it hears that it is
+/// meant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RouteRemoved {
+    #[default]
+    Never,
+    /// Somebody has asked for it, and no site has said so yet. Below 0, and another one each time:
+    /// it can happen again while a site is being described that does not have it yet.
+    AskedFor(i64),
+    /// The first site without it had this revision.
+    With(u64),
+}
+
+impl RouteRemoved {
+    pub(super) fn from_stored(value: Option<i64>) -> Self {
+        match value {
+            None => Self::Never,
+            Some(value) => u64::try_from(value).map_or(Self::AskedFor(value), Self::With),
+        }
+    }
+
+    /// Whether an engine that uses the site with this revision has not heard of it yet. That holds
+    /// also after a new start, and after the engine has gone back to an older site.
+    pub fn is_new_for(self, revision: u64) -> bool {
+        match self {
+            Self::Never => false,
+            Self::AskedFor(_) => true,
+            Self::With(first) => revision < first,
+        }
+    }
+
+    fn asked_for(self) -> Option<i64> {
+        match self {
+            Self::AskedFor(mark) => Some(mark),
+            Self::Never | Self::With(_) => None,
+        }
+    }
+}
+
+/// Somebody has said that an office is to be without a route.
+pub(super) const ROUTE_REMOVED: &str =
+    "UPDATE site SET route_removed = min(ifnull(route_removed, 0), 0) - 1";
+
 /// The engine can name very many phones, so this must be quick for each of them.
 const REMOVED_AMONG: &str = "\
     SELECT value AS device, \
@@ -47,9 +91,12 @@ impl Db {
     /// The engine says which one it uses and which one it has set aside. After the database was
     /// restored from a backup, both can be higher than anything in it. A number that the engine
     /// knows never comes to mean another site.
+    ///
+    /// `removed` is what was known when this content was read.
     pub async fn revision_of(
         &self,
         content: &str,
+        removed: RouteRemoved,
         in_use: u64,
         set_aside: Option<u64>,
     ) -> Result<u64, DbError> {
@@ -69,11 +116,16 @@ impl Db {
         if next > LAST_REVISION {
             return Err(DbError::LastRevision);
         }
-        sqlx::query("UPDATE site SET revision = ?, content = ?")
-            .bind(stored(next)?)
-            .bind(content)
-            .execute(&mut *tx)
-            .await?;
+        // Only what was asked for before this content was read is in it.
+        sqlx::query(
+            "UPDATE site SET revision = ?1, content = ?2, \
+             route_removed = CASE WHEN route_removed = ?3 THEN ?1 ELSE route_removed END",
+        )
+        .bind(stored(next)?)
+        .bind(content)
+        .bind(removed.asked_for())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(next)
     }
@@ -275,10 +327,12 @@ mod tests {
         types::new_device_id,
     };
 
+    const NEVER: RouteRemoved = RouteRemoved::Never;
+
     #[tokio::test]
     async fn a_revision_always_means_the_same_site() {
         let (dir, db) = open().await;
-        let of = async |db: &Db, content| db.revision_of(content, 0, None).await.unwrap();
+        let of = async |db: &Db, content| db.revision_of(content, NEVER, 0, None).await.unwrap();
         let before = u64::try_from(unix_seconds(SystemTime::now())).unwrap();
         let first = of(&db, "a").await;
         // As high as the time, so that a database from a backup does not begin where it was.
@@ -309,7 +363,7 @@ mod tests {
     async fn a_new_site_gets_no_number_that_the_engine_knows() {
         let (_dir, db) = open().await;
         let far = 9_000_000_000;
-        let last = db.revision_of("a", 0, None).await.unwrap();
+        let last = db.revision_of("a", NEVER, 0, None).await.unwrap();
         for (in_use, set_aside, expected) in [
             // Both sides mean the same one.
             (last, None, last),
@@ -323,20 +377,20 @@ mod tests {
             (far + 2, Some(far + 5), far + 6),
             (0, Some(far + 7), far + 8),
         ] {
-            let revision = db.revision_of("a", in_use, set_aside).await.unwrap();
+            let revision = db.revision_of("a", NEVER, in_use, set_aside).await.unwrap();
             assert_eq!(revision, expected, "{in_use} {set_aside:?}");
         }
         for highest in [LAST_REVISION, u64::MAX] {
-            let refused = db.revision_of("a", highest, None).await;
+            let refused = db.revision_of("a", NEVER, highest, None).await;
             assert!(matches!(refused, Err(DbError::LastRevision)));
         }
-        assert_eq!(db.revision_of("a", 0, None).await.unwrap(), far + 8);
+        assert_eq!(db.revision_of("a", NEVER, 0, None).await.unwrap(), far + 8);
     }
 
     #[tokio::test]
     async fn an_older_copy_stays_one() {
         let (_dir, db) = open().await;
-        let last = db.revision_of("a", 0, None).await.unwrap();
+        let last = db.revision_of("a", NEVER, 0, None).await.unwrap();
         for known in [0, last - 1, last] {
             assert!(db.has_given(known).await.unwrap(), "{known}");
         }
@@ -346,7 +400,10 @@ mod tests {
         assert!(db.has_given(newer).await.unwrap());
         assert_eq!(db.older_copy().await.unwrap(), None);
         // Also if it is the same as before, because the engine knows that number as something else.
-        assert_eq!(db.revision_of("a", newer, None).await.unwrap(), newer + 1);
+        assert_eq!(
+            db.revision_of("a", NEVER, newer, None).await.unwrap(),
+            newer + 1
+        );
 
         db.take_over(newer + 100, true).await.unwrap();
         assert!(db.older_copy().await.unwrap().is_some());
@@ -354,7 +411,10 @@ mod tests {
         long_ago.await.unwrap();
         for (known, is_older_copy) in [(newer + 200, true), (newer + 300, false)] {
             db.take_over(known, is_older_copy).await.unwrap();
-            assert_eq!(db.revision_of("a", known, None).await.unwrap(), known + 1);
+            assert_eq!(
+                db.revision_of("a", NEVER, known, None).await.unwrap(),
+                known + 1
+            );
             let since = db.older_copy().await.unwrap();
             assert_eq!(since, Some(from_unix_seconds(1000)), "the first time");
         }

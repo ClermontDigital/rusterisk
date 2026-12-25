@@ -17,7 +17,7 @@ use tracing::{debug, warn};
 
 use crate::{
     certificates::{Front, Fronts, Trouble},
-    db::{Db, from_unix_seconds, unix_seconds},
+    db::{Db, NobodyRings, from_unix_seconds, unix_seconds},
     engine::{Engine, Link, LinkTrouble, Sign},
     files,
     mail::{Caretaker, Letter, Mailer},
@@ -103,6 +103,8 @@ pub enum Warning {
     Disk(u8),
     /// Nobody can read any more what these lines sign in with.
     LinePassword(Vec<DisplayName>),
+    /// When emergency services call back on these lines, there is no phone to ring.
+    CallbackWithoutPhone(Vec<NobodyRings>),
 }
 
 impl Warning {
@@ -131,6 +133,7 @@ impl Warning {
             },
             Self::Disk(_) => "disk",
             Self::LinePassword(_) => "line_password",
+            Self::CallbackWithoutPhone(_) => "callback_without_phone",
         }
     }
 
@@ -302,6 +305,10 @@ impl Warnings {
             let names = lines.into_iter().map(|line| line.name);
             found.push(Warning::LinePassword(names.collect()));
         }
+        let lines = self.db.callbacks_without_phone().await.unwrap_or_default();
+        if !lines.is_empty() {
+            found.push(Warning::CallbackWithoutPhone(lines));
+        }
         found
     }
 
@@ -416,6 +423,11 @@ impl Warnings {
             Warning::LinePassword(lines) => format!(
                 "the file \"totp-key\" is not the one that the passwords of phone lines were saved \
                  with, so {} of them cannot be read",
+                lines.len()
+            ),
+            Warning::CallbackWithoutPhone(lines) => format!(
+                "the extension that is to be rung when emergency services call back has no phone, \
+                 on so many phone lines: {}",
                 lines.len()
             ),
             Warning::NoFolder => self.gate.why(Shut::Trial(Trial::NoFolder)),
