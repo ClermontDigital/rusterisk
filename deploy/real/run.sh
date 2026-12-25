@@ -166,8 +166,12 @@ install -m 0600 -o 10001 -g 10001 /dev/null "$seen/starts"
 install -m 0700 "$from/update-server" "$from/back-server" "$from/replace" /etc/rusterisk/
 install -m 0600 "$here/compose.yaml" /etc/rusterisk/compose.yaml
 if [ "$part" = compose ]; then
-  # The compose file of an installation as it is, and the other folders that it names.
+  # The compose file of an installation as it is, and the other folders and the files that it
+  # names. The files of the keys are empty, as on a machine that uses none of them yet.
   install -m 0600 "$from/compose.yaml" /etc/rusterisk/compose.yaml
+  for key in apns-key.p8 fcm-key.json smtp-password smtp-ca.pem; do
+    install -m 0400 -o 10001 -g 10001 /dev/null "/etc/rusterisk/$key"
+  done
   install -d -m 0755 "$top/tls"
   install -d -m 2750 -o 10005 -g 10004 "$top/tls/phones"
   install -d -m 2750 -o 10005 -g 10003 "$top/tls/web"
@@ -1860,7 +1864,7 @@ if [ "$part" = compose ]; then
   # and nothing else is.
   read_by_compose() {
     docker compose config --format json 2> "$W/out" |
-      env -i PATH="$PATH" $(grep -E '^[A-Z_]+=' .env) jq -r --arg by compose --arg keys no -f "$from/compose.jq" 2>&1
+      env -i PATH="$PATH" $(grep -E '^[A-Z_]+=' .env) jq -r --arg by compose -f "$from/compose.jq" 2>&1
   }
   # SERVICE: what Docker has made of its container, in one line.
   made() {
@@ -1927,9 +1931,13 @@ if [ "$part" = compose ]; then
   want 'the front for pages' "$(made web)" \
     "[\"10003:10003\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,300,\"unless-stopped\",\"rusterisk_web\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-web written\",\"/run/web rusterisk_web read\",\"/tls /var/lib/rusterisk/tls/web read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
   want 'the server' "$(made server)" \
-    "[\"10001:10001\",$every,$((512 * mb)),$((512 * mb)),1024,1000000000,256,500,\"unless-stopped\",\"rusterisk_server\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\",\"mode=non-blocking\"],[\"core 0 0\"],[\"/certificates-state /var/lib/rusterisk/certificates-state read\",\"/data /var/lib/rusterisk/server written\",\"/problem/phones rusterisk_problem-phones read\",\"/problem/web rusterisk_problem-web read\",\"/run/engine rusterisk_run read\",\"/run/rusterisk /run/rusterisk read\",\"/run/web rusterisk_web written\",\"/trial /var/lib/rusterisk/trial read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+    "[\"10001:10001\",$every,$((512 * mb)),$((512 * mb)),1024,1000000000,256,500,\"unless-stopped\",\"rusterisk_server\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\",\"mode=non-blocking\"],[\"core 0 0\"],[\"/certificates-state /var/lib/rusterisk/certificates-state read\",\"/data /var/lib/rusterisk/server written\",\"/problem/phones rusterisk_problem-phones read\",\"/problem/web rusterisk_problem-web read\",\"/run/engine rusterisk_run read\",\"/run/rusterisk /run/rusterisk read\",\"/run/secrets/apns-key /etc/rusterisk/apns-key.p8 read\",\"/run/secrets/fcm-key /etc/rusterisk/fcm-key.json read\",\"/run/secrets/smtp-ca /etc/rusterisk/smtp-ca.pem read\",\"/run/secrets/smtp-password /etc/rusterisk/smtp-password read\",\"/run/web rusterisk_web written\",\"/trial /var/lib/rusterisk/trial read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
   want 'no port of the machine leads to a front' \
     "$(docker ps --format '{{.Ports}}' --filter label=com.docker.compose.project=rusterisk | tr -d '\n')" ''
+  # shellcheck disable=SC2016
+  want 'the server has each key as a file of its own, which it can read and which is empty' \
+    "$(docker compose exec -T server sh -c 'cd /run/secrets && for f in *; do printf "%s %s " "$f" "$(wc -c < "$f")"; done' < /dev/null 2>&1)" \
+    'apns-key 0 fcm-key 0 smtp-ca 0 smtp-password 0 '
   want 'the volume of a socket is in memory, small, and nothing in it can be started' \
     "$(docker compose exec -T server cat /proc/mounts < /dev/null |
       awk '$2 == "/run/web" { print $3; n = split($4, o, ","); for (i = 1; i <= n; i++) print o[i] }' |
@@ -1939,7 +1947,7 @@ if [ "$part" = compose ]; then
     "$(for n in phones web server; do docker network inspect "rusterisk_$n" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'; done | tr '\n' ' ')" \
     '198.18.0.0/28 198.18.0.16/28 198.18.0.32/28 '
 
-  section 'A folder that is missing'
+  section 'A folder or a file that is missing'
   docker compose rm -sf server > /dev/null 2>&1
   rmdir "$top/trial"
   docker compose up -d --no-deps server > "$W/out" 2>&1
@@ -1948,6 +1956,13 @@ if [ "$part" = compose ]; then
   want 'and does not make that folder' "$([ -e "$top/trial" ] && echo made || echo none)" none
   docker compose rm -sf server > /dev/null 2>&1
   install -d -m 0755 "$top/trial"
+  rm /etc/rusterisk/smtp-ca.pem
+  docker compose up -d --no-deps server > "$W/out" 2>&1
+  end=$?
+  want 'nor without the file of a key' "$([ $end != 0 ] && echo refused)" refused
+  want 'and it makes neither that file nor a folder in its place' "$([ -e /etc/rusterisk/smtp-ca.pem ] && echo made || echo none)" none
+  docker compose rm -sf server > /dev/null 2>&1
+  install -m 0400 -o 10001 -g 10001 /dev/null /etc/rusterisk/smtp-ca.pem
   rmdir /run/rusterisk
   docker compose up -d --no-deps --wait server > "$W/out" 2>&1
   want 'without the folder of the ID of the machine it starts' "$? $(of server)" '0 yes o'

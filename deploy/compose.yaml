@@ -1,8 +1,8 @@
 # NOT FOR USE YET: it has never run with the real images.
 # The compose file of an installation. It lies in /etc/rusterisk beside .env and the three scripts.
-# What differs between machines is in .env, and deploy/example.env names every line of that. Here
-# only the lines of a key differ, which are comments until its file is there. The compose.yaml at
-# the top of the repository is for development only.
+# What differs between machines is in .env, and deploy/example.env names every line of that. This
+# file is the same on every machine. The compose.yaml at the top of the repository is for
+# development only.
 #
 # Nobody types "docker compose up" without --no-deps and the name of one service. The scripts
 # replace one container at a time, and go by the health check and the time to end that each image
@@ -241,10 +241,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    # A key is a file of its own and never a setting. When the file is there, its lines here and at
-    # the end of this file lose their "#", and .env names its place in the container, such as
-    # /run/secrets/apns-key. On the machine it belongs to user 10001 and has mode 0400.
-    # secrets: [apns-key, fcm-key, smtp-password, smtp-ca]
+    # A key is a file of its own and never a setting. The server reads one only when .env names its
+    # place in the container, such as /run/secrets/apns-key.
+    secrets: [apns-key, fcm-key, smtp-password, smtp-ca]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -333,12 +332,14 @@ volumes:
       device: tmpfs
       o: size=64k,mode=755,nosuid,nodev,noexec,uid=10003,gid=10003
 
-# secrets:
-#   apns-key:
-#     file: /etc/rusterisk/apns-key.p8
-#   fcm-key:
-#     file: /etc/rusterisk/fcm-key.json
-#   smtp-password:
-#     file: /etc/rusterisk/smtp-password
-#   smtp-ca:
-#     file: /etc/rusterisk/smtp-ca.pem
+# The files of the keys. All four are there from the first day, belong to user 10001 with mode 0400,
+# and are empty until they are used. Docker makes none of them.
+secrets:
+  apns-key:
+    file: /etc/rusterisk/apns-key.p8
+  fcm-key:
+    file: /etc/rusterisk/fcm-key.json
+  smtp-password:
+    file: /etc/rusterisk/smtp-password
+  smtp-ca:
+    file: /etc/rusterisk/smtp-ca.pem

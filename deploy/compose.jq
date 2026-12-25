@@ -2,11 +2,10 @@
 # list has it: a key or a setting that is missing, one that differs, and one that the list does not
 # name, whatever it is. No line means that the file says this and nothing else.
 #
-#   jq -r --arg by file --arg keys no -f compose.jq       the file itself, as a YAML reader takes it
-#   jq -r --arg by compose --arg keys no -f compose.jq    what "docker compose config --format json" prints
+#   jq -r --arg by file -f compose.jq       the file itself, as a YAML reader takes it
+#   jq -r --arg by compose -f compose.jq    what "docker compose config --format json" prints
 #
-# deploy/try.sh does the first, and deploy/real/run.sh the second. With "--arg keys yes" the lines
-# of a key at the end of the file count as well, as they are once they have lost their "#".
+# deploy/try.sh does the first, and deploy/real/run.sh the second.
 
 # ---- The list ----
 
@@ -36,6 +35,11 @@ def in_memory($user): {driver: "local", driver_opts: {type: "tmpfs", device: "tm
 # A bridge with its fixed network, which no phone is on.
 def bridge($net): {driver: "bridge", ipam: {config: [{subnet: $net}]}};
 def of_a_front($net): bridge($net) + {driver_opts: {"com.docker.network.bridge.enable_ip_masquerade": "false"}};
+
+# The keys of the server. Each is one file in /etc/rusterisk, and never the folder.
+def keys_of_the_server: {
+  "apns-key": "apns-key.p8", "fcm-key": "fcm-key.json", "smtp-password": "smtp-password", "smtp-ca": "smtp-ca.pem"
+};
 
 def front($name; $user; $files): every + memory(128) + log($files) + {
   image: "${\($name | ascii_upcase)_IMAGE}",
@@ -99,7 +103,8 @@ def list: {
         + others("problem-phones"; "/problem/phones")
         + others("problem-web"; "/problem/web")
         + (folder("certificates-state"; "/certificates-state") | only_read)
-      )
+      ),
+      secrets: (keys_of_the_server | keys_unsorted)
     } | .logging.options.mode = "non-blocking")
   },
   networks: {phones: of_a_front("198.18.0.0/28"), web: of_a_front("198.18.0.16/28"), server: bridge("198.18.0.32/28")},
@@ -109,15 +114,9 @@ def list: {
     web: in_memory(10001),
     "problem-phones": in_memory(10004),
     "problem-web": in_memory(10003)
-  }
+  },
+  secrets: (keys_of_the_server | with_entries(.value = {file: "/etc/rusterisk/\(.value)"}))
 };
-
-# The lines of a key. Each is one file in /etc/rusterisk, and never the folder.
-def keys_of_the_server: {
-  "apns-key": "apns-key.p8", "fcm-key": "fcm-key.json", "smtp-password": "smtp-password", "smtp-ca": "smtp-ca.pem"
-};
-def with_keys: .services.server.secrets = (keys_of_the_server | keys_unsorted)
-  | .secrets = (keys_of_the_server | with_entries(.value = {file: "/etc/rusterisk/\(.value)"}));
 
 # ---- One form for what is written and for what Compose prints ----
 
@@ -130,6 +129,9 @@ def bytes:
   else . end;
 # One number for both limits, as it is written, where Compose prints the two.
 def one_limit: if type == "object" and .soft == .hard then (.soft // 0) else . end;
+# A key of a service as its name, where Compose prints the name and the place that it has anyway.
+def as_a_name:
+  if type == "object" and (keys - ["source", "target"]) == [] and (.target // "/run/secrets/\(.source)") == "/run/secrets/\(.source)" then .source else . end;
 # The mounts by their place in the container, and the networks of a service as names in order,
 # where nothing stands below a name. What stands there stays, and the comparison finds it.
 def service:
@@ -137,8 +139,9 @@ def service:
   | (if has("memswap_limit") then .memswap_limit |= bytes else . end)
   | (if (.ulimits | type) == "object" then .ulimits |= with_entries(.value |= one_limit) else . end)
   | (if (.networks | type) == "object" and all(.networks[]; . == null or . == {}) then .networks |= keys elif (.networks | type) == "array" then .networks |= sort else . end)
-  | (if (.volumes | type) == "array" and all(.volumes[]; type == "object" and has("target")) then .volumes |= (map({(.target): del(.target)}) | add // {}) else . end);
-# Compose gives each network and each volume the name of the project in front of its own.
+  | (if (.volumes | type) == "array" and all(.volumes[]; type == "object" and has("target")) then .volumes |= (map({(.target): del(.target)}) | add // {}) else . end)
+  | (if (.secrets | type) == "array" then .secrets |= map(as_a_name) else . end);
+# Compose gives each network, each volume and each key the name of the project in front of its own.
 def named($project): with_entries(.key as $own | .value |= ((. // {}) | if .name == "\($project)_\($own)" then del(.name) else . end));
 # It prints "null" and "{}" for what is not there.
 def without_nothing: walk(if type == "object" then with_entries(select(.value != null and .value != {})) else . end);
@@ -147,6 +150,7 @@ def plain:
   | (if (.services | type) == "object" then .services |= with_entries(.value |= (if type == "object" then service else . end)) else . end)
   | (if (.networks | type) == "object" then .networks |= named($project) else . end)
   | (if (.volumes | type) == "object" then .volumes |= named($project) else . end)
+  | (if (.secrets | type) == "object" then .secrets |= named($project) else . end)
   | without_nothing;
 
 # What the list says once .env is read: the value of a line, or nothing.
@@ -164,7 +168,7 @@ def flat: [leaves([])] | from_entries;
 def may_be_left_out: $by == "compose" and (.key | endswith(" > bind > create_host_path"));
 
 (plain | flat) as $is
-| (list | (if $keys == "yes" then with_keys else . end) | (if $by == "compose" then filled else . end) | flat) as $ought
+| (list | (if $by == "compose" then filled else . end) | flat) as $ought
 | (
     ($ought | to_entries[] | .key as $key | select($is | has($key) | not) | select(may_be_left_out | not)
       | "\($key) is not there, and the list has \(.value | tojson)"),

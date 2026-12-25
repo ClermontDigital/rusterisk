@@ -46,6 +46,10 @@ The folders with data are no volumes of Docker. They lie below `/var/lib/rusteri
 makes them before the first start. Docker makes none of them, so a folder that is missing stops
 its service, and no empty one takes its place.
 
+The four keys of the server are files in `/etc/rusterisk` from the first day, with owner 10001 and
+mode 0400, and empty until they are used. The server reads one only when `.env` names its place.
+So the compose file is the same on every machine, and a new one takes its place whole.
+
 ## Trying them
 
     deploy/try.sh           every way through the three scripts
@@ -91,8 +95,8 @@ for each.
 
 The part `compose` takes the compose file of an installation as it is, with the same stand-in
 images. It holds what Compose reads from that file to the list, looks at each container that Docker
-has made from it, takes a folder away to see that Docker does not make it, and runs each of the
-three scripts once.
+has made from it, takes a folder and the file of a key away to see that Docker makes neither, and
+runs each of the three scripts once.
 
 `replace` waits 12 s before it looks once more at what it has started. The run lets these 12 s
 pass at once (`deploy/real/quick/sleep`), except in the cases that are about that wait.
