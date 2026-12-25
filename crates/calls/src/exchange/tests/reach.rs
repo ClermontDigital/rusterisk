@@ -355,6 +355,39 @@ fn a_line_that_does_not_know_the_call_and_sends_sound_stays() {
     }
 }
 
+/// The ten minutes are over, and it is not known yet whether anybody replies.
+#[test]
+fn whoever_speaks_again_while_the_last_question_is_out_stays() {
+    for stage in [Stage::Talks, Stage::HasBroken] {
+        for n in [0, 1] {
+            let mut ends = Ends::new(stage);
+            ends.all_become(MUTE);
+            ends.pass(limits::EMERGENCY_UNREACHABLE + Duration::from_secs(2));
+            ends.becomes(n, is(Sends::Sound, Presence::Mute));
+            ends.pass(HOUR);
+            assert!(!ends.is_over(), "{stage:?}");
+        }
+    }
+}
+
+/// Sound says nothing when reports come again after a long silence, only when sound does. What it
+/// has said before that is too old to count.
+#[test]
+fn an_end_that_has_been_away_and_sends_reports_again_is_there() {
+    for stage in [Stage::Talks, Stage::HasBroken] {
+        for away in [0, 1] {
+            let mut ends = Ends::new(stage);
+            ends.becomes(away, MUTE);
+            ends.pass(2 * limits::EMERGENCY_UNREACHABLE);
+            ends.becomes(away, is(Sends::Reports, Presence::Mute));
+            ends.pass(AT_LAST);
+            ends.becomes(1 - away, MUTE);
+            ends.pass(HOUR);
+            assert!(!ends.is_over(), "{stage:?}");
+        }
+    }
+}
+
 /// So the line is free for others once the phone has lost its power, and a phone that is there
 /// hears it ring for as long as it wants.
 #[test]
