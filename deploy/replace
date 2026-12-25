@@ -10,7 +10,7 @@ trap 'echo "STOPPED by hand. $next"; exit 1' INT TERM HUP
 case $service in engine|phones|web|certificates) ;; *) false ;; esac
 [[ $new =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || false
 name=$(echo "$service" | tr '[:lower:]' '[:upper:]')_IMAGE; old=$(sed -n "s/^$name=//p" .env); test -n "$old"
-back="./replace $service $old"
+back="./replace $service $old"; if test "$new" = "$old"; then look="docker compose logs $service"; else look=$back; fi      # the way back to the image that .env names would be the same command
 echo "For going back: $back"
 next='Nothing was changed.'
 docker image inspect "$new" > /dev/null 2>&1 || docker pull "$new"
@@ -44,8 +44,8 @@ else
   if test "$ok $new" = "yes $old"; then next='The engine runs, and it is the one that .env names, so there is no other to go back to. It is not started again. What is missing stands above, and the reason is in: docker compose logs server   Look again: docker compose exec server rusterisk-server calls   And let two phones call each other.'; false; fi
   next="Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $new   It runs already, so that ends no call, whatever its question says. To go back: $back"; test "$ok $code" != 'yes 1' || false
   next="A call to 000 is up, so $service stays as it is now. When that call is over, type: $back"; ! held || false
-  next="$service may be down. Type now: $back"
-  if test "$new" != "$old"; then echo 'The new one does not work. The old one comes back.'; use "$old" || false; echo 'The old one runs again.'; exit 1; fi
-  echo 'It does not run yet. It is started once more.'; use "$old" || false                # the image that .env names: typed early or late, it ends the same
+  next="$service may be down. Type now: $back"; alarm=; if test "$service" = engine; then alarm=' While no engine runs, no phone of this system can call 000: use a mobile.'; fi
+  if test "$new" != "$old"; then echo 'The new one does not work. The old one comes back.'; use "$old" || { next="The old one does not work either.$alarm The reason is in the lines above or in: docker compose logs $service   Put it right, then: $back"; false; }; echo 'The old one runs again.'; exit 1; fi
+  echo 'It does not run yet. It is started once more.'; use "$old" || { next="It does not work, and it is the one that .env names, so there is no other to go back to.$alarm The reason is in the lines above or in: docker compose logs $service   Put it right, then the same command again: $back"; false; }      # the image that .env names: typed early or late, it ends the same
 fi
-case $service in engine) echo "Let two phones call each other. If they do not hear each other: $back" ;; phones) echo "Let two phones outside the office call each other. If they do not hear each other: $back" ;; web) echo "Open the pages and an app. If one of them does not open: $back" ;; *) echo "The new certificates runs. If a mail says that a renewal has failed: $back" ;; esac
+case $service in engine) echo "Let two phones call each other. If they do not hear each other: $look" ;; phones) echo "Let two phones outside the office call each other. If they do not hear each other: $look" ;; web) echo "Open the pages and an app. If one of them does not open: $look" ;; *) echo "The new certificates runs. If a mail says that a renewal has failed: $look" ;; esac
