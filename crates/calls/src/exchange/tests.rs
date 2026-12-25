@@ -10,7 +10,7 @@ use types::{
     Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionId,
     ExtensionNumber, FullNumber, Gone, GroupId, Lane, Maker, NumberKind, OfferId, OfficeId,
     Presence, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind,
-    TrunkId, Unusable,
+    TrunkId, Unusable, WayIn,
 };
 
 use super::*;
@@ -21,6 +21,7 @@ mod random;
 mod rounds;
 mod ways;
 
+const STRANGER: Caller = Caller::Stranger(WayIn::LocalNetwork);
 const T0: OfferId = OfferId {
     by: Side::Them,
     n: 0,
@@ -941,7 +942,7 @@ fn no_call_is_endless() {
 fn emergency_numbers_come_first() {
     let known = Caller::Device(device("101", 1));
     let removed = Caller::Device(device("999", 9));
-    let callers = [known, removed, Caller::Stranger];
+    let callers = [known, removed, STRANGER];
     let leg = LegId {
         lane: Lane::Emergency,
         ..A
@@ -1034,7 +1035,7 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
         // The network decides, whoever it is.
         (phone("101"), [192, 168, 2, 9], 2),
         (phone("102"), [192, 168, 2, 9], 2),
-        (Caller::Stranger, [192, 168, 3, 9], 3),
+        (STRANGER, [192, 168, 3, 9], 3),
         (Caller::Device(device("102", 2)), [192, 168, 1, 9], 1),
         // From somewhere else, what the phone says.
         (Caller::Device(device("102", 2)), elsewhere, 2),
@@ -1044,7 +1045,7 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
         (phone("101"), elsewhere, 1),
         (phone("103"), elsewhere, 1),
         (phone("999"), elsewhere, 1),
-        (Caller::Stranger, elsewhere, 1),
+        (STRANGER, elsewhere, 1),
     ] {
         let office = office_of_help(&mut bench, from.clone(), address);
         assert_eq!(office, Some(OfficeId(expected)), "{from:?} {address:?}");
@@ -1060,7 +1061,7 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
     // The engine has no site yet.
     let empty = Site::empty(DatabaseId::generate(&mut Repeatable::new(1)));
     bench.handle(Input::Site(Arc::new(empty)));
-    let office = office_of_help(&mut bench, Caller::Stranger, elsewhere);
+    let office = office_of_help(&mut bench, STRANGER, elsewhere);
     assert_eq!(office, None);
 }
 
@@ -1088,7 +1089,7 @@ fn a_call_for_help_that_was_not_taken_has_its_entry_and_nothing_else() {
             }
             bench
         };
-        for from in [&phone, &Caller::Stranger] {
+        for from in [&phone, &STRANGER] {
             for (count, more) in [(1, 0), (7, 6), (0, 0), (u32::MAX, u32::MAX - 1)] {
                 let mut bench = bench();
                 let entry = Entry::Emergency {
@@ -1131,7 +1132,7 @@ fn calls_for_help_that_were_not_taken_change_no_call() {
     };
     for mut bench in [Bench::talking(), faults::emergency()] {
         let before = state(&bench);
-        for from in [Caller::Device(device("101", 1)), Caller::Stranger] {
+        for from in [Caller::Device(device("101", 1)), STRANGER] {
             for _ in 0..1000 {
                 let out = bench.signal(in_vain(&from, "000", 7));
                 assert_eq!(orders(out), []);
@@ -1214,7 +1215,7 @@ fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
     let out = bench.signal(SignalEvent::Called {
         leg,
         record: record_of(leg),
-        from: Caller::Stranger,
+        from: STRANGER,
         address: place("101", 1).address,
         is_at_home: false,
         dialled: Dialled::parse("000").unwrap(),
@@ -1229,7 +1230,7 @@ fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
 #[test]
 fn only_phones_of_the_office_can_call() {
     let removed = Caller::Device(device("999", 9));
-    for from in [removed, Caller::Stranger, Caller::Trunk(TrunkId(1))] {
+    for from in [removed, STRANGER, Caller::Trunk(TrunkId(1))] {
         let mut bench = Bench::new();
         let out = bench.call_from(A, from.clone(), "102");
         assert_eq!(orders(out), [end(A, Cause::NotAllowed)], "{from:?}");
@@ -1685,7 +1686,7 @@ fn the_journal_says_who_has_called() {
     for (from, shown, party) in [
         (Caller::Device(device("101", 1)), None, party("101", 1)),
         (Caller::Device(removed), None, stranger.clone()),
-        (Caller::Stranger, None, stranger),
+        (STRANGER, None, stranger),
         (
             Caller::Trunk(trunk),
             shown(Some("+61733334444")),

@@ -802,7 +802,7 @@ fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
             },
             None => link::Party::Stranger,
         },
-        Caller::Stranger => link::Party::Stranger,
+        Caller::Stranger(_) => link::Party::Stranger,
         Caller::Trunk(trunk) => {
             let shown = arrival.shown.as_ref();
             let number = shown.and_then(|shown| shown.number.as_deref());
