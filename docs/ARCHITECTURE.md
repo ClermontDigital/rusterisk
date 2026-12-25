@@ -863,8 +863,9 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | Requests in a call of a line, or of a phone without a sign-in | 20 a second for each call. One more gets 500, and the call goes on. `BYE` and `CANCEL` are not counted |
 | Replies on the port of a line to what belongs to no call | 100 a second for each port. A `REGISTER` gets none |
 | Offers in one call | 20 waiting |
+| New sounds of a leg before the answer | 8. The sound of the answer always counts |
 | Failed sign-ins | After 10 in a minute, that device gets one answer in 5 seconds at that address. An emergency call is not held up by this |
-| What is left of a call after its end | 4 KB for 32 seconds, and 500 of them for calls for help and 500 for all others |
+| What is left of a call after its end | 4 KB for 32 seconds, and 500 of them for calls for help and 500 for all others. Those in which everything is said go first |
 | Sound | 1,500 bytes for a packet, 150 packets a second for a leg |
 | Apps connected | 200, and at most 3 for each. A new connection closes the older ones once it has signed in |
 | Tickets of browsers | 5 open ones for a device, where a new one pushes out the oldest, and 500 in all. Each is good for a minute |
