@@ -105,6 +105,8 @@ pub struct Trunk {
     pub office: OfficeId,
     /// A host name or an IPv4 address. A name that ends in `.invalid` is never looked up: nobody
     /// can have one (RFC 6761), and the tests of the engine use them.
+    ///
+    /// With `inside` it is always an address, and only then can it be a private one.
     pub server: Box<str>,
     /// `None`: the provider's DNS says which.
     pub port: Option<u16>,
