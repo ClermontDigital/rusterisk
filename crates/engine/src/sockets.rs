@@ -196,13 +196,13 @@ mod tests {
         assert_eq!(with_a_flood.len(), 4 + 50 + 1 + 2);
         assert_eq!(order(sockets.turns(), [3, 0, 0, 0]), [0; 3]);
         assert_eq!(order(sockets.turns(), [0, 2, 0, 2]), [1, 3, 1, 3]);
-        assert_eq!(order(sockets.turns(), [0; 4]), []);
+        assert!(order(sockets.turns(), [0; 4]).is_empty());
         // At the end, only the lines are read.
         assert_eq!(order(sockets.turns_of_lines(), [5, 2, 0, 1]), [1, 3, 1]);
         let without_lines = self::sockets(0);
         assert!(!without_lines.has_lines());
         assert_eq!(order(without_lines.turns(), [3, 5, 5, 5]), [0; 3]);
-        assert_eq!(order(without_lines.turns_of_lines(), [3; 4]), []);
+        assert!(order(without_lines.turns_of_lines(), [3; 4]).is_empty());
     }
 
     #[tokio::test]
