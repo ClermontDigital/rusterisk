@@ -862,8 +862,8 @@ const SMALL_LINES: &str = "Two calls to 000 can fill these lines, as they carry 
 const WIDE_LINES: &str = "These lines name more than 4 local addresses, so for 000 all count as \
      phones. Name only the provider's:";
 
-const HIDDEN_FROM_LINES: &str = "Set RUSTERISK_EXTERNAL_ADDRESS to this machine's public address, \
-     or these lines may send us no sound:";
+const HIDDEN_FROM_LINES: &str = "Lines on the internet may send us no sound until \
+     RUSTERISK_EXTERNAL_ADDRESS is our public address:";
 
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";
