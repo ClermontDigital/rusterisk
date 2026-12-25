@@ -15,7 +15,7 @@ use super::{
     mail::insert_line_notice,
     numbers::{NewNumbers, NumbersChange, add_numbers, change_numbers, remove_numbers},
     offices::office,
-    outside::{Outside, Unseen, change_outside},
+    outside::{Callers, Outside, Unseen, change_outside},
     routes::{Emergency, Routes, WhyNoRoute, change_callback},
     sent::ROUTE_REMOVED,
 };
@@ -323,9 +323,11 @@ impl Change {
         given: &Given<'_>,
     ) -> Result<Changed, DbError> {
         let unseen = Unseen::read(connection).await?;
+        let callers = Callers::read(connection).await?;
         let before = Routes::read(connection).await?;
         let mut changed = self.make_alone(connection, given).await?;
         unseen.may_become(Unseen::read(connection).await?)?;
+        changed.can_call_outside = callers.news(connection).await?;
         let after = Routes::read(connection).await?;
         changed.emergency = before.until(&after);
         let lost = changed.emergency.iter().flat_map(|it| &it.offices);
