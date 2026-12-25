@@ -595,35 +595,38 @@ const MOST_SECOND_PLACES = 20;
  * while the two addresses change places, or a screen reader would read all of it again each time.
  */
 function secondPlaces({ second_places: places }: Status): Notice[] {
-  const phones = [...(places ?? [])].sort(
+  const all = [...(places ?? [])].sort(
     (a, b) => Number(a.extension) - Number(b.extension) || (a.username < b.username ? -1 : 1),
   );
-  if (phones.length === 0) return [];
+  if (all.length === 0) return [];
+  // The status has no more than that. If it ever has, they must not fill the page.
+  const phones = all.slice(0, MOST_SECOND_PLACES);
   const between = new Map<string, string[]>();
   for (const { username, extension, address, also_at } of phones) {
     const both = `the network addresses ${sentenceList([address, also_at].sort())}`;
     between.set(both, [...(between.get(both) ?? []), `${username} of extension ${extension}`]);
   }
-  const atLeast = phones.length < MOST_SECOND_PLACES ? "" : "At least ";
+  const items = [...between].map(([both, names]) =>
+    names.length === 1
+      ? `The phone ${sentenceList(names)}, from ${both}`
+      : `${names.length} phones, all from ${both}: ${sentenceList(names)}`,
+  );
+  if (all.length > phones.length) items.push(`${all.length - phones.length} more`);
+  const atLeast = all.length < MOST_SECOND_PLACES ? "" : "At least ";
   return [
     {
       id: "second-places",
       title:
-        phones.length === 1
+        all.length === 1
           ? "A desk phone signs in from two places"
-          : `${atLeast}${phones.length} desk phones sign in from two places`,
+          : `${atLeast}${all.length} desk phones sign in from two places`,
       text:
         "A password in two phones lets only one of them ring at a time. If both are yours, add a " +
         "desk phone for one of them, and enter the new username and password in it. This notice " +
         "then goes away after a day. If you do not know the other phone, somebody else can make " +
         "and take calls with your extension. Add a desk phone to it, enter the new username and " +
         "password in your phone, and then remove the one with the username that is named here.",
-      items: [...between].map(([both, names]) =>
-        names.length === 1
-          ? `The phone ${sentenceList(names)}, from ${both}`
-          : `${names.length} phones, all from ${both}: ${sentenceList(names)}`,
-      ),
-      // With three phones on one password, the engine names two other addresses each time.
+      items,
       areRestless: true,
     },
   ];

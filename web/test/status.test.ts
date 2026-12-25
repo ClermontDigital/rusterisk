@@ -164,8 +164,10 @@ test("the pages can show every real answer", async () => {
       "added extension 101 with the desk phone",
       "Extension 101 called 000, and the call connected",
       "A phone line was tried. If it answered, another entry says so.",
-      "An unknown phone called 000. There was no phone line to try",
+      "3 more calls from this phone have no entry of their own. For 1 of them a phone line",
+      "An unknown phone called 000. No phone line was tried",
       "It is not known here if the call connected",
+      "The time shown is when this was written down. The call can have been earlier.",
     ],
   ];
   for (const [path, ...texts] of pages) {

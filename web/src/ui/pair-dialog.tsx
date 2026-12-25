@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { ApiError, api, type Device, type Extension, type Pairing } from "../api.ts";
-import { serverNow } from "../clock.ts";
+import { MOST_WRONG, serverNow } from "../clock.ts";
 import { APPS, takesPhone } from "../engine.ts";
 import { wakes } from "../notices.ts";
 import { pairingAddress } from "../route.ts";
@@ -222,9 +222,6 @@ function WhenItRings({ number, device }: PairedProps) {
   );
 }
 
-/** The page knows the server's clock to about a second, and a phone may just be on its way. */
-const SURELY_OVER = 2_000;
-
 interface CodeProps {
   number: string;
   offer: Offer;
@@ -242,7 +239,8 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
 
   useEffect(() => {
     const looking = keepLooking(async (signal) => {
-      const isOver = timeLeft(offer.expires_at, serverNow() - SURELY_OVER) === null;
+      // For the server the code may still be good when this page counts down to nothing.
+      const isOver = timeLeft(offer.expires_at, serverNow() - MOST_WRONG) === null;
       try {
         const devices = await phonesOf(number, true, signal);
         const device = devices.find(

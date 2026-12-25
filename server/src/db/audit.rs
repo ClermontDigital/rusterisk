@@ -5,7 +5,7 @@
 
 use std::{net::IpAddr, time::SystemTime};
 
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use super::{Db, DbError, from_unix_seconds, mail::insert_notice, unix_seconds};
 use crate::{
@@ -209,6 +209,18 @@ pub(super) struct EmergencyCall<'a> {
     pub address: Option<IpAddr>,
     pub number: Option<&'a str>,
     pub outcome: Outcome,
+    pub counted: Option<Counted>,
+}
+
+/// When a call to emergency services was, and what the engine has counted before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counted {
+    /// `None` if nobody knows. Then it was before the entry was written.
+    pub at: Option<SystemTime>,
+    /// Calls of the same caller that have no entry.
+    pub more: u32,
+    /// How many of those had reached a line.
+    pub more_tried: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -286,6 +298,7 @@ struct Entry<'a> {
     device: Option<&'a str>,
     account: Option<&'a str>,
     number: Option<&'a str>,
+    counted: Option<Counted>,
 }
 
 /// An entry as it is shown.
@@ -302,6 +315,8 @@ pub struct AuditEntry {
     pub device: Option<String>,
     pub account: Option<String>,
     pub number: Option<String>,
+    /// Only for calls to emergency services.
+    pub counted: Option<Counted>,
 }
 
 impl Db {
@@ -466,6 +481,7 @@ impl Db {
             extension: extension.as_deref(),
             device,
             number: call.number,
+            counted: call.counted,
             ..Entry::default()
         };
         self.write(connection, &entry).await
@@ -517,6 +533,7 @@ impl Db {
                 device: row.try_get("device")?,
                 account: row.try_get("account")?,
                 number: row.try_get("number")?,
+                counted: counted(row)?,
             })
         });
         let entries = entries.collect::<Result<_, sqlx::Error>>()?;
@@ -530,8 +547,8 @@ impl Db {
     ) -> Result<(), DbError> {
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
-                                device, account, number) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                device, account, number, called_at, more, more_tried) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
@@ -543,6 +560,9 @@ impl Db {
         .bind(entry.device)
         .bind(entry.account)
         .bind(entry.number)
+        .bind(entry.counted.and_then(|call| call.at).map(unix_seconds))
+        .bind(entry.counted.map(|call| call.more))
+        .bind(entry.counted.map(|call| call.more_tried))
         .execute(&mut *connection)
         .await?;
         let keep = match entry.kind {
@@ -553,17 +573,37 @@ impl Db {
             VOICEMAIL => self.keep.voicemail,
             _ => self.keep.changes,
         };
-        // Finds nothing until there are more than `keep`.
+        // Finds nothing until there are more than `keep`. Of calls to emergency services, the
+        // first and the last one stay as well: of each phone, of all that have not signed in, and
+        // of those that nobody could read.
         sqlx::query(
             "DELETE FROM audit WHERE kind = ?1 AND id <= \
-             (SELECT id FROM audit WHERE kind = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+             (SELECT id FROM audit WHERE kind = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2) \
+             AND (kind <> ?3 OR id NOT IN \
+             (SELECT min(id) FROM audit WHERE kind = ?3 GROUP BY device, action = ?4 \
+              UNION ALL \
+              SELECT max(id) FROM audit WHERE kind = ?3 GROUP BY device, action = ?4))",
         )
         .bind(entry.kind)
         .bind(keep)
+        .bind(EMERGENCY)
+        .bind(Outcome::Unknown.as_str())
         .execute(&mut *connection)
         .await?;
         Ok(())
     }
+}
+
+fn counted(row: &SqliteRow) -> Result<Option<Counted>, sqlx::Error> {
+    let (Some(more), Some(more_tried)) = (row.try_get("more")?, row.try_get("more_tried")?) else {
+        return Ok(None);
+    };
+    let at: Option<i64> = row.try_get("called_at")?;
+    Ok(Some(Counted {
+        at: at.map(from_unix_seconds),
+        more,
+        more_tried,
+    }))
 }
 
 #[cfg(test)]
@@ -635,6 +675,7 @@ mod tests {
                 address: None,
                 number: Some("000"),
                 outcome: Outcome::Failed,
+                counted: None,
             };
             let mut tx = db.begin().await.unwrap();
             let recorded = db.record_emergency_call(&mut tx, SystemTime::now(), call);
@@ -672,7 +713,54 @@ mod tests {
         }
         assert_eq!(entries(&db, REFUSAL).await.len(), 2);
         assert_eq!(entries(&db, CHANGE).await.len(), 3);
-        assert_eq!(entries(&db, EMERGENCY).await.len(), 2);
+        // The two newest ones, and the first one.
+        assert_eq!(entries(&db, EMERGENCY).await.len(), 3);
+    }
+
+    /// However often somebody else calls, the record says that this phone has called as well.
+    #[tokio::test]
+    async fn the_first_and_the_last_call_for_help_of_each_phone_stay() {
+        let (_dir, mut db) = open().await;
+        db.keep = Keep {
+            emergencies: 2,
+            ..Keep::default()
+        };
+        let one = add(&db, "101").await.unwrap();
+        let removed = new_device_id();
+        let before = db.audit(None, 100).await.unwrap().0.len();
+        for (device, outcome, times) in [
+            (Some(&one), Outcome::Tried, 3),
+            (None, Outcome::Failed, 3),
+            (None, Outcome::Unknown, 3),
+            (Some(&removed), Outcome::Tried, 5),
+        ] {
+            for _ in 0..times {
+                let call = EmergencyCall {
+                    device,
+                    address: None,
+                    number: Some("000"),
+                    outcome,
+                    counted: None,
+                };
+                let mut tx = db.begin().await.unwrap();
+                // The time says nothing about what stays, because a clock can be wrong.
+                let at = SystemTime::UNIX_EPOCH;
+                let recorded = db.record_emergency_call(&mut tx, at, call);
+                recorded.await.unwrap();
+                tx.commit().await.unwrap();
+            }
+        }
+        let (left, _) = db.audit(None, 100).await.unwrap();
+        let offset = i64::try_from(before).unwrap();
+        let calls = left.iter().filter(|entry| entry.number.is_some());
+        let calls: Vec<_> = calls.map(|entry| entry.id - offset).collect();
+        // The newest two are 14 and 13.
+        assert_eq!(calls, [14, 13, 10, 9, 7, 6, 4, 3, 1]);
+        assert_eq!(
+            left.len(),
+            calls.len() + before,
+            "and nothing else has gone"
+        );
     }
 
     /// Otherwise only somebody who reads the record would know that a password is in other hands.

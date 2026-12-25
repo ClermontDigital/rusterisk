@@ -279,7 +279,13 @@ CREATE TABLE audit (
     device    TEXT,
     account   TEXT,
     -- The emergency number that was called.
-    number    TEXT
+    number    TEXT,
+    -- When that was, because an entry can be written later. Null if nobody knows.
+    called_at INTEGER,
+    -- How many calls before it have no entry, and how many of those had reached a line. Null if
+    -- this is not about such a call.
+    more       INTEGER,
+    more_tried INTEGER
 ) STRICT;
 
 CREATE INDEX audit_by_kind ON audit (kind, id);
