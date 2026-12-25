@@ -1,7 +1,8 @@
 """What only the containers of the fronts can show: how much memory the kernel counts against each of
 them, and against the server, when every place is taken and nobody reads. That many newcomers at once
-all get an answer then, and that whoever hangs up gives the place back. And that the front for desk
-phones is well while there is nobody behind it.
+all get an answer then, and that whoever hangs up gives the place back. That clients wait for a server
+that is away, and that a new front has room for as many as the one before it had. And that the front
+for desk phones is well while there is nobody behind it.
 """
 
 import collections
@@ -13,10 +14,11 @@ import socket
 import ssl
 import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .certificates import AUTHORITY
-from .crowd import BURST, PLACES, UNFINISHED
-from .host import host
+from .crowd import BURST, NEXT, PLACES, UNFINISHED, Browser
+from .host import host, kill, start, stop
 from .memory import SEEN
 from .office import NAME, Office
 from .results import WORK, Failed, check, wait_until
@@ -34,10 +36,21 @@ FRONT_MB = 64
 # only what they have sent, that would be 5 at most. The first run had 20.
 WAITS_MB = 15
 NEWCOMER_WAITS = 1  # seconds
+# After 5 it would count as sick. In the first run, the server needed less than 0.04.
+HEALTHY_WITHIN = 1  # second
+SETTLED = 10  # seconds from its start until a front says that it is well
 LET_GO = 1  # seconds. A front that does not notice who hangs up holds on for 5 or more
 BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
-ENGINE_AWAY = 5  # seconds that a front waits for whoever is behind it
+AWAY = 5  # seconds that a front waits for whoever is behind it
+A_VISITOR_EACH = 0.25  # seconds
+# Seconds without a byte that somebody has taken, until the server ends the connection. Then the front
+# still sends what waits, for so long.
+SERVER_LETS_GO, FRONT_LETS_GO = 30, 10
+MORE = 100_000  # bytes. There is not so much room on the way to the server
+# From the end of a full front until the next one is full: one until the server has its places back,
+# one until somebody counts as stuck, and the rest to come. Those are 64 from each address at once.
+FULL_AGAIN = 4  # seconds
 # What the kernel counts for a container, in this order: the memory of its program, files that were
 # read, what waits in connections over TCP, and what else it holds. What waits in a Unix socket is in
 # the last one, and counts for whoever has sent it.
@@ -57,7 +70,7 @@ def every_place_is_taken(office, again):
         host("clients", "crowd", str(CROWD), "front", asset, str(UNFINISHED))
         wait_until_every_place_is_taken()
         took = somebody_else("front", asset)
-        host("healthcheck", "server")
+        front, server = healthcheck("front"), healthcheck("server")
         ended, ended_at = states(), time.time()
     finally:
         host("clients-go")
@@ -67,8 +80,9 @@ def every_place_is_taken(office, again):
     detail = memory(since, until, ended_at)
     office.agree(again)
     return (f"all {PLACES} and {UNFINISHED} were taken for {seconds:.1f} s, by clients that ask for "
-            f"{size} bytes again and again\nsomebody else had a page after {took * 1000:.0f} ms\n"
-            f"{detail}")
+            f"{size} bytes again and again\nsomebody else had a page after {took * 1000:.0f} ms. To "
+            f"Docker, the front said after {front * 1000:.0f} ms that it is well, and the server after "
+            f"{server * 1000:.0f}\n{detail}")
 
 
 def somebody_else(front, path):
@@ -82,6 +96,15 @@ def somebody_else(front, path):
     return took
 
 
+def healthcheck(who):
+    """Returns how long it took, together with what Docker needs to start the program that asks."""
+    started = time.monotonic()
+    host("healthcheck", who)
+    took = time.monotonic() - started
+    check(took < HEALTHY_WITHIN, f"the {who} says only after {took:.1f} s that it is well")
+    return took
+
+
 def states():
     """Whether each of them runs and since when, how often Docker had to start it again, and whether
     it was killed for want of memory.
@@ -89,9 +112,9 @@ def states():
     return {who: host("state", who) for who in ("front", "server")}
 
 
-def wait_until_every_place_is_taken():
+def wait_until_every_place_is_taken(after=0):
     try:
-        wait_until(lambda: taken()[0] >= FULL_FOR, FULL_WITHIN, "every place to be taken")
+        wait_until(lambda: taken(after)[0] >= FULL_FOR, FULL_WITHIN, "every place to be taken")
     except Failed as e:
         last = [them[-1]["holds"] for them in crowd() if them]
         raise Failed(f"{e}. Each should hold {SHARE}, and they hold {last}") from e
@@ -120,10 +143,10 @@ def crowd():
     return [lines(f"{WORK}/crowd-{n + 1}") for n in range(CROWD)]
 
 
-def taken():
+def taken(after=0):
     """For how long all places were taken at the same time, from when, and until when."""
     said = sorted((each["at"], n, each["holds"] == SHARE)
-                  for n, them in enumerate(crowd()) for each in them)
+                  for n, them in enumerate(crowd()) for each in them if each["at"] > after)
     had, since, longest = [0] * CROWD, None, (0, 0, 0)
     for at, n, has_all in said:
         had[n] = at if has_all else 0
@@ -177,7 +200,7 @@ def a_full_front(office, again, *more):
         yield asset
     finally:
         host("clients-go")
-    host("server")
+        host("server")
     office.agree(again)
 
 
@@ -198,6 +221,45 @@ def newcomers_at_once(office, again):
             f"{median_and_most(beside)}")
 
 
+def newcomers_on_a_slow_machine(office, again):
+    """The front gives each of them 5 seconds for the handshake, and the server a second for a place.
+    So whoever is not served in time gets no page, and then b21 fails.
+    """
+    with a_full_front(office, again, "unasked"):
+        share = {who: host("slow", who) for who in ("busy-front", "server")}
+        host("clients", "newcomers", str(CROWD), "busy-front", str(UNFINISHED // CROWD))
+        # No other test has these numbers, and the files of b16 may still be there.
+        took = [burst(turn) for turn in range(2 * BURSTS, 3 * BURSTS)]
+    return (f"the front had {share['busy-front']}, and the server {share['server']}\n{UNFINISHED} came "
+            f"{BURSTS} times, and the last of them had its page after {median_and_most(took)}")
+
+
+def an_address_for_everybody(office, again):
+    """Everybody in the crowd has an address of their own. Docker does not ask this front, because it
+    would do so every second and take a place each time.
+    """
+    asset, _ = the_largest(office)
+    office.hang_up()
+    host("front", "web", "busy-front", "web", "unasked")
+    settled = time.time() + SETTLED
+    try:
+        host("many", "busy-front", asset, str(UNFINISHED))
+        wait_until_every_place_is_taken(settled)
+        took = [somebody_else("busy-front", asset)]
+        front, server = healthcheck("busy-front"), healthcheck("server")
+        for _ in range(BURSTS):  # each time, one of the crowd goes, and comes back
+            wait_until_the_crowd_has_every_place()
+            took.append(somebody_else("busy-front", asset))
+            # Or this has tried nothing.
+            wait_until_the_crowd_has(lambda has: sum(has) < PLACES, 5, "one place fewer")
+    finally:
+        host("clients-go")
+    office.agree(again)
+    return (f"somebody else had a page {len(took)} times, after {median_and_most(took)}\nthe front "
+            f"said after {front * 1000:.0f} ms that it is well, and the server after "
+            f"{server * 1000:.0f}")
+
+
 def median_and_most(seconds):
     return f"{statistics.median(seconds) * 1000:.0f} ms, once {max(seconds) * 1000:.0f} ms"
 
@@ -209,9 +271,7 @@ def passwords_checked():
 def burst(turn):
     """All of them come once. Returns the seconds until the last one had its page."""
     wait_until_the_crowd_has_every_place()
-    with open(f"{BURST}.new", "w") as f:
-        json.dump([turn, time.time() + 0.2], f)
-    os.replace(f"{BURST}.new", BURST)
+    tell(BURST, json.dumps([turn, time.time() + 0.2]))
     try:
         wait_until(lambda: len(answers(turn)) == UNFINISHED, 20, "all newcomers to be done")
         got = answers(turn)
@@ -276,13 +336,147 @@ def left():
     return each
 
 
+def server_is_away(office, again):
+    """People go on coming, and the front holds them until the server is back, but not for ever."""
+    office.hang_up()
+    told = []
+    # Killed, for longer than anybody waits. Then stopped, and made anew.
+    for goes, comes_back, away in ((kill, start, AWAY + 1.5), (stop, host, 1)):
+        goes("server")
+        gone = time.monotonic()
+        visitors = int((away + 2) / A_VISITOR_EACH)
+        with ThreadPoolExecutor(visitors) as pool:
+            visits = pool.map(visit, [n * A_VISITOR_EACH for n in range(visitors)])
+            time.sleep(away)
+            comes_back("server")
+        office.agree(again)
+        told.append(who_waited(list(visits), gone, away))
+    return "\n".join(told)
+
+
+def visit(after):
+    """Somebody comes after so many seconds, and wants the page. Returns when that was, how long it
+    took, and what came.
+    """
+    time.sleep(after)
+    visitor, came = Office(), time.monotonic()
+    visitor.patience = 2 * AWAY
+    try:
+        got, _ = visitor.ask("GET", "/")
+    except Exception as e:  # whatever it is, the test says so
+        got = repr(e)
+    took = time.monotonic() - came
+    visitor.hang_up()
+    return came, took, got
+
+
+def who_waited(visits, gone, away):
+    """Whether each had the page as soon as there was one, or was let go before that."""
+    pages = [came + took for came, took, got in visits if got == 200]
+    check(pages, f"nobody has had a page: {visits}")
+    back = min(pages)
+    let_go, waited = [], []
+    for came, took, got in visits:
+        if got != 200:
+            let_go.append(took)
+            # The front looks for the server ten times in a second.
+            right = AWAY - 1 < took < AWAY + 1 and came + took < back + 0.5
+        elif came < back:
+            right = took < AWAY + 1
+        else:
+            right = took < NEWCOMER_WAITS
+        # Before that moment nobody had told the server to come back.
+        if got == 200 and came < gone + away:
+            waited.append(took)
+        check(right, f"the first page came {back - gone:.1f} s after the server had gone. Somebody "
+                     f"who came after {came - gone:.1f} s got {got}, and that took {took:.1f} s")
+    check(waited, "nobody who came while the server was away has had the page")
+    if away > AWAY:
+        check(let_go, "nobody was let go, and the server was away for so long")
+        check(max(waited) > AWAY - 2, f"nobody has waited for longer than {max(waited):.1f} s")
+    others = f", and {len(let_go)} were let go, the first after {min(let_go):.1f} s" if let_go else ""
+    return (f"the first page came {back - gone:.1f} s after the server had gone\n"
+            f"{len(waited)} waited for it, for {max(waited):.1f} s at most{others}")
+
+
+def nobody_reads(office):
+    """One of the crowd, all alone. It has a place at the front and one at the server, and goes on
+    asking until it has neither.
+    """
+    asset, _ = the_largest(office)
+    browser = Browser("", "front", asset)
+    wait_until(browser.ask, 10, "nothing to go any more")
+    stuck_at, enough = browser.went_at, browser.sent + MORE
+    heard = []
+
+    def is_heard_again():
+        """What it says has nobody to go to now, so the front takes it all."""
+        with contextlib.suppress(ssl.SSLWantWriteError):
+            while browser.sent < enough:
+                browser.send()
+                heard.append(time.monotonic())
+        return browser.sent >= enough
+
+    def is_let_go():
+        try:
+            browser.send()
+        except ssl.SSLWantWriteError:
+            pass
+        except OSError:
+            return True
+        return False
+
+    wait_until(is_heard_again, SERVER_LETS_GO + 5, "the server to let go of it")
+    alone_at = heard[0]
+    wait_until(is_let_go, FRONT_LETS_GO + 5, "the front to let go of it")
+    server, front = alone_at - stuck_at, time.monotonic() - alone_at
+    browser.connection.close()
+    check(abs(server - SERVER_LETS_GO) < 3, f"the server let go of it after {server:.1f} s")
+    check(abs(front - FRONT_LETS_GO) < 2, f"the front let go of it after {front:.1f} s more")
+    return f"the server let go of it after {server:.1f} s, and the front {front:.1f} s later"
+
+
+def full_front_is_killed(office, again):
+    """As many people as it had come to the next one at once, and the server must have room for them.
+    If it held the places of the first ones for a second more, it would say so, and 0b would see that.
+    """
+    asset, _ = the_largest(office)
+    office.hang_up()
+    host("front", "web", "busy-front", "web")
+    try:
+        host("clients", "crowd", str(CROWD), "busy-front", asset, "0")
+        wait_until_the_crowd_has_every_place()
+        tell(NEXT, "front")
+        wait_until_the_crowd_has(lambda has: has == [0] * CROWD, 5, "nobody at the next front yet")
+        kill("busy-front")
+        killed = time.monotonic()
+        took = somebody_else("front", asset)
+        wait_until_the_crowd_has_every_place()
+        full_again = time.monotonic() - killed
+    finally:
+        host("clients-go")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(NEXT)
+    check(full_again < FULL_AGAIN, f"the next front was full only after {full_again:.1f} s")
+    office.agree(again)
+    return (f"the next front had all {PLACES} after {full_again:.1f} s, and somebody else had a page "
+            f"after {took * 1000:.0f} ms")
+
+
+def tell(path, text):
+    """In one piece, because the others look all the time."""
+    with open(f"{path}.new", "w") as f:
+        f.write(text)
+    os.replace(f"{path}.new", path)
+
+
 def phones_without_engine():
     """The program is there, and what it passes phones on to is not."""
     host("front", "phones", "phones-front", "desks")
     host("healthy", "phones-front")
     browser = ssl.create_default_context(cafile=AUTHORITY)
     browser.maximum_version = ssl.TLSVersion.TLSv1_2  # as an old phone
-    with socket.create_connection(("phones-front", 5061), timeout=2 * ENGINE_AWAY) as plain, \
+    with socket.create_connection(("phones-front", 5061), timeout=2 * AWAY) as plain, \
          browser.wrap_socket(plain, server_hostname=PHONES_NAME) as phone:
         started = time.monotonic()
         try:
@@ -293,6 +487,6 @@ def phones_without_engine():
             got = b""
         took = time.monotonic() - started
     check(not got, f"somebody has answered {got}")
-    check(ENGINE_AWAY - 1 < took < ENGINE_AWAY + 2, f"it was let go after {took:.1f} s")
+    check(AWAY - 1 < took < AWAY + 2, f"it was let go after {took:.1f} s")
     host("says", "phones-front", "engine_away")
     return f"a phone with TLS 1.2 was let go after {took:.1f} s"
