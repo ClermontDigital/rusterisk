@@ -800,10 +800,13 @@ test("a desk phone that signs in from two places is named, with what the office 
     id: "second-places",
     title: "A desk phone signs in from two places",
     text:
-      "A password in two phones lets only one of them ring at a time. If you do not know the " +
-      "other phone, give the one that is named here a new password: add a desk phone to its " +
-      "extension, enter the new username and password in your phone, and then remove the old one.",
-    items: [`The phone d1 of extension 101, from ${OFFICE} and ${ELSEWHERE}`],
+      "A password in two phones lets only one of them ring at a time. If both are yours, add a " +
+      "desk phone for one of them, and enter the new username and password in it. This notice " +
+      "then goes away after a day. If you do not know the other phone, somebody else can make " +
+      "and take calls with your extension. Add a desk phone to it, enter the new username and " +
+      "password in your phone, and then remove the one with the username that is named here.",
+    items: [`The phone d1 of extension 101, from the network addresses ${OFFICE} and ${ELSEWHERE}`],
+    areRestless: true,
   });
 });
 
@@ -813,8 +816,9 @@ test("phones between the same two addresses are named together, whichever comes 
   const [notice] = hint(...now);
   assert.equal(notice?.title, "3 desk phones sign in from two places");
   assert.deepEqual(notice?.items, [
-    `2 phones, all from ${OFFICE} and ${ELSEWHERE}: d1 of extension 101 and d9 of extension 1002`,
-    `The phone d2 of extension 102, from ${ELSEWHERE} and ${third}`,
+    `2 phones, all from the network addresses ${OFFICE} and ${ELSEWHERE}: d1 of extension 101 ` +
+      "and d9 of extension 1002",
+    `The phone d2 of extension 102, from the network addresses ${ELSEWHERE} and ${third}`,
   ]);
   // Each of them has moved to its other address, and nothing is new for whoever hears it.
   const later = now.map((phone) => ({

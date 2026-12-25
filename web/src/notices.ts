@@ -22,6 +22,8 @@ export interface Notice {
   text: string;
   /** What it is about, when that can be more than one. */
   items?: string[];
+  /** Whether the items change so often that nobody wants to hear each change. */
+  areRestless?: boolean;
   /** Whether it has the button that gives the call engine the last change again. */
   canTryAgain?: boolean;
 }
@@ -599,7 +601,7 @@ function secondPlaces({ second_places: places }: Status): Notice[] {
   if (phones.length === 0) return [];
   const between = new Map<string, string[]>();
   for (const { username, extension, address, also_at } of phones) {
-    const both = sentenceList([address, also_at].sort());
+    const both = `the network addresses ${sentenceList([address, also_at].sort())}`;
     between.set(both, [...(between.get(both) ?? []), `${username} of extension ${extension}`]);
   }
   const atLeast = phones.length < MOST_SECOND_PLACES ? "" : "At least ";
@@ -611,15 +613,18 @@ function secondPlaces({ second_places: places }: Status): Notice[] {
           ? "A desk phone signs in from two places"
           : `${atLeast}${phones.length} desk phones sign in from two places`,
       text:
-        "A password in two phones lets only one of them ring at a time. If you do not know the " +
-        "other phone, give the one that is named here a new password: add a desk phone to its " +
-        "extension, enter the new username and password in your phone, and then remove the old " +
-        "one.",
+        "A password in two phones lets only one of them ring at a time. If both are yours, add a " +
+        "desk phone for one of them, and enter the new username and password in it. This notice " +
+        "then goes away after a day. If you do not know the other phone, somebody else can make " +
+        "and take calls with your extension. Add a desk phone to it, enter the new username and " +
+        "password in your phone, and then remove the one with the username that is named here.",
       items: [...between].map(([both, names]) =>
         names.length === 1
           ? `The phone ${sentenceList(names)}, from ${both}`
           : `${names.length} phones, all from ${both}: ${sentenceList(names)}`,
       ),
+      // With three phones on one password, the engine names two other addresses each time.
+      areRestless: true,
     },
   ];
 }
