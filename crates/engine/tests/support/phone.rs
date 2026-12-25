@@ -208,7 +208,8 @@ impl Phone {
         self.heard.borrow().contains(text)
     }
 
-    /// The next message has to begin like this. Only a 100 may come before it.
+    /// The next message has to begin like this. Only a 100 may come before it, or the question
+    /// whether the phone is still there. That one gets its answer, as from any phone.
     #[track_caller]
     pub fn expect(&self, start: &str) -> Message {
         loop {
@@ -217,6 +218,10 @@ impl Phone {
                 return message;
             }
             let instead = &message.start;
+            if instead.starts_with("OPTIONS ") {
+                self.answer(&message, "200 OK", message.header("to"), "");
+                continue;
+            }
             let number = &self.number;
             assert!(
                 instead.starts_with("SIP/2.0 100"),
