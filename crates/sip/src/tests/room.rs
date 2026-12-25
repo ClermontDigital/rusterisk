@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use types::{GivenName, WayIn, limits};
+use types::{GivenName, TrunkId, WayIn, limits};
 
 use super::*;
 use crate::{
@@ -56,9 +56,12 @@ fn is_in_vain(world: &mut World, at: &str, is_home: bool) {
     assert_eq!((*is_at_home, dialled.as_str()), (is_home, "000"));
 }
 
-/// Calls 000. `None`: there was no room, and the exchange has heard of that.
+/// Calls 000 a second later, so that the exchange hears of each call alone. `None`: there was no
+/// room, and the exchange has heard of that.
 #[track_caller]
 fn dials(world: &mut World, phone: &mut Phone, is_home: bool) -> Option<LegId> {
+    world.wait(1.0);
+    world.packets.clear();
     phone.invite(world, "000");
     let got = world.got(&phone.at);
     let codes: Vec<&str> = got.iter().map(Got::what).collect();
@@ -227,5 +230,141 @@ fn calls_of_phones_take_no_room_from_strangers() {
     for over_tls in [false, true] {
         let calls = strangers_call(&mut world, over_tls);
         assert_eq!(calls, limits::STRANGER_LEGS, "{over_tls}");
+    }
+}
+
+/// How many calls the exchange has heard of that nobody took, in how many events.
+#[track_caller]
+fn counts_in_vain(world: &mut World) -> (u32, usize) {
+    let counts = world.events.drain(..).filter_map(|event| match event {
+        SignalEvent::InVain { count, .. } => Some(count),
+        SignalEvent::Called { .. } => None,
+        other => panic!("{other:?}"),
+    });
+    let counts: Vec<u32> = counts.collect();
+    (counts.iter().sum(), counts.len())
+}
+
+#[test]
+fn whoever_dials_too_often_takes_nothing_from_the_phone_at_home() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    ben.register(&mut world);
+    let mut other = Phone::new(BEN, "ben's", "192.168.1.99:5060");
+    for n in 0..30 {
+        other.invite(&mut world, "000");
+        let is_taken = n < limits::EMERGENCY_LEGS_PER_DEVICE;
+        world.got_one(&other.at, if is_taken { "100" } else { "503" });
+    }
+    let refused = 30 - u32::try_from(limits::EMERGENCY_LEGS_PER_DEVICE).unwrap();
+    assert_eq!(counts_in_vain(&mut world), (1, 1));
+    ben.invite(&mut world, "000");
+    world.got_one(BEN_AT, "100");
+    let SignalEvent::Called { is_at_home, .. } = world.event() else {
+        panic!("no call");
+    };
+    assert!(is_at_home);
+    world.wait(1.0);
+    assert_eq!(counts_in_vain(&mut world), (refused - 1, 1));
+    world.wait(10.0);
+    world.no_event();
+}
+
+/// So nobody takes up memory who only sends something, and no phone that signs in.
+#[test]
+fn only_a_call_for_help_with_a_good_signature_is_counted() {
+    let mut world = World::new();
+    let counts = |world: &World| format!("{:?}", world.sip.dials);
+    let nobody = counts(&world);
+    let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+    for n in 10..40 {
+        let at = format!("192.168.1.{n}:5060");
+        let mut phone = Phone::new(ANNA, "not hers", &at);
+        phone.signed(&mut world, "INVITE", NUMBER, "<sip:000@a>", &more);
+        world.got_one(&at, "401");
+    }
+    Phone::ben().register(&mut world);
+    let mut anna = Phone::anna();
+    anna.invite(&mut world, "102");
+    assert_eq!(counts(&world), nobody);
+    anna.invite(&mut world, "000");
+    assert_ne!(counts(&world), nobody);
+}
+
+#[test]
+fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
+    use types::Caller::{Stranger, Trunk};
+    let at = "192.168.1.77:5060";
+    let given = GivenName::new(DeviceId::parse(ANNA).unwrap());
+    for (peer, has_limit) in [
+        (Stranger(WayIn::LocalNetwork), true),
+        (Stranger(WayIn::Tls(given)), true),
+        // A provider sends what all of its calls need.
+        (Trunk(TrunkId(1)), false),
+    ] {
+        let mut world = World::new();
+        let phone = Caller {
+            phone: Phone::anna(),
+            invite: String::new(),
+            leg: leg(1),
+        };
+        let calls = [1, 2].map(|n| {
+            is_calling(&mut world, n, None);
+            let id = LegId {
+                lane: Lane::Emergency,
+                ..leg(u64::try_from(n).unwrap())
+            };
+            let mut leg = world.sip.legs.take(id).unwrap();
+            leg.peer = peer.clone();
+            world.sip.legs.put(world.now, leg);
+            answer(&mut world, id);
+            let ok = world.got_one(at, "200");
+            world.send(at, &phone.within("ACK", &ok, ""));
+            assert_eq!(world.event(), SignalEvent::Confirmed { leg: id });
+            ok
+        });
+        let ask = |world: &mut World, ok: &Got, method: &str, code: &str| {
+            world.packets.clear();
+            world.send(at, &phone.within(method, ok, ""));
+            world.got_one(at, code);
+        };
+        for n in 0..30 {
+            let is_too_much = has_limit && n >= limits::REQUESTS_PER_SECOND;
+            let code = if is_too_much { "500" } else { "200" };
+            ask(&mut world, &calls[0], "OPTIONS", code);
+        }
+        // Another call has its own room, and hanging up needs none.
+        ask(&mut world, &calls[1], "OPTIONS", "200");
+        world.wait(1.0);
+        ask(&mut world, &calls[0], "OPTIONS", "200");
+        for _ in 0..30 {
+            ask(&mut world, &calls[0], "BYE", "200");
+        }
+    }
+}
+
+#[test]
+fn the_log_says_once_a_minute_that_calls_for_help_were_not_taken() {
+    let lines = Lines::default();
+    with_log(&lines, || {
+        let mut world = World::new();
+        let mut anna = Phone::anna();
+        for _ in 0..limits::EMERGENCY_LEGS_PER_DEVICE + 2 {
+            anna.invite(&mut world, "000");
+        }
+        world.wait(limits::EMERGENCY_LOG_EVERY.as_secs_f64());
+        for _ in 0..30 {
+            anna.invite(&mut world, "000");
+        }
+    });
+    let lines = lines.lock().unwrap();
+    let lines: Vec<&String> = lines.iter().filter(|it| it.contains("not taken")).collect();
+    let [first, second] = lines[..] else {
+        panic!("{lines:?}");
+    };
+    for (line, unsaid) in [(first, "unsaid=0 "), (second, "unsaid=1 ")] {
+        for part in ["ERROR ", unsaid, SHORT, "address=192.168.1.11 ", "no room"] {
+            assert!(line.contains(part), "no {part:?} in {line}");
+        }
     }
 }

@@ -474,7 +474,7 @@ fn a_fault_before_a_call_for_help_is_answered() {
     breaks_and_ends(&mut world, leg, |sip, now, out| {
         sip.order(now, SignalOrder::Progress { leg, early: None }, out);
     });
-    world.got_one(ANNA_AT, "500");
+    world.got_one(ANNA_AT, "503");
 }
 
 /// Something that breaks every time must not go on for ever.
@@ -796,7 +796,7 @@ fn a_call_for_help_that_breaks_at_once_is_told_all_the_same() {
     let [(_, reply)] = &out.packets[..] else {
         panic!("{out:?}");
     };
-    assert!(reply.starts_with(b"SIP/2.0 500 "));
+    assert!(reply.starts_with(b"SIP/2.0 503 "));
     world.no_leg_is_left();
 }
 
