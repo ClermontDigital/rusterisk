@@ -322,7 +322,7 @@ async fn no_id_comes_twice_and_no_port_moves() {
         let made = changed.made.unwrap();
         (made.id.0 - 1_800_000_000, made.our_port)
     };
-    let id = |after| TrunkId(1_800_000_000 + after);
+    let id = |after: u32| TrunkId(1_800_000_000 + after);
     assert_eq!(add_at(first(), 0).await, (0, 5062));
     // Two in one second, and one after the clock was put back.
     assert_eq!(add_at(another("Two", "07 5550 0002"), 0).await, (1, 5063));
