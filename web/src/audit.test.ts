@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import type { AuditEntry } from "./api.ts";
-import { describe, timeOf } from "./audit.ts";
+import { byDay, describe, outOfPlace, timeOf } from "./audit.ts";
+import { dateAndTime } from "./time.ts";
 
 const ENTRY: AuditEntry = {
   id: 1,
@@ -84,7 +85,7 @@ test("a refused sign-in is not blamed on the account that was tried", () => {
   );
 });
 
-test("an emergency call says whether it connected", () => {
+test("an emergency call says whether it was answered", () => {
   const call = { who: { kind: "device", name: "d1" }, number: "000", address: null };
   assert.equal(
     text({ ...call, action: "emergency_call_failed" }),
@@ -93,12 +94,12 @@ test("an emergency call says whether it connected", () => {
   );
   assert.equal(
     text({ ...call, action: "emergency_call", extension: null, device: "d1" }),
-    "The phone d1 called 000, and the call connected",
+    "The phone d1 called 000, and the call was answered",
   );
   assert.equal(
     text({ ...call, action: "emergency_call_tried" }),
-    "Extension 101 called 000. A phone line was tried. If it answered, another entry says so. " +
-      "Without one, the call most likely did not connect",
+    "Extension 101 called 000. A phone line was tried. If it was answered, another entry says " +
+      "so, or an entry counts it. Without either, it is not known here if it was answered",
   );
   assert.equal(
     text({
@@ -110,15 +111,21 @@ test("an emergency call says whether it connected", () => {
     "An unknown phone called 000. No phone line was tried, so the call did not reach emergency " +
       "services",
   );
-  // The server could not read it, or is newer than this page. It is still one.
-  for (const action of ["emergency_call_unread", "emergency_call_new"]) {
-    const line = describe({ ...ENTRY, action, extension: null });
-    assert.equal(line.kind, "emergency");
-    assert.equal(
-      line.text,
-      "An unknown phone called an emergency number. It is not known here if the call connected",
-    );
-  }
+  // The phone can be one that has signed in, so it is not called unknown.
+  const unread = describe({ ...ENTRY, action: "emergency_call_unread", extension: null });
+  assert.equal(unread.kind, "emergency");
+  assert.equal(
+    unread.text,
+    "Somebody called an emergency number. The server could not read who it was, or whether the " +
+      "call was answered",
+  );
+  // The server is newer than this page. It is still one.
+  const other = describe({ ...ENTRY, action: "emergency_call_new", extension: null });
+  assert.equal(other.kind, "emergency");
+  assert.equal(
+    other.text,
+    "An unknown phone called an emergency number. It is not known here if the call was answered",
+  );
 });
 
 const PHONE = { kind: "device", name: "d1" };
@@ -146,12 +153,89 @@ test("calls that have no entry of their own are counted, for a phone or for all 
     "6 more calls from this phone have no entry of their own. For 2 of them a phone line was " +
       "tried.",
   ]);
+  assert.deepEqual(added(6, 6), [
+    "6 more calls from this phone have no entry of their own. For 6 of them a phone line was " +
+      "tried.",
+  ]);
   assert.deepEqual(added(1, 0, NOBODY), [
     "1 more call from a phone that has not signed in has no entry of its own.",
   ]);
   assert.deepEqual(added(6, 0, NOBODY), [
     "6 more calls from phones that have not signed in have no entry of their own.",
   ]);
+});
+
+/** The same for answered calls whose entry was left out. */
+const connected = (more_connected: number, more: number, changes: Partial<AuditEntry> = {}) =>
+  describe({
+    ...CALL,
+    action: "emergency_call_tried",
+    call: { at: ENTRY.at, more, more_tried: more, more_connected },
+    ...changes,
+  }).notes;
+
+test("answered calls without that entry are counted, whatever else is", () => {
+  assert.deepEqual(connected(0, 0), []);
+  assert.deepEqual(connected(1, 0), [
+    "At least 1 call from this phone was answered and has no entry that says so. It can be this " +
+      "call or another one.",
+  ]);
+  // They are no part of the others, and can be more.
+  assert.deepEqual(connected(5, 1), [
+    "1 more call from this phone has no entry of its own. A phone line was tried for it.",
+    "At least 5 calls from this phone were answered and have no entry that says so. This call " +
+      "can be one of them.",
+  ]);
+  // Those can be the calls of others.
+  assert.deepEqual(connected(1, 0, { who: NOBODY }), [
+    "At least 1 call from a phone that has not signed in was answered and has no entry that says " +
+      "so. It can be this call or another one.",
+  ]);
+  assert.deepEqual(connected(2, 0, { who: NOBODY }), [
+    "At least 2 calls from phones that have not signed in were answered and have no entry that " +
+      "says so. This call can be one of them.",
+  ]);
+  // What this entry says about its own call stays true.
+  for (const action of ["emergency_call", "emergency_call_failed"]) {
+    assert.deepEqual(connected(1, 0, { action }), [
+      "At least 1 call from this phone was answered and has no entry that says so.",
+    ]);
+    assert.deepEqual(connected(2, 0, { action }), [
+      "At least 2 calls from this phone were answered and have no entry that says so.",
+    ]);
+  }
+});
+
+test("the page never says that nobody answered when a line was tried", () => {
+  const tried = { ...CALL, action: "emergency_call_tried" };
+  const counts = [
+    { more: 0, more_tried: 0 },
+    { more: 6, more_tried: 2, more_connected: 0 },
+    { more: 0, more_tried: 0, more_connected: 1 },
+  ];
+  for (const count of counts) {
+    const { text, notes } = describe({ ...tried, call: { at: ENTRY.at, ...count } });
+    assert.doesNotMatch(
+      [text, ...notes].join(" "),
+      /not connect|nobody answered|not answered|did not reach/i,
+    );
+  }
+});
+
+test("a time that cannot be right is only what the clock said", () => {
+  const time = "2031-03-03T09:30:00Z";
+  const wrong = { clock_wrong: true, at: time };
+  const SAYS =
+    "It is not known when this was, because the clock was wrong then or is wrong now. The clock " +
+    `said ${dateAndTime(time)}.`;
+  const call = { at: time, more: 0, more_tried: 0 };
+  assert.deepEqual(describe({ ...CALL, ...wrong, call }).notes, [SAYS]);
+  assert.deepEqual(describe({ ...CALL, ...wrong, call: null }).notes, [SAYS]);
+  assert.deepEqual(describe({ ...ENTRY, ...wrong }).notes, [SAYS]);
+  assert.deepEqual(describe({ ...ENTRY, ...wrong, refused: true, action: "sign_in" }).notes, [
+    SAYS,
+  ]);
+  assert.deepEqual(describe({ ...CALL, clock_wrong: false }).notes, []);
 });
 
 test("a call has the time when it was made, or the page says that nobody knows it", () => {
@@ -173,6 +257,37 @@ test("a call has the time when it was made, or the page says that nobody knows i
   // Whatever else is in the record was written down at once.
   assert.deepEqual(describe({ ...ENTRY, call: null }).notes, []);
   assert.deepEqual(describe({ ...ENTRY, refused: true, action: "sign_in", call: null }).notes, []);
+});
+
+test("a call is out of place when it stands below what was written down before it", () => {
+  /** By the calendar of this computer, as the page counts the days. */
+  const at = (day: number, hour: number) => new Date(2026, 0, day, hour).toISOString();
+  const change = (id: number, day: number, hour = 12) => ({ ...ENTRY, id, at: at(day, hour) });
+  const call = (id: number, day: number, hour = 12) => ({
+    ...CALL,
+    id,
+    at: at(31, 12),
+    call: { at: at(day, hour), more: 0, more_tried: 0 },
+  });
+  const wrong = (entry: AuditEntry) => ({ ...entry, clock_wrong: true });
+  const found = (...entries: AuditEntry[]) => outOfPlace(byDay(entries));
+  const ids = (...entries: AuditEntry[]) => found(...entries).map(({ id }) => id);
+  assert.deepEqual(ids(), []);
+  assert.deepEqual(ids(call(3, 31), change(2, 30), call(1, 20)), []);
+  assert.deepEqual(ids(call(3, 28), change(2, 31), change(1, 31)), [3]);
+  // From the top, as on the page.
+  assert.deepEqual(ids(call(4, 20), change(3, 31), call(2, 21), call(1, 30)), [2, 4]);
+  assert.deepEqual(ids(call(2, 30, 23), change(1, 31, 0)), [2]);
+  // Within a day, the time changes nothing.
+  assert.deepEqual(ids(call(2, 31, 0), change(1, 31, 23)), []);
+  // The same with a time that is wrong.
+  const under = "Time not known";
+  assert.deepEqual(ids(wrong(call(2, 31)), change(1, 31)), []);
+  assert.deepEqual(ids(change(3, 31), wrong(call(2, 31)), change(1, 30)), []);
+  assert.deepEqual(found(change(3, 31), wrong(call(2, 31)), change(1, 31)), [{ id: 2, under }]);
+  assert.deepEqual(found(change(3, 20), wrong(call(2, 31)), change(1, 31)), [{ id: 2, under }]);
+  // Only calls to emergency numbers are worth a sentence.
+  assert.deepEqual(ids(change(2, 20), change(1, 31)), []);
 });
 
 test("nobody is said to have called who has only been named", () => {
