@@ -43,7 +43,7 @@ fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<Short
         leg,
         record: record_of(leg),
         from: from.clone(),
-        address: address.into(),
+        address: whence(from, address),
         is_at_home: matches!(from, Caller::Device(_)) && address != SOMEWHERE,
         dialled: Dialled::parse("106").unwrap(),
         unknown: None,
@@ -177,7 +177,7 @@ fn after_a_restart_the_counts_go_on() {
         let entry = Entry::Emergency {
             record: record_of(theirs(100 + n)),
             by: phone("101"),
-            address: AT_HOME.into(),
+            address: Where::Direct(AT_HOME.into()),
             dialled: Dialled::parse("000").unwrap(),
             office: None,
             tried: None,
@@ -234,7 +234,7 @@ fn a_call_that_was_not_taken_counts_where_it_comes_from() {
         let out = bench.signal(SignalEvent::InVain {
             record: record_of(theirs(n)),
             from: phone("101"),
-            address: address.into(),
+            address: Where::Direct(address.into()),
             is_at_home: address != SOMEWHERE,
             dialled: Dialled::parse("000").unwrap(),
             count: 1,

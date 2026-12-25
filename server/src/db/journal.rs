@@ -1,6 +1,6 @@
 //! What the call engine has written down, as it said it.
 
-use ::types::{JournalId, Timestamp};
+use ::types::{Caller, JournalId, Timestamp, WayIn};
 use link::{Entry, Store};
 use sqlx::{Row, SqliteConnection};
 
@@ -167,12 +167,14 @@ impl Db {
                 ..
             }) => EmergencyCall {
                 device: match by {
-                    ::types::Caller::Device(device) => Some(device),
+                    Caller::Device(device) => Some(device),
                     // A name that a stranger has given proves nothing, so the phone of that name
                     // is not the one that called.
-                    ::types::Caller::Stranger(_) | ::types::Caller::Trunk(_) => None,
+                    Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
+                        None
+                    }
                 },
-                address: Some(*address),
+                address: Some(address.ip()),
                 number: Some(dialled.as_str()),
                 outcome: match (connected, tried) {
                     (true, _) => Outcome::Connected,

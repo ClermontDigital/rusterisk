@@ -18,7 +18,7 @@ use std::{
 
 use link::Entry;
 use types::{
-    Caller, DeviceId, GivenName, RecordId, Timestamp, TrunkId, WayIn,
+    Caller, DeviceId, GivenName, RecordId, Timestamp, TrunkId, WayIn, Where,
     limits::{
         DEVICES, RECORD_A_DAY, RECORD_DAY, RECORD_MOST, RECORD_SELDOM, RECORD_THEN_EVERY,
         RECORD_WHOLE_OF_ADDRESS, RECORD_WHOLE_OF_DEVICE, RECORD_WHOLE_OF_STRANGERS, RECORD_WITHIN,
@@ -152,13 +152,7 @@ struct Past {
 
 impl Crowd {
     /// `is_at_home` says this of a device that calls from this address.
-    pub fn whose(
-        &mut self,
-        now: Duration,
-        by: &Caller,
-        address: IpAddr,
-        is_at_home: bool,
-    ) -> Whose {
+    pub fn whose(&mut self, now: Duration, by: &Caller, address: Where, is_at_home: bool) -> Whose {
         let now = clock(now);
         match by {
             Caller::Device(id) if self.has_place(id) => {
@@ -169,8 +163,11 @@ impl Crowd {
                 }
             }
             Caller::Stranger(WayIn::Tls(given)) => Whose::OverTls(self.over_tls.place(now, given)),
+            // Only names that nobody has proved have a place there, and nothing over the internet
+            // takes one from an address on a local network.
+            Caller::Device(_) if address.is_encrypted() => Whose::OverTls(None),
             Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => {
-                Whose::Local(self.local.place(now, &address))
+                Whose::Local(self.local.place(now, &address.ip()))
             }
         }
     }

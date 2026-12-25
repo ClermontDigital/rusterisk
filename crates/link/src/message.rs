@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
     JournalId, KeyHash, OfficeId, PhoneModel, RecordId, RequestId, Timestamp, TrunkId, TrunkState,
-    UseId, limits,
+    UseId, Where, limits,
 };
 
 use crate::{Broken, Site};
@@ -190,7 +190,9 @@ pub enum Entry {
     Emergency {
         record: RecordId,
         by: Caller,
-        address: IpAddr,
+        /// In JSON it is `address` and `encrypted`.
+        #[serde(flatten)]
+        address: Where,
         dialled: Dialled,
         /// Where the phone was. `None`: the engine has no site, or the search for the office broke.
         office: Option<OfficeId>,
@@ -301,7 +303,10 @@ pub struct EngineStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneStatus {
     pub device: DeviceId,
-    pub address: IpAddr,
+    /// In JSON it is `address` and `encrypted`, whether what it sends and gets on its way to us is
+    /// encrypted.
+    #[serde(flatten)]
+    pub address: Where,
     /// For desk phones only: the other address, once the phone has come back twice within
     /// `limits::SECOND_PLACE_WITHIN` to one that it had left, with the `Call-ID` that it had there
     /// and with another one in between at the other address. The same `Call-ID` counts as another
@@ -316,8 +321,6 @@ pub struct PhoneStatus {
     pub also_at: Option<IpAddr>,
     /// When it came to this place. Signing in again there changes nothing.
     pub since: Timestamp,
-    /// What it sends and gets on its way to us.
-    pub encrypted: bool,
     pub model: Option<PhoneModel>,
     /// Whether it still replies when the engine asks. `None`: it has not replied yet, or not since
     /// it was silent. Some phones never do, and work all the same.
