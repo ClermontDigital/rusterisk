@@ -23,7 +23,7 @@ use tracing::warn;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use types::{Lane, Net, Private, limits, may_be_named};
 
-use crate::complaints::Discreet;
+use crate::{complaints::Discreet, link::IS_A_REST};
 
 const SITE_FILE: &str = "RUSTERISK_SITE_FILE";
 const ADDRESS: &str = "RUSTERISK_ADDRESS";
@@ -317,14 +317,6 @@ impl Settings {
         !self.local.iter().any(|net| net.address.is_ipv4())
     }
 
-    /// Where a phone can be that may call for help without a sign-in.
-    pub fn without_sign_in(&self) -> Vec<Net> {
-        match self.emergency_without_sign_in {
-            true => self.local.clone(),
-            false => Vec::new(),
-        }
-    }
-
     /// The same for the local networks, once the office address is known. `route` is the address of
     /// the default route, if there is one.
     pub fn warning_at(&self, office: IpAddr, route: Option<Ipv4Addr>) -> Option<&'static str> {
@@ -454,6 +446,9 @@ pub fn read_site(file: &Path) -> Result<Site, StartError> {
         file: file.into(),
         broken,
     })?;
+    if site.revision == 0 {
+        return Err(cannot(IS_A_REST.into()));
+    }
     Ok(site)
 }
 
@@ -656,14 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_that_may_call_for_help_without_a_sign_in_is_in_a_local_network() {
-        let mut settings = settings(&[(LOCAL_NETS, "10.1.0.0/16")]).unwrap();
-        assert_eq!(settings.without_sign_in(), settings.local);
-        settings.emergency_without_sign_in = false;
-        assert_eq!(settings.without_sign_in(), []);
-    }
-
-    #[test]
     fn a_list_with_this_machine_in_it_is_told_only_in_a_data_centre() {
         let office = IpAddr::from([10, 1, 2, 3]);
         let route = Some(Ipv4Addr::new(10, 2, 0, 1));
@@ -856,6 +843,11 @@ mod tests {
                 "\n  extension b60e3a5d18c7429f9e02d47f6a1c8b35: Each extension",
             ),
             ("\"format\": 1,", "\"format\": 2,", "\n  site: The format"),
+            (
+                "\"revision\": 7",
+                "\"revision\": 0",
+                "what was left of another one",
+            ),
         ] {
             let json = EXAMPLE.replacen(from, to, 1);
             let error = read(&json).unwrap_err();

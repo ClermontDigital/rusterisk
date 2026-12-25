@@ -103,6 +103,9 @@ pub trait Signalling: Send + 'static {
     fn is_at_home(&self, device: &DeviceId, address: Where) -> bool;
     /// Who has sent something from where no phone can be, and how often.
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
+    /// Whether phones on local networks can call for help without a sign-in, although the settings
+    /// say that they cannot.
+    fn strangers_may_call_anyway(&self) -> bool;
     /// Whether a phone at this address is signed in, or the other end of an open leg is there.
     fn knows(&self, address: IpAddr) -> bool;
     /// The addresses that it has known since this was last asked, and does not any more.
@@ -171,6 +174,10 @@ impl Signalling for Sip {
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
         Sip::dropped(self)
+    }
+
+    fn strangers_may_call_anyway(&self) -> bool {
+        Sip::strangers_may_call_anyway(self)
     }
 
     fn knows(&self, address: IpAddr) -> bool {
@@ -376,6 +383,7 @@ impl<S: Signalling> NetworkThread<S> {
             Order::Look(mut seen, say) => {
                 seen.phones = self.signalling.phones(self.clock.now());
                 seen.dropped = self.signalling.dropped();
+                seen.strangers_may_call_anyway = self.signalling.strangers_may_call_anyway();
                 let _ = say.send(seen);
             }
         }
@@ -792,6 +800,10 @@ mod tests {
 
         fn dropped(&self) -> Vec<(IpAddr, u32)> {
             vec![(HERE.into(), 5)]
+        }
+
+        fn strangers_may_call_anyway(&self) -> bool {
+            true
         }
 
         fn knows(&self, address: IpAddr) -> bool {
@@ -1857,6 +1869,7 @@ mod tests {
             emergency_legs: 0,
             phones: vec![signed_in(device(1))],
             dropped: vec![(HERE.into(), 5)],
+            strangers_may_call_anyway: true,
         };
         assert_eq!(seen.await, Ok(expected));
     }
