@@ -179,6 +179,7 @@ mod tests {
             seen_at: None,
             unlisted: vec![address; 1_000],
             unknown: vec![Dialled::parse("101").unwrap(); 1_000],
+            lacks_password: false,
         };
         let office = OfficeStatus {
             office: OfficeId(1),

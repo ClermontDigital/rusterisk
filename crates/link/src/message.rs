@@ -393,6 +393,9 @@ pub struct LineStatus {
     pub unlisted: Vec<IpAddr>,
     /// Numbers that were called and are none of the site. The last ones.
     pub unknown: Vec<Dialled>,
+    /// See `Trunk::lacks_password`. The server sends the password once it can read it again.
+    #[serde(default)]
+    pub lacks_password: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
