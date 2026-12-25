@@ -76,6 +76,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'restore without yes' back-server 's/; test "\$answer" = yes$//'
   broken 'the question of restore waits for ever' back-server 's/^  began=\$SECONDS; read -t 300 -rp /  began=$SECONDS; read -rp /'
   broken 'the question of restore ends after its time without a word about that' back-server 's/ -lt 300 || next=.Nothing was changed. The question waits for 5 minutes[^;]*; false; }/ -lt 300; false; }/'
+  broken 'the line of the question of restore is not ended when nobody answers' back-server 's/{ test ! -t 0 || echo >&2; test /{ test /'
   broken 'restore without the mark' back-server 's/rm -f "\${data:?}\/machine" /rm -f /'
   broken 'the mark comes last' back-server 's/^  rm -f "\${data:?}\/machine" .*/  rm -f "${trial:?}"/; s/^rm "\${trial:?}"; sync/&; test "$how" != restore || rm -f "${data:?}\/machine"/'
   broken 'any word counts as nothing' back-server '/^test -z "\$how"/d'
@@ -139,6 +140,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'goes on without yes' replace 's/; test "\$answer" = yes$//'
   broken 'the question waits for ever' replace 's/^began=\$SECONDS; read -t 300 -rp /began=$SECONDS; read -rp /'
   broken 'the question ends after its time without a word about that' replace 's/ -lt 300 || next=.Nothing was changed. The question waits for 5 minutes[^;]*; false; }/ -lt 300; false; }/'
+  broken 'the line of the question is not ended when nobody answers' replace 's/{ test ! -t 0 || echo >&2; test /{ test /'
   broken 'the question does not name the hour' replace 's/Not within an hour after a call to 000. //'
   broken '.env names an image that has not worked yet' replace 's/^if use/sed -i.b "s|^$name=.*|$name=$new|" .env; if use/'
   broken 'the old one does not come back' replace 's/ use "\$old" || { next="The old one does not work either[^}]*}; echo / echo /'
@@ -439,6 +441,10 @@ late() {   # SCRIPT ARGUMENTS: the script with a question that waits 1 s and not
   sed -e 's/read -t 300 /read -t 1 /' -e 's/ -lt 300 / -lt 1 /' "$W/$1" > "$W/brief"; shift
   "$BASH" "$W/brief" "$@" < <(/bin/sleep 5; echo yes) > "$W/out" 2>&1
 }
+shown() {   # SCRIPT ARGUMENTS: the script with a question that waits 1 s, at a terminal of its own where nobody types. out is what stands on that screen. This needs ruby
+  sed -e 's/read -t 300 /read -t 1 /' -e 's/ -lt 300 / -lt 1 /' "$W/$1" > "$W/brief"; shift
+  ruby -rpty -rtimeout -e 'r, _w, pid = PTY.spawn(*ARGV); begin; Timeout.timeout(60) { loop { print r.readpartial(4096) } }; rescue EOFError, Errno::EIO; rescue Timeout::Error; Process.kill("KILL", pid); puts "It has not ended."; end' "$BASH" "$W/brief" "$@" 2>&1 | tr -d '\r' > "$W/out"
+}
 wait_for='Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine, or a docker command that one of them has started. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says. If that window is gone, its docker command is over within 3 minutes as a rule: then type this again.'
 engine() { echo "$(cut -c1-3 "$W/engine") $(sed -n 's/^ENGINE_IMAGE=//p' "$W/etc/.env" | cut -c1-3)"; }
 asks() { wc -l < "$W/asked" | tr -d ' '; }                                              # how often calls was asked
@@ -578,8 +584,9 @@ back restore; want 'restore after an update that had put its copy away and never
 for x in 1 10 11; do fresh; update; export CALLS=$x; back; want "back, and calls says $x" "$? $(state)" "1 ${OLD}trial"; has 'and it says why the pages stay shut' "$W/out" 'The engine is not there or does not have its site yet'; has 'and where to look' "$W/out" 'docker compose logs server'; again; by_word; want 'then what it says' "$(state)" "$OLD"; done
 fresh; update; export HANGS=r/s; back; want 'the wait for an old server that is not healthy ends with 0 and without a word: the pages stay shut' "$? $(state)" "1 ${OLD}trial"; has 'and it says what Docker says' "$W/out" 'Docker does not call the server healthy.'; has 'and where the reason is' "$W/out" 'The old server did not come up.'; unset HANGS; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; update; export CALLS=9; back; want 'back during a call to 000' "$? $(state)" "0 $OLD"
-want 'restore waits 5 minutes for its yes' "$(grep -c '^  began=$SECONDS; read -t 300 -rp "This puts back the data of $when, .* Type yes: " answer || { test $((SECONDS - began)) -lt 300 || next=.*; false; }; test "$answer" = yes$' "$from/back-server")" 1
+want 'restore waits 5 minutes for its yes' "$(grep -c '^  began=$SECONDS; read -t 300 -rp "This puts back the data of $when, .* Type yes: " answer || { .*test $((SECONDS - began)) -lt 300 || next=.*; false; }; test "$answer" = yes$' "$from/back-server")" 1
 fresh; update; rm "${t:?}"; late back-server restore; want 'a yes that comes after the time of the question of restore: nothing is put back, and the lock is free' "$? $(state) $(cat "$W/lock" 2> /dev/null)" "1 $NEW "; want 'and its last line says how long the question waits' "$(tail -1 "$W/out")" 'Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'
+fresh; update; rm "${t:?}"; shown back-server restore; want 'at a terminal where nobody types, the line of the question of restore is ended before the stop is named' "$(grep -c 'Type yes: $' "$W/out") $(grep -c '^STOPPED at line [0-9]*\.$' "$W/out") $(tail -1 "$W/out")" '1 1 Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'
 fresh; update; : > "$W/log"; export BAD_FILE=1; back; want 'compose.yaml or .env is not right while a trial is on: back-server stops before it removes the new server' "$? $(state)$(cat "$W/log")" "1 ${NEW}trialdocker compose config --quiet"; has 'and it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'; unset BAD_FILE; back; want 'and once they are right, the same command goes back' "$? $(state)" "0 $OLD"
 for how in '' restore; do fresh; update; if [ -n "$how" ]; then rm "${t:?}"; fi; : > "$W/log"; echo "$TRY" > "$W/lock"; back $how; want "back-server $how while another of the three scripts works" "$? $(state)$(cat "$W/log")" "1 $NEW$([ -n "$how" ] || echo trial)"; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"; done
 fresh; update; export MEANWHILE_AT='compose up' MEANWHILE="update-server $L"; back; want 'update-server is typed while the old server starts: back-server ends as it does alone' "$? $(state)" "0 $OLD"; want 'and update-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
@@ -594,7 +601,7 @@ fi
 if only replace; then
 for s in nobody server Server SERVER '.*' ''; do fresh; swap yes "$s" "$F"; want "replace $s" $? 1; want 'and nothing happened' "$(engine) $(grep -c compose "$W/log")" 'r/e r/e 0'; want 'and the line of the stop names no command' "$(grep -c '^STOPPED at line [0-9]*\.$' "$W/out")" 1; has 'and it says what there is' "$W/out" ./update-server; done
 for i in r/f:latest r/f 'r/f@sha256:12' ''; do fresh; swap yes engine "$i"; want "replace engine '$i'" $? 1; want 'and nothing happened' "$(engine)" 'r/e r/e'; done
-fresh; swap no engine "$F"; want 'without yes' "$? $(engine)" '1 r/e r/e'; has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"; has 'and the hour in the question' "$from/replace" "if runs; then cuts=yes; hour='Not within an hour after a call to 000. '"; want 'which asks for a yes, and waits 5 minutes for it' "$(grep -c '^began=$SECONDS; read -t 300 -rp "${hour}Type yes: " answer || { test $((SECONDS - began)) -lt 300 || next=.*; false; }; test "$answer" = yes$' "$from/replace")" 1
+fresh; swap no engine "$F"; want 'without yes' "$? $(engine)" '1 r/e r/e'; has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"; has 'and the hour in the question' "$from/replace" "if runs; then cuts=yes; hour='Not within an hour after a call to 000. '"; want 'which asks for a yes, and waits 5 minutes for it' "$(grep -c '^began=$SECONDS; read -t 300 -rp "${hour}Type yes: " answer || { .*test $((SECONDS - began)) -lt 300 || next=.*; false; }; test "$answer" = yes$' "$from/replace")" 1
 fresh; "$BASH" "$W/replace" engine "$F" < /dev/null > "$W/out" 2>&1; want 'a question that nobody can answer: nothing is replaced, and nothing is said about 5 minutes' "$? $(engine) $(tail -1 "$W/out")" '1 r/e r/e Nothing was changed.'
 fresh; swap yes engine "$F"; want 'with yes' "$? $(engine)" '0 r/f r/f'; has 'the way back is named after' "$W/out" "Let two phones call each other. If they do not hear each other: ./replace engine $E"
 has 'and it says what that ends' "$W/out" 'This ends every call that is up.'; want 'and nothing about desk phones or pages' "$(grep -c 'desk phone\|page' "$W/out")" 0
@@ -684,6 +691,7 @@ later; want 'and the old engine runs' "$(engine) $(cat "$W/engine.up")" 'r/e r/e
 fresh; export SLOW=1; swap yes phones "$I"; want 'replace phones, stopped by hand while Docker stops the old ones' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace phones $H"; unset SLOW
 swap yes phones "$H"; want 'then what it says, at once, with the server there: it ends well' "$? $(grep -c 'It does not run yet. It is started once more.' "$W/out")" '0 1'; later; want 'and the old phones run' "$(phones) $(cat "$W/phones.up")" 'r/h r/h yes'
 fresh; late replace engine "$F"; want 'a yes that comes after the time of the question: nothing is replaced, and the lock is free' "$? $(engine) $(grep -c 'compose up' "$W/log") $(cat "$W/lock" 2> /dev/null)" '1 r/e r/e 0 '; want 'and its last line says how long the question waits' "$(tail -1 "$W/out")" 'Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'
+fresh; shown replace engine "$F"; want 'at a terminal where nobody types, the line of the question is ended before the stop is named' "$(grep -c 'Type yes: $' "$W/out") $(grep -c '^STOPPED at line [0-9]*\.$' "$W/out") $(tail -1 "$W/out")" '1 1 Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'
 for n in $(seq 3 "$(lines replace)"); do
   fresh; part "$n" replace engine "$F"; if [ "$(engine)" != 'r/f r/f' ]; then swap yes engine "$F"; fi; want "replace, power cut after line $n, then again" "$(engine)" 'r/f r/f'
   swap yes engine "$E"; want 'and back' "$(engine)" 'r/e r/e'; done
