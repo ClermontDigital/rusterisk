@@ -1,4 +1,5 @@
-// All pages about phone lines. They are a script of their own, see README.md.
+// All pages about phone lines, and what the page of an extension says about them. They are a script
+// of their own, see README.md.
 
 import { explainWith } from "../errors.ts";
 import { explainLines } from "../line-errors.ts";
@@ -8,6 +9,8 @@ import { EmergencyPage } from "./emergency.tsx";
 import { LinePage } from "./line.tsx";
 import { LinesPage } from "./lines.tsx";
 import { NumbersPage } from "./numbers.tsx";
+
+export { OutsideOf } from "../ui/outside.tsx";
 
 explainWith(explainLines);
 

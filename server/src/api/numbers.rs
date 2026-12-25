@@ -18,10 +18,10 @@ use super::{
 };
 use crate::{
     db::{
-        Caller, Change, NUMBERS_AT_ONCE, NewNumber, NewNumbers, Number, NumbersChange, Place,
-        Stored,
+        Caller, Change, NUMBERS_AT_ONCE, NewNumber, NewNumbers, Number, NumbersChange, Outside,
+        Place, Stored,
     },
-    types::{DisplayName, Invalid},
+    types::{DisplayName, ExtensionNumber, Invalid},
 };
 
 const INVALID_NUMBERS: Invalid = Invalid {
@@ -37,17 +37,22 @@ pub struct NumberView {
     /// Whether it is what people see who are called over its line. It stays as long as the line.
     is_main: bool,
     target: TargetView,
+    /// The extensions that show it to people whom they call.
+    shown_by: Vec<String>,
 }
 
 impl NumberView {
     fn of(number: &Number, stored: &Stored) -> Self {
         let line = stored.lines.iter().find(|line| line.id == number.line);
+        let extensions = stored.extensions.iter();
+        let shown_by = extensions.filter(|it| it.shows.as_ref() == Some(&number.number));
         Self {
             number: number.number.to_string(),
             name: number.name.as_ref().map(DisplayName::to_string),
             line: number.line.0,
             is_main: line.is_some_and(|line| line.main_number == number.number),
             target: TargetView::of(number.target, stored),
+            shown_by: shown_by.map(|it| it.number.to_string()).collect(),
         }
     }
 }
@@ -173,6 +178,45 @@ pub async fn rename(
             .rename_number(&caller, &number, name.as_ref())
             .await?;
         Ok(state.tell_engine().await)
+    })
+    .await
+}
+
+/// What people see whom this extension calls, and for how long it can call them. Both have to be
+/// there, so that nobody changes one of them unseen.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutsideFields {
+    #[serde(deserialize_with = "Option::deserialize")]
+    shows: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    minutes_a_day: Option<i64>,
+}
+
+pub async fn change_outside(
+    State(state): State<AppState>,
+    Path(extension): Path<String>,
+    asked: Asked<OutsideFields>,
+) -> Result<Json<LinesOutcome>, Detailed> {
+    let extension = ExtensionNumber::parse(&extension).map_err(|_| ApiError::NOT_FOUND)?;
+    let OutsideFields {
+        shows,
+        minutes_a_day,
+    } = asked.fields;
+    let shows = shows.map(|number| {
+        FullNumber::parse(&number)
+            .map_err(|_| Detailed::from(ApiError::NUMBER_NOT_FOUND).at(Place::field("shows")))
+    });
+    let minutes_a_day =
+        minutes_a_day.map(|minutes| super::lines::minutes("minutes_a_day", minutes));
+    let to = Outside {
+        shows: shows.transpose()?,
+        minutes_a_day: minutes_a_day.transpose()?,
+    };
+    let change = Change::Outside { extension, to };
+    to_the_end(async move {
+        asked.confirmation.save(&state, &change).await?;
+        Ok(Json(LinesOutcome::of(&state.engine).await))
     })
     .await
 }

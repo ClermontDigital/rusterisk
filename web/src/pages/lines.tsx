@@ -12,6 +12,7 @@ import {
   whatCanBeCalled,
   whileNotUsed,
 } from "../lines.ts";
+import { ownMinutes } from "../outside.ts";
 import { ADD_LINE, linePath } from "../route.ts";
 import { Button, LoadState } from "../ui/form.tsx";
 import { useLoad } from "../ui/hooks.ts";
@@ -35,6 +36,7 @@ export function LinesPage() {
   const { data } = lines;
   const items = data?.items ?? [];
   const places: Places = { extensions: people.data ?? [], groups: groups.data ?? [] };
+  const own = ownMinutes(places.extensions);
   return (
     <>
       <div className="page-top">
@@ -92,6 +94,7 @@ export function LinesPage() {
                 call counts as at least {LEAST_MINUTES} minutes.{" "}
                 {whatCanBeCalled(limits.data.allowed)}
               </p>
+              {own !== null && <p>{own}</p>}
               <div className="buttons">
                 <Button onClick={() => setOpen({ dialog: "limits" })}>Change the limits</Button>
               </div>

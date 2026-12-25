@@ -310,12 +310,14 @@ interface WhoProps {
 /** With the first line, every phone that anybody has ever added can cost money. */
 function WhoCanCall({ needed, form, extensions }: WhoProps) {
   const { phones } = (needed.details.can_call_outside ?? {}) as { phones?: number };
-  const all = inOrder(extensions).filter(({ devices }) => devices.length > 0);
+  const canCall = extensions.filter(({ minutes_a_day }) => minutes_a_day !== 0);
+  const all = inOrder(canCall).filter(({ devices }) => devices.length > 0);
   return (
     <>
       <p>
-        This is the first line. As soon as lines are used, every phone here can call the outside
-        {phones !== undefined && `, ${phones} in all`}. In 24 hours that is up to{" "}
+        This is the first line. As soon as lines are used, every phone here
+        {canCall.length < extensions.length && ", but those of extensions with no minutes,"} can
+        call the outside{phones !== undefined && `, ${phones} in all`}. In 24 hours that is up to{" "}
         {count(Number(form.all_minutes))} minutes together, and {count(Number(form.one_minutes))}{" "}
         for each extension. {whatCanBeCalled(form.allowed)}
       </p>

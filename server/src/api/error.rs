@@ -204,12 +204,17 @@ impl ApiError {
         "This is not a number that a line can have.",
     );
     pub const NOT_SHOWABLE: Self = Self {
-        message: "People who are called see the main number, so it cannot begin with 13, 1300, 1800 \
-                  or 190.",
+        message: "People who are called see this number, so it cannot begin with 13, 1300, 1800 or \
+                  190.",
         ..Self::INVALID_OUTSIDE_NUMBER
     };
     pub const NOT_ON_THIS_LINE: Self = Self {
         message: "The main number has to be one of the numbers on this line.",
+        ..Self::INVALID_OUTSIDE_NUMBER
+    };
+    pub const NEVER_SHOWN: Self = Self {
+        message: "The provider of this line always shows the main number of the line, so nobody would \
+                  see this one.",
         ..Self::INVALID_OUTSIDE_NUMBER
     };
     pub const INVALID_NETWORK: Self = Self::new(
@@ -747,7 +752,8 @@ fn refused_line(error: LineError) -> Detailed {
         LineError::NoAreaCode => field(ApiError::NO_AREA_CODE, "area_code"),
         LineError::OtherAreaCode => field(ApiError::OTHER_AREA_CODE, "area_code"),
         LineError::NotANumber(place) => Detailed::from(ApiError::INVALID_OUTSIDE_NUMBER).at(place),
-        LineError::NotShowable => field(ApiError::NOT_SHOWABLE, "main_number"),
+        LineError::NotShowable(place) => Detailed::from(ApiError::NOT_SHOWABLE).at(place),
+        LineError::NeverShown(place) => Detailed::from(ApiError::NEVER_SHOWN).at(place),
         LineError::NotOnThisLine => field(ApiError::NOT_ON_THIS_LINE, "main_number"),
         LineError::Nobody(place) => {
             let error = match place.at {
@@ -790,6 +796,7 @@ fn in_use_by(used: &Use) -> Value {
         Why::Callback => "callback",
         Why::Line => "line",
         Why::MainNumber => "main_number",
+        Why::Shown => "shown",
     };
     json!({ "kind": kind, "id": id, "name": used.name, "why": why })
 }

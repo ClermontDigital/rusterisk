@@ -117,6 +117,16 @@ CREATE TABLE numbers (
 CREATE INDEX numbers_by_line ON numbers (line);
 CREATE INDEX numbers_by_extension ON numbers (extension_id);
 
+-- The number that people see when this extension calls them. Null: the main number of the line. It
+-- goes only after somebody has chosen another one here, which is looked at when the change ends.
+ALTER TABLE extensions ADD COLUMN shows TEXT
+    REFERENCES numbers (number) DEFERRABLE INITIALLY DEFERRED;
+-- For its calls to the outside in 24 hours. Null: as many as everybody has. 0: nobody outside but
+-- emergency services.
+ALTER TABLE extensions ADD COLUMN minutes_a_day INTEGER;
+
+CREATE INDEX extensions_by_shows ON extensions (shows);
+
 -- What can be called, and for how long. There is a row from the first line on.
 CREATE TABLE limits (
     one                     INTEGER NOT NULL PRIMARY KEY CHECK (one = 1),

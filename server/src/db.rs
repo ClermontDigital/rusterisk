@@ -10,6 +10,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use ::types::FullNumber;
 use link::Broken;
 use sqlx::{
     ConnectOptions, Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
@@ -24,7 +25,7 @@ use tracing::error;
 
 use crate::{
     signin::vault::Vault,
-    site,
+    site::{self, MINUTES_OF, SHOWN_BY},
     types::{
         DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionId, ExtensionNumber, KeyHash,
         Platform, PushTarget, RingSeconds, SecretHash, SipDigest, kind_name, kind_named,
@@ -42,6 +43,7 @@ mod lines;
 mod mail;
 mod numbers;
 mod offices;
+mod outside;
 mod push;
 mod restored;
 mod routes;
@@ -66,6 +68,7 @@ pub use self::{
     mail::{Claim, DueMail, DueNotice, Patience},
     numbers::{NUMBERS_AT_ONCE, NewNumber, NewNumbers, NumbersChange},
     offices::Office,
+    outside::Outside,
     push::Sleeper,
     restored::{Recipient, Restored},
     routes::{Emergency, NoRoute, WhyNoRoute},
@@ -226,6 +229,11 @@ pub struct Extension {
     pub seconds: RingSeconds,
     /// Where a call goes that nobody has taken by then. `None`: it ends.
     pub then: Option<Then>,
+    /// What people outside see. `None`: the main number of the line.
+    pub shows: Option<FullNumber>,
+    /// For calls to the outside. `None`: as many as everybody has. 0: nobody outside but emergency
+    /// services.
+    pub minutes_a_day: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -767,7 +775,7 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     stored.offices = read_offices(connection, &mut stored.unusable).await?;
     let rows = sqlx::query(
         "SELECT e.id, e.number, e.name AS display_name, e.voicemail, e.seconds, \
-                e.then_extension, e.then_group, \
+                e.then_extension, e.then_group, e.shows, e.minutes_a_day, \
                 (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
                  AND v.heard = 0 AND v.wanted IS NULL) AS new_messages, \
                 d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at, \
@@ -887,10 +895,27 @@ fn extension_from(
     };
     let new_messages: i64 = row.try_get("new_messages")?;
     let whose = || format!("extension {number}");
+    let shows = text(row, "shows")?.and_then(|shown| {
+        let shown = FullNumber::parse(shown);
+        let row = || format!("{SHOWN_BY}{number}");
+        shown
+            .inspect_err(|_| problems.push(problem(row(), "Left out: it is not a number.")))
+            .ok()
+    });
+    let minutes: Option<i64> = row.try_get("minutes_a_day")?;
+    let minutes_a_day = minutes.map(|minutes| {
+        u32::try_from(minutes).unwrap_or_else(|_| {
+            let row = format!("{MINUTES_OF}{number}");
+            problems.push(problem(row, "Calls nobody outside: they are not valid."));
+            0
+        })
+    });
     Ok(Some(Extension {
         id,
         seconds: seconds_from(row, whose, problems)?,
         then: then_from(row, whose, problems)?,
+        shows,
+        minutes_a_day,
         number,
         name,
         devices: Vec::new(),
@@ -1382,7 +1407,9 @@ mod tests {
                  mail_link  INTEGER NOT NULL DEFAULT 1,
                  seconds    INTEGER NOT NULL DEFAULT 30,
                  then_extension TEXT REFERENCES extensions (id) ON UPDATE CASCADE,
-                 then_group INTEGER REFERENCES groups (id)
+                 then_group INTEGER REFERENCES groups (id),
+                 shows      TEXT REFERENCES numbers (number) DEFERRABLE INITIALLY DEFERRED,
+                 minutes_a_day INTEGER
              ) STRICT;
              INSERT INTO new_extensions
                  (id, number, name, language, created_at, voicemail)

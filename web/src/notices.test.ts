@@ -755,6 +755,17 @@ test("a problem that does not keep a phone from calling is not made worse than i
     assert.ok(item.endsWith(rule), item);
     assert.equal(takesPhone(status, "101", "d1"), true);
   }
+  // Nor does what an extension can do outside.
+  for (const [row, says] of [
+    ["shown by extension 101", "People who are called from there see the main number of the line"],
+    ["minutes of extension 101", "It cannot call people outside for as long as somebody has set."],
+  ] as const) {
+    const status: Status = { ...FINE, problems: [{ row, rule }] };
+    const [notice] = notices(status, true, [], NONE);
+    assert.equal(notice?.title, "Extension 101 does not work as it should");
+    assert.ok(notice?.items?.[0]?.startsWith(`Extension 101: ${says}`), notice?.items?.[0]);
+    assert.equal(takesPhone(status, "101", "d1"), true);
+  }
   // One of our numbers takes no phone with it either, and is written as people write it.
   const number = { row: "number +61755501235", rule: "Calls to it ring the extension." };
   const [ours] = notices({ ...FINE, problems: [number] }, true, [], NONE);

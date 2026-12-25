@@ -22,6 +22,10 @@ export interface Extension {
   seconds?: number;
   /** Where a call goes that nobody has taken by then. Null: it ends. */
   next?: Target | null;
+  /** What people see whom it calls. Null: the main number of the line. */
+  shows?: string | null;
+  /** For calls to the outside in 24 hours. Null: as many as everybody. 0: nobody can be called. */
+  minutes_a_day?: number | null;
 }
 
 /** Where a call goes. */
@@ -293,6 +297,8 @@ export interface OurNumber {
   /** Whether it is what people see who are called over its line. */
   is_main: boolean;
   target: NumberTarget;
+  /** The extensions that show it to people whom they call. */
+  shown_by?: string[];
 }
 
 export interface NewNumbers {
@@ -743,6 +749,11 @@ export const api = {
       body: { seconds, next },
       shownBy: LIST,
     }),
+  changeOutside: (
+    number: string,
+    to: { shows: string | null; minutes_a_day: number | null },
+    confirm: Confirmation | null,
+  ) => asked<LinesApplied>("PUT", `extensions/${seg(number)}/outside`, to, confirm, LIST),
 
   groups: (background: boolean, signal?: AbortSignal) =>
     request<Group[]>("GET", GROUPS, { background, signal }),

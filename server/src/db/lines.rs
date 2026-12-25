@@ -215,7 +215,7 @@ impl LineRules {
     }
 
     /// Without the setting, nothing is allowed. It never means that there is no end.
-    fn allow_minutes(&self, field: &'static str, minutes: u32) -> Result<(), DbError> {
+    pub(super) fn allow_minutes(&self, field: &'static str, minutes: u32) -> Result<(), DbError> {
         let most = self.most_minutes_a_day.unwrap_or_default();
         if minutes > most {
             return Err(LineError::TooManyMinutes { field, most }.into());
@@ -312,7 +312,9 @@ pub enum LineError {
     /// It is none, or an emergency number.
     NotANumber(Place),
     /// It only takes calls.
-    NotShowable,
+    NotShowable(Place),
+    /// The line of this number always shows its main number.
+    NeverShown(Place),
     NotOnThisLine,
     /// No provider can be there.
     Nobody(Place),
@@ -350,6 +352,8 @@ impl Place {
         }
     }
 }
+
+const MAIN_NUMBER: Place = Place::field("main_number");
 
 impl From<LineError> for DbError {
     fn from(error: LineError) -> Self {
@@ -590,7 +594,7 @@ fn numbering(home: &Office, new: &NewLine) -> Result<(AreaCode, FullNumber), DbE
     let place = Place::field("main_number");
     let number = our_number(&new.main_number, area_code, place)?;
     if !number.can_be_shown() {
-        return Err(LineError::NotShowable.into());
+        return Err(LineError::NotShowable(MAIN_NUMBER).into());
     }
     let area_code = area_code.or_else(|| area_code_in(&number));
     let area_code = area_code.ok_or(LineError::NoAreaCode)?;
@@ -654,7 +658,7 @@ pub(super) async fn change_line(
             return Err(LineError::NotOnThisLine.into());
         }
         if !after.main_number.can_be_shown() {
-            return Err(LineError::NotShowable.into());
+            return Err(LineError::NotShowable(MAIN_NUMBER).into());
         }
     }
     update_line(connection, &after).await?;
@@ -845,10 +849,12 @@ async fn put_first_limits(
     rules.allow_minutes(field, limits.extension_minutes_a_day)?;
     put_limits(connection, limits).await?;
     changed.note_limits(None, limits);
-    // Whoever was added until now, with or without a confirmation, can call with these.
+    // Whoever was added until now, with or without a confirmation, can call with these, unless
+    // somebody has said otherwise.
     let row = sqlx::query(
-        "SELECT (SELECT count(*) FROM extensions) AS extensions, \
-         (SELECT count(*) FROM devices) AS devices",
+        "SELECT count(DISTINCT e.id) AS extensions, count(d.username) AS devices \
+         FROM extensions e LEFT JOIN devices d ON d.extension_id = e.id \
+         WHERE e.minutes_a_day IS NULL OR e.minutes_a_day > 0",
     )
     .fetch_one(connection)
     .await?;

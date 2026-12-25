@@ -1,6 +1,9 @@
 use std::time::SystemTime;
 
-use ::types::limits::{BROKEN_ROWS_TOLD, SECOND_PLACES_TOLD};
+use ::types::{
+    FullNumber,
+    limits::{BROKEN_ROWS_TOLD, SECOND_PLACES_TOLD},
+};
 use axum::{
     Json,
     extract::{Path, State},
@@ -374,6 +377,10 @@ pub struct ExtensionView {
     seconds: u8,
     /// Where a call goes that nobody has taken by then. Null: it ends.
     next: Option<TargetView>,
+    /// What people see whom it calls. Null: the main number of the line.
+    shows: Option<String>,
+    /// For calls to the outside in 24 hours. Null: as many as everybody has.
+    minutes_a_day: Option<u32>,
 }
 
 /// Leaves the digest out: it is as good as the password.
@@ -395,6 +402,8 @@ impl ExtensionView {
             nearly_full: extension.nearly_full,
             seconds: extension.seconds.get(),
             next: extension.then.and_then(|then| numbers.target(then)),
+            shows: extension.shows.as_ref().map(FullNumber::to_string),
+            minutes_a_day: extension.minutes_a_day,
         }
     }
 }

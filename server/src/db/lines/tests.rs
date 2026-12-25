@@ -447,7 +447,10 @@ async fn a_line_that_cannot_be_like_this_says_what_is_wrong() {
             main_number("000"),
             LineError::NotANumber(field("main_number")),
         ),
-        (main_number("1300 555 012"), LineError::NotShowable),
+        (
+            main_number("1300 555 012"),
+            LineError::NotShowable(MAIN_NUMBER),
+        ),
         (
             target(NumberGoesTo::Extension(number("109"))),
             LineError::NoSuchTarget(field("target")),
@@ -755,7 +758,7 @@ async fn a_line_that_changes_keeps_to_the_same_rules() {
     .await;
     assert_eq!(
         why(change_to(&db, id, main_number("1300 555 012")).await),
-        LineError::NotShowable
+        LineError::NotShowable(MAIN_NUMBER)
     );
     let changed = change_to(&db, id, main_number("5550 1235")).await.unwrap();
     assert_eq!(

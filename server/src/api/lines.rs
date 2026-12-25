@@ -580,9 +580,6 @@ const IN_A_LINE: LimitNames = LimitNames {
 
 impl LimitFields {
     fn check(self, names: LimitNames) -> Result<Limits, Detailed> {
-        let minutes = |field, minutes| {
-            u32::try_from(minutes).map_err(|_| Detailed::field(field, INVALID_MINUTES))
-        };
         let mut allowed: Vec<NumberKind> = Vec::new();
         for (at, kind) in self.allowed.iter().enumerate() {
             let place = Place::at(names.allowed, at);
@@ -675,6 +672,11 @@ const INVALID_CALLS: Invalid = Invalid {
     code: "invalid_calls",
     message: "A line takes 1 to 100 calls at once.",
 };
+
+/// 0 is allowed: then nobody outside can be called but emergency services.
+pub fn minutes(field: &'static str, minutes: i64) -> Result<u32, Detailed> {
+    u32::try_from(minutes).map_err(|_| Detailed::field(field, INVALID_MINUTES))
+}
 
 fn minutes_of_line(minutes: i64) -> Result<u32, Detailed> {
     let minutes = u32::try_from(minutes).ok().filter(|minutes| *minutes != 0);

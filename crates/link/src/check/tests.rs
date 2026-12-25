@@ -389,7 +389,7 @@ fn extensions() {
 /// Nobody may show a number that is not theirs.
 #[test]
 fn numbers_that_an_extension_shows() {
-    let row = &format!("extension {}", zoe());
+    let row = &format!("shown by extension {}", zoe());
     let shows = |number: &str| {
         let number = full(number);
         |site: &mut Site| site.extensions[1].shows = Some(number)

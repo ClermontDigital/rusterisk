@@ -115,6 +115,8 @@ pub enum Why {
     Line,
     /// People who are called over this line see it.
     MainNumber,
+    /// People see it whom this extension calls.
+    Shown,
 }
 
 /// Nobody reads more at once.

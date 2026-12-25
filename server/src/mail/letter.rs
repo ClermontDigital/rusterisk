@@ -521,9 +521,12 @@ impl Caretaker {
     pub fn changed(&self, by: &AccountName, address: IpAddr, changed: &Changed) -> Letter {
         let (subject, what) = what_changed(changed);
         let now = local_minute(SystemTime::now(), &self.zone);
-        let one = |value: &Option<String>| value.clone().unwrap_or_else(|| "not set".into());
         let line = |field: &Field| {
             let what = field.what.in_words();
+            let one = |value: &Option<String>| {
+                let nothing = || field.what.if_nothing().to_owned();
+                value.clone().unwrap_or_else(nothing)
+            };
             if field.from.is_none() && field.to.is_none() {
                 return format!("- {what}: a new one, which is not shown here\n");
             }
@@ -553,8 +556,14 @@ impl Caretaker {
             _ => String::new(),
         };
         let who = changed.can_call_outside.map(|(extensions, phones)| {
+            if changed.action == Action::ChangeOutside {
+                return format!(
+                    "Until now, it could call nobody outside but emergency services. It has so many \
+                     phones: {phones}. Look through them, and remove those that you do not know.\n\n"
+                );
+            }
             format!(
-                "This is the first line. As soon as Rusterisk makes calls on lines, everybody can \
+                "This is the first line. As soon as Rusterisk makes calls on lines, so many can \
                  call outside with it: extensions: {extensions}, phones: {phones}. Look through \
                  them, and remove those that you do not know.\n\n"
             )
@@ -702,6 +711,18 @@ fn what_was_done(changed: &Changed) -> (String, String) {
                 subject.into(),
                 "changed the limits for calls to the outside".into(),
             )
+        }
+        Action::ChangeOutside => {
+            let (number, name) = changed.extension.clone().unwrap_or_default();
+            let subject = if changed.can_call_outside.is_some() {
+                format!("An extension can call outside now: {number} {name}")
+            } else if changed.has_more_minutes {
+                format!("An extension can call outside for longer: {number} {name}")
+            } else {
+                format!("Calls of an extension to the outside were changed: {number} {name}")
+            };
+            let what = format!("changed how the extension {number} {name} calls outside");
+            (subject, what)
         }
         Action::AddNumbers => (
             format!("Phone numbers were added: {line}"),

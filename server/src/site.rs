@@ -116,6 +116,11 @@ impl Names {
     }
 }
 
+/// Only the number that this extension shows. It stays, and shows the main number of the line.
+pub const SHOWN_BY: &str = "shown by extension ";
+/// Only its own minutes for calls to the outside.
+pub const MINUTES_OF: &str = "minutes of extension ";
+
 /// The newest format that both sides know, or `None` if there is none.
 pub fn format_for(engine_reads: &[u16]) -> Option<u16> {
     let mut formats = FORMATS.into_iter();
@@ -140,6 +145,10 @@ pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Describe
         stored.lines.clear();
         stored.numbers.clear();
         stored.limits = None;
+        for extension in &mut stored.extensions {
+            extension.shows = None;
+            extension.minutes_a_day = None;
+        }
     }
     let passwords = stored.lines.iter().filter_map(|line| {
         Some(LinePassword {
@@ -325,6 +334,12 @@ fn keep_to(most: u32, stored: &mut Stored, left_out: &mut Vec<Broken>) {
             lower(minutes, &|| "limits".into());
         }
     }
+    for extension in &mut stored.extensions {
+        let number = &extension.number;
+        if let Some(minutes) = &mut extension.minutes_a_day {
+            lower(minutes, &|| format!("{MINUTES_OF}{number}"));
+        }
+    }
 }
 
 /// Where nobody takes messages, a call that was to go straight to them rings the phones. The engine
@@ -478,8 +493,8 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
         number: extension.number,
         name: extension.name,
         takes_messages: extension.takes_messages && facts.has_voicemail,
-        shows: None,
-        minutes_a_day: None,
+        shows: extension.shows,
+        minutes_a_day: extension.minutes_a_day,
         seconds: extension.seconds.get(),
         then: extension.then.map(target),
         away: false,
@@ -528,6 +543,12 @@ fn remove(site: &mut Site, row: &str) -> bool {
     if let Some(row) = row.strip_prefix("then of ") {
         // Whoever has it stays, with all phones.
         return then_of(site, row).is_some_and(|then| then.take().is_some());
+    }
+    if let Some(id) = row.strip_prefix(SHOWN_BY) {
+        let id = ExtensionId::parse(id).ok();
+        let mut extensions = site.extensions.iter_mut();
+        let extension = extensions.rfind(|it| Some(it.id) == id);
+        return extension.is_some_and(|it| it.shows.take().is_some());
     }
     let Some((kind, name)) = row.split_once(' ') else {
         return false;

@@ -301,6 +301,12 @@ fn routes() -> Routes {
             "/api/v1/extensions/{number}/unanswered",
             groups::change_unanswered,
         )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/extensions/{number}/outside",
+            numbers::change_outside,
+        )
         .add(Admin, Method::GET, "/api/v1/groups", groups::list)
         .add(Admin, Method::POST, "/api/v1/groups", groups::create)
         .add(Admin, Method::PATCH, "/api/v1/groups/{id}", groups::change)

@@ -66,8 +66,18 @@ export const SMALL_PROBLEMS: Record<string, () => string> = {
     APPS.canConnect ? "It does not ring while its app is closed." : "The server cannot wake it.",
 };
 
-/** Such a row is only about where a call goes next. Whoever has it stays, with all phones. */
-export const THEN = "then of ";
+/** Such a row is only about a part of what its name says. Whoever has it stays, with all phones. */
+const PARTS: Record<string, string> = {
+  "then of ": "Calls that nobody takes there end, and do not go on to where they should.",
+  "shown by ": "People who are called from there see the main number of the line, and not its own.",
+  "minutes of ": "It cannot call people outside for as long as somebody has set.",
+};
+
+/** The row that such a part belongs to, such as "extension 101" for "then of extension 101". */
+export function wholeRow(row: string): string {
+  const part = Object.keys(PARTS).find((part) => row.startsWith(part)) ?? "";
+  return row.slice(part.length);
+}
 
 /** Whoever is in it can still call and be called, each with a number of their own. */
 export const GROUP = "group ";
@@ -78,9 +88,8 @@ export const NUMBER = "number ";
 /** What a small problem means, or null for one that keeps phones from working. */
 export function smallProblem({ row, rule }: Problem): string | null {
   if (row.startsWith(GROUP)) return `Calls to it may not ring everybody who is in it. ${rule}`;
-  if (row.startsWith(THEN)) {
-    return `Calls that nobody takes there end, and do not go on to where they should. ${rule}`;
-  }
+  const part = Object.entries(PARTS).find(([part]) => row.startsWith(part));
+  if (part !== undefined) return `${part[1]} ${rule}`;
   if (row.startsWith(NUMBER)) return `Calls to it do not go where they should. ${rule}`;
   const known = Object.entries(SMALL_PROBLEMS).find(([start]) => rule.startsWith(start));
   return known?.[1]() ?? null;
@@ -88,7 +97,7 @@ export function smallProblem({ row, rule }: Problem): string | null {
 
 /** An extension whose number the server cannot say. It gives the ID then, which nobody knows. */
 export function hasNoNumber(row: string): boolean {
-  return /^extension "?[0-9a-f]{32}"?$/.test(row.replace(THEN, ""));
+  return /^extension "?[0-9a-f]{32}"?$/.test(wholeRow(row));
 }
 
 /**
