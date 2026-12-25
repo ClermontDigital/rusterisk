@@ -1911,11 +1911,14 @@ if [ "$part" = compose ]; then
   want 'the system takes the file for sysctl, so that the engine gets the buffer for sending that it asks for' \
     "$(sysctl -p /etc/sysctl.d/rusterisk.conf 2>&1 | tr '\n' ' ')$(sysctl -n net.core.wmem_max 2>&1)" \
     'net.core.wmem_max = 1048576 1048576'
-  # What a start of the machine does with it: another value first, then systemd reads the files of
-  # the system in their order, and sets this one only.
+  # What a start of the machine does with it: another value first, and a file of this run with a
+  # lower name and a third value. Then systemd reads the files of the system in their order, and
+  # sets this one only. The file of the run goes again.
   sysctl -q -w net.core.wmem_max=524288
   between=$(sysctl -n net.core.wmem_max 2>&1)
+  echo 'net.core.wmem_max = 262144' > /etc/sysctl.d/00-rusterisk-run.conf
   /usr/lib/systemd/systemd-sysctl --prefix=/net/core/wmem_max || echo "systemd-sysctl ended with $?."
+  rm -f /etc/sysctl.d/00-rusterisk-run.conf
   want 'and systemd sets it again as at a start of the machine, after the other files of the system' \
     "$between $(sysctl -n net.core.wmem_max 2>&1)" '524288 1048576'
 
