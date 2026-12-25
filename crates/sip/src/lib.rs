@@ -159,6 +159,7 @@ pub struct Sip {
     ended_early: VecDeque<LegId>,
     begun: Option<Begun>,
     cannot_register: Complaints,
+    no_list: Complaints,
     ran_out: Complaints,
     cannot_read: Complaints,
     cannot_help: Complaints,
@@ -185,6 +186,7 @@ impl Sip {
             ended_early: VecDeque::new(),
             begun: None,
             cannot_register: Complaints::default(),
+            no_list: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             ran_out: Complaints::default(),
             cannot_read: Complaints::default(),
             cannot_help: Complaints::every(limits::EMERGENCY_LOG_EVERY),
@@ -811,6 +813,20 @@ impl Sip {
                     return Some((device, remote));
                 }
                 Err(NotSignedIn::TooOften) => return None,
+                Err(NotSignedIn::NoList) => {
+                    if let Some(unsaid) = self.no_list.add(now) {
+                        error!(
+                            unsaid,
+                            "nobody can sign in, because there is no list of phones"
+                        );
+                    }
+                    // After a refusal some phones wait for 20 minutes. Without a reply they ask
+                    // again soon, and once there is a list, that signs them in.
+                    if request.method == Method::Register {
+                        return None;
+                    }
+                    echo.reply(503, &self.auth.tag(echo))
+                }
                 Err(why) => {
                     let is_stale = why == NotSignedIn::Stale;
                     let challenge = self.auth.challenge(now, remote.ip(), is_stale);
