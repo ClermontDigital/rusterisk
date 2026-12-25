@@ -88,8 +88,7 @@ def phones_from_the_server(site, server):
     check(any("no site" in warning for warning in status["warnings"]),
           f"it does not warn that it has no site: {status}")
     with site.sip("101") as phone:
-        got = phone.register()
-        check(not got.answered, f"101 could sign in before there was a site: {got}")
+        knows_no_phone(phone)
     seconds = server.use(site.for_engine())
     with site.sip("101", register=True) as phone, site.sip("102", register=True):
         got = phone.invite("102")
@@ -102,6 +101,16 @@ def phones_from_the_server(site, server):
         check(it["address"] == phone.ip and it["model"] == phone.model and not it["encrypted"]
               and 0 <= since < 5, f"{since:.1f} s: {it}")
     return f"the site was in use after {seconds * 1000:.0f} ms"
+
+
+def knows_no_phone(phone):
+    """The engine has no list of phones. After a refusal some of them wait for 20 minutes, so a
+    sign-in gets no reply, and the phone tries again soon.
+    """
+    got = phone.register(timeout=1)
+    check(got.signed == [], f"without a list of phones, a sign-in gets {got}")
+    got = phone.invite("101")
+    check(got.status == 503, f"without a list of phones, a call gets {got}")
 
 
 def removed(site, server, talkers):
