@@ -169,7 +169,9 @@ impl Referee {
             } => {
                 need(leg.maker == Maker::Signalling, "a leg with the wrong maker");
                 need(!self.legs.contains_key(leg), "a leg used twice");
-                let is_emergency = dialled.emergency().is_some();
+                // On a line, a number for help is one like every other.
+                let is_emergency =
+                    dialled.emergency().is_some() && !matches!(from, Caller::Trunk(_));
                 need(
                     is_emergency == (leg.lane == Lane::Emergency),
                     "a leg in the wrong lane",
