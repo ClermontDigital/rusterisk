@@ -432,10 +432,15 @@ impl Exchange {
         });
         match plan.unwrap_or(Err(Cause::Broken)) {
             _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
-            Ok(plan) if self.room(leg.lane) > 0 && self.can_start(&arrival) => {
-                self.begin(now, arrival, from, plan, out);
+            // This comes before the question whether the engine is full, because the phone itself
+            // can do something about it.
+            Ok(_) if !self.can_start(&arrival) => {
+                self.refuse(now, arrival, from, Cause::DeviceFull, out);
             }
-            Ok(_) => self.refuse(now, arrival, from, Cause::Full, out),
+            Ok(_) if self.room(leg.lane) == 0 => {
+                self.refuse(now, arrival, from, Cause::Full, out);
+            }
+            Ok(plan) => self.begin(now, arrival, from, plan, out),
             Err(why) => self.refuse(now, arrival, from, why, out),
         }
     }

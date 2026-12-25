@@ -1309,7 +1309,7 @@ fn a_phone_starts_four_calls_at_once() {
         let out = bench.call_from(theirs(n), from.clone(), "102");
         // The journal has its beginning and its end.
         assert_eq!(out.len(), 3, "{out:?}");
-        assert_eq!(orders(out), [end(theirs(n), Cause::Full)]);
+        assert_eq!(orders(out), [end(theirs(n), Cause::DeviceFull)]);
     }
 
     // Whoever has two phones can go on with the other one, and everybody can call for help.
@@ -1326,7 +1326,35 @@ fn a_phone_starts_four_calls_at_once() {
     bench.call_from(theirs(20), one.clone(), "102");
     assert_eq!(bench.exchange.calls.len(), 11);
     let out = orders(bench.call_from(theirs(21), one, "102"));
-    assert_eq!(out, [end(theirs(21), Cause::Full)]);
+    assert_eq!(out, [end(theirs(21), Cause::DeviceFull)]);
+}
+
+/// Then the reason in the journal is the one that this phone can do something about.
+#[test]
+fn a_phone_can_have_all_its_calls_while_the_engine_is_full() {
+    let mut bench = Bench::in_a_large_office();
+    for n in 1..=100 {
+        bench.call_from(theirs(n), someone(n), "102");
+    }
+    assert_eq!(bench.exchange.legs.len(), limits::LEGS);
+    let (busy, other) = (someone(4), Caller::Device(device("911", 1)));
+    for (n, from, why) in [(101, &busy, Cause::DeviceFull), (102, &other, Cause::Full)] {
+        let out = bench.call_from(theirs(n), from.clone(), "102");
+        assert_eq!(out[0], end(theirs(n), why));
+        let Some(Output::Journal(Store::Calls, Entry::Ended { why: written, .. })) = out.last()
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*written, why);
+        // Neither of the two keeps anybody from calling for help.
+        let leg = LegId {
+            lane: Lane::Emergency,
+            ..theirs(n + 100)
+        };
+        let out = bench.call_from(leg, from.clone(), "000");
+        assert_eq!(out[0], end(leg, Cause::NoTrunk));
+        assert!(matches!(out[1..], [Output::Journal(Store::Emergency, _)]));
+    }
 }
 
 #[test]

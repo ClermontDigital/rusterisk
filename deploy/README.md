@@ -77,8 +77,8 @@ the run Docker goes on, and what was written stays.
 ## What every later release keeps to
 
 The scripts on a machine run the server of the next release and the one of the release before. So
-these points bind whoever changes the server later. **Planned:** a test in the job that makes a
-release holds them.
+these points bind whoever changes the server later. Where one of them and the contract differ, the
+contract counts. **Planned:** a test in the job that makes a release holds them.
 
 1. **The database** is `/data/rusterisk.db`, with its rollback journal beside it, which is empty once
    the server has stopped. No release changes the journal mode. Where the database goes, its journal
@@ -117,9 +117,10 @@ release holds them.
     a phone.
 
 **The engine** goes on in the folder of the one before it, whichever of the two is newer. `sites/`
-has a folder for each format. `journal-id`, `registrations.json`, `minutes.json` and what stands
-around each entry of the journal only ever get new fields, and an engine passes over those that it
-does not know. An entry can have a form that is new as a whole. Whoever cannot read one passes over
-it and goes on with the next. `devices.json` is the exception: an engine refuses one with a field
-that it does not know. So after going back over a release that has added one, no phone can sign in
-until the server has sent its site. The journal never goes back, so no number is given twice.
+has a folder for each format. `journal-id`, `registrations.json`, later `minutes.json`, and what
+stands around each entry of the journal only ever get new fields, and an engine passes over those
+that it does not know. An entry can have a form that is new as a whole. Whoever cannot read one
+passes over it and goes on with the next. `devices.json` and `emergency.json` are the exceptions: an
+engine refuses one with a field that it does not know. So after going back over a release that has
+added one, no phone can sign in, or there is no small site for 000, until the server has sent its
+site. The journal never goes back, so no number is given twice.
