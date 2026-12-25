@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{
     fake_engine::{self, Fault},
+    hours::{HOURS, always, never},
     lines::{LINES, first, with_lines},
     people::{self, Authenticator, Browser, Person, SITE, wait_for_the_next_code},
     support::{Message, PATIENCE, Response, TestServer, until},
@@ -37,7 +38,9 @@ async fn the_web_pages_are_tested_with_what_this_server_answers() {
     }
 }
 
-const NAMED_BY_TIME: [&str; 6] = ["id", "group", "group_id", "line", "lines", "line_id"];
+const NAMED_BY_TIME: [&str; 8] = [
+    "id", "group", "group_id", "line", "lines", "line_id", "hours", "hours_id",
+];
 
 /// Everything that differs each time becomes the same.
 fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
@@ -104,6 +107,7 @@ async fn answers() -> Value {
     let (lines, no_password) = about_lines().await;
     all.extend(lines);
     all.extend(about_numbers().await);
+    all.extend(about_hours().await);
     let (routes, no_phone) = about_routes().await;
     all.extend(routes);
     let (used, untried, tried) = about_a_used_line().await;
@@ -586,7 +590,7 @@ async fn about_numbers() -> Answers {
     let line = confirmed(&test, &mut anna, "POST", LINES, first()).await["id"].clone();
     let to = |extension: &str| json!({"kind": "extension", "extension": extension});
     let messages = json!({"kind": "messages", "extension": "102"});
-    let number = |number: &str, name: Option<&str>, target: &Value| json!({"number": number, "name": name, "target": target});
+    let number = |number: &str, name: Option<&str>, target: &Value| json!({"number": number, "name": name, "target": target, "when_closed": null});
     let add = |numbers: &[Value]| json!({"line": line, "numbers": numbers});
     let main = json!(["+61755501234"]);
 
@@ -689,6 +693,63 @@ async fn about_numbers() -> Answers {
         ("DELETE numbers", removed),
         ("errors about numbers", refused.into()),
         ("audit entries of numbers", entries.into()),
+    ]
+}
+
+/// Always open, so that the answer is the same at any time.
+async fn about_hours() -> Answers {
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    confirmed(&test, &mut anna, "POST", LINES, first()).await;
+    let added = good(anna.call(&test, "POST", HOURS, always("Office")).await);
+    let mut entries = vec![newest_entry(&test, &mut anna).await];
+    let path = format!("{HOURS}/{}", added["id"]);
+    let mut office = always("Office");
+    office["special"] = never("Office")["special"].clone();
+    let changed = good(anna.call(&test, "PUT", &path, office.clone()).await);
+    entries.push(newest_entry(&test, &mut anna).await);
+    let all = read(&test, &mut anna, "hours").await;
+
+    let messages = json!({"kind": "messages", "extension": "102"});
+    let when_closed = json!({"hours": added["id"], "target": messages});
+    let main = json!(["+61755501234"]);
+    let body = json!({"numbers": main, "when_closed": when_closed});
+    confirmed(&test, &mut anna, "PATCH", "/api/v1/numbers", body).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let numbers = read(&test, &mut anna, "numbers").await;
+
+    let mut overlaps = office.clone();
+    let again = json!({"day": "monday", "from": "08:00", "to": "09:00"});
+    overlaps["week"].as_array_mut().unwrap().push(again);
+    let mut twice = office.clone();
+    let day = office["special"][0].clone();
+    twice["special"].as_array_mut().unwrap().push(day);
+    let mut refused = Vec::new();
+    for (method, path, body) in [
+        ("POST", HOURS, office),
+        ("PUT", &path, overlaps),
+        ("PUT", &path, twice),
+        ("DELETE", &path, Value::Null),
+    ] {
+        let answer = anna.call(&test, method, path, body).await;
+        assert!(matches!(answer.status, 400 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let always = json!({"numbers": main, "when_closed": null});
+    confirmed(&test, &mut anna, "PATCH", "/api/v1/numbers", always).await;
+    let removed = good(anna.call(&test, "DELETE", &path, Value::Null).await);
+    entries.push(newest_entry(&test, &mut anna).await);
+    vec![
+        ("GET hours", all),
+        ("POST hours", added),
+        ("PUT hours/1", changed),
+        ("DELETE hours/1", removed),
+        ("GET numbers, one with hours", numbers),
+        ("errors about hours", refused.into()),
+        ("audit entries of hours", entries.into()),
     ]
 }
 

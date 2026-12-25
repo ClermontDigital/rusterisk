@@ -10,8 +10,9 @@ use super::{
     found,
     groups::{Use, User, Uses, Why},
     lines::{
-        Given, InWords, Line, LineError, NumberGoesTo, Place, insert_number, is_new_number, line,
-        office_of_line, our_number, resolve, some_of, target_in_words,
+        Given, InWords, Line, LineError, NumberGoesTo, Place, WhenClosedGoesTo, closed_in_words,
+        insert_number, is_new_number, line, office_of_line, our_number, resolve, resolve_closed,
+        some_of, target_in_words,
     },
 };
 use crate::types::DisplayName;
@@ -23,6 +24,8 @@ pub const NUMBERS_AT_ONCE: usize = 100;
 const NUMBERS_FIELD: &str = "numbers";
 const NUMBER_FIELD: &str = "numbers.number";
 const TARGET_FIELD: &str = "numbers.target";
+const HOURS_FIELD: &str = "numbers.when_closed.hours";
+const CLOSED_FIELD: &str = "numbers.when_closed.target";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewNumbers {
@@ -35,6 +38,8 @@ pub struct NewNumber {
     pub number: Dialled,
     pub name: Option<DisplayName>,
     pub target: NumberGoesTo,
+    /// `None`: always there.
+    pub when_closed: Option<WhenClosedGoesTo>,
 }
 
 /// The same for all of them. What is `None` stays as it is.
@@ -43,6 +48,7 @@ pub struct NumbersChange {
     pub numbers: Vec<FullNumber>,
     pub line: Option<TrunkId>,
     pub target: Option<NumberGoesTo>,
+    pub when_closed: Option<Option<WhenClosedGoesTo>>,
 }
 
 impl Db {
@@ -84,7 +90,7 @@ pub(super) async fn add_numbers(
         return Err(LineError::NumbersFull.into());
     }
     let home = office_of_line(connection, line.office).await?;
-    let (mut added, mut targets) = (Vec::new(), Vec::new());
+    let (mut added, mut targets, mut closed) = (Vec::new(), Vec::new(), Vec::new());
     for (at, one) in new.numbers.iter().enumerate() {
         let place = Place::at(NUMBER_FIELD, at);
         let number = our_number(&one.number, home.area_code, place)?;
@@ -95,11 +101,17 @@ pub(super) async fn add_numbers(
         let (name, target) = (one.name.as_ref(), Place::at(TARGET_FIELD, at));
         insert_number(connection, &number, line.id, name, &one.target, target).await?;
         targets.push(InWords { connection }.goes_to(&one.target).await?);
+        if let Some(to) = &one.when_closed {
+            let (hours, target) = (Place::at(HOURS_FIELD, at), Place::at(CLOSED_FIELD, at));
+            put_when_closed(connection, &number, Some(to), hours, target).await?;
+            closed.push(InWords { connection }.when_closed(to).await?);
+        }
         added.push(number);
     }
     let mut changed = Changed::of(Action::AddNumbers);
     changed.numbers = added.iter().map(FullNumber::to_string).collect();
     changed.note(What::Targets, None, Some(each_once(targets)));
+    changed.note(What::WhenClosed, None, some_if_any(closed));
     changed.line = Some(LineIs::of(&line));
     Ok(changed)
 }
@@ -145,6 +157,18 @@ pub(super) async fn change_numbers(
         let after = InWords { connection }.goes_to(target).await?;
         changed.note(What::Targets, Some(targets_of(&known)), Some(after));
     }
+    if let Some(to) = &to.when_closed {
+        let hours = Place::field("when_closed.hours");
+        let target = Place::field("when_closed.target");
+        for it in &known {
+            put_when_closed(connection, &it.number, to.as_ref(), hours, target).await?;
+        }
+        let after = match to {
+            Some(to) => Some(InWords { connection }.when_closed(to).await?),
+            None => None,
+        };
+        changed.note(What::WhenClosed, closed_of(&known), after);
+    }
     Ok(changed)
 }
 
@@ -164,7 +188,31 @@ pub(super) async fn remove_numbers(
     let mut changed = Changed::about(Action::RemoveNumbers, &known);
     changed.note(What::Line, Some(lines_of(&known)), None);
     changed.note(What::Targets, Some(targets_of(&known)), None);
+    changed.note(What::WhenClosed, closed_of(&known), None);
     Ok(changed)
+}
+
+/// Where calls to this number go while hours are closed, or nowhere else.
+async fn put_when_closed(
+    connection: &mut SqliteConnection,
+    number: &FullNumber,
+    to: Option<&WhenClosedGoesTo>,
+    hours: Place,
+    target: Place,
+) -> Result<(), DbError> {
+    let columns = resolve_closed(connection, to, hours, target).await?;
+    sqlx::query(
+        "UPDATE numbers SET hours = ?, closed_goes_to = ?, closed_extension_id = ?, \
+         closed_group_id = ? WHERE number = ?",
+    )
+    .bind(columns.hours)
+    .bind(columns.goes_to)
+    .bind(columns.extension)
+    .bind(columns.group)
+    .bind(number.as_str())
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 /// One that is there.
@@ -174,6 +222,7 @@ pub(super) struct Known {
     line: LineIs,
     /// In words.
     goes_to: String,
+    when_closed: Option<String>,
 }
 
 impl Changed {
@@ -212,8 +261,13 @@ async fn known(
 ) -> Result<Option<Known>, DbError> {
     let row = sqlx::query(
         "SELECT n.line, n.goes_to, l.name, l.server, l.main_number, e.number AS extension, \
-         g.name AS group_name FROM numbers n JOIN lines l ON l.id = n.line \
+         g.name AS group_name, h.name AS hours_name, n.closed_goes_to, \
+         c.number AS closed_extension, d.name AS closed_group \
+         FROM numbers n JOIN lines l ON l.id = n.line \
          LEFT JOIN extensions e ON e.id = n.extension_id LEFT JOIN groups g ON g.id = n.group_id \
+         LEFT JOIN hours h ON h.id = n.hours \
+         LEFT JOIN extensions c ON c.id = n.closed_extension_id \
+         LEFT JOIN groups d ON d.id = n.closed_group_id \
          WHERE n.number = ?",
     )
     .bind(number.as_str())
@@ -229,6 +283,14 @@ async fn known(
     let word = |name| Ok::<_, sqlx::Error>(words(name)?.unwrap_or_default());
     let main_number = word("main_number")?;
     let who = words("extension")?.or(words("group_name")?);
+    let when_closed = match words("hours_name")? {
+        None => None,
+        Some(hours) => {
+            let who = words("closed_extension")?.or(words("closed_group")?);
+            let target = target_in_words(&word("closed_goes_to")?, &who.unwrap_or_default());
+            Some(closed_in_words(&target, &hours))
+        }
+    };
     Ok(Some(Known {
         number: number.clone(),
         is_main: main_number == number.as_str(),
@@ -239,6 +301,7 @@ async fn known(
             main_number,
         },
         goes_to: target_in_words(&word("goes_to")?, &who.unwrap_or_default()),
+        when_closed,
     }))
 }
 
@@ -272,6 +335,20 @@ fn lines_of(known: &[Known]) -> String {
 
 fn targets_of(known: &[Known]) -> String {
     each_once(known.iter().map(|it| it.goes_to.clone()).collect())
+}
+
+/// `None` if none of them depends on hours.
+fn closed_of(known: &[Known]) -> Option<String> {
+    some_if_any(
+        known
+            .iter()
+            .filter_map(|it| it.when_closed.clone())
+            .collect(),
+    )
+}
+
+fn some_if_any(all: Vec<String>) -> Option<String> {
+    (!all.is_empty()).then(|| each_once(all))
 }
 
 fn each_once(all: Vec<String>) -> String {

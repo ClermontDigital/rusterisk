@@ -11,6 +11,7 @@ mod device;
 pub mod door;
 mod error;
 mod groups;
+mod hours;
 pub mod limit;
 mod lines;
 mod numbers;
@@ -344,6 +345,10 @@ fn routes() -> Routes {
             "/api/v1/offices/{id}/name",
             offices::rename,
         )
+        .add(Admin, Method::GET, "/api/v1/hours", hours::list)
+        .add(Admin, Method::POST, "/api/v1/hours", hours::create)
+        .add(Admin, Method::PUT, "/api/v1/hours/{id}", hours::change)
+        .add(Admin, Method::DELETE, "/api/v1/hours/{id}", hours::delete)
         .add(Admin, Method::GET, "/api/v1/lines", lines::list)
         .add(Confirmed, Method::POST, "/api/v1/lines", lines::create)
         .add(Confirmed, Method::PUT, "/api/v1/lines/order", lines::order)

@@ -37,6 +37,7 @@ mod audit;
 mod changes;
 mod files;
 mod groups;
+mod hours;
 mod journal;
 mod lines;
 mod mail;
@@ -61,11 +62,12 @@ pub use self::{
     changes::{Change, Changed, Field, LineIs, Made, NewPort, Saved, What},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
+    hours::{Hours, HoursError, HoursPlan, NamedDay, WeekOpening},
     journal::{JournalEntry, Seen},
     lines::{
         Limits, Line, LineChange, LineError, LineRules, LineSignIn, NewLine, NewSignIn,
-        NobodyRings, Number, NumberGoesTo, NumberTarget, Place, Provider, Word, are_calls,
-        are_networks,
+        NobodyRings, Number, NumberGoesTo, NumberTarget, Place, Provider, WhenClosed,
+        WhenClosedGoesTo, Word, are_calls, are_networks,
     },
     mail::{Claim, DueMail, DueNotice, Patience},
     newcomers::{DeskPhone, Newcomer},
@@ -86,6 +88,7 @@ pub use self::{
 use self::{
     audit::Keep,
     groups::{nobody_uses_extension, read_groups, seconds_from, then_from},
+    hours::read_hours,
     lines::{read_limits, read_lines, read_numbers},
     offices::read_offices,
 };
@@ -129,6 +132,8 @@ pub enum DbError {
     Line(LineError),
     #[error("an office cannot be like this: {0:?}")]
     Office(OfficeError),
+    #[error("hours cannot be like this: {0:?}")]
+    Hours(HoursError),
     /// It cannot go before something else is changed.
     #[error("still in use: {0:?}")]
     InUse(Uses),
@@ -266,6 +271,7 @@ pub struct Stored {
     pub offices: Vec<Office>,
     pub extensions: Vec<Extension>,
     pub groups: Vec<Group>,
+    pub hours: Vec<Hours>,
     /// Calls to the outside try them in this order.
     pub lines: Vec<Line>,
     pub numbers: Vec<Number>,
@@ -747,6 +753,7 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     }
     stored.extensions.extend(current.and_then(|(_, e)| e));
     stored.groups = read_groups(connection, &mut stored.problems).await?;
+    stored.hours = read_hours(connection, &mut stored.problems).await?;
     stored.lines = read_lines(connection, &mut stored.unusable_lines).await?;
     stored.numbers = read_numbers(connection, &mut stored.problems).await?;
     stored.limits = read_limits(connection, &mut stored.problems).await?;

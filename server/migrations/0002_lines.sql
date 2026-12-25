@@ -116,6 +116,21 @@ CREATE TABLE lines (
 
 CREATE INDEX lines_by_callback ON lines (callback);
 
+-- When somebody is there.
+CREATE TABLE hours (
+    id      INTEGER NOT NULL PRIMARY KEY,
+    name    TEXT    NOT NULL UNIQUE,
+    -- Such as Australia/Sydney. Null: that of the site.
+    zone    TEXT,
+    -- JSON: a list of openings with day, from and to.
+    week    TEXT    NOT NULL,
+    -- JSON: a list of days that differ, with date, name and a list of openings.
+    special TEXT    NOT NULL
+) STRICT;
+
+-- The highest ID that hours have ever had. None is used again.
+ALTER TABLE site ADD COLUMN last_hours INTEGER NOT NULL DEFAULT 0;
+
 -- Our numbers in the public network, and where a call to each of them goes.
 CREATE TABLE numbers (
     -- Such as +61733334444.
@@ -128,12 +143,23 @@ CREATE TABLE numbers (
     -- The desk keeps its numbers when it goes to another person.
     extension_id TEXT    REFERENCES extensions (id) ON UPDATE CASCADE,
     group_id     INTEGER REFERENCES groups (id),
+    -- While these are closed, a call goes there instead. Null: always the same way.
+    hours               INTEGER REFERENCES hours (id),
+    closed_goes_to      TEXT CHECK (closed_goes_to IN ('extension', 'group', 'messages',
+                                                       'closed', 'not_in_use')),
+    closed_extension_id TEXT    REFERENCES extensions (id) ON UPDATE CASCADE,
+    closed_group_id     INTEGER REFERENCES groups (id),
     CHECK ((goes_to IN ('extension', 'messages')) = (extension_id IS NOT NULL)),
-    CHECK ((goes_to = 'group') = (group_id IS NOT NULL))
+    CHECK ((goes_to = 'group') = (group_id IS NOT NULL)),
+    CHECK ((hours IS NULL) = (closed_goes_to IS NULL)),
+    CHECK ((ifnull(closed_goes_to, '') IN ('extension', 'messages'))
+           = (closed_extension_id IS NOT NULL)),
+    CHECK ((ifnull(closed_goes_to, '') = 'group') = (closed_group_id IS NOT NULL))
 ) STRICT;
 
 CREATE INDEX numbers_by_line ON numbers (line);
 CREATE INDEX numbers_by_extension ON numbers (extension_id);
+CREATE INDEX numbers_by_closed_extension ON numbers (closed_extension_id);
 
 -- The number that people see when this extension calls them. Null: the main number of the line. It
 -- goes only after somebody has chosen another one here, which is looked at when the change ends.

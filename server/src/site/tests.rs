@@ -8,7 +8,7 @@ use link::{Group as Told, NumberFormat, ShownIn};
 
 use super::*;
 use crate::{
-    db::LineSignIn,
+    db::{Hours, HoursPlan, LineSignIn, WhenClosed},
     types::{
         ConnectionKey, DeviceId, Host, LineUser, RingSeconds, SipDigest, new_device_id,
         new_password,
@@ -618,6 +618,7 @@ fn number(number: &str, line: u32, target: NumberTarget) -> Number {
         name: None,
         line: TrunkId(line),
         target,
+        when_closed: None,
     }
 }
 
@@ -1016,4 +1017,97 @@ fn a_route_is_known_by_its_line() {
     assert_eq!(before, after);
     let row = names.name(after[0].clone()).row;
     assert_eq!(&*row, "emergency route Sales");
+}
+
+/// Open on Monday.
+fn hours(id: u32, name: &str) -> Hours {
+    Hours {
+        id: ScheduleId(id),
+        plan: HoursPlan {
+            name: DisplayName::parse(name).unwrap(),
+            zone: None,
+            week: serde_json::from_value(serde_json::json!([
+                {"day": "monday", "from": "08:30", "to": "17:00"},
+            ]))
+            .unwrap(),
+            special: Vec::new(),
+        },
+    }
+}
+
+fn after_hours(stored: &mut Stored, at: usize, hours: u32, target: NumberTarget) {
+    stored.numbers[at].when_closed = Some(WhenClosed {
+        hours: ScheduleId(hours),
+        target,
+    });
+}
+
+#[test]
+fn a_number_with_hours_leads_to_one_of_two_places() {
+    let mut stored = with_lines();
+    stored.hours = vec![hours(3, "Office")];
+    after_hours(&mut stored, 1, 3, NumberTarget::Closed);
+    let described = describe(database(), stored, &facts());
+    assert_eq!((described.left_out, described.unusable), (vec![], vec![]));
+    let site = described.site;
+    let schedule = &site.schedules[..];
+    assert_eq!(schedule.len(), 1);
+    assert_eq!(
+        (schedule[0].id, &*schedule[0].zone),
+        (ScheduleId(3), "Australia/Brisbane")
+    );
+    let by_hours = Target::ByHours {
+        schedule: ScheduleId(3),
+        open: Box::new(Target::Extension(extension_id(101))),
+        closed: Box::new(Target::Say(Prompt::Closed)),
+    };
+    assert_eq!(site.numbers[1].target, by_hours);
+
+    // Without lines nothing comes of them.
+    let mut stored = with_lines();
+    stored.hours = vec![hours(3, "Office")];
+    let no_lines = Facts {
+        uses_lines: false,
+        ..facts()
+    };
+    assert_eq!(describe(database(), stored, &no_lines).site.schedules, []);
+}
+
+/// A phone that rings is better than a call that reaches nobody.
+#[test]
+fn without_its_hours_a_number_goes_the_way_that_it_goes_when_they_are_open() {
+    let rings = Target::Extension(extension_id(101));
+    let mut stored = with_lines();
+    after_hours(&mut stored, 1, 9, NumberTarget::Closed);
+    let described = describe(database(), stored, &facts());
+    assert_eq!(described.site.numbers[1].target, rings);
+
+    // The engine does not take them.
+    let mut stored = with_lines();
+    stored.hours = vec![hours(3, "Office"), hours(4, "Shop")];
+    after_hours(&mut stored, 1, 3, NumberTarget::Closed);
+    after_hours(&mut stored, 2, 4, NumberTarget::NotInUse);
+    let mut described = describe(database(), stored, &facts());
+    described.leave_out(&[refusal("schedule 3")]);
+    assert_eq!(rows(&described.left_out), ["hours Office"]);
+    assert_eq!(described.site.schedules.len(), 1);
+    assert_eq!(described.site.numbers[1].target, rings);
+    let other = &described.site.numbers[2].target;
+    assert!(matches!(other, Target::ByHours { .. }), "{other:?}");
+}
+
+#[test]
+fn messages_after_hours_ring_where_nobody_takes_them() {
+    let mut stored = with_lines();
+    stored.hours = vec![hours(3, "Office")];
+    after_hours(&mut stored, 1, 3, NumberTarget::Messages(extension_id(102)));
+    stored.extensions[1].takes_messages = false;
+    let described = describe(database(), stored, &facts());
+    let Target::ByHours { open, closed, .. } = &described.site.numbers[1].target else {
+        panic!("{:?}", described.site.numbers);
+    };
+    let at = |n| Target::Extension(extension_id(n));
+    assert_eq!((&**open, &**closed), (&at(101), &at(102)));
+    let named = [format!("number {MAIN}"), "number +61755501235".into()];
+    assert_eq!(rows(&described.left_out), named);
 }

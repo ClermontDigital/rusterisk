@@ -65,6 +65,8 @@ pub enum Taken {
     ByExtension,
     /// An office has this name.
     OfficeName,
+    /// Some hours have it.
+    HoursName,
 }
 
 /// What still needs the extension or the group that somebody wants to remove.
@@ -109,6 +111,8 @@ pub enum Why {
     Then,
     /// Calls to it go there.
     Target,
+    /// Calls to it go somewhere else while these hours are closed.
+    Hours,
     /// Emergency services reach it when they call back.
     Callback,
     /// It is on this line.
@@ -223,7 +227,7 @@ impl Db {
                  WHERE then_group = ?1 AND id <> ?1 \
              UNION ALL \
              SELECT 'number', number, NULL, ifnull(name, number), 'target' FROM numbers \
-                 WHERE group_id = ?1 \
+                 WHERE group_id = ?1 OR closed_group_id = ?1 \
              ORDER BY kind, id, number",
         )
         .bind(id.0)
@@ -281,7 +285,7 @@ pub(super) async fn nobody_uses_extension(
              JOIN group_members m ON m.group_id = g.id WHERE m.extension_id = (SELECT id FROM it) \
          UNION ALL \
          SELECT 'number', number, NULL, ifnull(name, number), 'target' FROM numbers \
-             WHERE extension_id = (SELECT id FROM it) \
+             WHERE (SELECT id FROM it) IN (extension_id, closed_extension_id) \
          UNION ALL \
          SELECT 'group', NULL, id, name, 'then' FROM groups \
              WHERE then_extension = (SELECT id FROM it) \
