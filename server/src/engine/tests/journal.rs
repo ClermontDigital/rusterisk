@@ -31,6 +31,7 @@ fn emergency_call() -> Entry {
         connected: false,
         more: 0,
         more_tried: 0,
+        waited: 0,
     }
 }
 

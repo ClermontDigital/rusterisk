@@ -5,7 +5,10 @@ use types::{Clip, Lane, Maker, OfferId, Repeatable, Side, Timestamp, Unusable, l
 
 use super::*;
 
+mod clips;
+mod emergency;
 mod faults;
+mod quiet;
 mod rounds;
 mod ways;
 
@@ -157,26 +160,35 @@ impl Bench {
         let mut packet = packet.to_vec();
         self.sound
             .received(now, port, from, &mut packet, &mut self.out);
-        assert_eq!(self.out.events, []);
+        // Tests about the first one look at that themselves.
+        let events = &mut self.out.events;
+        events.retain(|event| !matches!(event, SoundEvent::FirstSound { .. }));
+        assert_eq!(*events, []);
         std::mem::take(&mut self.out.packets)
     }
 
     /// The same for one that somebody hears.
     fn heard(&mut self, port: u16, from: &str, packet: &[u8]) -> Heard {
-        let out = self.packet(port, from, packet);
-        let [(port, to, packet)] = out.as_slice() else {
-            panic!("{out:?}");
-        };
-        Heard {
-            port: *port,
-            to: to.to_string(),
-            marker: packet[1] & 0x80 != 0,
-            number: packet[1] & 0x7f,
-            sequence: u16::from_be_bytes([packet[2], packet[3]]),
-            timestamp: u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
-            source: packet[8..12].to_vec(),
-            sound: packet[12..].to_vec(),
+        match self.packet(port, from, packet).as_slice() {
+            [packet] => Heard::read(packet),
+            other => panic!("{other:?}"),
         }
+    }
+
+    /// Lets time pass, and gives what we have sent of our own, without reports.
+    fn listen(&mut self, time: Duration) -> Vec<Heard> {
+        let end = self.now + time;
+        let mut heard = Vec::new();
+        while let Some(due) = self.sound.next_due().filter(|due| *due < end) {
+            self.now = self.now.max(due);
+            let now = self.now();
+            self.sound.due(now, &mut self.out);
+            let packets = std::mem::take(&mut self.out.packets);
+            let sound = packets.iter().filter(|(port, ..)| port % 2 == 0);
+            heard.extend(sound.map(Heard::read));
+        }
+        self.now = end;
+        heard
     }
 
     /// Waits for the next report and gives it.
@@ -190,23 +202,28 @@ impl Bench {
 
     /// A calls B, and both talk. Gives the offer to B and the answer to A.
     fn call(&mut self, offer: &str, answer: &str) -> (String, String) {
-        self.open(A, A_IP);
-        self.take_offer(A, &sdp(A_IP, 5004, offer));
-        self.open(B, B_IP);
-        let offer = self.make_offer(B, A);
-        self.take_answer(B, &sdp(B_IP, 6000, answer));
-        let answer = self.make_answer(A, B);
-        self.join(A, B);
+        self.call_between([A, B], offer, answer)
+    }
+
+    /// The same with legs of other names.
+    fn call_between(&mut self, [a, b]: [LegId; 2], offer: &str, answer: &str) -> (String, String) {
+        self.open(a, A_IP);
+        self.take_offer(a, &sdp(A_IP, 5004, offer));
+        self.open(b, B_IP);
+        let offer = self.make_offer(b, a);
+        self.take_answer(b, &sdp(B_IP, 6000, answer));
+        let answer = self.make_answer(a, b);
+        self.join(a, b);
         (offer, answer)
     }
 
     fn is_empty(&self) -> bool {
         let sound = &self.sound;
-        sound.legs.is_empty() && sound.reports.is_empty() && sound.ports.used.is_empty()
+        sound.legs.is_empty() && sound.timers.is_empty() && sound.ports.used.is_empty()
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Heard {
     port: u16,
     to: String,
@@ -216,6 +233,21 @@ struct Heard {
     timestamp: u32,
     source: Vec<u8>,
     sound: Vec<u8>,
+}
+
+impl Heard {
+    fn read((port, to, packet): &Packet) -> Self {
+        Self {
+            port: *port,
+            to: to.to_string(),
+            marker: packet[1] & 0x80 != 0,
+            number: packet[1] & 0x7f,
+            sequence: u16::from_be_bytes([packet[2], packet[3]]),
+            timestamp: u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
+            source: packet[8..12].to_vec(),
+            sound: packet[12..].to_vec(),
+        }
+    }
 }
 
 fn open(leg: LegId, address: &str) -> SoundOrder {
@@ -685,15 +717,20 @@ fn phones_that_do_not_fit() {
     assert_eq!(bench.sound.legs.len(), 3);
 }
 
-#[test]
-fn an_answer_that_would_be_too_long() {
-    let mut bench = Bench::new([10000]);
-    bench.open(A, A_IP);
+/// An offer that is full of other streams. Our answer has to refuse each of them.
+fn too_long_to_answer() -> String {
     let mut text = sdp(A_IP, 5004, "8");
     while text.len() + 8 <= SDP_BYTES {
         text += "m=a 1 b\n";
     }
-    bench.take_offer(A, &text);
+    text
+}
+
+#[test]
+fn an_answer_that_would_be_too_long() {
+    let mut bench = Bench::new([10000]);
+    bench.open(A, A_IP);
+    bench.take_offer(A, &too_long_to_answer());
     let events = bench.order(make(A, THEIRS, None));
     assert_eq!(events, unusable(A, THEIRS, Unusable::Malformed));
 }
@@ -759,9 +796,9 @@ fn orders_that_cannot_be_done_end_the_leg() {
     let make_answer = |id| SoundOrder::MakeAnswer { leg, id, like };
     let withdraw = |id| SoundOrder::Withdraw { leg, id };
     let later = |id| OfferId { n: 1, ..id };
-    let play = SoundOrder::Play {
+    let play = |clips: &[Clip]| SoundOrder::Play {
         leg: A,
-        clips: vec![Clip::Hold],
+        clips: clips.to_vec(),
         repeat: false,
     };
     for (before, order) in [
@@ -803,8 +840,8 @@ fn orders_that_cannot_be_done_end_the_leg() {
             take_offer(THEIRS),
         ),
         // What comes in later stages.
-        (vec![], play),
-        (vec![], SoundOrder::Silence { leg: A }),
+        (vec![], play(&[Clip::Hold])),
+        (vec![], play(&[Clip::Ringing, Clip::Hold])),
         (vec![], SoundOrder::Apart { leg: A }),
         (vec![], SoundOrder::Start { leg: A }),
         // The same one again.
@@ -821,7 +858,7 @@ fn orders_that_cannot_be_done_end_the_leg() {
         let failed = [SoundEvent::Failed { leg: A }];
         assert_eq!(bench.order(order.clone()), failed, "{order:?}");
         // It is gone, but keeps its port until it is closed.
-        assert!(bench.sound.legs.is_empty() && bench.sound.reports.is_empty());
+        assert!(bench.sound.legs.is_empty() && bench.sound.timers.is_empty());
         assert_eq!(bench.sound.ports.free, []);
         if !matches!(order, SoundOrder::Open { .. }) {
             assert_eq!(bench.order(order), []);
@@ -858,7 +895,7 @@ fn only_desk_phones_work_yet() {
 fn a_failed_leg_leaves_the_other_one_alone() {
     let mut bench = Bench::new([10000, 10002]);
     bench.call("8", "8");
-    bench.order(SoundOrder::Silence { leg: A });
+    bench.order(SoundOrder::Apart { leg: A });
     let packet = rtp(8, 1, 0, 1, b"1");
     assert_eq!(bench.packet(10000, A_AT, &packet), []);
     assert_eq!(bench.packet(10002, B_AT, &packet), []);
@@ -998,7 +1035,7 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
     let formats = prop::sample::select(vec!["8", "0 8 101", "0", "101 8 0", "18"]);
     let more = vec!["", "a=sendonly\r\n", "m=video 1 RTP/AVP 9\r\n", "m="];
     let more = prop::sample::select(more);
-    (0..20u8, leg.clone(), leg, id, formats, more).prop_map(
+    (0..23u8, leg.clone(), leg, id, formats, more).prop_map(
         |(kind, leg, other, id, formats, more)| {
             let like = Some(other).filter(|_| kind % 2 == 0);
             let sdp = Sdp::new(self::sdp(A_IP, 5004, formats) + more).unwrap();
@@ -1014,11 +1051,13 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
                     lane: Lane::Ordinary,
                     legs: vec![leg, other],
                 },
-                18 => SoundOrder::Play {
+                18..21 => SoundOrder::Play {
                     leg,
-                    clips: vec![],
-                    repeat: false,
+                    // Without a clip it is a fault.
+                    clips: vec![Clip::Ringing; usize::from(kind) - 18],
+                    repeat: kind == 20,
                 },
+                21 => SoundOrder::Silence { leg },
                 _ => SoundOrder::Close { leg },
             }
         },
@@ -1081,11 +1120,11 @@ proptest! {
             }
             let sound = &bench.sound;
             prop_assert_eq!(sound.ports.free.len() + sound.ports.used.len(), 3);
-            prop_assert_eq!(sound.reports.len(), sound.legs.len());
+            prop_assert_eq!(sound.timers.len(), sound.legs.len());
             for (id, leg) in &sound.legs {
                 prop_assert_eq!(*id, leg.id);
                 prop_assert!(sound.ports.legs().any(|used| used == *id));
-                prop_assert!(sound.reports.contains(&(leg.report_at, *id)));
+                prop_assert!(sound.timers.contains(&(leg.next_task().0, *id)));
                 // Both know of each other.
                 if let Some(other) = leg.joined {
                     prop_assert_eq!(sound.legs[&other].joined, Some(*id));

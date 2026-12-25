@@ -143,6 +143,7 @@ fn entries() -> Vec<Entry> {
         connected: false,
         more: u32::MAX,
         more_tried: u32::MAX,
+        waited: u32::MAX,
     };
     let mut entries = vec![
         Entry::Started,
@@ -369,6 +370,7 @@ fn how_messages_look() {
             connected: true,
             more: 7,
             more_tried: 2,
+            waited: 20,
         },
     };
     assert_eq!(
@@ -378,7 +380,7 @@ fn how_messages_look() {
             r#"{"Emergency":{"record":"00112233445566778899aabbccddeeff","#,
             r#""by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","dialled":"000","#,
             r#""office":1,"tried":{"trunk":1,"shown":"+61733334444"},"connected":true,"#,
-            r#""more":7,"more_tried":2}}}}"#
+            r#""more":7,"more_tried":2,"waited":20}}}}"#
         )
     );
     let ticket = Order::Ticket {
@@ -735,9 +737,9 @@ fn an_older_and_a_newer_status_are_understood() {
     assert_eq!(read(&newer), status(0));
 }
 
-/// The engine before this one wrote each attempt, and said nothing of others.
+/// Engines before this one wrote each attempt at once, and said nothing of others or of waiting.
 #[test]
-fn an_attempt_without_more_is_one_alone() {
+fn an_older_and_a_newer_attempt_are_understood() {
     let entry = |connected| Entry::Emergency {
         record: record(),
         by: Caller::Stranger,
@@ -748,11 +750,20 @@ fn an_attempt_without_more_is_one_alone() {
         connected,
         more: 0,
         more_tried: 0,
+        waited: 0,
     };
     let json = serde_json::to_string(&entry(false)).unwrap();
-    let older = json.replace(r#","more":0,"more_tried":0"#, "");
-    assert_ne!(older, json);
-    assert_eq!(serde_json::from_str::<Entry>(&older).unwrap(), entry(false));
+    let with = |old: &str, new: &str| {
+        let other = json.replacen(old, new, 1);
+        assert_ne!(other, json);
+        serde_json::from_str::<Entry>(&other).unwrap()
+    };
+    let older = [r#","more":0,"more_tried":0,"waited":0"#, r#","waited":0"#];
+    for fields in older {
+        assert_eq!(with(fields, ""), entry(false));
+    }
+    let newer = r#""later":[1],"record""#;
+    assert_eq!(with(r#""record""#, newer), entry(false));
 }
 
 /// An entry with a name of today and other fields is no entry of today.
