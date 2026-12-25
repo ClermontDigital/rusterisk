@@ -39,10 +39,10 @@ jobs:
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
           exit $bad
-      # The first three have no sockets, no clock, no threads and no async, so that a whole office
+      # The first four have no sockets, no clock, no threads and no async, so that a whole office
       # can be tested in fake time. Whoever adds a name here has to know that it keeps to that. The
-      # last three use nothing: `names` and `preface` read what a stranger has sent, and `steady` is
-      # for programs that must not depend on the engine.
+      # last four use nothing from outside: `webs`, `names` and `preface` read what a stranger has
+      # sent, and `steady` is for programs that must not depend on the engine.
       - name: What these crates may use
         run: |
           uses() {
@@ -51,7 +51,9 @@ jobs:
           }
           for part in "calls:link tracing types" \
             "sip:hmac link md5 sha2 subtle tracing types" \
-            "sound:sealed tracing types" "messages:serde serde_json types" \
+            "sound:sealed tracing types" \
+            "sealed:aes ctr dimpl hmac sha1 sha2 subtle thiserror tracing types" \
+            "messages:serde serde_json types" \
             "webs:preface" "names:" "preface:" "steady:"; do
             found=$(uses "${part%%:*}")
             if [ "$found" != "${part#*:}" ]; then
