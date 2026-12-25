@@ -669,8 +669,8 @@ jobs:
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
-          if [ "${right:-0}" -ne 916 ]; then
-            echo "::error::Not all of the 916 checks ran and were right, or there are more now"
+          if [ "${right:-0}" -ne 920 ]; then
+            echo "::error::Not all of the 920 checks ran and were right, or there are more now"
             exit 1
           fi
 
@@ -690,7 +690,7 @@ jobs:
           - { file: back-server, share: 1/1, breaks: 43 }
           - { file: replace, share: 1/2, breaks: 37 }
           - { file: replace, share: 2/2, breaks: 37 }
-          - { file: real/run.sh, share: 1/1, breaks: 14 }
+          - { file: real/run.sh, share: 1/1, breaks: 22 }
           - { file: compose.yaml compose.jq example.env, share: 1/1, breaks: 106 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -741,7 +741,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54,"compose":45}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54,"compose":46}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
