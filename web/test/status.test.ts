@@ -19,6 +19,14 @@ const TRY = "Try the last change again";
 
 const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> = {
   fine: { ids: [], says: [] },
+  second_places: {
+    ids: ["second-places"],
+    says: [
+      "3 desk phones sign in from two places",
+      "2 phones, all from the network addresses 198.51.100.7 and 203.0.113.9: d6 of extension 101",
+      "The phone d8 of extension 103, from the network addresses 192.0.2.20 and 2001:db8::7",
+    ],
+  },
   busy: {
     ids: ["other-office", "warnings"],
     says: ["No phone line of office 2 answers.", "It refuses new calls, but not those for help"],
