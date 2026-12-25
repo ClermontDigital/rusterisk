@@ -63,7 +63,7 @@ test("each office has its lines in the order in which calls to 000 try them", as
   assert.deepEqual(names, ["Reception", "Sales"]);
   assert.ok(page.says("102 Kitchen is rung when they call back."));
   assert.ok(page.says("Nobody has chosen who is rung when emergency services call back."));
-  assert.ok(page.says("Nobody has seen yet that a call over this line reaches them."));
+  assert.ok(page.says("Nobody has tried this line as it is now, with a call to a mobile phone."));
 
   // Reception comes first for them too.
   assert.ok(page.says("Calls to 000 from here are to go over the line Reception of Head office."));
@@ -110,7 +110,7 @@ test("somebody is chosen, and a mistake shows at the choice", async () => {
   page.choose(label, "102 Kitchen");
   await page.click("Save");
   await page.sees("102 Kitchen (before: nobody)");
-  assert.ok(!page.says("What somebody has tried before"), "nobody can have tried it yet");
+  assert.ok(!page.says("can change where calls to 000"), "nobody can have tried it yet");
   await page.confirm();
   await page.click("Save");
   await page.sees("102 Kitchen is now chosen for calls back on Sales.");
@@ -203,14 +203,15 @@ test("once lines are used, what somebody has tried before does not count any mor
       "GET lines": () => ({ ...list(...lines), lines: "used" }),
       "PUT lines/order": () =>
         new Refused(403, "confirm_needed", null, {
-          emergency: { lines: ["Reception", "Sales"], offices: [] },
+          emergency: { lines: ["Reception", "Sales"], offices: [], proofs: ["Sales"] },
         }),
     }),
   );
   await page.click("Change the order");
   await page.click("Move Sales up");
   await page.click("Save the order");
-  await page.sees("where calls to 000 over Reception and Sales arrive. What somebody has tried");
+  await page.sees("where calls to 000 over Reception and Sales arrive. Never try it by calling");
+  assert.ok(page.says("Somebody has tried Sales. That does not count any more after this"));
 });
 
 test("the page says what is missing for a line that a real server knows", async () => {

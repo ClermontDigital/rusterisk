@@ -157,6 +157,7 @@ export const NO_LINES: LineList = {
   most_minutes_a_day: 2000,
   our_address: "198.51.100.7",
   next_port: 5062,
+  minutes_used: null,
   items: [],
 };
 const ACCOUNT: Account = {

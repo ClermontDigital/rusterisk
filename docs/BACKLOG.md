@@ -9,9 +9,7 @@ Rusterisk is not ready for production. An office also needs these:
 - **Another phone for emergencies,** until a line to the outside has been proven with each model of phone.
 - **A test with real phones:** at least three makes of desk phone, a cordless system, an adapter for old phones, and two providers.
 - **A week under load** with 200 legs, and a day of fuzzing for each parser.
-- **What the pages say about calls to emergency services.** They say where a page does not know whether such a call gets through, when no phone is signed in, and what is missing on a line. Still to do:
-  - Say who has to repair it when no line of an office answers.
-  - The band is an alert. A screen reader must not say it aloud each time that a page loads.
+- **Who has to repair it,** in the first words of the pages, when no line of an office answers.
 
 ## Call engine
 

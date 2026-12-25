@@ -439,7 +439,7 @@ test("a line says what to let in, what is missing for 000, and never to try that
   assert.ok(!page.says("Domain in our address"), "it has none");
   assert.ok(page.says("Do not rely on this line for calls to 000:"));
   assert.ok(page.says("Nobody has chosen who is rung when emergency services call back."));
-  assert.ok(page.says("Nobody has seen yet that a call over this line reaches them."));
+  assert.ok(page.says("Nobody has tried this line as it is now, with a call to a mobile phone."));
   assert.ok(page.says("Never try it by calling 000."));
   page.close();
 

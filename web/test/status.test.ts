@@ -17,6 +17,8 @@ const second = (place: number) => real("second_places").second_places?.[place]?.
 const removed = (place: number) => real("previous").removed_phones?.[place]?.username;
 
 const NONE = "These phones cannot call emergency services.";
+const UNKNOWN = "This page does not know whether these phones can call emergency services.";
+const isWarned = () => document.querySelector(".no-line") !== null;
 const TRY = "Try the last change again";
 
 const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> = {
@@ -32,17 +34,27 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
   busy: {
     ids: ["other-office", "warnings"],
     says: ["No phone line of office 2 answers.", "It refuses new calls, but not those for help"],
-    first: "The phones of offices 3 and 4 cannot call emergency services.",
+    first: "The phones of office 3 and office 4 cannot call emergency services.",
   },
-  not_known_yet: { ids: ["engine", "pending"], says: ["It is not known yet whether calls work"] },
+  not_known_yet: {
+    ids: ["engine", "pending"],
+    says: ["It is not known yet whether calls work"],
+    first: UNKNOWN,
+  },
   unreachable: {
     ids: ["engine", "pending"],
     says: ["Calls may not work", "Changes since"],
+    first: UNKNOWN,
   },
-  silent: { ids: ["engine", "pending"], says: ["The call engine does not answer the server."] },
+  silent: {
+    ids: ["engine", "pending"],
+    says: ["The call engine does not answer the server."],
+    first: UNKNOWN,
+  },
   wrong_user: {
     ids: ["engine", "pending"],
     says: ["Changes do not reach the phones", "the server runs as the wrong user"],
+    first: UNKNOWN,
   },
   other_version: {
     ids: ["engine", "warnings", "pending"],
@@ -55,6 +67,7 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
   nonsense: {
     ids: ["engine", "pending"],
     says: ["Something went wrong. The server's log has the details. Ask whoever runs the server"],
+    first: UNKNOWN,
   },
   unsaved: {
     ids: ["warnings", "not-saved"],
@@ -269,13 +282,13 @@ test("nobody can end the calls of others without knowing of them, or a call for 
   const says = (text: string) =>
     until(`the question says "${text}"`, () => words(page.dialog()).includes(text));
   await page.click(TRY);
-  await says("2 phones are in calls now.");
+  await says("Somebody is on the phone now. 2 phones and phone lines are in calls.");
   assert.ok(page.has("Try it now"));
   // Someone was about to press it.
   [...document.querySelectorAll("button")].find((one) => words(one) === "Try it now")?.focus();
   answer = calls(0, 2);
   await page.later();
-  await says("2 phones are in calls to emergency services now.");
+  await says("Somebody is in a call to emergency services now.");
   assert.ok(!page.says("Nobody is on the phone now."));
   assert.ok(!page.has("Try it now"));
   assert.ok(page.has("Not now"));
@@ -284,7 +297,7 @@ test("nobody can end the calls of others without knowing of them, or a call for 
   );
   answer = calls(2, 1);
   await page.later();
-  await says("1 phone is in a call to emergency services now, and 2 others are in calls.");
+  await says("call to emergency services now. Others are on the phone as well.");
 
   answer = new Refused(502, "bad_gateway");
   await page.later();
@@ -360,11 +373,17 @@ test("what the call engine warns of never folds, because it can be that nobody c
   const status: Status = {
     ...FINE,
     emergency: [
-      { office: 1, state: "line_answers" },
-      { office: 2, state: "other_office" },
+      { office: 1, state: "line_answers", ready: true },
+      { office: 2, state: "other_office", ready: false },
     ],
     older_copy: real("older_copy").older_copy,
-    engine_status: { version: "0.1.0", legs: 0, emergency_legs: 0, warnings: [NO_WAY_IN] },
+    engine_status: {
+      version: "0.1.0",
+      legs: 0,
+      emergency_legs: 0,
+      phones: 0,
+      warnings: [NO_WAY_IN],
+    },
   };
   const page = open("/", server({ "GET status": () => status }));
   await page.sees(NO_WAY_IN);
@@ -413,8 +432,8 @@ test("what is about help, a removed phone or a button never folds", async () => 
   const status: Status = {
     ...real("previous"),
     emergency: [
-      { office: 1, state: "line_answers" },
-      { office: 2, state: "other_office" },
+      { office: 1, state: "line_answers", ready: true },
+      { office: 2, state: "other_office", ready: false },
     ],
     removed_phones: [{ username: "d1", extension: "101" }],
     journal: "failing",
@@ -464,7 +483,7 @@ test("a screen reader hears a new notice, and not all of them again", async () =
 });
 
 test("the first warning comes back when the server stops answering", async () => {
-  const emergency: Status["emergency"] = [{ office: 1, state: "line_answers" }];
+  const emergency: Status["emergency"] = [{ office: 1, state: "line_answers", ready: true }];
   let answers = true;
   const page = open(
     "/",
@@ -473,12 +492,12 @@ test("the first warning comes back when the server stops answering", async () =>
     }),
   );
   await page.sees("Reception");
-  await until("the warning is gone", () => !page.says(NONE));
+  await until("the warning is gone", () => !isWarned());
   answers = false;
   await page.later();
   await page.later();
   await page.sees("The Rusterisk server does not answer");
-  assert.ok(page.says(NONE));
+  assert.ok(page.says(UNKNOWN));
 });
 
 test("only a phone line that answers takes the first warning away", async () => {
@@ -487,20 +506,28 @@ test("only a phone line that answers takes the first warning away", async () => 
     await page.sees("Reception");
     await page.sees(text);
   };
-  const isThere = () => document.querySelector(".no-line") !== null;
-  await says([{ office: 1, state: "no_line_answers" }], "because no phone line answers.");
-  await says(null, NONE);
+  await says(
+    [{ office: 1, state: "no_line_answers", ready: false }],
+    "because no phone line answers.",
+  );
+  await says(null, UNKNOWN);
   await says([], NONE);
-  const one = { office: 1, state: "line_answers" } as const;
-  await says([one, { office: 2, state: "no_route" }], "The phones of office 2 cannot call");
-  await says([one, { office: 2, state: "other_office" }], "help to the wrong address");
-  assert.ok(!isThere());
+  const one = { office: 1, state: "line_answers", ready: true } as const;
+  await says(
+    [one, { office: 2, state: "no_route", ready: false }],
+    "The phones of office 2 cannot call",
+  );
+  await says(
+    [one, { office: 2, state: "other_office", ready: false }],
+    "help to the wrong address",
+  );
+  assert.ok(!isWarned());
   await says([one], "Reception");
-  await until("the warning is gone", () => !isThere());
+  await until("the warning is gone", () => !isWarned());
 });
 
 test("an engine that is gone for a moment is no reason for an alarm", async () => {
-  const emergency: Status["emergency"] = [{ office: 1, state: "line_answers" }];
+  const emergency: Status["emergency"] = [{ office: 1, state: "line_answers", ready: true }];
   const well = { ...FINE, emergency };
   // While nothing waits, the server knows that no phone was removed in vain.
   const nothing = { pending_changes: false, pending: null, removed_phones: [] };
@@ -513,12 +540,12 @@ test("an engine that is gone for a moment is no reason for an alarm", async () =
     server({ "GET status": () => (answers ? status : new Refused(502, "bad_gateway")) }),
   );
   await page.sees("Reception");
-  await until("the warning is gone", () => !page.says(NONE));
+  await until("the warning is gone", () => !isWarned());
   const look = async () => {
     page.comeBack();
     await new Promise((resolve) => setTimeout(resolve, 20));
   };
-  const saysNothing = () => !page.says(NONE) && document.querySelector(".notice") === null;
+  const saysNothing = () => !isWarned() && document.querySelector(".notice") === null;
   for (status of [gone, gone, wrong]) {
     await look();
     assert.ok(saysNothing());
@@ -532,7 +559,7 @@ test("an engine that is gone for a moment is no reason for an alarm", async () =
   assert.ok(saysNothing(), "a new moment");
   await page.later();
   await page.sees("Calls may not work");
-  assert.ok(page.says(NONE));
+  assert.ok(page.says(UNKNOWN));
 
   // What was good news before the server itself was gone is too old to be shown for a moment.
   status = well;
@@ -544,7 +571,7 @@ test("an engine that is gone for a moment is no reason for an alarm", async () =
   answers = true;
   status = gone;
   await look();
-  await page.sees(NONE);
+  await page.sees(UNKNOWN);
 });
 
 test("the page looks again soon when the engine is gone, and forgets nothing", async (t) => {
