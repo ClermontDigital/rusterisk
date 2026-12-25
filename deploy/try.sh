@@ -284,6 +284,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the engine does not get the name of the desk phones' $y "${engine}{/^      RUSTERISK_PHONES_NAME: /d;}"
   broken 'the server does not get the name of the desk phones' $y "${server}{/^      RUSTERISK_PHONES_NAME: /d;}"
   broken 'the engine does not get the address under which the internet reaches this machine' $y "${engine}{/^      RUSTERISK_EXTERNAL_ADDRESS: /d;}"
+  broken 'the server does not get that address' $y "${server}{/^      RUSTERISK_EXTERNAL_ADDRESS: /d;}"
   broken 'that address has a value that .env does not give' $y 's/\${RUSTERISK_EXTERNAL_ADDRESS:-}/${RUSTERISK_EXTERNAL_ADDRESS:-192.0.2.1}/'
   broken 'the front for desk phones gets that address' $y "${phones}s/^      RUSTERISK_PHONES_NAME: .*/&${nl}      RUSTERISK_EXTERNAL_ADDRESS: \${RUSTERISK_EXTERNAL_ADDRESS:-}/"
   broken 'a missing name of the site stops every compose command' $y 's/\${RUSTERISK_NAME:-}/${RUSTERISK_NAME:?}/'
@@ -309,7 +310,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'the server does not start without the folder of the ID of the machine' $y "${server}s/^          create_host_path: true\$/          create_host_path: false/"
   broken 'the engine does not start without that folder' $y "${engine}s/^          create_host_path: true\$/          create_host_path: false/"
   broken 'the engine does not get the ID of the machine' $y "${engine}s/^        source: \/run\/rusterisk\$/        source: \/run\/other/"
-  broken 'the engine does not get the most minutes of a day' $y '/^      RUSTERISK_MOST_MINUTES_A_DAY: /d'
+  broken 'the engine does not get the most minutes of a day' $y "${engine}{/^      RUSTERISK_MOST_MINUTES_A_DAY: /d;}"
+  broken 'the server does not get the most minutes of a day' $y "${server}{/^      RUSTERISK_MOST_MINUTES_A_DAY: /d;}"
   broken 'a front has the socket of the other' $y "${phones}s/^        source: phones\$/        source: web/"
   broken 'a front has the socket that the server connects to' $y "${web}s/^        source: web\$/        source: run/"
   broken 'the data of the server lies in another folder than the scripts copy from' $y 's/^        source: \/var\/lib\/rusterisk\/server$/        source: \/var\/lib\/rusterisk\/data/'
