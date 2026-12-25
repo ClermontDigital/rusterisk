@@ -51,6 +51,10 @@ def place_calls():
         group(("2j", calls.first_words, site))
         group(("4", tests.wrong_passwords, site, "171"))
         group(("5", calls.needs_a_password, site))
+        group(("6", calls.wrong_numbers, site))
+        group(("10", calls.nobody_there, site))
+        group(("12a", calls.longest_call, site))
+        group(("14", calls.forwards_nothing, site))
 
 
 def ran_without_fault(log, restarts_of_server=0):
