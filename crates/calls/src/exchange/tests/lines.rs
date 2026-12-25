@@ -1081,6 +1081,31 @@ fn both_ends_can_agree_again() {
 }
 
 /// Another call is on the first line already.
+/// Signalling has not heard from it for a while, although it did before.
+#[test]
+fn a_line_that_has_fallen_silent_comes_after_another_one() {
+    use TrunkState::{NoReply, Ready, SignInFailed};
+    let first = |states: &[TrunkState]| {
+        let mut bench = Bench::with_lines(2);
+        for state in states {
+            let (trunk, state) = (TrunkId(1), *state);
+            bench.signal(SignalEvent::Trunk { trunk, state });
+        }
+        bench.help();
+        called(&bench.ours(ONE, U0))
+    };
+    for (states, expected) in [
+        (&[Ready, NoReply][..], 2),
+        (&[Ready, SignInFailed, NoReply], 2),
+        // Some never reply to a question.
+        (&[NoReply], 1),
+        (&[Ready, NoReply, Ready], 1),
+        (&[Ready, SignInFailed], 1),
+    ] {
+        assert_eq!(first(states), [expected], "{states:?}");
+    }
+}
+
 #[test]
 fn a_line_with_room_comes_before_a_full_one() {
     let mut site = site_with_lines(2);

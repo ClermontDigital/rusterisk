@@ -19,6 +19,7 @@ const fn line(trunk: TrunkId, office: OfficeId) -> Line {
         room: Room::Free,
         can_guess: false,
         has_just_ended: false,
+        is_silent: false,
     }
 }
 
@@ -118,6 +119,7 @@ fn every_line_has_its_place_in_the_order() {
         room,
         can_guess: false,
         has_just_ended: false,
+        is_silent: false,
     };
     let lines = [
         of(1, FAR, true, Room::Full),
@@ -146,6 +148,33 @@ fn every_line_has_its_place_in_the_order() {
     assert_eq!(order(None), [3, 6, 7, 8, 1, 4, 2, 5]);
     // An office without a line.
     assert_eq!(order(Some(OfficeId(9))), [3, 6, 7, 8, 1, 4, 2, 5]);
+}
+
+/// One that has fallen silent comes after its equals, and before everything that is not as good.
+#[test]
+fn a_line_that_has_fallen_silent_is_tried_later() {
+    let silent = |trunk, office| Line {
+        is_silent: true,
+        ..line(trunk, office)
+    };
+    let full = Line {
+        room: Room::Full,
+        ..line(C, HOME)
+    };
+    for (lines, expected) in [
+        ([silent(A, HOME), line(B, HOME), full], [B, A, C]),
+        ([silent(A, HOME), line(B, AWAY), full], [A, C, B]),
+        ([silent(A, HOME), silent(B, HOME), full], [A, B, C]),
+    ] {
+        let (mut bench, mut steps) = Bench::begin(desk(), &lines);
+        for trunk in expected {
+            let [Step::Try { trunk: tried, .. }] = steps[..] else {
+                panic!("{steps:?}");
+            };
+            assert_eq!(tried, trunk, "{lines:?}");
+            steps = bench.hears(trunk, News::Refuses(404));
+        }
+    }
 }
 
 #[test]
