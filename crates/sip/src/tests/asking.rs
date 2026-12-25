@@ -784,6 +784,52 @@ fn a_phone_that_signs_something_is_not_gone() {
     }
 }
 
+/// Also one that calls before it signs in again.
+#[test]
+fn a_phone_that_calls_after_its_sign_in_was_over_is_not_gone() {
+    for number in ["101", "000"] {
+        let mut world = new_world();
+        let (mut ben, _) = silent_ben(&mut world);
+        world.wait(400.0);
+        assert_eq!(world.phones(), []);
+        world.packets.clear();
+        world.events.clear();
+        ben.nonce.clear();
+        let invite = ben.invite(&mut world, number);
+        world.got_one(BEN_AT, "100");
+        let SignalEvent::Called { leg, .. } = world.event() else {
+            panic!("no call");
+        };
+        answer(&mut world, leg);
+        let ok = world.got_one(BEN_AT, "200");
+        let phone = ben;
+        let caller = Caller { phone, invite, leg };
+        let ack = caller.within("ACK", &ok, "").replace(ANNA_AT, BEN_AT);
+        world.send(BEN_AT, &ack);
+        assert_eq!(world.event(), SignalEvent::Confirmed { leg });
+        assert_eq!(without_a_reply(&mut world, leg).0, Presence::Mute);
+    }
+}
+
+/// It may work and not reply to questions any more.
+#[test]
+fn a_silent_phone_that_answers_a_call_is_there() {
+    let mut world = new_world();
+    let (_, contact) = silent_ben(&mut world);
+    let help = LegId {
+        lane: Lane::Emergency,
+        ..leg(1)
+    };
+    call(&mut world, help, contact);
+    let invite = world.got_one(BEN_AT, "INVITE");
+    world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
+    world.got_one(BEN_AT, "ACK");
+    let alive = state(contact, ContactState::Alive);
+    assert_eq!(world.events.pop_back(), Some(alive));
+    assert!(matches!(world.event(), SignalEvent::Answered { .. }));
+    assert_eq!(without_a_reply(&mut world, help), (Presence::Mute, 4.0));
+}
+
 /// Also one that was not signed in when it was asked.
 #[test]
 fn a_phone_that_signs_in_again_is_not_gone() {
