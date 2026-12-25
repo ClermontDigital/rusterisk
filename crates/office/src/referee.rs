@@ -157,7 +157,7 @@ impl Referee {
                     "a leg in the wrong lane",
                 );
                 need(
-                    is_emergency || *from != Caller::Stranger,
+                    is_emergency || !matches!(from, Caller::Stranger(_)),
                     "a stranger may only call emergency services",
                 );
                 let leg_in = Leg {
@@ -531,7 +531,7 @@ fn foul(is_kept: bool, who: &str, what: &str, message: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use types::{Cause, Dialled, Gone};
+    use types::{Cause, Dialled, Gone, WayIn};
 
     use super::*;
 
@@ -544,7 +544,7 @@ mod tests {
         SignalEvent::Called {
             leg,
             record: RecordId::generate(&mut types::Repeatable::new(leg.n)),
-            from: Caller::Stranger,
+            from: Caller::Stranger(WayIn::LocalNetwork),
             address: [192, 168, 1, 7].into(),
             dialled: Dialled::parse(number).unwrap(),
             unknown: None,

@@ -1,6 +1,6 @@
 //! Either side can stop at any moment, and still each entry is saved once.
 
-use ::types::{Caller as Phone, Cause, Dialled, RecordId};
+use ::types::{Caller as Phone, Cause, Dialled, RecordId, WayIn};
 use link::{Entry, Store};
 use sqlx::{Connection as _, Row, sqlite::SqliteRow};
 use tokio::time::sleep;
@@ -23,7 +23,7 @@ fn call() -> Entry {
 fn emergency_call() -> Entry {
     Entry::Emergency {
         record: RecordId::parse(&"b".repeat(32)).unwrap(),
-        by: Phone::Stranger,
+        by: Phone::Stranger(WayIn::LocalNetwork),
         address: [192, 0, 2, 7].into(),
         dialled: Dialled::parse("000").unwrap(),
         office: None,

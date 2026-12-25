@@ -168,7 +168,7 @@ impl Db {
             }) => EmergencyCall {
                 device: match by {
                     ::types::Caller::Device(device) => Some(device),
-                    ::types::Caller::Stranger | ::types::Caller::Trunk(_) => None,
+                    ::types::Caller::Stranger(_) | ::types::Caller::Trunk(_) => None,
                 },
                 address: Some(*address),
                 number: Some(dialled.as_str()),
