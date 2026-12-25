@@ -45,6 +45,13 @@ pub struct Settings {
     pub ports: Vec<u16>,
 }
 
+impl Settings {
+    /// Of this machine.
+    fn addresses(&self) -> impl Iterator<Item = IpAddr> {
+        [Some(self.office), self.public].into_iter().flatten()
+    }
+}
+
 /// What came of one call to `Sound`. The caller empties it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Out {
@@ -60,6 +67,10 @@ pub struct Out {
 pub struct Sound {
     settings: Settings,
     local: Arc<[Net]>,
+    /// All addresses of this machine that we have heard of beside those of the settings.
+    others: Vec<IpAddr>,
+    /// All together.
+    ours: Arc<[IpAddr]>,
     random: Box<dyn Random>,
     /// Behind a pointer, because each packet takes two of them out and puts them back.
     legs: HashMap<LegId, Box<Leg>>,
@@ -75,6 +86,8 @@ impl Sound {
         clip::prepare();
         Self {
             local: settings.local.as_slice().into(),
+            others: Vec::new(),
+            ours: settings.addresses().collect(),
             ports: Ports::new(&settings.ports),
             settings,
             random,
@@ -92,6 +105,23 @@ impl Sound {
     /// Our address outside is another one now. Legs that are open keep the one that they have named.
     pub fn public(&mut self, address: Option<IpAddr>) {
         self.settings.public = address;
+        self.update_ours();
+    }
+
+    /// Which addresses this machine has now, such as one in a VPN. The two in the settings count in
+    /// any case. No line can be at one of ours, whatever it names and whatever its list says, or our
+    /// sound could come to a port of another call.
+    pub fn machine(&mut self, addresses: impl IntoIterator<Item = IpAddr>) {
+        self.others = addresses.into_iter().collect();
+        self.update_ours();
+    }
+
+    fn update_ours(&mut self) {
+        let others = self.others.iter().copied();
+        self.ours = self.settings.addresses().chain(others).collect();
+        for leg in self.legs.values_mut() {
+            leg.peer.is_not_at(&self.ours);
+        }
     }
 
     /// `port` is ours. The packet is changed in place.
@@ -303,7 +333,7 @@ impl Sound {
                 let peer = Peer::Line {
                     networks,
                     is_emergency: emergency,
-                    ours: [office, public],
+                    ours: Arc::clone(&self.ours),
                     local,
                 };
                 Some((if inside { office } else { public }, peer))
