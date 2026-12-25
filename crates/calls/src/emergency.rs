@@ -876,7 +876,7 @@ impl Help {
 
     fn ring(&mut self, office: &mut Office) {
         let leg = self.caller.leg.id;
-        if self.is_given() || self.has_early {
+        if self.hears_us() {
             // What a line plays is more than a tone.
             if self.heard.is_none() {
                 self.play_tone(office);
@@ -920,6 +920,11 @@ impl Help {
             clips: vec![Clip::NoEmergency],
             repeat: true,
         });
+    }
+
+    /// The phone plays what comes from us. Before that, it makes the tone itself.
+    fn hears_us(&self) -> bool {
+        self.is_given() || self.has_early
     }
 
     fn is_given(&self) -> bool {
@@ -991,7 +996,7 @@ impl Help {
         let winner = self.winner();
         let line = winner.or_else(|| self.sounding());
         if line.is_none() && !self.hears_sentence() {
-            if self.needs_tone && self.tone == Tone::Ringing {
+            if self.needs_tone && self.hears_us() && self.tone == Tone::Ringing {
                 self.play_tone(office);
             }
             return Ok(());
