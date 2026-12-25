@@ -6,7 +6,6 @@ use crate::{
     db::{
         audit::Keep,
         tests::{add, open},
-        unix_seconds,
     },
     types::{DeviceId, new_device_id},
 };
@@ -91,8 +90,15 @@ async fn the_last_call_to_emergency_services_is_found() {
     };
     let calls = [at(1, entry(Store::Calls, 1))];
     db.save_journal(journal(1), &calls).await.unwrap();
-    assert_eq!(db.last_emergency().await.unwrap(), None);
+    assert_eq!(db.last_emergency().await.unwrap(), LastEmergency::Never);
     let help = |seq| emergency(seq, STRANGER, None, false);
+    let ahead = |seq| JournalEntry {
+        at: Timestamp::now() + Duration::from_secs(120),
+        ..help(seq)
+    };
+    db.save_journal(journal(3), &[ahead(1)]).await.unwrap();
+    let last = db.last_emergency().await.unwrap();
+    assert_eq!(last, LastEmergency::WrongClock);
     let more = [
         at(2, help(1)),
         at(3, help(2)),
@@ -101,11 +107,16 @@ async fn the_last_call_to_emergency_services_is_found() {
         at(9, later(help(3), 8 * 60)),
     ];
     db.save_journal(journal(1), &more).await.unwrap();
-    assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
+    let expected = LastEmergency::At(minute(3));
+    assert_eq!(db.last_emergency().await.unwrap(), expected);
     // The engine is back with the journal that it had before.
     let older = [at(1, help(1))];
     db.save_journal(journal(2), &older).await.unwrap();
-    assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
+    assert_eq!(db.last_emergency().await.unwrap(), expected);
+    // An older call would hide that somebody may have called just now.
+    db.save_journal(journal(3), &[ahead(2)]).await.unwrap();
+    let last = db.last_emergency().await.unwrap();
+    assert_eq!(last, LastEmergency::WrongClock);
 }
 
 /// Whoever looks for a call knows when it was, and not when somebody wrote it down.
