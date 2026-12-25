@@ -901,7 +901,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::types::{ConnectionKey, DeviceToken, PairingCode, new_device_id, new_password};
+    use crate::{
+        push::Reach,
+        site::{Facts, describe},
+        types::{ConnectionKey, DatabaseId, DeviceToken, PairingCode, new_device_id, new_password},
+    };
 
     struct Credentials {
         username: DeviceId,
@@ -1195,6 +1199,55 @@ mod tests {
         std::fs::write(dir.path().join("9999_later.sql"), sql).unwrap();
         let migrations = Migrator::new(dir.path()).await.unwrap();
         (dir, migrations)
+    }
+
+    /// Otherwise an update alone would give every engine a new site. The hash is what the release
+    /// before the first office of its own says of these rows.
+    #[tokio::test]
+    async fn the_first_database_still_means_the_same_site() {
+        let files = tempfile::tempdir().unwrap();
+        let first = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0001_first.sql");
+        std::fs::copy(first, files.path().join("0001_first.sql")).unwrap();
+        let first = Migrator::new(files.path()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::open_with(&path, &first).await.unwrap();
+        let rows = format!(
+            "INSERT INTO extensions (id, number, name, created_at, voicemail) VALUES \
+             ('{one}', '101', 'Reception', 0, 1), ('{two}', '102', 'Workshop', 0, 0); \
+             INSERT INTO devices (username, extension_id, kind, digest, created_at) VALUES \
+             ('d0000000000000001', '{one}', 'desk', '{a}', 0), \
+             ('d0000000000000003', '{two}', 'desk', '{d}', 0); \
+             INSERT INTO devices (username, extension_id, kind, platform, digest, connection_key, \
+             token_hash, push_provider, push_token, push_environment, created_at) VALUES \
+             ('d0000000000000002', '{one}', 'mobile', 'ios', '{b}', '{key}', 't', 'apns', '{key}', \
+             'production', 0)",
+            one = "1".repeat(32),
+            two = "2".repeat(32),
+            a = "a".repeat(32),
+            b = "b".repeat(32),
+            d = "d".repeat(32),
+            key = "c".repeat(64),
+        );
+        sqlx::raw_sql(&rows).execute(&db.pool).await.unwrap();
+        db.close().await;
+
+        let db = Db::open(&path).await.unwrap();
+        let database = DatabaseId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let facts = Facts {
+            zone: "Australia/Brisbane".into(),
+            reach: Reach {
+                apns: true,
+                fcm: false,
+            },
+            has_voicemail: true,
+        };
+        let described = describe(database, db.extensions().await.unwrap(), &facts);
+        assert_eq!(described.left_out, []);
+        assert_eq!(
+            described.content().unwrap(),
+            "add16b9572d86379418c9c03e5ed7015d407f26928c3d4995e3650e332584b32"
+        );
     }
 
     #[tokio::test]
