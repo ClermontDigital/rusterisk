@@ -14,6 +14,8 @@ const SAMPLES: u32 = 160;
 pub const EVERY: Duration = Duration::from_millis(20);
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 const MARK: &[u8; 4] = b"talk";
+/// The mark, who has sent it, how many before it, and when.
+const HEAD: usize = 14;
 pub const ULAW: u8 = 0;
 pub const ALAW: u8 = 8;
 /// Keys that someone presses during a call (RFC 4733).
@@ -196,7 +198,10 @@ impl Voice {
         }
         let (kind, time, content) = match self.key {
             Some(it) => (KEYS, it.passed, key_packet(it.key, sent - it.sent)),
-            None => (self.codec, passed, payload(self.who, sent, passed)),
+            None => {
+                let content = payload(self.codec, self.who, sent, passed);
+                (self.codec, passed, content)
+            }
         };
         let mut packet = vec![0x80, kind];
         let sequence = self.sequence.wrapping_add((sent & 0xffff) as u16);
@@ -234,17 +239,46 @@ fn key_packet(key: u8, number: u32) -> Vec<u8> {
     vec![key, is_over << 7 | 10, d1, d2]
 }
 
-fn payload(who: u16, sent: u32, passed: u32) -> Vec<u8> {
-    let mut payload = MARK.to_vec();
-    payload.extend(who.to_be_bytes());
-    payload.extend(sent.to_be_bytes());
-    payload.extend(passed.to_be_bytes());
-    let mut filling = who.to_be_bytes()[1].wrapping_add(sent.to_be_bytes()[3]);
-    while payload.len() < SAMPLES as usize {
-        payload.push(filling);
-        filling = filling.wrapping_mul(5).wrapping_add(1);
+/// Four bits as a sample. These 16 steps have the same number in both kinds of G.711 (tables 3 and
+/// 4), so nothing of them gets lost if the other side exchanges one kind for the other.
+fn sample(codec: u8, bits: u8) -> u8 {
+    match codec {
+        ULAW => (64 + bits) ^ 0x7f,
+        _ => (63 + bits) ^ 0x55,
     }
-    payload
+}
+
+fn bits(codec: u8, sound: u8) -> Option<u8> {
+    (0..16).find(|bits| sample(codec, *bits) == sound)
+}
+
+fn payload(codec: u8, who: u16, sent: u32, passed: u32) -> Vec<u8> {
+    let mut content = MARK.to_vec();
+    content.extend(who.to_be_bytes());
+    content.extend(sent.to_be_bytes());
+    content.extend(passed.to_be_bytes());
+    let next = |filling: u8, byte: &u8| filling.wrapping_mul(5).wrapping_add(*byte);
+    let mut filling = content.iter().fold(1, next);
+    while content.len() < SAMPLES as usize / 2 {
+        content.push(filling);
+        filling = next(filling, &1);
+    }
+    let halves = content.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+    halves.map(|bits| sample(codec, bits)).collect()
+}
+
+/// Who has sent it, how many before it, and when.
+fn read_payload(codec: u8, sound: &[u8]) -> Option<(u16, u32, u32)> {
+    let (pairs, _) = sound.as_chunks::<2>();
+    let bytes = pairs.iter().take(HEAD).map(|[high, low]| {
+        let (high, low) = (bits(codec, *high)?, bits(codec, *low)?);
+        Some(high << 4 | low)
+    });
+    let bytes: Vec<u8> = bytes.collect::<Option<_>>()?;
+    let [_, _, _, _, w1, w2, n1, n2, n3, n4, p1, p2, p3, p4] = *bytes.first_chunk()?;
+    let who = u16::from_be_bytes([w1, w2]);
+    let [sent, passed] = [[n1, n2, n3, n4], [p1, p2, p3, p4]].map(u32::from_be_bytes);
+    (sound == payload(codec, who, sent, passed)).then_some((who, sent, passed))
 }
 
 /// What a phone heard of one other phone.
@@ -283,15 +317,8 @@ impl Ear {
         if kind & 0x7f != codec {
             return Err(format!("codec {}, agreed was {codec}", kind & 0x7f));
         }
-        let [_, _, _, _, w1, w2, n1, n2, n3, n4, p1, p2, p3, p4, ..] = *sound else {
-            return Err(format!("{} bytes of sound", sound.len()));
-        };
-        let who = u16::from_be_bytes([w1, w2]);
-        let sent = u32::from_be_bytes([n1, n2, n3, n4]);
-        let passed = u32::from_be_bytes([p1, p2, p3, p4]);
-        if sound != payload(who, sent, passed) {
-            return Err("the sound was changed on the way".into());
-        }
+        let content = read_payload(codec, sound);
+        let (who, sent, passed) = content.ok_or("the sound was changed on the way")?;
         let source = u32::from_be_bytes([a, b, c, d]);
         let sequence = u16::from_be_bytes([s1, s2]).wrapping_sub((sent & 0xffff) as u16);
         let timestamp =
@@ -429,6 +456,24 @@ mod tests {
         }
         assert!(ear.packet(EVERY, ULAW, &packets[20]).is_err());
         assert!(ear.packet(EVERY, ALAW, &packets[20][..171]).is_err());
+    }
+
+    /// The other side may exchange the two kinds of G.711, but then the sound has to be the same.
+    #[test]
+    fn an_ear_understands_both_kinds_of_g711() {
+        let (mut voice, mut ear) = (voice(), Ear::default());
+        for n in 0..20 {
+            let (packet, _) = voice.due(EVERY * n, false).unwrap();
+            assert_eq!(ear.packet(EVERY, ALAW, &packet), Ok(()));
+            let mut other = packet.clone();
+            other[1] = ULAW;
+            assert!(ear.packet(EVERY, ULAW, &other).is_err(), "only the number");
+            for sound in &mut other[12..] {
+                *sound = sample(ULAW, bits(ALAW, *sound).unwrap());
+            }
+            assert_eq!(ear.packet(EVERY, ULAW, &other), Ok(()));
+        }
+        assert_eq!(ear.heard[&7].packets, 40);
     }
 
     #[test]
