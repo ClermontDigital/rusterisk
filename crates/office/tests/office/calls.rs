@@ -406,7 +406,7 @@ fn a2g_a_phone_that_keeps_to_the_time_in_an_invite() {
         site
     }
     let mut office = open(Setup {
-        change: with_the_longest_time,
+        change: Box::new(with_the_longest_time),
         ..Setup::default()
     });
     office.phones[1].habits.keeps_to_expires = true;
@@ -557,7 +557,7 @@ fn a2g_with_the_list_of_desk_phones_nobody_outside_can_be_called_but_help() {
         site
     }
     let mut office = open(Setup {
-        change: small,
+        change: Box::new(small),
         ..Setup::default()
     });
     let uri = "sip:000@192.168.1.2";
@@ -599,7 +599,7 @@ fn a2k_a_call_that_nobody_takes_goes_on() {
         let weather = setup.weather;
         let mut office = open(Setup {
             extensions: vec![("101", 1), ("102", 1), ("103", 1), ("104", 1)],
-            change: with_a_way,
+            change: Box::new(with_a_way),
             ..setup
         });
         let patience = office.patience();
@@ -648,7 +648,7 @@ fn a2k_a_call_goes_on_from_a_phone_that_says_nothing() {
         let weather = setup.weather;
         let mut office = open(Setup {
             extensions: vec![("101", 1), ("102", 1), ("103", 1)],
-            change: with_a_colleague,
+            change: Box::new(with_a_colleague),
             ..setup
         });
         let patience = office.patience();
