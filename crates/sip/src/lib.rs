@@ -561,16 +561,21 @@ impl Sip {
 
     /// Everything to keep for a restart.
     pub fn registrations(&self, now: Now) -> Vec<Registration> {
-        self.registrar.to_keep(now.since_start)
+        // Whoever has another password now was signed out with it.
+        let signed_with = |device: &DeviceId| self.auth.signs_in_with(device);
+        self.registrar.to_keep(now.since_start, signed_with)
     }
 
-    /// What was kept can be old or damaged, so it is checked like something from outside. A phone
-    /// that has signed in since then knows better.
+    /// What was kept can be old or damaged, so it is checked like something from outside. It counts
+    /// only with the password that the phone has signed in with. A phone that has signed in since
+    /// then knows better.
     pub fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out) {
         self.begin(out);
         for kept in kept {
             let (device, address) = (kept.device.clone(), kept.address.ip());
-            let is_ours = self.auth.is_phone(&device) && self.gate.is_local(address);
+            let signs_in_with = self.auth.signs_in_with(&device);
+            let fits = signs_in_with.is_some() && kept.signed_with == signs_in_with;
+            let is_ours = fits && self.gate.is_local(address);
             let (now, random) = (now.since_start, &mut *self.random);
             if let Some(digest) = self.auth.desk_phone(&device).filter(|_| is_ours) {
                 self.homes.was_signed_in(now, &device, digest, address);

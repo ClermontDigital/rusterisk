@@ -253,6 +253,8 @@ async fn goes_on(connection: &mut Option<JoinHandle<()>>) -> bool {
     goes_on
 }
 
+/// From here on, the server comes to this engine and to no other. So the folder has to be its own
+/// before that.
 fn open(path: &Path) -> io::Result<UnixListener> {
     // An engine that was killed leaves its socket behind. Nothing else is ever removed.
     if fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket()) {

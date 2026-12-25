@@ -431,6 +431,13 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     let said = String::from_utf8(stdout).unwrap();
     let expected = format!("another engine uses {} already", site.data().display());
     assert!(said.contains(&expected), "{said}");
+    // Also if its ports are the same, as when somebody starts the same thing twice.
+    let Output { status, stdout, .. } = site.command().output().unwrap();
+    assert_eq!(status.code(), Some(3));
+    let said = String::from_utf8(stdout).unwrap();
+    assert!(said.contains(&expected), "{said}");
+    // The first one still has the socket for its server.
+    UnixStream::connect(site.socket()).unwrap();
 
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
@@ -440,6 +447,29 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     running.end();
     let (is_well, said) = Running::start_with(second).stop(Signal::TERM);
     assert!(is_well, "{said}");
+}
+
+/// One of them can get the folder and the other one the ports.
+#[test]
+fn of_two_engines_that_start_in_the_same_moment_one_works() {
+    let site = Site::this_test_never_dials(SITE);
+    for _ in 0..10 {
+        let [mut one, mut other] = [(); 2].map(|()| Running::begin(&mut site.command()));
+        let start = Instant::now();
+        while !one.has_ended() && !other.has_ended() {
+            assert!(start.elapsed() < LONG, "both of them run");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (second, mut first) = match one.has_ended() {
+            true => (one, other),
+            false => (other, one),
+        };
+        let (is_well, said) = second.end();
+        assert!(!is_well && said.contains("another engine uses"), "{said}");
+        first.wait_until("ready for calls");
+        let (is_well, said) = first.stop(Signal::TERM);
+        assert!(is_well, "{said}");
+    }
 }
 
 /// After a power cut, the router can take longer than the engine.
