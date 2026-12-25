@@ -862,6 +862,17 @@ fn a_line_gets_reports_before_the_phone_has_said_anything() {
     assert_eq!(report[1], 200);
 }
 
+/// It is not where it was, and behind the last port there is none for reports.
+#[test]
+fn a_line_that_names_no_port_for_reports_gets_none() {
+    let mut call = Outside::new(false, LINE_IP);
+    call.says();
+    assert_eq!(call.report().1.to_string(), "203.0.113.5:9001");
+    call.changes(0, &sdp("203.0.113.6", 65535, "8"));
+    let to: BTreeSet<String> = (0..30).flat_map(|_| call.by_itself(SECOND)).collect();
+    assert_eq!(Vec::from_iter(to), ["203.0.113.6:65535"]);
+}
+
 /// On Wi-Fi some come like that. The line hears them as they were said, and not behind silence that
 /// we have put there meanwhile.
 #[test]
