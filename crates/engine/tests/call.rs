@@ -49,7 +49,7 @@ fn two_phones_call_each_other_talk_and_hang_up() {
     assert!(is_well, "{said}");
     // It says that it has settings that are only for tests, and that is all. With the feature
     // `faults` it also warns of itself.
-    let warnings = 1 + usize::from(cfg!(feature = "faults"));
+    let warnings = 1 + usize::from(types::HAS_FAULTS);
     assert_eq!(said.matches(" WARN ").count(), warnings, "{said}");
     assert!(!said.contains("ERROR"), "{said}");
     // Nor whom anyone has called.
