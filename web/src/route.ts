@@ -8,6 +8,7 @@ export type Route =
   | { page: "lines" }
   | { page: "add-line" }
   | { page: "line"; id: number }
+  | { page: "numbers" }
   | { page: "activity" }
   | { page: "account" }
   | { page: "setup" }
@@ -16,7 +17,7 @@ export type Route =
   | { page: "unknown" };
 
 /** The addresses of the pages about phone lines. */
-export type LineRoute = Extract<Route, { page: "lines" | "line" | "add-line" }>;
+export type LineRoute = Extract<Route, { page: "lines" | "line" | "add-line" | "numbers" }>;
 
 export const ADD_LINE = "/lines/add";
 
@@ -30,6 +31,8 @@ export function parseRoute(path: string): Route {
       return { page: "lines" };
     case ADD_LINE:
       return { page: "add-line" };
+    case "/numbers":
+      return { page: "numbers" };
     case "/activity":
       return { page: "activity" };
     case "/account":

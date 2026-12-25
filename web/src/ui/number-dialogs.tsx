@@ -1,0 +1,428 @@
+// Adding, changing, naming and removing our numbers in the public network.
+
+import { useState } from "react";
+
+import { api, type NumberTarget, type OurNumber, type PhoneLine } from "../api.ts";
+import { apart, inOrder } from "../extensions.ts";
+import { groupsInOrder, type Places } from "../groups.ts";
+import { errorAt, errorElsewhere, FIELDS, naming, saidOf } from "../lines.ts";
+import {
+  AT_ONCE,
+  canBeShown,
+  choiceOf,
+  common,
+  goesTo,
+  lineName,
+  numbersIn,
+  targetOf,
+  theNumbers,
+  withCountry,
+} from "../numbers.ts";
+import { shownNumber } from "../our-numbers.ts";
+import { useSite } from "../site.ts";
+import { ConfirmStep, useTwoSteps } from "./confirm.tsx";
+import { CloseButton, Dialog } from "./dialog.tsx";
+import { FormError, LongField, Select, Submit } from "./form.tsx";
+import { Rename } from "./line-dialogs.tsx";
+import { closeAndFocusTitle } from "./navigation.tsx";
+
+interface Props {
+  onChanged: () => void;
+  onClose: () => void;
+}
+
+/** These show it themselves. Any other error stands below the form. */
+const TARGET = ["target", "numbers.target"];
+
+const PROVIDER =
+  "Your provider has to send calls to these numbers over this line. Ask it for that.";
+
+export function AddNumbers({
+  lines,
+  places,
+  onChanged,
+  onClose,
+}: Props & { lines: PhoneLine[]; places: Places }) {
+  const site = useSite();
+  const [line, setLine] = useState(lines.length === 1 ? String(lines[0]?.id) : "");
+  const [text, setText] = useState("");
+  const [choice, setChoice] = useState("");
+  const [numbers, setNumbers] = useState<string[]>([]);
+  const target = targetOf(choice);
+  const steps = useTwoSteps(async (confirm) => {
+    if (target === null) return;
+    const all = numbersIn(text);
+    setNumbers(all.map(withCountry));
+    const added = { line: Number(line), numbers: all.map((number) => numberTo(number, target)) };
+    const answer = await naming("numbers.number", all, api.addNumbers(added, confirm));
+    site.refreshStatus();
+    onChanged();
+    closeAndFocusTitle(onClose);
+    const were = all.length === 1 ? "was" : "were";
+    site.say(...saidOf(`${theNumbers(all.map(withCountry))} ${were} added.`, answer));
+  });
+  const { error, busy } = steps.first;
+  const wrong = errorAt(error, "numbers") ?? errorAt(error, "numbers.number");
+  const shown = ["numbers", "numbers.number", "line", ...TARGET];
+  return (
+    <>
+      <Dialog title="Add numbers" onClose={onClose} busy={busy}>
+        <form onSubmit={steps.first.submit}>
+          {lines.length > 1 && (
+            <LineField
+              lines={lines}
+              value={line}
+              onChange={setLine}
+              error={errorAt(error, "line")}
+              none="Choose one"
+            />
+          )}
+          <LongField
+            label="Numbers"
+            hint={`One in each line, or with commas. A block can be such as ${BLOCK}. Up to ${AT_ONCE} at once.`}
+            value={text}
+            onChange={setText}
+            error={wrong}
+          />
+          <TargetField
+            label="Where calls to them go"
+            places={places}
+            value={choice}
+            onChange={setChoice}
+            error={errorOfTarget(error)}
+            none="Choose one"
+          />
+          <p className="hint">{PROVIDER}</p>
+          <FormError error={errorElsewhere(error, shown)} />
+          <div className="buttons">
+            <Submit action={steps.first} busy="Looking at it">
+              Add numbers
+            </Submit>
+            <CloseButton>Cancel</CloseButton>
+          </div>
+        </form>
+      </Dialog>
+      <ConfirmStep
+        steps={steps}
+        title={`Add ${theNumbers(numbers)}?`}
+        act="Add numbers"
+        busy="Adding"
+      >
+        <dl className="which">
+          <dt>{FIELDS.numbers}</dt>
+          <dd>
+            <All numbers={numbers} />
+          </dd>
+          <dt>Line</dt>
+          <dd>{apart(lines.find(({ id }) => id === Number(line))?.name ?? "")}</dd>
+          <dt>Calls to them go</dt>
+          <dd>{target && goesTo(target, places)}</dd>
+        </dl>
+      </ConfirmStep>
+    </>
+  );
+}
+
+/** With spaces at which no line ends. */
+const BLOCK = `${shownNumber("+61755501200")} to ${shownNumber("+61755501299")}`;
+
+const numberTo = (number: string, target: NumberTarget) => ({ number, name: null, target });
+
+/** Whoever confirms it has to be able to see each of them, but not all hundred at once. */
+function All({ numbers }: { numbers: string[] }) {
+  if (numbers.length <= 5) return numbers.map(shownNumber).join(", ");
+  const [first = "", last = ""] = [numbers[0], numbers.at(-1)];
+  return (
+    <details>
+      <summary>
+        {numbers.length}, from {shownNumber(first)} to {shownNumber(last)}
+      </summary>
+      {numbers.map(shownNumber).join(", ")}
+    </details>
+  );
+}
+
+interface NumbersProps extends Props {
+  numbers: OurNumber[];
+  lines: PhoneLine[];
+  places: Places;
+}
+
+/** For one number or for several. What they do not have in common stays until somebody chooses. */
+export function ChangeNumbers({ numbers, lines, places, onChanged, onClose }: NumbersProps) {
+  const site = useSite();
+  const [before] = useState(() => ({
+    choice: common(numbers, ({ target }) => choiceOf(target)) ?? "",
+    line: String(common(numbers, ({ line }) => line) ?? ""),
+  }));
+  const [choice, setChoice] = useState(before.choice);
+  const [line, setLine] = useState(before.line);
+  const target = choice === before.choice ? null : targetOf(choice);
+  const isMoved = line !== before.line && line !== "";
+  const names = numbers.map(({ number }) => number);
+  const steps = useTwoSteps(async (confirm) => {
+    if (target === null && !isMoved) return onClose();
+    const change = { ...(isMoved && { line: Number(line) }), ...(target && { target }) };
+    const answer = await naming("numbers", names, api.changeNumbers(names, change, confirm));
+    site.refreshStatus();
+    onChanged();
+    closeAndFocusTitle(onClose);
+    const were = names.length === 1 ? "was" : "were";
+    site.say(...saidOf(`${theNumbers(names)} ${were} changed.`, answer));
+  });
+  const { error, busy } = steps.first;
+  const hasMain = numbers.some(({ is_main }) => is_main);
+  const title = `Change ${theNumbers(names)}`;
+  const them = names.length === 1 ? "it" : "them";
+  return (
+    <>
+      <Dialog title={title} onClose={onClose} busy={busy}>
+        <form onSubmit={steps.first.submit}>
+          <TargetField
+            label={`Where calls to ${them} go`}
+            places={places}
+            value={choice}
+            onChange={setChoice}
+            error={errorOfTarget(error)}
+            none={before.choice === "" ? "As it is now" : null}
+          />
+          {lines.length > 1 && !hasMain && (
+            <LineField
+              lines={lines}
+              value={line}
+              onChange={setLine}
+              error={errorAt(error, "line")}
+              none={before.line === "" ? "As it is now" : null}
+            />
+          )}
+          {lines.length > 1 && hasMain && (
+            <p className="hint">
+              {names.length === 1
+                ? "It is the main number of its line, so it cannot go to another one."
+                : "A main number is with them, so they cannot go to another line."}
+            </p>
+          )}
+          <FormError error={errorElsewhere(error, ["line", ...TARGET])} />
+          <div className="buttons">
+            <Submit action={steps.first} busy="Looking at it">
+              Change
+            </Submit>
+            <CloseButton>Cancel</CloseButton>
+          </div>
+        </form>
+      </Dialog>
+      <ConfirmStep steps={steps} title={`${title}?`} act="Change" busy="Changing">
+        <dl className="which">
+          <dt>{FIELDS.numbers}</dt>
+          <dd>
+            <All numbers={names} />
+          </dd>
+          {target && (
+            <>
+              <dt>Calls to {them} go</dt>
+              <dd>{goesTo(target, places)}</dd>
+            </>
+          )}
+          {isMoved && (
+            <>
+              <dt>Calls to {them} come in on</dt>
+              <dd>{lineName(Number(line), lines)}</dd>
+            </>
+          )}
+        </dl>
+        {isMoved && <p>{PROVIDER}</p>}
+      </ConfirmStep>
+    </>
+  );
+}
+
+export function RemoveNumbers({ numbers, onChanged, onClose }: Props & { numbers: OurNumber[] }) {
+  const site = useSite();
+  const names = numbers.map(({ number }) => number);
+  const [are, they] = names.length === 1 ? ["was", "it"] : ["were", "them"];
+  const steps = useTwoSteps(async (confirm) => {
+    const answer = await naming("numbers", names, api.removeNumbers(names, confirm));
+    site.refreshStatus();
+    onChanged();
+    closeAndFocusTitle(onClose);
+    site.say(...saidOf(`${theNumbers(names)} ${are} removed.`, answer));
+  });
+  const title = `Remove ${theNumbers(names)}?`;
+  const what = (
+    <>
+      <p>
+        <All numbers={names} />
+      </p>
+      <p>
+        Nobody outside reaches you at {they} any more. Tell the provider as well, or it goes on
+        sending a bill.
+      </p>
+    </>
+  );
+  return (
+    <>
+      <Dialog title={title} onClose={onClose} busy={steps.first.busy}>
+        <form onSubmit={steps.first.submit}>
+          {what}
+          <FormError
+            error={steps.first.error}
+            notRemoved={`${theNumbers(names)} ${are} NOT removed.`}
+          />
+          <div className="buttons">
+            <Submit action={steps.first} busy="Looking at it">
+              Remove
+            </Submit>
+            <CloseButton>{`Keep ${they}`}</CloseButton>
+          </div>
+        </form>
+      </Dialog>
+      <ConfirmStep steps={steps} title={title} act="Remove" busy="Removing">
+        {what}
+      </ConfirmStep>
+    </>
+  );
+}
+
+export function NameNumber({ number, ...props }: Props & { number: OurNumber }) {
+  return (
+    <Rename
+      {...props}
+      isOptional
+      title={`Name of ${shownNumber(number.number)}`}
+      name={number.name ?? ""}
+      save={(name) => api.nameNumber(number.number, name || null)}
+    />
+  );
+}
+
+/** What people see who are called over a line, and what emergency services see. */
+export function ChangeMainNumber({
+  line,
+  numbers,
+  onChanged,
+  onClose,
+}: Props & { line: PhoneLine; numbers: OurNumber[] }) {
+  const site = useSite();
+  const [number, setNumber] = useState(line.main_number);
+  const steps = useTwoSteps(async (confirm) => {
+    if (number === line.main_number) return onClose();
+    const answer = await api.changeLine(line.id, { main_number: number }, confirm);
+    site.refreshStatus();
+    onChanged();
+    closeAndFocusTitle(onClose);
+    site.say(...saidOf(`The main number is now ${shownNumber(number)}.`, answer));
+  });
+  const error = errorAt(steps.first.error, "main_number");
+  const title = `Main number of the line ${apart(line.name)}`;
+  return (
+    <>
+      <Dialog title={title} onClose={onClose} busy={steps.first.busy}>
+        <form onSubmit={steps.first.submit}>
+          <Select
+            label="Main number"
+            hint="People who are called over this line see it. Only a landline or a mobile number can be shown."
+            value={number}
+            onChange={setNumber}
+            error={error}
+          >
+            {numbers.filter(canBeShown).map(({ number, name }) => (
+              <option key={number} value={number}>
+                {shownNumber(number)} {name}
+              </option>
+            ))}
+          </Select>
+          <FormError error={error ? null : steps.first.error} />
+          <div className="buttons">
+            <Submit action={steps.first} busy="Looking at it">
+              Change the main number
+            </Submit>
+            <CloseButton>Cancel</CloseButton>
+          </div>
+        </form>
+      </Dialog>
+      <ConfirmStep steps={steps} title={title} act="Change the main number" busy="Changing">
+        <dl className="which">
+          <dt>{FIELDS.main_number}</dt>
+          <dd>
+            {shownNumber(number)}{" "}
+            <span className="hint">(before: {shownNumber(line.main_number)})</span>
+          </dd>
+        </dl>
+        <p>
+          Emergency services see it too. Ask the provider which street address belongs to it. That
+          has to be the address of the office where the phones are.
+        </p>
+      </ConfirmStep>
+    </>
+  );
+}
+
+interface FieldProps {
+  value: string;
+  onChange: (value: string) => void;
+  error: unknown;
+  /** The words for when nothing is chosen. Null: that cannot be. */
+  none: string | null;
+}
+
+function LineField({ lines, none, ...field }: FieldProps & { lines: PhoneLine[] }) {
+  const isNeeded = none === "Choose one";
+  return (
+    <Select label="Line" required={isNeeded} {...field}>
+      {none !== null && <option value="">{none}</option>}
+      {lines.map(({ id, name }) => (
+        <option key={id} value={id}>
+          {name}
+        </option>
+      ))}
+    </Select>
+  );
+}
+
+/** The error if it is about where calls go. A rule of the engine does not say at which field. */
+function errorOfTarget(error: unknown): unknown {
+  return errorAt(error, "target") ?? errorAt(error, "numbers.target");
+}
+
+function TargetField({ places, none, ...field }: FieldProps & { label: string; places: Places }) {
+  const { status } = useSite();
+  const groups = groupsInOrder(places.groups);
+  const extensions = inOrder(places.extensions);
+  const isNeeded = none === "Choose one";
+  // What is chosen already has to stand there, whatever has changed since.
+  const hasVoicemail = status?.voicemail.state !== "off" || field.value.startsWith("messages ");
+  return (
+    <Select required={isNeeded} {...field}>
+      {none !== null && <option value="">{none}</option>}
+      <optgroup label="To an extension">
+        {extensions.map(({ number, name }) => (
+          <option key={number} value={`extension ${number}`}>
+            {number} {name}
+          </option>
+        ))}
+      </optgroup>
+      {groups.length > 0 && (
+        <optgroup label="To a group">
+          {groups.map(({ id, name }) => (
+            <option key={id} value={`group ${id}`}>
+              {name}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {hasVoicemail && (
+        <optgroup label="Straight to the voicemail of">
+          {extensions.map(({ number, name }) => (
+            <option key={number} value={`messages ${number}`}>
+              Voicemail of {number} {name}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      <optgroup label="Nowhere">
+        <option value="closed">The office is closed</option>
+        <option value="not_in_use">The number is not in use</option>
+      </optgroup>
+    </Select>
+  );
+}

@@ -72,12 +72,16 @@ export const THEN = "then of ";
 /** Whoever is in it can still call and be called, each with a number of their own. */
 export const GROUP = "group ";
 
+/** One of ours in the public network. Its line stays, and so do all phones. */
+export const NUMBER = "number ";
+
 /** What a small problem means, or null for one that keeps phones from working. */
 export function smallProblem({ row, rule }: Problem): string | null {
   if (row.startsWith(GROUP)) return `Calls to it may not ring everybody who is in it. ${rule}`;
   if (row.startsWith(THEN)) {
     return `Calls that nobody takes there end, and do not go on to where they should. ${rule}`;
   }
+  if (row.startsWith(NUMBER)) return `Calls to it do not go where they should. ${rule}`;
   const known = Object.entries(SMALL_PROBLEMS).find(([start]) => rule.startsWith(start));
   return known?.[1]() ?? null;
 }

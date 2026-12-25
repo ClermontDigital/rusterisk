@@ -251,6 +251,8 @@ export interface AuditEntry {
   /** And for a line. */
   line?: string | null;
   line_id?: number | null;
+  /** Five of our numbers at most, and how many more there are. */
+  numbers?: string | null;
   /** Null unless this is a change that somebody has confirmed with their password. */
   changes?: { what: string; from: string | null; to: string | null }[] | null;
   number: string | null;
@@ -279,6 +281,22 @@ export interface LinesApplied extends Applied {
 /** Where calls to one of our numbers in the public network go. */
 export type NumberTarget =
   Target | { kind: "messages"; extension: string } | { kind: "closed" } | { kind: "not_in_use" };
+
+/** A number of ours in the public network. */
+export interface OurNumber {
+  number: string;
+  name: string | null;
+  /** The ID of its line. */
+  line: number;
+  /** Whether it is what people see who are called over its line. */
+  is_main: boolean;
+  target: NumberTarget;
+}
+
+export interface NewNumbers {
+  line: number;
+  numbers: { number: string; name: string | null; target: NumberTarget }[];
+}
 
 /** Where a provider looks for the number that we show. */
 export type ShownIn = "nowhere" | "from" | "asserted_identity" | "remote_party_id";
@@ -643,6 +661,7 @@ const LIST = "extensions";
 const GROUPS = "groups";
 const LINES = "lines";
 const LIMITS = "limits";
+const NUMBERS = "numbers";
 const OFFICES = "offices";
 const voicemailOf = (number: string) => `extensions/${seg(number)}/voicemail`;
 
@@ -743,6 +762,20 @@ export const api = {
     request<Limits | null>("GET", LIMITS, { background, signal }),
   changeLimits: (limits: Limits, confirm: Confirmation | null) =>
     asked<LinesApplied>("PUT", LIMITS, limits, confirm, LIMITS),
+
+  numbers: (background: boolean, signal?: AbortSignal) =>
+    request<OurNumber[]>("GET", NUMBERS, { background, signal }),
+  addNumbers: (numbers: NewNumbers, confirm: Confirmation | null) =>
+    asked<LinesApplied>("POST", NUMBERS, numbers, confirm, NUMBERS),
+  changeNumbers: (
+    numbers: string[],
+    change: { line?: number; target?: NumberTarget },
+    confirm: Confirmation | null,
+  ) => asked<LinesApplied>("PATCH", NUMBERS, { numbers, ...change }, confirm, NUMBERS),
+  removeNumbers: (numbers: string[], confirm: Confirmation | null) =>
+    asked<LinesApplied>("DELETE", NUMBERS, { numbers }, confirm, NUMBERS),
+  nameNumber: (number: string, name: string | null) =>
+    request<Applied>("PUT", `${NUMBERS}/${seg(number)}/name`, { body: { name }, shownBy: NUMBERS }),
 
   offices: (background: boolean, signal?: AbortSignal) =>
     request<Office[]>("GET", OFFICES, { background, signal }),

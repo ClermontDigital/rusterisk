@@ -56,7 +56,7 @@ export function AddLinePage() {
       <LoadState loaded={lines} />
       {lines.data !== null && (
         <>
-          <NotUsed list={lines.data} />
+          <NotUsed list={lines.data} what="Lines" />
           <WhyNoneCanBeAdded list={lines.data} />
           {[offices, people, groups].map((loaded, at) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: these three never change places.
@@ -121,7 +121,7 @@ function AddLine({ list, offices, places }: Props) {
   const asksAreaCode = needsAreaCode(form, office);
   const steps = useTwoSteps(async (confirm) => {
     const line = newLine(form, password, isFirst, asksAreaCode);
-    const adding = naming(line.networks, api.addLine(line, confirm));
+    const adding = naming("networks", line.networks, api.addLine(line, confirm));
     const added = await ifUnanswered("line_unanswered", adding);
     forgetDraft();
     site.refreshStatus();

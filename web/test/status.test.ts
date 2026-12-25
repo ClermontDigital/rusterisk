@@ -63,6 +63,11 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
       "The engine cannot write to its disk, and tries again every 10 seconds.",
     ],
   },
+  line_password: {
+    // This server also has a mail server that does not answer.
+    ids: ["line-passwords", "mail"],
+    says: ["The password of a phone line has to be entered again", "Reception"],
+  },
   older_copy: {
     ids: ["older-copy"],
     says: ["Phones and accounts that were removed may work again"],

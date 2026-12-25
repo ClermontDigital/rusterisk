@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import type { AuditEntry, Extension, Limits, LineList, PhoneLine } from "../src/api.ts";
+import type { AuditEntry, Extension, Limits, PhoneLine } from "../src/api.ts";
 import { describe } from "../src/audit.ts";
 import { forgetDraft } from "../src/draft.ts";
 import { REAL } from "./answers.ts";
+import { LINE, list, SALES } from "./line.ts";
 import {
   ANNA,
   held,
@@ -28,39 +29,6 @@ const KITCHEN: Extension = {
   name: "Kitchen",
   devices: RECEPTION.devices.map((device) => ({ ...device, username: "d2222" })),
 };
-const LINE: PhoneLine = {
-  id: 7,
-  place: 1,
-  name: "Reception",
-  office: 1,
-  server: "sip.provider.example",
-  port: null,
-  networks: ["203.0.113.0/24", "198.51.100.20"],
-  inside: false,
-  domain: null,
-  from_user: null,
-  shown_in: "asserted_identity",
-  sends: "national",
-  calls: 4,
-  minutes_a_day: 500,
-  our_port: 5062,
-  sign_in: null,
-  main_number: "+61755501234",
-  target: { kind: "extension", extension: "101" },
-  callback: "102",
-  state: "not_used_yet",
-  emergency_missing: ["not_used_yet", "proof"],
-};
-const SALES: PhoneLine = {
-  ...LINE,
-  id: 8,
-  place: 2,
-  name: "Sales",
-  main_number: "+61491570156",
-  target: { kind: "not_in_use" },
-  callback: null,
-  emergency_missing: ["not_used_yet", "route", "proof"],
-};
 const LIMITS: Limits = {
   minutes_a_day: 1000,
   extension_minutes_a_day: 200,
@@ -70,7 +38,6 @@ const NOT_WORKING =
   "This version of Rusterisk makes and takes no calls on phone lines yet, and calls to 000 do not " +
   "go out.";
 const DONE = { applied: true, lines: "not_used_yet" };
-const list = (...items: PhoneLine[]): LineList => ({ ...NO_LINES, next_port: 5064, items });
 
 /** Refuses until there is a confirmation, as the server does, and keeps what was sent. */
 function confirming(sent: unknown[], answer: () => unknown, details = {}) {
@@ -440,7 +407,7 @@ test("the list says where calls go, and that no line is in use", async () => {
   const names = [...document.querySelectorAll(".rows h2")].map(words);
   assert.deepEqual(names, ["Reception", "Sales"]);
   await page.sees("Calls to 07 5550 1234 go to 101 Reception.");
-  assert.ok(page.says("Calls to 0491 570 156 go nowhere, because nobody has said where."));
+  assert.ok(page.says("Calls to 0491 570 156 go nowhere, because it is not in use."));
   assert.ok(page.says("Nobody is rung when emergency services call back."));
   assert.ok(page.says("not in use yet"));
   await page.sees("In 24 hours, everybody together can call for 1,000 minutes, and one extension");

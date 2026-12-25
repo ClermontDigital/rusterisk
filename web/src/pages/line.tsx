@@ -10,24 +10,27 @@ import {
   KNOWS_US,
   missingForHelp,
   SOUND_PORTS,
-  shownNumber,
   textForProvider,
 } from "../lines.ts";
+import { canBeShown } from "../numbers.ts";
+import { shownNumber } from "../our-numbers.ts";
 import { date } from "../time.ts";
 import { Button, LoadState } from "../ui/form.tsx";
 import { useLoad } from "../ui/hooks.ts";
 import { ChangeLine, RemoveLine, RenameLine } from "../ui/line-dialogs.tsx";
 import { Link, navigate, PageTitle } from "../ui/navigation.tsx";
+import { ChangeMainNumber } from "../ui/number-dialogs.tsx";
 import { CopyButton } from "../ui/secret.tsx";
 import { NotUsed } from "./lines.tsx";
 
-type Open = "rename" | "change" | "remove";
+type Open = "rename" | "change" | "remove" | "main-number";
 
 export function LinePage({ id }: { id: number }) {
   const lines = useLoad(api.lines);
   const offices = useLoad(api.offices);
   const people = useLoad(api.extensions);
   const groups = useLoad(api.groups);
+  const numbers = useLoad(api.numbers);
   const [open, setOpen] = useState<Open | null>(null);
   const close = () => setOpen(null);
   const { data, reload } = lines;
@@ -49,6 +52,7 @@ export function LinePage({ id }: { id: number }) {
   }
   const places: Places = { extensions: people.data ?? [], groups: groups.data ?? [] };
   const all = offices.data;
+  const ours = (numbers.data ?? []).filter((number) => number.line === id);
   return (
     <>
       <p className="back">
@@ -66,7 +70,7 @@ export function LinePage({ id }: { id: number }) {
       )}
       <LoadState loaded={lines} />
       <LoadState loaded={offices} />
-      <NotUsed list={data} />
+      <NotUsed list={data} what="Lines" />
 
       <h2>For the provider and the firewall</h2>
       <Access line={line} list={data} />
@@ -74,11 +78,25 @@ export function LinePage({ id }: { id: number }) {
       <h2>What the provider has told you</h2>
       <Settings line={line} offices={all ?? []} />
 
-      <h2>Number</h2>
+      <h2>Numbers</h2>
       <p>
         {callsTo(line.main_number, line.target, places)} Whoever is called over this line sees{" "}
         {shownNumber(line.main_number)}.
       </p>
+      {ours.length > 1 && (
+        <p>
+          {ours.length === 2
+            ? "One more number is on this line."
+            : `${ours.length - 1} more numbers are on this line.`}{" "}
+          <Link href="/numbers">Look at the numbers</Link>
+        </p>
+      )}
+      <LoadState loaded={numbers} />
+      {ours.filter(canBeShown).length > 1 && (
+        <div className="buttons">
+          <Button onClick={() => setOpen("main-number")}>Change the main number</Button>
+        </div>
+      )}
 
       <h2>Calls to 000</h2>
       <ForHelp line={line} places={places} />
@@ -86,6 +104,17 @@ export function LinePage({ id }: { id: number }) {
       {open === "rename" && <RenameLine line={line} onChanged={reload} onClose={close} />}
       {open === "change" && all !== null && (
         <ChangeLine line={line} list={data} offices={all} onChanged={reload} onClose={close} />
+      )}
+      {open === "main-number" && (
+        <ChangeMainNumber
+          line={line}
+          numbers={ours}
+          onChanged={() => {
+            reload();
+            numbers.reload();
+          }}
+          onClose={close}
+        />
       )}
       {open === "remove" && all !== null && (
         <RemoveLine

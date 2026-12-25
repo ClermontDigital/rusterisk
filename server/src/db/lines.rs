@@ -1076,7 +1076,7 @@ pub(super) async fn resolve(
 pub(super) fn target_in_words(kind: &str, who: &str) -> String {
     match kind {
         "extension" => format!("extension {who}"),
-        "messages" => format!("messages of extension {who}"),
+        "messages" => format!("voicemail of extension {who}"),
         "group" => format!("group {who}"),
         "closed" => "closed".into(),
         _ => "not in use".into(),

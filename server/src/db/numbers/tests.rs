@@ -124,7 +124,7 @@ async fn several_come_at_once_and_each_goes_somewhere_else() {
         "+61491570157",
     ];
     assert_eq!(told(&changed), (numbers.to_vec(), Some("Reception")));
-    let targets = "messages of extension 102, extension 101, group Sales, closed, not in use";
+    let targets = "voicemail of extension 102, extension 101, group Sales, closed, not in use";
     assert_eq!(fields(&changed), [(What::Targets, None, Some(targets))]);
     let some = "+61755501236, +61755501235, +61255501235, +611300975707, +61491570156 and 1 more";
     assert_eq!(changed.some_numbers().as_deref(), Some(some));

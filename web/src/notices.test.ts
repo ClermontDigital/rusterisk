@@ -740,6 +740,19 @@ test("a problem that does not keep a phone from calling is not made worse than i
     assert.ok(item.endsWith(rule), item);
     assert.equal(takesPhone(status, "101", "d1"), true);
   }
+  // One of our numbers takes no phone with it either, and is written as people write it.
+  const number = { row: "number +61755501235", rule: "Calls to it ring the extension." };
+  const [ours] = notices({ ...FINE, problems: [number] }, true, [], NONE);
+  // No line breaks inside a number.
+  const written = "Number 07\u00a05550\u00a01235";
+  assert.equal(ours?.title, `${written} does not work as it should`);
+  assert.deepEqual(ours?.items, [
+    `${written}: Calls to it do not go where they should. Calls to it ring the extension.`,
+  ]);
+  const other = { ...number, row: "number +61755501236" };
+  const [some] = notices({ ...FINE, problems: [number, other] }, true, [], NONE);
+  assert.equal(some?.title, "Some numbers do not work as they should");
+  assert.equal(takesPhone({ ...FINE, problems: [number] }, "101", "d1"), true);
   const left = { row: "device d1", rule: "Left out: its password is not valid." };
   assert.equal(smallProblem(left), null);
   assert.ok(!takesPhone({ ...FINE, problems: [left] }, "101", "d1"));

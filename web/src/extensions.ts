@@ -4,7 +4,7 @@ import type { Device, Extension } from "./api.ts";
 import { date } from "./time.ts";
 
 /** The same letters with and without accents or capitals, so that "rene" finds "René". */
-function plain(text: string): string {
+export function plain(text: string): string {
   return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 }
 

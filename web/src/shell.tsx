@@ -48,6 +48,7 @@ const PAGES = [
   { path: "/", label: "Extensions", pages: ["extensions", "extension"] },
   { path: "/groups", label: "Groups", pages: ["groups"] },
   { path: "/lines", label: "Lines", pages: ["lines", "line", "add-line"] },
+  { path: "/numbers", label: "Numbers", pages: ["numbers"] },
   { path: "/activity", label: "Activity", pages: ["activity"] },
   { path: "/account", label: "Account", pages: ["account"] },
 ];
@@ -195,6 +196,7 @@ function Page({ route }: { route: Route }) {
     case "lines":
     case "line":
     case "add-line":
+    case "numbers":
       return <LinePages route={route} />;
     case "activity":
       return <ActivityPage />;
