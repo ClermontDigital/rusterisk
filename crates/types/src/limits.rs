@@ -223,6 +223,10 @@ pub const ROOM_KEPT: Duration = Duration::from_secs(10 * 60);
 /// the first reply of its line, and until that line refuses, an attempt is protected. Not measured,
 /// a provider decides.
 pub const SENTENCE_AFTER: Duration = Duration::from_secs(15);
+/// Some phones send no sound before their call is answered, and a service can begin to talk before
+/// it answers. If a desk phone has sent none for this long after it was told to listen, it gets an
+/// answer from us. Estimated, not measured.
+pub const ANSWER_SILENT_PHONE_AFTER: Duration = Duration::from_secs(1);
 /// If it is not ready by then, the phone gets 503.
 pub const SENTENCE_READY_WITHIN: Duration = Duration::from_millis(200);
 /// In front of the first word, because a phone needs a moment until it plays anything. Not
