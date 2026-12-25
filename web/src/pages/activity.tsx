@@ -1,7 +1,8 @@
 import { useCallback, useState } from "react";
 
 import { type AuditEntry, type AuditPage, api, type Only } from "../api.ts";
-import { describe, timeOf } from "../audit.ts";
+import { describe, outOfPlace, timeOf } from "../audit.ts";
+import { sentenceList } from "../sentence.ts";
 import { clockTime, dateAndTime, day, startOfDay } from "../time.ts";
 import { Button, FormError, LoadState } from "../ui/form.tsx";
 import { useAction, useLoad } from "../ui/hooks.ts";
@@ -75,6 +76,7 @@ function Entries({ only }: { only: Only }) {
             : "There is no entry about a call to an emergency number."}
         </p>
       )}
+      <OutOfPlace calls={outOfPlace(entries)} />
       {byDay(entries).map(({ name, entries }) => (
         <section key={name} className="day">
           <h2>{name}</h2>
@@ -94,6 +96,26 @@ function Entries({ only }: { only: Only }) {
         </div>
       )}
     </>
+  );
+}
+
+/** What is new in the record has to be found, whatever its time says. */
+function OutOfPlace({ calls }: { calls: AuditEntry[] }) {
+  if (calls.length === 0) return null;
+  const now = Date.now();
+  const days = sentenceList([...new Set(calls.map((call) => day(timeOf(call), now)))]);
+  const text =
+    calls.length === 1
+      ? "A call to an emergency number was written down later than entries that stand above it. " +
+        `Look under ${days}. Its time may be wrong, or it may have been saved late.`
+      : `${calls.length} calls to emergency numbers were written down later than entries that ` +
+        `stand above them. Look under ${days}. Their times may be wrong, or they may have been ` +
+        "saved late.";
+  return (
+    <p className="once">
+      <WarningIcon />
+      <span>{text}</span>
+    </p>
   );
 }
 
@@ -131,12 +153,13 @@ function Entry({ entry }: { entry: AuditEntry }) {
  * Within a day everything stays in the order of the record.
  */
 function byDay(entries: AuditEntry[]): { name: string; entries: AuditEntry[] }[] {
+  const now = Date.now();
   const days = new Map<number, { name: string; entries: AuditEntry[] }>();
   for (const entry of entries) {
     const at = timeOf(entry);
     const start = startOfDay(Date.parse(at));
     const known = days.get(start);
-    if (known === undefined) days.set(start, { name: day(at, Date.now()), entries: [entry] });
+    if (known === undefined) days.set(start, { name: day(at, now), entries: [entry] });
     else known.entries.push(entry);
   }
   return [...days].sort(([a], [b]) => b - a).map(([, one]) => one);

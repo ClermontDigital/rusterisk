@@ -77,10 +77,15 @@ export function startOfDay(time: number): number {
   return new Date(time).setHours(0, 0, 0, 0);
 }
 
+/** How many days there are from one moment to a later one, by the calendar of this computer. */
+export function daysBetween(one: number, later: number): number {
+  // Rounded, because a day with a clock change has 23 or 25 hours.
+  return Math.round((startOfDay(later) - startOfDay(one)) / DAY);
+}
+
 /** "Today", "Yesterday" or the date, by the calendar of this computer. */
 export function day(at: string, now: number): string {
-  // Rounded, because a day with a clock change has 23 or 25 hours.
-  const days = Math.round((startOfDay(now) - startOfDay(Date.parse(at))) / DAY);
+  const days = daysBetween(Date.parse(at), now);
   if (days === 0) return "Today";
   if (days === 1) return "Yesterday";
   return new Intl.DateTimeFormat(undefined, { dateStyle: "full" }).format(new Date(at));
