@@ -958,10 +958,20 @@ impl Town {
             None if dialled.as_str() == "600" => Target::Group(GroupId(1)),
             None => return Err(Must::Refuse(Cause::NotFound)),
         };
-        match self.free(lane) {
-            0 => Err(Must::Refuse(Cause::Full)),
-            _ => Ok(target),
+        let is_theirs = |leg: &LegId, known: &Ledger| {
+            let is_caller = known.in_sound && known.caller.is_none();
+            leg.lane == Lane::Ordinary && is_caller && known.device.as_ref() == Some(id)
+        };
+        let calls = self
+            .ledger
+            .iter()
+            .filter(|(leg, known)| is_theirs(leg, known));
+        let has_enough =
+            lane == Lane::Ordinary && calls.count() == limits::CALLS_STARTED_PER_DEVICE;
+        if has_enough || self.free(lane) == 0 {
+            return Err(Must::Refuse(Cause::Full));
         }
+        Ok(target)
     }
 
     /// Finds the next phones that have to ring for this caller, or the end of its call.

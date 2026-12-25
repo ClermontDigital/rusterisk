@@ -441,10 +441,26 @@ impl Exchange {
         });
         match plan.unwrap_or(Err(Cause::Broken)) {
             _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
-            Ok(plan) if self.room(leg.lane) > 0 => self.begin(now, arrival, from, plan, out),
+            Ok(plan) if self.room(leg.lane) > 0 && self.can_start(&arrival) => {
+                self.begin(now, arrival, from, plan, out);
+            }
             Ok(_) => self.refuse(now, arrival, from, Cause::Full, out),
             Err(why) => self.refuse(now, arrival, from, why, out),
         }
+    }
+
+    /// Whether whoever calls has started so few calls that there can be one more. Those that a phone
+    /// receives do not count, and neither does anything in the lane for emergency calls.
+    fn can_start(&self, arrival: &Arrival) -> bool {
+        let device = match &arrival.from {
+            Caller::Device(device) => device,
+            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
+                return true;
+            }
+        };
+        let calls = self.calls.values();
+        let calls = calls.filter(|call| call.lane() == Lane::Ordinary && call.is_caller(device));
+        arrival.leg.lane == Lane::Emergency || calls.count() < limits::CALLS_STARTED_PER_DEVICE
     }
 
     /// Asks the site `what` about a call. `None`: that broke. Then only this call has to do without

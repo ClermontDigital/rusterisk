@@ -235,7 +235,7 @@ impl Call {
         devices.any(|device| self.is_caller(&device.id))
     }
 
-    fn is_caller(&self, device: &DeviceId) -> bool {
+    pub fn is_caller(&self, device: &DeviceId) -> bool {
         self.caller.end.device() == Some(device)
     }
 
