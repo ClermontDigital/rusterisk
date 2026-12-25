@@ -6,14 +6,14 @@ use std::{
     time::Duration,
 };
 
-use calls::{Exchange, Input, Output};
+use calls::{Earlier, Exchange, Input, Output};
 use link::{Device, Entry, Extension, Site, Store};
 use sip::{Path, Sip};
 use sound::Sound;
 use types::{
-    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane, LegId,
-    Maker, Net, Now, OfficeId, Random, Repeatable, Secret, SignalOrder, SipDigest, SoundKind,
-    SoundOrder, Timestamp,
+    Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane,
+    LegId, Maker, Net, Now, OfficeId, Random, Repeatable, Secret, SignalOrder, SipDigest,
+    SoundKind, SoundOrder, Timestamp,
 };
 
 use crate::{
@@ -28,6 +28,8 @@ const SIP_PORT: u16 = 5060;
 const FIRST_SOUND_PORT: u16 = 10000;
 /// More at the same moment means that a part goes round in circles.
 const STEPS_AT_ONCE: u32 = 20_000;
+/// So long the engine still sends what has to be sent once it has to end.
+const GOODBYE: Duration = Duration::from_secs(1);
 /// Longer than anything that a call can leave behind. The last message of a call is repeated for
 /// 32 seconds at most, and what is left of it stays for another 32.
 const EVERYTHING_IS_OVER: Duration = Duration::from_secs(70);
@@ -98,8 +100,37 @@ enum Queue {
     SoundToCalls,
 }
 
+/// What the engine begins with, each time that it starts.
+struct Engine {
+    sip: sip::Settings,
+    sound: sound::Settings,
+    site: Arc<Site>,
+    seeds: Repeatable,
+}
+
+impl Engine {
+    fn start(&mut self) -> (Sip, Exchange, Sound) {
+        let mut random = || Box::new(Repeatable::new(next_seed(&mut self.seeds)));
+        let site = &self.site;
+        (
+            Sip::new(self.sip.clone(), site.clone(), random()),
+            Exchange::new(calls::Settings::default(), site.clone(), random()),
+            Sound::new(self.sound.clone(), random()),
+        )
+    }
+}
+
+fn next_seed(seeds: &mut Repeatable) -> u64 {
+    let mut bytes = [0; 8];
+    seeds.fill(&mut bytes);
+    u64::from_le_bytes(bytes)
+}
+
 pub struct Office {
     now: Duration,
+    engine: Engine,
+    /// When the engine has started. Its own clock begins there.
+    started: Duration,
     sip: Sip,
     exchange: Exchange,
     sound: Sound,
@@ -114,6 +145,8 @@ pub struct Office {
     sound_ports: Vec<u16>,
     referee: Referee,
     pub journal: Vec<(Store, Entry)>,
+    /// The calls for help in it, and when each was written.
+    for_help: Vec<(Timestamp, Entry)>,
     trace: Vec<String>,
     /// Packets that went to nobody.
     astray: Vec<String>,
@@ -133,15 +166,10 @@ pub struct Office {
 impl Setup {
     pub fn open(self) -> Office {
         let chance = self.seed + self.luck;
-        let mut random = Repeatable::new(chance);
-        let mut seed = || {
-            let mut bytes = [0; 8];
-            random.fill(&mut bytes);
-            u64::from_le_bytes(bytes)
-        };
+        let mut seeds = Repeatable::new(chance);
         let office = SocketAddr::from((OFFICE, SIP_PORT));
         let mut phones = Vec::new();
-        let mut ids = Repeatable::new(seed());
+        let mut ids = Repeatable::new(next_seed(&mut seeds));
         let extensions = self.extensions.iter().map(|(number, count)| {
             let extension = ExtensionId::generate(&mut ids);
             let devices = (0..*count).map(|_| {
@@ -154,7 +182,8 @@ impl Setup {
                     user: id.as_str().into(),
                     password: password.clone(),
                 };
-                phones.push(Phone::new(who, login, address, office, seed()));
+                let seed = next_seed(&mut seeds);
+                phones.push(Phone::new(who, login, address, office, seed));
                 let password = Secret::parse(&password).expect("a password");
                 let digest = SipDigest::new(&id, &password);
                 Device {
@@ -212,12 +241,20 @@ impl Setup {
             local,
             ports: sound_ports.clone(),
         };
-        let mut random = || Box::new(Repeatable::new(seed()));
+        let mut engine = Engine {
+            sip,
+            sound,
+            site,
+            seeds,
+        };
+        let (sip, exchange, sound) = engine.start();
         Office {
             now: Duration::ZERO,
-            sip: Sip::new(sip, site.clone(), random()),
-            exchange: Exchange::new(calls::Settings::default(), site, random()),
-            sound: Sound::new(sound, random()),
+            engine,
+            started: Duration::ZERO,
+            sip,
+            exchange,
+            sound,
             network: Network::new(self.weather, chance),
             phones,
             due: BTreeMap::new(),
@@ -227,6 +264,7 @@ impl Setup {
             sound_ports,
             referee: Referee::default(),
             journal: Vec::new(),
+            for_help: Vec::new(),
             trace: vec![format!(
                 "weather {:?}, seed {}, luck {}",
                 self.weather, self.seed, self.luck
@@ -259,6 +297,56 @@ impl Office {
                 phones.all(|phone| phone.registered_until.is_some())
             },
         );
+    }
+
+    /// The engine ends as it should and starts again, as `crates/engine` does it: it knows the site,
+    /// where the phones are and at home, and which calls for help there were.
+    pub fn restart(&mut self) {
+        self.say("the engine ends");
+        self.with_calls(Input::Stop);
+        self.run(GOODBYE);
+        let wrong = [self.wrong(), self.referee.left()].concat();
+        assert!(wrong.is_empty(), "at the end:\n{}", wrong.join("\n"));
+        self.due
+            .retain(|_, event| matches!(event, Event::Arrives(_)));
+        let now = self.moment();
+        let (homes, phones) = (self.sip.homes(now), self.sip.registrations(now));
+
+        self.say("the engine starts again");
+        (self.sip, self.exchange, self.sound) = self.engine.start();
+        self.started = self.now;
+        self.referee.begin_anew();
+        self.with_sip(|sip, now, out| {
+            sip.restore_homes(now, homes);
+            sip.restore(now, phones, out);
+        });
+        let entries = self.for_help.iter().map(|(at, entry)| Earlier {
+            at: *at,
+            entry: entry.clone(),
+            is_at_home: self.was_at_home(entry),
+        });
+        let entries = Input::Attempts(entries.collect());
+        self.pass_on(Queue::SipToCalls, Lane::Emergency, Event::ToCalls(entries));
+        let site = self.engine.site.clone();
+        self.with_sip(|sip, now, out| sip.site_from_server(now, site, out));
+    }
+
+    fn was_at_home(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Emergency {
+                by: Caller::Device(device),
+                address,
+                ..
+            } => self.sip.is_at_home(device, *address),
+            _ => false,
+        }
+    }
+
+    /// What signalling says: whether whoever signs in here is at home at the address of this phone.
+    pub fn is_at_home(&self, phone: PhoneId) -> bool {
+        let phone = self.phone(phone);
+        let device = DeviceId::parse(&phone.user).expect("the name of a device");
+        self.sip.is_at_home(&device, phone.address.ip())
     }
 
     /// Returns which call of this phone it is.
@@ -420,7 +508,8 @@ impl Office {
             }
         }
         // Each leg with sound has a report to send some time.
-        if let Some(at) = self.sound.next_due() {
+        let [_, _, sound] = self.parts_due();
+        if let Some(at) = sound {
             self.astray.push(format!("sound still waits for {at:?}"));
         }
         let mut out = sound::Out::default();
@@ -480,15 +569,21 @@ impl Office {
 
     // --- What happens ---
 
-    /// The next thing that happens before `end`.
-    fn step(&mut self, end: Duration) -> bool {
-        let next = self.due.first_key_value().map(|((at, _), _)| *at);
+    /// When signalling, calls and sound want to be woken.
+    fn parts_due(&self) -> [Option<Duration>; 3] {
         let parts = [
-            next,
             self.sip.next_due(),
             self.exchange.next_due(),
             self.sound.next_due(),
         ];
+        parts.map(|due| Some(self.started + due?))
+    }
+
+    /// The next thing that happens before `end`.
+    fn step(&mut self, end: Duration) -> bool {
+        let next = self.due.first_key_value().map(|((at, _), _)| *at);
+        let [sip, calls, sound] = self.parts_due();
+        let parts = [next, sip, calls, sound];
         let phones = self.phones.iter().map(Phone::next_due);
         let at = parts.into_iter().chain(phones).flatten().min();
         let Some(at) = at.filter(|at| *at <= end) else {
@@ -502,21 +597,19 @@ impl Office {
         self.steps_now += 1;
         assert!(
             self.steps_now < STEPS_AT_ONCE,
-            "goes round in circles: sip wants to be woken at {:?}, calls at {:?}, sound at {:?}",
-            self.sip.next_due(),
-            self.exchange.next_due(),
-            self.sound.next_due()
+            "goes round in circles: sip wants to be woken at {sip:?}, calls at {calls:?}, sound at \
+             {sound:?}"
         );
         let is_due = |at: Option<Duration>| at.is_some_and(|at| at <= self.now);
         if is_due(next) {
             if let Some((_, event)) = self.due.pop_first() {
                 self.happens(event);
             }
-        } else if is_due(self.sip.next_due()) {
+        } else if is_due(sip) {
             self.with_sip(|sip, now, out| sip.due(now, out));
-        } else if is_due(self.exchange.next_due()) {
+        } else if is_due(calls) {
             self.with_calls(Input::Due);
-        } else if is_due(self.sound.next_due()) {
+        } else if is_due(sound) {
             self.with_sound(|sound, now, out| sound.due(now, out));
         } else {
             for phone in 0..self.phones.len() {
@@ -605,7 +698,7 @@ impl Office {
         // The start of 2027 in Brisbane, so that a mistake with UTC shows.
         let start = Timestamp::from_second(1_798_725_600).expect("a time");
         Now {
-            since_start: self.now,
+            since_start: self.now - self.started,
             wall: start + self.now,
         }
     }
@@ -657,6 +750,9 @@ impl Office {
                 Output::Journal(store, entry) => {
                     self.say(format_args!("journal        {entry:?}"));
                     self.referee.written(&entry);
+                    if store == Store::Emergency {
+                        self.for_help.push((now.wall, entry.clone()));
+                    }
                     self.journal.push((store, entry));
                 }
                 Output::Tell(event) => self.say(format_args!("calls > server {event:?}")),

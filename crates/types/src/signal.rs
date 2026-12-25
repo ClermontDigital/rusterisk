@@ -127,6 +127,9 @@ pub enum SignalEvent {
         record: RecordId,
         from: Caller,
         address: IpAddr,
+        /// Whether a device calls from its home, for whatever counts by that. `false` for a stranger
+        /// and for a trunk.
+        is_at_home: bool,
         /// From a trunk, the number of ours that was called.
         dialled: Dialled,
         /// What the trunk has named, if that is no number of the site. Then `dialled` is the main
@@ -216,6 +219,8 @@ pub enum SignalEvent {
         record: RecordId,
         from: Caller,
         address: IpAddr,
+        /// As in `Called`.
+        is_at_home: bool,
         dialled: Dialled,
         /// How many such calls this stands for, with the one that it describes.
         count: u32,

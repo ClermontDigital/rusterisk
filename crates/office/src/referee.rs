@@ -83,6 +83,16 @@ pub struct Referee {
 }
 
 impl Referee {
+    /// The engine has started again. Whatever it had before is over, and its legs can have the names
+    /// of older ones.
+    pub fn begin_anew(&mut self) {
+        *self = Self {
+            now: self.now,
+            fouls: std::mem::take(&mut self.fouls),
+            ..Self::default()
+        };
+    }
+
     fn need(&mut self, is_kept: bool, who: &str, what: &str, message: &str) {
         if !is_kept {
             self.fouls.push(format!("{who}: {what}: {message}"));
@@ -546,6 +556,7 @@ mod tests {
             record: RecordId::generate(&mut types::Repeatable::new(leg.n)),
             from: Caller::Stranger(WayIn::LocalNetwork),
             address: [192, 168, 1, 7].into(),
+            is_at_home: false,
             dialled: Dialled::parse(number).unwrap(),
             unknown: None,
             shown: None,

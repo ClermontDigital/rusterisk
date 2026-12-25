@@ -62,6 +62,7 @@ fn numbers_that_break_something_do_not_exist() {
             record: RecordId::generate(&mut Repeatable::new(n)),
             from: Caller::Device(id.clone()),
             address: [192, 168, 1, 1].into(),
+            is_at_home: true,
             dialled: Dialled::parse(number).unwrap(),
             unknown: None,
             shown: None,
