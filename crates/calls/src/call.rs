@@ -51,6 +51,9 @@ pub struct Call {
     caller: Party,
     /// If not, it wants our offer.
     has_offered: bool,
+    /// Whoever calls is there for sure: a phone that has signed in, or somebody on a line who has our
+    /// answer. Until then nothing that the call does has an effect outside of it.
+    is_confirmed: bool,
     /// Where it goes if nobody answers.
     next: Option<Step>,
     /// How many more it can take. The rules allow no longer way, but a site from the disk is used
@@ -96,10 +99,15 @@ enum Reply {
 
 impl Call {
     pub fn new(record: Record, caller: Party, plan: OrdinaryPlan) -> Self {
+        let is_confirmed = match &caller.end.who {
+            link::Party::Extension { .. } | link::Party::Stranger(_) => true,
+            link::Party::Line { .. } => false,
+        };
         Self {
             record,
             shown: plan.shown,
             caller,
+            is_confirmed,
             has_offered: false,
             next: Some(plan.first),
             steps: limits::TARGET_STEPS,
@@ -116,7 +124,10 @@ impl Call {
     }
 
     pub fn begin(&mut self, sdp: Option<Sdp>, office: &mut Office) -> Outcome {
-        self.caller.open(office);
+        match self.is_confirmed {
+            true => self.caller.open(office),
+            false => self.caller.open_and_wait(office),
+        }
         if let Some(sdp) = sdp {
             self.has_offered = true;
             office.sound(SoundOrder::TakeOffer {
@@ -166,6 +177,19 @@ impl Call {
     /// Two phones talk, and there is no other one.
     pub fn is_joined(&self) -> bool {
         self.is_joined
+    }
+
+    pub fn is_confirmed(&self) -> bool {
+        self.is_confirmed
+    }
+
+    /// This leg has our answer.
+    pub fn confirmed(&mut self, leg: LegId, office: &mut Office) -> Outcome {
+        if leg == self.caller.leg.id && !self.is_confirmed {
+            self.is_confirmed = true;
+            office.sound(SoundOrder::Start { leg });
+        }
+        Ok(())
     }
 
     /// Takes the next step. Without one the call is over, and this says why nobody has answered.
