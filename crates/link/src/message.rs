@@ -203,6 +203,10 @@ pub enum Entry {
         /// How many of `more` had reached a line.
         #[serde(default)]
         more_tried: u32,
+        /// How many calls were answered whose entry about that was left out. Such a call can have
+        /// an entry for its line, and then it is not in `more`.
+        #[serde(default)]
+        more_connected: u32,
         /// The seconds from when the exchange heard of this until it was written down.
         #[serde(default)]
         waited: u32,
@@ -306,8 +310,9 @@ pub struct PhoneStatus {
     /// `limits::SECOND_PLACE_WITHIN` to one that it had left, with the `Call-ID` that it had there
     /// and with another one in between at the other address. The same `Call-ID` counts as another
     /// one if its `CSeq` does not go up, and so does a call from an address where the phone has not
-    /// signed in. It stays until `limits::SECOND_PLACE_TOLD_FOR` has passed without that or the
-    /// phone has a new password. An engine that does not count this says nothing.
+    /// signed in. It stays until `limits::SECOND_PLACE_WITHIN` has passed without that, the phone
+    /// has a new password or the engine starts again. An engine that does not count this says
+    /// nothing.
     ///
     /// At most `limits::SECOND_PLACES_TOLD` phones have one, and the others have no word about it,
     /// or the longest status would not fit into a message.

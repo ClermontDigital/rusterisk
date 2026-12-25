@@ -242,7 +242,7 @@ impl<F: Files> Shelf<F> {
             }],
             reserved: found.clone(),
             seen: found.clone(),
-            lost: None,
+            lost_by_store: Each::default(),
             left: Left::default(),
         });
         let attempts = attempts(&pages.emergency);
@@ -270,7 +270,7 @@ impl<F: Files> Shelf<F> {
             reserved: saved.reserved,
             unseen,
             attempts,
-            lost: saved.lost,
+            lost: saved.lost_by_store,
             leaves_some: !has_all || (is_new && has_files),
             left: saved.left,
         };
