@@ -298,6 +298,12 @@ pub const HUNG_UP_WAIT: Duration = Duration::from_secs(2);
 pub const OTHER_LINE_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// For this long after an attempt that a line has got, the service may be calling back.
 pub const CALL_BACK_WITHIN: Duration = DAY;
+/// For this long, so many of those calls at once on a line give way to a call for help only after
+/// all others.
+pub const CALL_BACK_FIRST: Duration = Duration::from_secs(60 * 60);
+pub const CALL_BACKS_FIRST: usize = 2;
+/// How long everybody rings who can take such a call.
+pub const CALL_BACK_RINGS: Duration = Duration::from_secs(2 * 60);
 /// What is kept of the attempts of strangers for that, on local networks and over TLS each: the
 /// newest one on each line. A line that leaves the site gives its place back. Estimated, not
 /// measured.
@@ -581,7 +587,7 @@ mod tests {
     #[test]
     fn no_phone_stops_ringing_before_its_time() {
         let site_says = Duration::from_secs((*RING_SECONDS.end()).into());
-        for rings in [site_says, OUTSIDE_RINGS] {
+        for rings in [site_says, OUTSIDE_RINGS, CALL_BACK_RINGS] {
             assert!(RINGS_WITHIN + rings < PHONE_RINGS_AT_MOST, "{rings:?}");
         }
     }

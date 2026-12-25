@@ -14,6 +14,7 @@ use types::{
 };
 
 use crate::{
+    back::{Back, CalledForHelp},
     call::{Arrival, Call, Outcome, cause_of},
     complaints::{Complaints, Reports},
     emergency::{About, Dial, Help, Try},
@@ -299,6 +300,8 @@ pub struct Exchange {
     redials: Redials,
     /// What was made for them on full lines.
     rooms: Rooms,
+    /// Whom emergency services may call back.
+    called_for_help: CalledForHelp,
     has_stopped: bool,
     caught: u64,
     faults: Faults,
@@ -345,6 +348,7 @@ impl Exchange {
             crowd: Crowd::default(),
             redials: Redials::default(),
             rooms: Rooms::default(),
+            called_for_help: CalledForHelp::default(),
             has_stopped: false,
             caught: 0,
             faults: Faults::default(),
@@ -384,6 +388,7 @@ impl Exchange {
             Input::Site(site) => self.change_site(now, site, out),
             Input::Stop => self.stop(now, out),
             Input::Attempts(entries) => {
+                self.called_for_help.remember(now, wall, &entries);
                 self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
             Input::UsedUp(earlier) => {
@@ -795,7 +800,13 @@ impl Exchange {
             from = party(&arrival, Some(&exchange.site));
             dialled = written(&exchange.site, ordinary, arrival.address);
             let shown = arrival.shown.as_ref();
-            plan(&exchange.site, ordinary, arrival.address, shown)
+            let plan = plan(&exchange.site, ordinary, arrival.address, shown)?;
+            Ok(
+                match trunk.and_then(|trunk| exchange.may_be_help(now, trunk, &dialled)) {
+                    Some(back) => plan.may_be_help(back),
+                    None => plan,
+                },
+            )
         });
         arrival.dialled = dialled;
         match plan.unwrap_or(Err(Cause::Broken)) {
@@ -808,7 +819,7 @@ impl Exchange {
             Ok(_) if self.room_for(leg.lane, trunk.is_none()) == 0 => {
                 self.refuse(now, arrival, from, Cause::Full, out);
             }
-            Ok(_) if trunk.is_some_and(|trunk| !self.has_room(now, trunk)) => {
+            Ok(plan) if trunk.is_some_and(|trunk| !self.can_come_in(now, trunk, &plan)) => {
                 self.refuse(now, arrival, from, Cause::Busy, out);
             }
             Ok(plan) => self.begin(now, arrival, from, plan, out),
@@ -1163,9 +1174,39 @@ impl Exchange {
         self.calls_on(trunk).filter(|n| self.calls.contains_key(n))
     }
 
-    /// A call for help is tried on this line now. If that needs room, the newest ordinary call
-    /// there ends. Our message for the new one goes out in a later step, so the provider hears of
-    /// the end first.
+    /// Which of two ordinary calls ends first if a call for help needs room: the greater one, and
+    /// that is the newest. One that may be from emergency services goes after all others, and among
+    /// those one that nobody has answered.
+    fn gives_way(&self, now: Duration, n: u64) -> (bool, bool, u64) {
+        let call = self.calls.get(&n).filter(|call| call.is_kept(now));
+        let is_joined = call.is_some_and(Call::is_joined);
+        (call.is_none(), !is_joined, n)
+    }
+
+    /// Who rings before all others if emergency services may be calling this number of ours. So many
+    /// of those calls at once on a line are kept.
+    fn may_be_help(&self, now: Duration, trunk: TrunkId, number: &Dialled) -> Option<Back> {
+        let mut back = self.called_for_help.who(now, number.as_str())?;
+        let calls = self.ordinary_on(trunk);
+        let kept = calls.filter(|n| self.calls.get(n).is_some_and(|call| call.is_kept(now)));
+        let kept: BTreeSet<_> = kept.collect();
+        if kept.len() >= limits::CALL_BACKS_FIRST {
+            back.first_until = Duration::ZERO;
+        }
+        Some(back)
+    }
+
+    /// Whether there is a place for a call that has come in on this line. The one that is kept for
+    /// calls for help is good for whoever may be calling back.
+    fn can_come_in(&self, now: Duration, trunk: TrunkId, plan: &OrdinaryPlan) -> bool {
+        let back = plan.back.as_ref();
+        let is_kept = back.is_some_and(|back| back.first_until > now);
+        let most = self.rooms.most(now, trunk, self.most_on(trunk));
+        self.has_room(now, trunk) || is_kept && self.calls_on(trunk).count() < most
+    }
+
+    /// A call for help is tried on this line now. If that needs room, an ordinary call there ends.
+    /// Our message for the new one goes out in a later step, so the provider hears of the end first.
     fn takes_room(
         &mut self,
         now: Duration,
@@ -1174,7 +1215,10 @@ impl Exchange {
         out: &mut Vec<Output>,
     ) {
         let Try { trunk, makes_room } = new;
-        let newest = self.ordinary_on(trunk).max().filter(|_| makes_room);
+        let newest = self
+            .ordinary_on(trunk)
+            .max_by_key(|n| self.gives_way(now, *n))
+            .filter(|_| makes_room);
         let made = newest.map(|_| Made {
             by: n,
             is_signed,
@@ -1332,6 +1376,16 @@ impl Exchange {
             entries,
             is_over,
         } = heard;
+        let hears = || {
+            for Attempt { by, tried, .. } in &entries {
+                if let Some(tried) = tried {
+                    self.called_for_help.hears(now, Duration::ZERO, by, tried);
+                }
+            }
+        };
+        if catch_unwind(AssertUnwindSafe(hears)).is_err() {
+            self.no_answer(now, record, "who may be called back");
+        }
         let Some(whose) = whose else {
             return write_down(entries, now, out);
         };
@@ -1517,6 +1571,7 @@ impl Exchange {
         self.count(now, out, |crowd, written| {
             crowd.keep_only(now, &all, &lines, written);
         });
+        self.called_for_help.keep_only(&lines, &all);
         self.rooms.keep_only(&lines);
         self.down.retain(|line| lines.contains(line));
         self.unknown.retain(|line, numbers| {

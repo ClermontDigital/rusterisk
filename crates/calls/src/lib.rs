@@ -9,9 +9,10 @@
 //! `places` says how many of those there can be, and whose. `help` says which line gets such a call,
 //! and when another one is tried as well, `room` keeps what was made for them on a full line, and
 //! `reach` knows whether anybody is still there. `redials` is about those who hang up on emergency
-//! services again and again, and `minutes` about what calls to the outside use up. `uses` writes down what
-//! each line did.
+//! services again and again, `back` about whom those services may call back, and `minutes` about what
+//! calls to the outside use up. `uses` writes down what each line did.
 
+mod back;
 mod call;
 mod complaints;
 mod emergency;

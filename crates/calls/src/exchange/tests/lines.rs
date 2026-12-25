@@ -870,7 +870,7 @@ fn a_phone_that_sends_no_sound_before_an_answer_gets_one() {
     let mut bench = Bench::one_tried(1);
     bench.hears_line(ONE);
     let out = bench.refuses(ONE, 503);
-    assert_eq!(out, [close(ONE), makes_answer(None), play(HELP)]);
+    assert_eq!(out, [close(ONE), play(HELP), makes_answer(None)]);
     assert_eq!(bench.wait(1), fails(Cause::NoTrunk));
 }
 
@@ -922,7 +922,7 @@ fn after_a_line_that_was_heard_the_caller_hears_the_next_thing() {
     assert_eq!(bench.ours(HELP, T0), [joins(TWO), listens()]);
     // Nobody is left.
     let out = bench.refuses(TWO, 503);
-    assert_eq!(out, [close(TWO), makes_answer(None), play(HELP)]);
+    assert_eq!(out, [close(TWO), play(HELP), makes_answer(None)]);
     assert_eq!(bench.hears_sentence(), [answers()]);
 
     // One that only rings.
@@ -958,8 +958,10 @@ fn whoever_hears_the_sentence_hears_a_line_as_soon_as_there_is_sound() {
     assert_eq!(bench.plays(ONE), [take, rings_for_caller()]);
     assert_eq!(bench.agreed(ONE), [joins(ONE)]);
     assert_eq!(bench.wait(60), []);
+    // After so long, the line has another turn.
     let out = bench.refuses(ONE, 503);
-    assert_eq!(out, [close(ONE), play(HELP)]);
+    let next = tries(TWO, HELP);
+    assert_eq!(out, [&[close(ONE), play(HELP)][..], &next].concat());
 }
 
 /// At three addresses with one password, so the last one of them has no place, and only listens.

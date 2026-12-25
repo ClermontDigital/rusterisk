@@ -10,7 +10,7 @@ const ONE: TrunkId = TrunkId(1);
 const TWO: TrunkId = TrunkId(2);
 
 /// The ordinary calls that end in there, by the number of the caller's leg, and why.
-fn ends(out: &[Output]) -> Vec<(u64, Cause)> {
+pub fn ends(out: &[Output]) -> Vec<(u64, Cause)> {
     let ends = out.iter().filter_map(|output| match output {
         Output::Signal(SignalOrder::End { leg, why }) => {
             let is_one = leg.maker == Maker::Signalling && leg.lane == Lane::Ordinary;
@@ -39,7 +39,7 @@ impl Bench {
 
     /// Somebody talks on the first line. No ordinary call goes out yet, so this begins as one
     /// between two phones.
-    fn ordinary(&mut self, n: u64) {
+    pub fn ordinary(&mut self, n: u64) {
         let caller = theirs(n);
         self.call_from(caller, someone(n - 1000), "102");
         let phone = self.exchange.legs.keys().copied();
