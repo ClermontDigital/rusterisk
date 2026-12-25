@@ -219,13 +219,17 @@ def say(text):
         print(f"{masked(text)}\n", end="", flush=True)
 
 
+def reason(error):
+    return str(error) if isinstance(error, Failed) else f"{type(error).__name__}: {error}"
+
+
 def run(test, function, *args):
     """Run one test, print the result and save it for the summary."""
     started, began = time.monotonic(), time.time()
     try:
         ok, detail = True, function(*args) or ""
     except Exception as e:  # any error is a failed test, not a stopped run
-        ok, detail = False, str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"
+        ok, detail = False, reason(e)
     result = {"test": test, "ok": ok, "detail": detail,
               "seconds": round(time.monotonic() - started, 1), "began": began, "ended": time.time()}
     with _output, open(RESULTS, "a") as f:
