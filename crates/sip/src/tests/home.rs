@@ -168,6 +168,37 @@ fn a_home_is_kept_for_a_restart() {
     is_at_home(&world, THERE);
 }
 
+/// Whoever reads that has to look for a move of long ago, and not for one of today.
+#[test]
+fn the_log_says_why_a_home_has_moved() {
+    let mut world = World::new();
+    let home = Home {
+        device: DeviceId::parse(BEN).unwrap(),
+        address: HOME.parse().unwrap(),
+        missing: limits::HOME_MISSING,
+    };
+    world.act(|sip, now, _| sip.restore_homes(now, vec![home]));
+    let lines = Lines::default();
+    let mut moved = Vec::new();
+    with_log(&lines, || {
+        while moved.is_empty() && world.now < 2 * limits::HOME_STAYS {
+            signs_in(&mut world, "192.168.1.99:5060");
+            moved = std::mem::take(&mut *lines.lock().unwrap());
+            moved.retain(|line| line.contains("home"));
+            is_at_home(&world, if moved.is_empty() { HOME } else { THERE });
+            world.wait(200.0);
+            world.packets.clear();
+        }
+    });
+    let [line] = &moved[..] else {
+        panic!("not one: {moved:?}");
+    };
+    let days = limits::HOME_MISSING.as_secs() / (24 * 60 * 60);
+    let why = format!("not signed in at its old address for {days} days, so its home is this one");
+    assert!(line.contains(&why), "{line}");
+    assert!(line.contains("address=192.168.1.99"), "{line}");
+}
+
 /// One from the disk can be older, and may not have all phones.
 #[test]
 fn only_a_site_from_the_server_ends_a_home() {
