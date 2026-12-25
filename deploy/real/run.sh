@@ -1977,12 +1977,13 @@ if [ "$part" = compose ]; then
     "[\"10003:10003\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,300,\"unless-stopped\",\"rusterisk_web\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-web written\",\"/run/web rusterisk_web read\",\"/tls /var/lib/rusterisk/tls/web read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[\"127.0.0.1\"]]"
   want 'the server' "$(made server)" \
     "[\"10001:10001\",$every,$((512 * mb)),$((512 * mb)),1024,1000000000,256,500,\"unless-stopped\",\"rusterisk_server\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\",\"mode=non-blocking\"],[\"core 0 0\"],[\"/certificates-state /var/lib/rusterisk/certificates-state read\",\"/data /var/lib/rusterisk/server written\",\"/problem/phones rusterisk_problem-phones read\",\"/problem/web rusterisk_problem-web read\",\"/run/engine rusterisk_run read\",\"/run/rusterisk /run/rusterisk read\",\"/run/secrets/apns-key /etc/rusterisk/apns-key.p8 read\",\"/run/secrets/fcm-key /etc/rusterisk/fcm-key.json read\",\"/run/secrets/smtp-ca /etc/rusterisk/smtp-ca.pem read\",\"/run/secrets/smtp-password /etc/rusterisk/smtp-password read\",\"/run/web rusterisk_web written\",\"/trial /var/lib/rusterisk/trial read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[]]"
-  # Docker writes into /etc/resolv.conf of a container whom it asks for a name. One on the machine
-  # stands there as host(...).
-  on_the_machine() { docker compose exec -T "$1" grep -c 'host(' /etc/resolv.conf < /dev/null 2>&1; }
-  want 'Docker has given the front for pages no name server of the machine' "$(on_the_machine web)" 0
-  want 'nor the front for desk phones' "$(on_the_machine phones)" 0
-  want 'the server has the line for them, so this look sees the difference' "$(on_the_machine server)" 1
+  # Docker writes into /etc/resolv.conf of a container whom it asks for a name that it does not know.
+  asks() { docker compose exec -T "$1" sed -n 's/^# ExtServers: //p' /etc/resolv.conf < /dev/null 2>&1; }
+  want 'for a name, Docker asks nobody outside the front for pages' "$(asks web)" '[127.0.0.1]'
+  want 'nor outside the front for desk phones' "$(asks phones)" '[127.0.0.1]'
+  others=$(asks server)
+  want "for the server it asks somebody else, so this look sees the difference: $others" \
+    "$(case "$others" in '' | '[127.0.0.1]') echo no ;; '['*']') echo yes ;; *) echo no ;; esac)" yes
   want 'no port of the machine leads to a front' \
     "$(docker ps --format '{{.Ports}}' --filter label=com.docker.compose.project=rusterisk | tr -d '\n')" ''
   # shellcheck disable=SC2016
