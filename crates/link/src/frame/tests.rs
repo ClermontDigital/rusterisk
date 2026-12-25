@@ -3,8 +3,8 @@ use std::{fmt::Debug, net::IpAddr};
 use proptest::prelude::*;
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
-    JournalId, KeyHash, OfficeId, PhoneModel, RecordId, Repeatable, RequestId, TrunkId, TrunkState,
-    UseId, limits,
+    GivenName, JournalId, KeyHash, OfficeId, PhoneModel, RecordId, Repeatable, RequestId, TrunkId,
+    TrunkState, UseId, WayIn, limits,
 };
 
 use super::*;
@@ -133,9 +133,9 @@ fn entries() -> Vec<Entry> {
         extension,
         emergency: false,
     };
-    let emergency = |office, tried| Entry::Emergency {
+    let emergency = |by, office, tried| Entry::Emergency {
         record: record(),
-        by: Caller::Stranger,
+        by,
         address,
         dialled: dialled(),
         office,
@@ -204,8 +204,9 @@ fn entries() -> Vec<Entry> {
             why: Cause::MadeRoom,
             code: None,
         },
-        emergency(None, None),
+        emergency(Caller::Stranger(WayIn::LocalNetwork), None, None),
         emergency(
+            Caller::Stranger(WayIn::Tls(GivenName::new(device()))),
             Some(OfficeId(1)),
             Some(Tried {
                 trunk: TrunkId(1),
@@ -285,9 +286,11 @@ fn events() -> Vec<Event> {
 fn status(phones: usize) -> EngineStatus {
     let mut random = Repeatable::new(4);
     // As long as each part can be.
+    let address: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
     let phone = |n| PhoneStatus {
         device: DeviceId::generate(&mut random),
-        address: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap(),
+        address,
+        also_at: (n < limits::SECOND_PLACES_TOLD).then_some(address),
         since: at(0) + jiff::SignedDuration::from_nanos(123_456_789),
         encrypted: false,
         model: PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
@@ -393,9 +396,10 @@ fn how_messages_look() {
         "0f".repeat(32)
     );
     assert_eq!(json(&ticket), expected);
-    let phone = PhoneStatus {
+    let mut phone = PhoneStatus {
         device: device(),
         address: "192.168.1.20".parse().unwrap(),
+        also_at: None,
         since: at(0),
         encrypted: false,
         model: PhoneModel::of("Example T1 2.0"),
@@ -409,6 +413,10 @@ fn how_messages_look() {
             r#""replies":true}"#
         )
     );
+    phone.also_at = Some("203.0.113.9".parse().unwrap());
+    let said = r#""address":"192.168.1.20","also_at":"203.0.113.9","since":"#;
+    let phone = serde_json::to_string(&phone).unwrap();
+    assert!(phone.contains(said), "{phone}");
     // The file says exactly what a site looks like.
     let site: serde_json::Value = serde_json::from_str(SMALL).unwrap();
     assert_eq!(serde_json::to_value(small()).unwrap(), site);
@@ -597,6 +605,36 @@ fn an_entry_of_a_newer_engine_is_kept() {
     assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Err(expected));
 }
 
+/// Such as one who came in by a way that this server does not know yet. What comes after that entry
+/// is read as always.
+#[test]
+fn a_caller_that_only_a_newer_engine_knows_holds_up_nothing() {
+    let entry = concat!(
+        r#"{"Emergency":{"address":"203.0.113.9","by":{"StrangerByMast":"d3f9c2a81b7e4d605"},"#,
+        r#""connected":false,"dialled":"000","office":null,"#,
+        r#""record":"00112233445566778899aabbccddeeff","tried":null}}"#,
+    );
+    let read = |entry: &str| {
+        let journal = r#"{"Journal":{"store":"Emergency","seq":1,"at":"2026-12-24T01:00:00Z","#;
+        let json = format!(r#"{journal}"entry":{entry}}}}}"#);
+        let mut reader = Reader::<Event>::new();
+        reader.add(&frame(json.as_bytes()));
+        reader.add(&write(&Event::Alive).unwrap());
+        let first = reader.next().unwrap().unwrap();
+        assert_eq!(reader.next().unwrap(), Some(Ok(Event::Alive)));
+        first
+    };
+    let expected = Unreadable::Entry {
+        store: Store::Emergency,
+        seq: 1,
+        at: "2026-12-24T01:00:00Z".parse().unwrap(),
+        json: entry.into(),
+    };
+    assert_eq!(read(entry), Err(expected));
+    // Nothing else in it was wrong.
+    assert!(read(&entry.replace("StrangerByMast", "StrangerOverTls")).is_ok());
+}
+
 #[test]
 fn a_site_that_cannot_be_read_says_which_one_it_was() {
     let order = |change: fn(&mut serde_json::Value)| {
@@ -735,6 +773,18 @@ fn an_older_and_a_newer_status_are_understood() {
     assert_eq!(read(&older), expected);
     let newer = json.replacen('{', r#"{"later":[1],"#, 1);
     assert_eq!(read(&newer), status(0));
+
+    // The same for each phone.
+    let json = serde_json::to_string(&status(1)).unwrap();
+    let also_at = r#""also_at":"2001:db8:ffff:ffff:ffff:ffff:ffff:ffff","#;
+    let older = json.replace(also_at, "");
+    assert_ne!(older, json);
+    let mut expected = status(1);
+    expected.phones[0].also_at = None;
+    assert_eq!(read(&older), expected);
+    let newer = json.replace(also_at, &format!(r#"{also_at}"later":[1],"#));
+    assert_ne!(newer, json);
+    assert_eq!(read(&newer), status(1));
 }
 
 /// Engines before this one wrote each attempt at once, and said nothing of others or of waiting.
@@ -742,7 +792,7 @@ fn an_older_and_a_newer_status_are_understood() {
 fn an_older_and_a_newer_attempt_are_understood() {
     let entry = |connected| Entry::Emergency {
         record: record(),
-        by: Caller::Stranger,
+        by: Caller::Stranger(WayIn::LocalNetwork),
         address: "192.168.1.20".parse().unwrap(),
         dialled: dialled(),
         office: None,
@@ -753,6 +803,8 @@ fn an_older_and_a_newer_attempt_are_understood() {
         waited: 0,
     };
     let json = serde_json::to_string(&entry(false)).unwrap();
+    // Nor did they know of another way in than a local network.
+    assert!(json.contains(r#""by":"Stranger","#), "{json}");
     let with = |old: &str, new: &str| {
         let other = json.replacen(old, new, 1);
         assert_ne!(other, json);
