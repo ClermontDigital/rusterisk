@@ -9,6 +9,7 @@ mod rounds;
 
 use std::{net::SocketAddr, time::Duration};
 
+use sha2::{Digest, Sha256};
 use types::{
     Caller, Cause, DeviceId, Gone, Lane, LegId, Presence, Random, RecordId, Refusal, Rejection,
     Sdp, Shown, SignalEvent, WayIn, limits,
@@ -108,6 +109,10 @@ pub struct Leg {
     invite: Invite,
     rounds: Rounds,
     cancel: Cancel,
+    /// Whether the exchange has heard that it rings.
+    has_rung: bool,
+    /// The last sound that it has offered while it rang, as a digest.
+    early: Option<[u8; 32]>,
     acks: Vec<Ack>,
     /// `BYE`, `CANCEL` and `OPTIONS` that nobody has answered yet.
     requests: Vec<RequestSent>,
@@ -259,6 +264,8 @@ impl Leg {
             invite,
             rounds: Rounds::default(),
             cancel: Cancel::No,
+            has_rung: false,
+            early: None,
             acks: Vec::new(),
             requests: Vec::new(),
             must_ask: false,
@@ -877,9 +884,23 @@ impl Leg {
         }
         self.send_cancel(cx);
         if self.state == State::Ringing && response.code > 100 {
-            let (leg, early) = (self.id, response.content.sdp());
-            cx.out.events.push(SignalEvent::Rings { leg, early });
+            self.has_said_that_it_rings(response.content.sdp(), cx);
         }
+    }
+
+    /// It can say so as often as it likes. The exchange hears of the first time, and of each new
+    /// sound.
+    fn has_said_that_it_rings(&mut self, early: Option<Sdp>, cx: &mut Context<'_>) {
+        let digest = |sdp: &Sdp| -> [u8; 32] { Sha256::digest(sdp.as_str()).into() };
+        let sound = early.as_ref().map(digest);
+        let is_new = sound.is_some() && sound != self.early;
+        if self.has_rung && !is_new {
+            return;
+        }
+        self.has_rung = true;
+        self.early = sound;
+        let leg = self.id;
+        cx.out.events.push(SignalEvent::Rings { leg, early });
     }
 
     fn answered(&mut self, response: &Response, is_last: bool, cx: &mut Context<'_>) {
