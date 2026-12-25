@@ -99,7 +99,7 @@ STAND_INS = {
     "t6": "SIPp answers without a word before that",
     "t7": "SIPp says with the ringing what sound it wants, and not again with the answer",
     "t8": "Nothing is left of all these calls",
-    "t9": "Two phones made of rsipstack, and each has to agree when the other changes the codec",
+    "t9": "Two phones made of rsipstack, and each changes the codec without the other",
 }
 SUITES = {"calls": CALLS, "server": SERVER, "both": BOTH, "disks": DISKS, "faults": FAULTS,
           "hostile": HOSTILE, "stand-ins": STAND_INS}
