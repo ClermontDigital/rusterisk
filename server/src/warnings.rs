@@ -839,6 +839,7 @@ mod tests {
         assert_eq!(site.mails.subjects(), expected, "each of them once");
 
         // One mail ends them all, and the next outage is something new.
+        site.engine.has_trouble(None);
         site.engine.has_link(true, 10 * MINUTE);
         site.until_mails(4).await;
         a_while().await;

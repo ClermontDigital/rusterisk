@@ -640,13 +640,13 @@ impl Engine {
             .send_modify(|progress| progress.lost = [Some(now), Some(now), Some(now - ago)]);
     }
 
-    pub fn has_trouble(&self, kind: &'static str) {
-        let trouble = LinkTrouble {
+    pub fn has_trouble(&self, kind: impl Into<Option<&'static str>>) {
+        let trouble = kind.into().map(|kind| LinkTrouble {
             kind,
             reason: "Something is wrong.".into(),
-        };
+        });
         self.progress
-            .send_modify(|progress| progress.link_trouble = Some(trouble));
+            .send_modify(|progress| progress.link_trouble = trouble);
     }
 
     /// These are signed in.
