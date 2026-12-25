@@ -15,7 +15,7 @@ use tracing::{debug, error, warn};
 use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
 use crate::{
-    complaints::Complaints,
+    complaints::{Complaints, Discreet},
     journal::Journal,
     link::{Seen, Task},
     memory::Memory,
@@ -28,6 +28,9 @@ use crate::{
 /// Whoever dials this stops the exchange, to test that the watchdog notices it.
 #[cfg(any(test, feature = "faults"))]
 pub const STALL: &str = "*993";
+
+/// There may have been a line that nobody has tried.
+const NOT_CONNECTED: &str = "somebody calls for help and is not connected: no line was tried";
 
 /// `calls::Exchange`, or what stands in for it in tests.
 pub trait Rules: Send + 'static {
@@ -225,23 +228,23 @@ impl<R: Rules> ExchangeThread<R> {
                 Some(Input::Sound(SoundEvent::Failed { leg }))
             }
             Output::Journal(store, entry) => {
+                let shown = Discreet(&entry);
                 match store {
                     // The log has room for this also when nobody reads it.
                     Store::Emergency if is_without_a_line(&entry) => {
-                        error!(
-                            ?entry,
-                            "somebody calls for help and is not connected: no line"
-                        );
+                        error!(entry = ?shown, "{NOT_CONNECTED}");
                     }
-                    Store::Emergency => warn!(?entry, "somebody calls for help"),
+                    Store::Emergency => warn!(entry = ?shown, "somebody calls for help"),
                     // Whom somebody has called is nobody's business who only reads the log.
-                    Store::Calls | Store::Lines => debug!(?store, ?entry, "for the journal"),
+                    Store::Calls | Store::Lines => {
+                        debug!(?store, entry = ?shown, "for the journal");
+                    }
                 }
                 self.journal.add(store, entry, self.clock.now().wall);
                 None
             }
             Output::Tell(event) => {
-                debug!(?event, "for the server");
+                debug!(event = ?Discreet(event), "for the server");
                 None
             }
         }
@@ -271,10 +274,17 @@ fn leg_to_end(lost: &impl Message) -> Option<LegId> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::{
+        net::Ipv4Addr,
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+    };
 
     use link::Tried;
-    use types::{Caller, Dialled, FullNumber, TrunkId};
+    use tracing::Level;
+    use types::{
+        Caller, DeviceId, Dialled, FullNumber, RecordId, Repeatable, Sdp, Timestamp, TrunkId,
+    };
 
     use super::*;
     use crate::{
@@ -282,7 +292,7 @@ mod tests {
         link::ComesFrom,
         memory::Meter,
         queue::{Crowd, queue},
-        test_support::{self, Diary, LANES, leg, log_of, record},
+        test_support::{self, Diary, LANES, leg, log_of, log_with, record},
     };
 
     /// Keeps what it is told, and lets the thread end after `most` of it.
@@ -318,8 +328,30 @@ mod tests {
         }
     }
 
-    struct Bench {
-        thread: ExchangeThread<StandIn>,
+    /// The real ones, and how much they have written down about calls for help.
+    struct Counted(Exchange, Arc<AtomicUsize>);
+
+    impl Rules for Counted {
+        fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
+            let mut new = Vec::new();
+            self.0.handle(now, input, &mut new);
+            let is_entry = |output: &&Output| matches!(output, Output::Journal(Store::Emergency, _));
+            let count = new.iter().filter(is_entry).count();
+            self.1.fetch_add(count, Ordering::Relaxed);
+            out.append(&mut new);
+        }
+
+        fn next_due(&self) -> Option<Duration> {
+            self.0.next_due()
+        }
+
+        fn legs(&self, lane: Lane) -> usize {
+            self.0.legs(lane)
+        }
+    }
+
+    struct Bench<R = StandIn> {
+        thread: ExchangeThread<R>,
         network: Receiver<network::Order>,
         sound: Receiver<SoundOrder>,
         link: Sender<Task>,
@@ -327,41 +359,18 @@ mod tests {
 
     impl Bench {
         fn new(most: usize, due: Option<Duration>) -> Self {
-            let (bell, rung) = bell();
-            let other_bell = bell.clone();
-            let crowd = Crowd::default();
-            let (network_out, from_network) = queue(&crowd, move || bell.ring());
-            let (sound_out, from_sound) = queue(&crowd, move || other_bell.ring());
-            let (link, from_link) = queue(&crowd, || {});
-            let (to_network, network) = queue(&crowd, || {});
-            let (to_sound, sound) = queue(&crowd, || {});
             let rules = StandIn {
                 told: Diary::default(),
                 most,
                 due,
                 answers: Vec::new(),
-                other_ends: Some((network_out, sound_out)),
+                other_ends: None,
                 legs: 0,
                 emergency_legs: 0,
             };
-            let thread = ExchangeThread {
-                rules,
-                clock: Clock::start(),
-                rung,
-                from_network,
-                from_sound,
-                from_link,
-                to_network,
-                to_sound,
-                memory: Memory::default(),
-                journal: test_support::journal(&disk::begin(Duration::ZERO).0),
-            };
-            Self {
-                thread,
-                network,
-                sound,
-                link,
-            }
+            let (mut bench, other_ends) = Bench::with(rules);
+            bench.thread.rules.other_ends = Some(other_ends);
+            bench
         }
 
         fn signal(&self, lane: Lane, n: u64) {
@@ -382,6 +391,39 @@ mod tests {
             let mut told: Vec<_> = told.collect();
             assert_eq!(told.pop(), Some(Input::Stop));
             told
+        }
+    }
+
+    impl<R: Rules> Bench<R> {
+        /// With the ends of the network and of the sound.
+        fn with(rules: R) -> (Self, (Sender<Input>, Sender<Input>)) {
+            let (bell, rung) = bell();
+            let other_bell = bell.clone();
+            let crowd = Crowd::default();
+            let (network_out, from_network) = queue(&crowd, move || bell.ring());
+            let (sound_out, from_sound) = queue(&crowd, move || other_bell.ring());
+            let (link, from_link) = queue(&crowd, || {});
+            let (to_network, network) = queue(&crowd, || {});
+            let (to_sound, sound) = queue(&crowd, || {});
+            let thread = ExchangeThread {
+                rules,
+                clock: Clock::start(),
+                rung,
+                from_network,
+                from_sound,
+                from_link,
+                to_network,
+                to_sound,
+                memory: Memory::default(),
+                journal: test_support::journal(&disk::begin(Duration::ZERO).0),
+            };
+            let bench = Self {
+                thread,
+                network,
+                sound,
+                link,
+            };
+            (bench, (network_out, sound_out))
         }
     }
 
@@ -552,8 +594,108 @@ mod tests {
         for (line, more) in lines.iter().zip(["more: 0,", "more: 6,", "more: 7,"]) {
             assert!(line.contains(more), "{log}");
             // An error if there was no line for it.
-            let is_error = line.contains("ERROR") && line.contains("is not connected");
+            let is_error = line.contains("ERROR") && line.contains("no line was tried");
             assert_eq!(is_error, line.contains("tried: None"), "{log}");
+        }
+    }
+
+    /// Somebody can dial it so often that the log would have nothing else.
+    #[test]
+    fn many_calls_for_help_have_only_as_many_lines_as_entries() {
+        const CALLS: u64 = 20_000;
+        let entries = Arc::new(AtomicUsize::new(0));
+        let random = Box::new(Repeatable::new(1));
+        let site = Arc::new(test_support::site());
+        let rules = Exchange::new(calls::Settings::default(), site, random);
+        let (bench, (network, sound)) = Bench::with(Counted(rules, Arc::clone(&entries)));
+        let phone = DeviceId::parse("d3f9c2a81b7e4d605").unwrap();
+        let called = move |n| {
+            Input::Signal(SignalEvent::Called {
+                leg: leg(Lane::Emergency, n),
+                record: RecordId::generate(&mut Repeatable::new(n)),
+                from: Caller::Device(phone.clone()),
+                address: [192, 168, 1, 5].into(),
+                is_at_home: true,
+                dialled: Dialled::parse("000").unwrap(),
+                unknown: None,
+                shown: None,
+                sdp: Sdp::new("an offer"),
+            })
+        };
+        let (orders, sounds) = (bench.network, bench.sound);
+        // What the network says to each of them, until the exchange has nothing more to end.
+        let calls = thread::spawn(move || {
+            for n in 0..CALLS {
+                while network.send(called(n)).is_err() {
+                    thread::yield_now();
+                }
+                while sounds.next().is_some() {}
+                while let Some(order) = orders.next() {
+                    if let network::Order::Signal(SignalOrder::End { leg, .. }) = order {
+                        let why = Gone::HungUp;
+                        let _ = network.send(Input::Signal(SignalEvent::Gone { leg, why }));
+                    }
+                }
+            }
+            drop(sound);
+        });
+        let log = log_with(Level::DEBUG, || {
+            bench.thread.run(&Pulse::default()).unwrap();
+        });
+        calls.join().unwrap();
+        let entries = entries.load(Ordering::Relaxed);
+        assert!((1..500).contains(&entries), "{entries}");
+        let lines = log.lines().filter(|line| line.contains("calls for help"));
+        assert_eq!(lines.count(), entries);
+        assert!(log.lines().count() < 2 * entries + 100, "{log}");
+    }
+
+    /// Also not on `debug`. The journal has it.
+    #[test]
+    fn no_line_of_the_log_has_the_whole_name_of_a_phone() {
+        const PHONE: &str = "d3f9c2a81b7e4d605";
+        let device = || DeviceId::parse(PHONE).unwrap();
+        let line = Tried {
+            trunk: TrunkId(1),
+            shown: FullNumber::parse("+61733334444").unwrap(),
+        };
+        let help = |tried| Entry::Emergency {
+            record: record(),
+            by: Caller::Device(device()),
+            address: Ipv4Addr::LOCALHOST.into(),
+            dialled: Dialled::parse("000").unwrap(),
+            office: None,
+            tried,
+            connected: false,
+            more: 0,
+            more_tried: 0,
+            waited: 0,
+        };
+        let limit = || Entry::LimitReached {
+            limit: "calls".into(),
+            device: Some(device()),
+        };
+        let mut bench = Bench::new(1, None);
+        bench.thread.rules.answers = vec![
+            Output::Journal(Store::Emergency, help(None)),
+            Output::Journal(Store::Emergency, help(Some(line))),
+            Output::Journal(Store::Calls, limit()),
+            Output::Tell(link::Event::Journal {
+                store: Store::Lines,
+                seq: 1,
+                at: Timestamp::UNIX_EPOCH,
+                entry: limit(),
+            }),
+        ];
+        bench.signal(Lane::Emergency, 1);
+        let log = log_with(Level::DEBUG, || {
+            bench.run();
+        });
+        assert!(!log.contains(PHONE), "{log}");
+        let said = [NOT_CONNECTED, "calls for help entry", "for the journal", "for the server"];
+        for said in said {
+            let mut lines = log.lines().filter(|line| line.contains(said));
+            assert!(lines.any(|line| line.contains("d3f9...")), "{said}: {log}");
         }
     }
 
