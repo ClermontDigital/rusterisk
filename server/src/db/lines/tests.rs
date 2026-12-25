@@ -131,8 +131,9 @@ pub async fn with_two() -> (TempDir, Db) {
 
 /// Makes this change as if somebody had confirmed it.
 async fn make_at(db: &Db, change: &Change, now: SystemTime) -> Result<Changed, DbError> {
-    let mut site = db.begin_site_change(&Caller::admin()).await?;
-    let changed = change.make(&mut site.tx, &db.given(now)).await?;
+    let by = Caller::admin();
+    let mut site = db.begin_site_change(&by).await?;
+    let changed = change.make(&mut site.tx, &db.given(&by, now)).await?;
     site.commit().await?;
     Ok(changed)
 }

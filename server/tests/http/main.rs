@@ -17,6 +17,7 @@ mod groups;
 mod hostile;
 mod lines;
 mod log;
+mod newcomers;
 mod numbers;
 mod offices;
 mod pairing;

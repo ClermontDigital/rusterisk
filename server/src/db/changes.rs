@@ -13,6 +13,7 @@ use super::{
         needs_area_code, order_lines, remove_line, some_of,
     },
     mail::insert_line_notice,
+    newcomers::Newcomer,
     numbers::{NewNumbers, NumbersChange, add_numbers, change_numbers, remove_numbers},
     offices::office,
     outside::{Callers, Outside, Unseen, change_outside},
@@ -21,10 +22,10 @@ use super::{
 };
 use crate::{
     mail::Caretaker,
-    types::{AreaCode, ExtensionNumber},
+    types::{AreaCode, DeviceId, ExtensionNumber},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Change {
     AreaCode {
         office: OfficeId,
@@ -66,6 +67,8 @@ pub enum Change {
         extension: ExtensionNumber,
         to: Outside,
     },
+    /// Needs a confirmation only if somebody can call people outside then.
+    Newcomer(Newcomer),
 }
 
 /// What one has done, for the audit record and for the mail about it. All names are those of then.
@@ -76,6 +79,8 @@ pub struct Changed {
     pub line: Option<LineIs>,
     /// Its number and its name.
     pub extension: Option<(String, String)>,
+    /// A phone that is new.
+    pub device: Option<DeviceId>,
     /// The numbers that this is about, if they are not all of those on a line.
     pub numbers: Vec<String>,
     /// Only what is different now.
@@ -85,6 +90,8 @@ pub struct Changed {
     pub can_call_outside: Option<(i64, i64)>,
     /// Whether an extension can call outside for longer.
     pub has_more_minutes: bool,
+    /// Only a newcomer can do without.
+    pub needs_confirmation: bool,
     /// What it means for calls to emergency services, if anything.
     pub emergency: Option<Emergency>,
     pub made: Option<Made>,
@@ -237,10 +244,12 @@ impl Changed {
             office: None,
             line: None,
             extension: None,
+            device: None,
             numbers: Vec::new(),
             fields: Vec::new(),
             can_call_outside: None,
             has_more_minutes: false,
+            needs_confirmation: true,
             emergency: None,
             made: None,
         }
@@ -258,17 +267,25 @@ impl Changed {
         self.fields.push(Field { what, from, to });
     }
 
+    /// Whether there is something to record.
+    pub(super) fn is_anything(&self) -> bool {
+        !self.fields.is_empty() || self.action.is_about_a_newcomer()
+    }
+
     /// The numbers that this is about. Of many, only the first five.
     pub fn some_numbers(&self) -> Option<String> {
         (!self.numbers.is_empty()).then(|| some_of(self.numbers.clone()))
     }
 
-    pub(super) fn to_json(&self) -> String {
+    pub(super) fn to_json(&self) -> Option<String> {
+        if self.fields.is_empty() {
+            return None;
+        }
         let fields = self.fields.iter();
         let fields = fields.map(
             |Field { what, from, to }| json!({ "what": what.as_str(), "from": from, "to": to }),
         );
-        Value::Array(fields.collect()).to_string()
+        Some(Value::Array(fields.collect()).to_string())
     }
 }
 
@@ -327,7 +344,9 @@ impl Change {
         let before = Routes::read(connection).await?;
         let mut changed = self.make_alone(connection, given).await?;
         unseen.may_become(Unseen::read(connection).await?)?;
-        changed.can_call_outside = callers.news(connection).await?;
+        let news = callers.news(connection).await?;
+        // Whoever has just added somebody need not look for them.
+        changed.can_call_outside = news.filter(|_| !changed.action.is_about_a_newcomer());
         let after = Routes::read(connection).await?;
         changed.emergency = before.until(&after);
         let lost = changed.emergency.iter().flat_map(|it| &it.offices);
@@ -372,7 +391,8 @@ impl Change {
             | Self::AddNumbers(_)
             | Self::ChangeNumbers(_)
             | Self::RemoveNumbers(_)
-            | Self::Outside { .. } => (WhyNoRoute::RouteRemoved, false),
+            | Self::Outside { .. }
+            | Self::Newcomer(_) => (WhyNoRoute::RouteRemoved, false),
         }
     }
 
@@ -400,6 +420,7 @@ impl Change {
             Self::Outside { extension, to } => {
                 change_outside(connection, given, extension, to).await
             }
+            Self::Newcomer(newcomer) => newcomer.come(connection, given).await,
         }
     }
 }
@@ -431,11 +452,33 @@ impl Db {
     /// Makes this change, looks what is wrong with it, and takes it back. Says what it would do.
     pub async fn try_out(&self, by: &Caller, change: &Change) -> Result<Changed, DbError> {
         let mut site = self.begin_site_change(by).await?;
-        let given = self.given(SystemTime::now());
+        let given = self.given(by, SystemTime::now());
         let changed = change.make(&mut site.tx, &given).await?;
         site.check().await?;
         site.tx.rollback().await?;
         Ok(changed)
+    }
+
+    /// Makes this change, unless somebody has to confirm it. Then nothing has happened, and this
+    /// says what it would do.
+    pub async fn make_unconfirmed(
+        &self,
+        by: &Caller,
+        change: &Change,
+    ) -> Result<Option<Changed>, DbError> {
+        let mut site = self.begin_site_change(by).await?;
+        let given = self.given(by, SystemTime::now());
+        let changed = change.make(&mut site.tx, &given).await?;
+        if changed.needs_confirmation {
+            site.check().await?;
+            site.tx.rollback().await?;
+            return Ok(Some(changed));
+        }
+        if changed.is_anything() {
+            self.record_changed(&mut site.tx, by, &changed).await?;
+        }
+        site.commit().await?;
+        Ok(None)
     }
 
     /// Uses the proof up and makes this change, or does neither. The proof comes first, so that a
@@ -470,10 +513,10 @@ impl Db {
             return Ok(Saved::NotConfirmed);
         }
         let saved = async {
-            let changed = change.make(&mut site.tx, &self.given(now)).await?;
-            if !changed.fields.is_empty() {
+            let changed = change.make(&mut site.tx, &self.given(by, now)).await?;
+            if changed.is_anything() {
                 self.record_changed(&mut site.tx, by, &changed).await?;
-                if let Some(caretaker) = caretaker {
+                if let Some(caretaker) = caretaker.filter(|_| changed.needs_confirmation) {
                     let letter = caretaker.changed(&proof.name, by.address, &changed);
                     insert_line_notice(&mut site.tx, &caretaker.address, &letter).await?;
                 }

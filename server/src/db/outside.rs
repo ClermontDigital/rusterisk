@@ -125,6 +125,10 @@ impl Callers {
         Ok(Self(ids.collect::<Result<_, _>>()?))
     }
 
+    pub fn has(&self, extension_id: &str) -> bool {
+        self.0.contains(extension_id.as_bytes())
+    }
+
     /// How many can do it now who could not before, and how many phones they have. Nobody had to
     /// confirm any of those, so somebody has to look at them. The same goes for a pairing code that
     /// nobody has used yet, which nobody would see there. So it ends.
