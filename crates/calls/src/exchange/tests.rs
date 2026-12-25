@@ -18,6 +18,7 @@ mod crowd;
 mod emergency;
 mod faults;
 mod lines;
+mod messages;
 mod outside;
 mod passed_on;
 mod places;

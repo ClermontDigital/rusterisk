@@ -9,9 +9,9 @@ use std::{
 use link::{Budget, Entry, Event, Site, Store, Trunk, Way};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, FullNumber,
-    GivenName, Gone, Lane, LegId, Maker, Now, OfferId, Random, RecordId, Rejection, ScheduleId,
-    SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, TrunkId, TrunkState,
-    Unusable, UseId, WayIn, Where, limits,
+    GivenName, Gone, Lane, LegId, Maker, MessageEvent, MessageOrder, Now, OfferId, Random,
+    RecordId, Rejection, ScheduleId, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder,
+    Timestamp, TrunkId, TrunkState, Unusable, UseId, WayIn, Where, limits,
 };
 
 use crate::{
@@ -69,6 +69,8 @@ pub enum Input {
     Due,
     Signal(SignalEvent),
     Sound(SoundEvent),
+    /// From whoever keeps the messages that callers leave.
+    Message(MessageEvent),
     /// A site that has passed `link::check`.
     Site(Arc<Site>),
     /// The schedules that are closed now. It takes the place of the list before it, and one that is
@@ -93,6 +95,8 @@ pub enum Input {
 pub enum Output {
     Signal(SignalOrder),
     Sound(SoundOrder),
+    /// Only after `with_messages`.
+    Message(MessageOrder),
     Journal(Store, Entry),
     Tell(Event),
 }
@@ -277,6 +281,8 @@ pub struct Exchange {
     settings: Settings,
     /// See `with_sentence`.
     has_sentence: bool,
+    /// See `with_messages`.
+    takes_messages: bool,
     site: Arc<Site>,
     /// The schedules that are closed now. All others are open.
     closed: BTreeSet<ScheduleId>,
@@ -340,6 +346,7 @@ impl Exchange {
         Self {
             settings,
             has_sentence: false,
+            takes_messages: false,
             site,
             closed: BTreeSet::new(),
             random,
@@ -386,6 +393,13 @@ impl Exchange {
         self
     }
 
+    /// Whether somebody keeps the messages that callers leave. If not, a call that leads to them ends
+    /// as if nobody was there.
+    pub fn with_messages(mut self, takes_them: bool) -> Self {
+        self.takes_messages = takes_them;
+        self
+    }
+
     pub fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
         let Now {
             since_start: now,
@@ -396,6 +410,7 @@ impl Exchange {
             Input::Due => self.due(now, out),
             Input::Signal(event) => self.signal(now, event, out),
             Input::Sound(event) => self.sound(now, event, out),
+            Input::Message(event) => self.message(now, event, out),
             Input::Site(site) => self.change_site(now, site, out),
             Input::Stop => self.stop(now, out),
             Input::Attempts(entries) => {
@@ -776,15 +791,44 @@ impl Exchange {
                 });
                 self.end_pair(now, leg, Cause::Broken, out);
             }
+            SoundEvent::Played { leg } => self.leg(now, leg, out, Call::played),
+            SoundEvent::Digit { leg, digit } => {
+                self.leg(now, leg, out, |call, _| call.digit(digit));
+            }
+            SoundEvent::Quiet { leg, .. } => {
+                self.leg(now, leg, out, |call, _| call.is_quiet());
+            }
             // For later stages.
             SoundEvent::Unlisted { .. }
             | SoundEvent::Direction { .. }
             | SoundEvent::FirstSound { .. }
-            | SoundEvent::Quiet { .. }
-            | SoundEvent::Ready { .. }
-            | SoundEvent::Played { .. }
-            | SoundEvent::Digit { .. } => {}
+            | SoundEvent::Ready { .. } => {}
         }
+    }
+
+    fn message(&mut self, now: Duration, event: MessageEvent, out: &mut Vec<Output>) {
+        let (leg, may) = match event {
+            MessageEvent::Go { leg } => (leg, true),
+            MessageEvent::No { leg } => (leg, false),
+            // The call is over by then.
+            MessageEvent::Left {
+                record,
+                extension,
+                message,
+                seconds,
+            } => {
+                let entry = Entry::MessageLeft {
+                    record,
+                    extension,
+                    message,
+                    seconds,
+                };
+                return out.push(Output::Journal(Store::Calls, entry));
+            }
+        };
+        self.leg(now, leg, out, |call, office| {
+            call.may_leave_message(may, office)
+        });
     }
 
     fn called(&mut self, now: Duration, mut arrival: Arrival, out: &mut Vec<Output>) {
@@ -1743,6 +1787,7 @@ impl Exchange {
             settings: &self.settings,
             site: &self.site,
             closed: &self.closed,
+            takes_messages: self.takes_messages,
             places: &self.places,
             lines: &lines,
             passed_on: &passed_on,
