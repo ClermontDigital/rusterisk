@@ -34,6 +34,18 @@ pub struct Places {
     pub homes: Vec<Home>,
 }
 
+impl Places {
+    /// The time that each phone has left went on for so long while nobody looked. For how long one
+    /// was missing at its home did not.
+    pub fn go_on(&mut self, time: Duration) {
+        let seconds = u32::try_from(time.as_secs()).unwrap_or(u32::MAX);
+        self.phones.retain_mut(|phone| {
+            phone.seconds_left = phone.seconds_left.saturating_sub(seconds);
+            phone.seconds_left > 0
+        });
+    }
+}
+
 /// A newer engine can say more in it.
 #[derive(Debug, Serialize, Deserialize)]
 struct Content<P> {
@@ -84,8 +96,7 @@ pub struct Phones {
 }
 
 impl Phones {
-    /// Where the last engine has seen phones, with the time that each of them has left. That time
-    /// went on while the engine was gone. For how long a phone was missing at its home did not.
+    /// Where the last engine has seen phones, with the time that each of them has left.
     pub fn read(files: &impl Files, now: Timestamp) -> io::Result<Places> {
         let content: Option<Content<Vec<Registration>>> =
             files::read_json(files, FILE, FILE_BYTES)?;
@@ -104,17 +115,10 @@ impl Phones {
         };
         // Below nothing, the clock is wrong, as on a machine that forgets the time without power.
         // Then the phones keep the time they had, which is an hour at most.
-        let gone_for = now.duration_since(written_at).as_secs().max(0);
-        let gone_for = u32::try_from(gone_for).unwrap_or(u32::MAX);
-        let phones = phones.into_iter().filter_map(|phone| {
-            let seconds_left = phone.seconds_left.checked_sub(gone_for)?;
-            (seconds_left > 0).then_some(Registration {
-                seconds_left,
-                ..phone
-            })
-        });
-        let phones = phones.collect();
-        Ok(Places { phones, homes })
+        let gone_for = Duration::try_from(now.duration_since(written_at)).unwrap_or_default();
+        let mut places = Places { phones, homes };
+        places.go_on(gone_for);
+        Ok(places)
     }
 
     /// The engine has failed with them again and again.
