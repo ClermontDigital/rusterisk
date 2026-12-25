@@ -17,6 +17,9 @@ awk '
     return file ~ /(^|\/)((lib|main)\.rs|src\/bin\/[^\/]*)$/ ||
       file !~ /(^|\/)src\// && file ~ /(^|\/)tests\/[^\/]*$/
   }
+  FNR == 1 { after = 0 }
+  # Then it was the end of a test that looked like the end of the block.
+  after && NF && !/^ *\/\// { if (match($0, /[^ ]/) > after) { no("this stands further in than the block that ended above it") } after = 0 }
   /^ *proptest! *\{$/ {
     end = $0; sub(/proptest.*/, "}", end); names = is_test = 0
     if (end == "}" && is_root(FILENAME)) { no("put this into a module, such as \"mod random\"") }
@@ -34,10 +37,12 @@ awk '
       sub(/^.*#\[test\]/, "")
     }
   }
+  # A comment can name another test.
+  is_test { sub(/\/\/.*/, "") }
   is_test && match($0, /(^|[] ])fn +[a-z0-9_]+ *\(/) {
     $0 = substr($0, RSTART, RLENGTH); sub(/^[] ]?fn +/, ""); sub(/ *\($/, "")
     print "::" $0; names++; is_test = 0; next
   }
-  $0 == end { if (is_test || !names) { no("there is no test in this block, or one with a name that nobody can read") } end = "" }
+  $0 == end { if (is_test || !names) { no("there is no test in this block, or one with a name that nobody can read") } after = length(end); end = "" }
   END { exit bad }
 ' "$@"
