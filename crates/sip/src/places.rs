@@ -134,7 +134,9 @@ impl Place {
             self.call_id = Some(call_id);
         }
         self.cseq = cseq;
-        let first = self.asked.take().unwrap_or(cseq);
+        // Nobody has signed the number of a question, so it can only be the lower one.
+        let asked = self.asked.take();
+        let first = asked.map_or(cseq, |asked| asked.min(cseq));
         for place in others.iter_mut().flatten() {
             // One phone counts up, wherever it is, and also if it gets a challenge.
             if place.is_same_phone(self) && place.cseq >= first {
@@ -301,6 +303,7 @@ mod tests {
             ("H10 T11 H11? H12 T H13? H14", true),
             ("H10 T11 H9? H12 T13 H9? H14", false),
             ("H10 T11 h11? H12 T13 h13? H14", false),
+            ("H10 T11 T99? T5 H11? H12 T99? T5 H13? H14", true),
             // It moves, once before it has got a challenge and once after that.
             ("H10 T11? T12 H13? H14 T15? T16 H17? H18", false),
             ("H10 H11? T12? T13 H14? H15 T16? T17 H18? H19", false),
