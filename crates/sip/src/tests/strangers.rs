@@ -47,6 +47,15 @@ fn world((has_list, setting): (bool, bool)) -> World {
     world
 }
 
+/// What was left of a site, in which only Anna's phone counts. The owner has set `no`.
+fn what_is_left() -> World {
+    let mut site = Site::clone(&site(&PEOPLE[..1]));
+    site.revision = 0;
+    let mut world = World::with(Arc::new(site));
+    world.sip.settings.emergency_without_sign_in = false;
+    world
+}
+
 fn the_list_comes(world: &mut World) {
     world.act(|sip, now, out| sip.site_from_server(now, site(PEOPLE), out));
 }
@@ -211,6 +220,51 @@ fn once_there_is_a_list_the_setting_holds() {
 }
 
 #[test]
+fn the_setting_holds_once_there_is_a_whole_site() {
+    let mut world = what_is_left();
+    assert!(world.sip.strangers_may_call_anyway());
+    // Its password is right, and it is not in there.
+    Phone::ben().invite(&mut world, "000");
+    is_called(&mut world, BEN_AT);
+    Phone::anna().invite(&mut world, "000");
+    world.got_one(ANNA_AT, "100");
+    let event = world.event();
+    let SignalEvent::Called {
+        from: types::Caller::Device(device),
+        ..
+    } = &event
+    else {
+        panic!("{event:?}");
+    };
+    assert_eq!(device.as_str(), ANNA);
+    // Any other call has to be signed.
+    let mut other = stranger("192.168.1.13:5060");
+    other.invite(&mut world, "102");
+    world.got_one(&other.at, "401");
+    world.no_event();
+
+    the_list_comes(&mut world);
+    assert!(!world.sip.strangers_may_call_anyway());
+    other.invite(&mut world, "000");
+    world.got_one(&other.at, "401");
+    assert_eq!(counts_in_vain(&mut world), (1, 1));
+}
+
+#[test]
+fn the_status_hears_when_the_setting_does_not_hold() {
+    for state in OPEN {
+        let world = world(state);
+        let is_anyway = state == (false, false);
+        assert_eq!(
+            world.sip.strangers_may_call_anyway(),
+            is_anyway,
+            "{state:?}"
+        );
+    }
+    assert!(!world(CLOSED).sip.strangers_may_call_anyway());
+}
+
+#[test]
 fn the_owner_can_say_that_only_phones_that_have_signed_in_call_for_help() {
     let lines = Lines::default();
     with_log(&lines, || {
@@ -254,12 +308,12 @@ fn the_owner_can_say_that_only_phones_that_have_signed_in_call_for_help() {
 
 #[test]
 fn whoever_is_at_the_address_of_a_trunk_has_to_sign_in() {
-    for has_list in [true, false] {
+    for (revision, has_phones, code) in [(1, true, "401"), (0, true, "401"), (0, false, "503")] {
         // The second one names a whole office, so nobody knows where the trunk is.
         for (network, may_call) in [("192.168.1.12", false), ("192.168.1.0/24", true)] {
             let mut site = Site::clone(&with_a_trunk(network));
-            if !has_list {
-                site.revision = 0;
+            site.revision = revision;
+            if !has_phones {
                 site.extensions.clear();
             }
             let mut world = World::with(Arc::new(site));
@@ -269,7 +323,7 @@ fn whoever_is_at_the_address_of_a_trunk_has_to_sign_in() {
                 is_called(&mut world, BEN_AT);
                 continue;
             }
-            let no = world.got_one(BEN_AT, if has_list { "401" } else { "503" });
+            let no = world.got_one(BEN_AT, code);
             assert!(no.all("Retry-After").is_empty());
             world.no_event();
             assert_eq!(counts(&world), before);
@@ -298,11 +352,11 @@ fn one_address_takes_nothing_from_the_others() {
 /// More than the exchange has places for, so that it can choose.
 #[test]
 fn so_many_calls_of_strangers_get_through() {
-    for (state, most) in [
-        ((true, true), limits::STRANGER_LEGS),
-        ((false, false), limits::STRANGER_LEGS_WITHOUT_LIST),
+    for (mut world, most) in [
+        (world((true, true)), limits::STRANGER_LEGS),
+        (what_is_left(), limits::STRANGER_LEGS),
+        (world((false, false)), limits::STRANGER_LEGS_WITHOUT_LIST),
     ] {
-        let mut world = world(state);
         let mut all = 0;
         for n in 1..=30 {
             let mut phone = stranger(&format!("192.168.7.{n}:5060"));
