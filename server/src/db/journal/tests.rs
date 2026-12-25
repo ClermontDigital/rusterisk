@@ -241,7 +241,8 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
     let phone = add(&db, "101").await.unwrap();
     let removed = new_device_id();
     let by = |device: &DeviceId| ::types::Caller::Device(device.clone());
-    let over_tls = ::types::Caller::Stranger(::types::WayIn::Tls(phone.clone()));
+    let given = ::types::GivenName::new(phone.clone());
+    let over_tls = ::types::Caller::Stranger(::types::WayIn::Tls(given));
     let line = Tried {
         trunk: TrunkId(3),
         shown: FullNumber::parse("+61733334444").unwrap(),
