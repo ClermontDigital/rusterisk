@@ -1,0 +1,392 @@
+//! Whether a desk phone signs in from two places. Then two phones have one password.
+//!
+//! A phone keeps the Call-ID of its registrations until it starts again, and counts them up (RFC
+//! 3261, 10.2). So it is two phones if one comes back with the Call-ID that it had, and another one
+//! has signed somewhere else in between.
+
+use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    net::IpAddr,
+    time::Duration,
+};
+
+use link::PhoneStatus;
+use types::limits;
+
+/// Where a device has signed lately.
+#[derive(Debug, Default)]
+pub struct Places {
+    /// The last one comes first, and no address comes twice.
+    lately: [Option<Place>; 4],
+    came_back: Option<Duration>,
+    second: Option<Second>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    address: IpAddr,
+    /// Of the last sign-in from here. `None`: there were only calls.
+    call_id: Option<u64>,
+    cseq: u32,
+    /// It has the Call-ID of a phone at another address, and is not that phone.
+    is_another: bool,
+    /// Where another phone has signed since the last sign-in from here.
+    other: Option<IpAddr>,
+}
+
+/// A phone has come back twice, the last time then, to the first of these. The other phone was at
+/// the second one.
+#[derive(Debug, Clone, Copy)]
+struct Second {
+    places: [IpAddr; 2],
+    seen: Duration,
+}
+
+impl Places {
+    /// The device has signed a request at this address: a sign-in with this Call-ID and this
+    /// number, or a call.
+    pub fn signed(
+        &mut self,
+        now: Duration,
+        home: IpAddr,
+        address: IpAddr,
+        sign_in: Option<(&str, u32)>,
+    ) {
+        let (here, others) = self.at(home, address);
+        if let Some((call_id, cseq)) = sign_in {
+            here.signs_in(hash(call_id), cseq, others);
+        }
+        for place in others.iter_mut().flatten() {
+            if !place.is_same_phone(here) {
+                place.other = Some(address);
+            } else if place.other == Some(address) {
+                // A call came from here before the first sign-in did.
+                place.other = None;
+            }
+        }
+        if sign_in.is_none() {
+            return;
+        }
+        let is_recent = |at| now.saturating_sub(at) <= limits::SECOND_PLACE_WITHIN;
+        if let Some(other) = here.other.take()
+            && self.came_back.replace(now).is_some_and(is_recent)
+        {
+            self.second = Some(Second {
+                places: [address, other],
+                seen: now,
+            });
+        }
+    }
+
+    /// The place with this address, and the others. The home always stays, and of the others the
+    /// last ones do.
+    fn at(&mut self, home: IpAddr, address: IpAddr) -> (&mut Place, &mut [Option<Place>]) {
+        let is_at =
+            |place: &Option<Place>, at: IpAddr| place.is_some_and(|place| place.address == at);
+        let known = self.lately.iter().position(|place| is_at(place, address));
+        let oldest = || self.lately.iter().rposition(|place| !is_at(place, home));
+        let slot = known.or_else(oldest);
+        if let Some(later) = slot.and_then(|slot| self.lately.get_mut(..=slot)) {
+            later.rotate_right(1);
+        }
+        let [first, others @ ..] = &mut self.lately;
+        let here = first.filter(|place| place.address == address);
+        (first.insert(here.unwrap_or(Place::new(address))), others)
+    }
+
+    /// The other place of a phone that is signed in at this address, and when it was seen last.
+    pub fn second(&self, now: Duration, address: IpAddr) -> Option<(Duration, IpAddr)> {
+        let Second { places, seen } = self.second?;
+        let [one, other] = places;
+        let other = if one == address { other } else { one };
+        let is_over = now.saturating_sub(seen) >= limits::SECOND_PLACE_TOLD_FOR;
+        (!is_over).then_some((seen, other))
+    }
+}
+
+impl Place {
+    fn new(address: IpAddr) -> Self {
+        Self {
+            address,
+            call_id: None,
+            cseq: 0,
+            is_another: false,
+            other: None,
+        }
+    }
+
+    fn is_same_phone(&self, other: &Self) -> bool {
+        self.call_id == other.call_id && !self.is_another && !other.is_another
+    }
+
+    fn signs_in(&mut self, call_id: u64, cseq: u32, others: &mut [Option<Self>]) {
+        let comes_back = self.call_id == Some(call_id);
+        if !comes_back {
+            *self = Self::new(self.address);
+            self.call_id = Some(call_id);
+        }
+        self.cseq = cseq;
+        for place in others.iter_mut().flatten() {
+            // One phone counts up, wherever it is.
+            if place.is_same_phone(self) && place.cseq >= cseq {
+                if comes_back {
+                    place.is_another = true;
+                    self.other = Some(place.address);
+                } else {
+                    self.is_another = true;
+                }
+            }
+        }
+    }
+}
+
+/// A Call-ID can be long, and all that matters is whether it is the same.
+fn hash(call_id: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    call_id.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Writes the second places into the status. If there are too many, each two addresses have one
+/// phone in it before any have a second one, and the last ones come first.
+pub fn tell(
+    phones: &mut [PhoneStatus],
+    second: impl Fn(&PhoneStatus) -> Option<(Duration, IpAddr)>,
+) {
+    let found = phones.iter_mut().filter_map(|phone| {
+        let (seen, other) = second(phone)?;
+        Some((seen, other, phone))
+    });
+    let mut found: Vec<_> = found.collect();
+    found.sort_by_key(|(seen, ..)| Reverse(*seen));
+    let mut counts: BTreeMap<_, usize> = BTreeMap::new();
+    let in_turn = found.into_iter().map(|(_, other, phone)| {
+        let places = [phone.address.min(other), phone.address.max(other)];
+        let count = counts.entry(places).or_default();
+        *count += 1;
+        (*count, other, phone)
+    });
+    let mut in_turn: Vec<_> = in_turn.collect();
+    // Those with the same number stay as they are.
+    in_turn.sort_by_key(|(count, ..)| *count);
+    for (_, other, phone) in in_turn.into_iter().take(limits::SECOND_PLACES_TOLD) {
+        phone.also_at = Some(other);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use types::{DeviceId, Timestamp};
+
+    use super::*;
+
+    const HOME: &str = "192.168.1.12";
+    const THERE: &str = "192.168.1.99";
+    const FURTHER: &str = "192.168.1.98";
+    const LAST: &str = "192.168.1.97";
+    const MINUTE: Duration = Duration::from_secs(60);
+    /// In minutes.
+    const DAY: u32 = 24 * 60;
+    /// In place of a Call-ID.
+    const CALL: &str = "";
+
+    /// In which minute, from where, and with which Call-ID.
+    type Signed<'a> = (u32, &'a str, &'a str);
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    fn sign(places: &mut Places, (minute, at, call_id): Signed, cseq: u32) {
+        let sign_in = Some((call_id, cseq)).filter(|_| call_id != CALL);
+        places.signed(minute * MINUTE, ip(HOME), ip(at), sign_in);
+    }
+
+    /// The other place of a phone that is there in this minute.
+    fn other(places: &Places, minute: u32, at: &str) -> Option<IpAddr> {
+        let second = places.second(minute * MINUTE, ip(at));
+        second.map(|(_, other)| other)
+    }
+
+    /// The other place just after the last of these. The minutes are the numbers of the sign-ins.
+    #[track_caller]
+    fn check(all: &[Signed], expected: Option<&str>) {
+        let mut places = Places::default();
+        for signed in all {
+            sign(&mut places, *signed, signed.0);
+        }
+        let (minute, at, _) = all.last().unwrap();
+        assert_eq!(other(&places, *minute, at), expected.map(ip), "{all:?}");
+    }
+
+    #[test]
+    fn phones_that_come_back_twice_within_an_hour_are_two() {
+        let start = [(0, HOME, "a"), (0, THERE, "b")];
+        let then = |more: &[Signed<'static>]| [&start[..], more].concat();
+        check(&then(&[(5, HOME, "a")]), None);
+        check(&then(&[(5, HOME, "a"), (6, HOME, "a")]), None);
+        check(&then(&[(5, HOME, "a"), (7, THERE, "b")]), Some(HOME));
+        check(&then(&[(60, HOME, "a"), (120, THERE, "b")]), Some(HOME));
+        check(&then(&[(60, HOME, "a"), (121, THERE, "b")]), None);
+        // Or three.
+        check(
+            &then(&[(2, FURTHER, "c"), (3, HOME, "a"), (4, THERE, "b")]),
+            Some(HOME),
+        );
+    }
+
+    #[test]
+    fn one_phone_on_two_networks_is_one() {
+        let ids: Vec<String> = (0..20).map(|n| format!("id{n}")).collect();
+        // With one Call-ID, or a new one each time. It calls after it has signed in, or before.
+        for (is_new, calls_first) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut signed = Vec::new();
+            for (minute, id) in (1..).zip(&ids) {
+                let at = if minute % 2 == 0 { HOME } else { THERE };
+                let id = if is_new { id } else { &ids[0] };
+                let mut both = [(minute, at, &**id), (minute, at, CALL)];
+                if calls_first {
+                    both.reverse();
+                }
+                signed.extend(both);
+                check(&signed, None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_counts_like_a_sign_in_with_another_call_id() {
+        let mut signed = vec![(0, HOME, "a"), (2, THERE, CALL), (5, HOME, "a")];
+        check(&signed, None);
+        signed.push((7, THERE, CALL));
+        check(&signed, None);
+        signed.push((10, HOME, "a"));
+        check(&signed, Some(THERE));
+    }
+
+    #[test]
+    fn it_is_enough_that_one_of_them_keeps_its_call_id() {
+        let mut signed = vec![(0, HOME, "a"), (2, THERE, "b"), (5, HOME, "a")];
+        signed.push((7, THERE, "c"));
+        check(&signed, None);
+        // Its own calls in between change nothing.
+        signed.extend([(8, HOME, CALL), (10, HOME, "a")]);
+        check(&signed, Some(THERE));
+    }
+
+    #[test]
+    fn one_call_id_that_does_not_count_up_is_two_phones() {
+        // At home or there, with the number of the sign-in. Without one it is a call.
+        for (all, is_two) in [
+            ("H10 T11 H12 T13 H14 T H15", false),
+            ("H10 T99 H11 H12", false),
+            ("H10 T1 H11 T2 H12", true),
+            ("H10 T1 H11 T H12", true),
+            ("H10 T99 H11 T100 H12", true),
+            ("H10 T99 H11 T H12", true),
+            ("H10 T11 H11 T H12", true),
+            ("T99 H10 T H11 T H12", true),
+        ] {
+            let mut places = Places::default();
+            for word in all.split(' ') {
+                let (at, cseq) = word.split_at(1);
+                let at = if at == "H" { HOME } else { THERE };
+                let call_id = if cseq.is_empty() { CALL } else { "a" };
+                sign(&mut places, (1, at, call_id), cseq.parse().unwrap_or(0));
+            }
+            let expected = is_two.then(|| ip(THERE));
+            assert_eq!(other(&places, 1, HOME), expected, "{all}");
+        }
+    }
+
+    #[test]
+    fn the_home_and_the_last_three_others_are_remembered() {
+        let mut signed = vec![(0, HOME, "a")];
+        let others = [THERE, FURTHER, LAST, "192.168.1.96", "192.168.1.95"];
+        for minute in [1, 10] {
+            signed.extend(others.map(|at| (minute, at, CALL)));
+            signed.push((minute + 1, HOME, "a"));
+        }
+        check(&signed, Some(others[4]));
+        // It is somewhere else, and has been at home before.
+        let mut signed = vec![(0, HOME, "a"), (1, THERE, "a")];
+        for minute in [2, 10] {
+            signed.extend([FURTHER, LAST].map(|at| (minute, at, CALL)));
+            signed.push((minute + 1, THERE, "a"));
+        }
+        check(&signed, Some(LAST));
+    }
+
+    #[test]
+    fn a_second_place_is_told_for_a_day() {
+        let mut places = Places::default();
+        let all = [
+            (0, HOME, "a"),
+            (2, THERE, "b"),
+            (5, HOME, "a"),
+            (7, THERE, "b"),
+        ];
+        for signed in all {
+            sign(&mut places, signed, signed.0);
+        }
+        assert_eq!(other(&places, 6 + DAY, THERE), Some(ip(HOME)));
+        assert_eq!(other(&places, 7 + DAY, THERE), None);
+        // It comes back once more. The other place is always the one where it is not.
+        sign(&mut places, (20, HOME, "a"), 20);
+        assert_eq!(other(&places, 19 + DAY, HOME), Some(ip(THERE)));
+        assert_eq!(other(&places, 19 + DAY, THERE), Some(ip(HOME)));
+        assert_eq!(other(&places, 20 + DAY, HOME), None);
+        // After that it begins again.
+        sign(&mut places, (30 + DAY, THERE, "b"), 30);
+        assert_eq!(other(&places, 30 + DAY, THERE), None);
+        sign(&mut places, (31 + DAY, HOME, "a"), 31);
+        assert_eq!(other(&places, 31 + DAY, HOME), Some(ip(THERE)));
+    }
+
+    /// Gives which of these phones have a second place in the status. Each is signed in at the
+    /// first address, and was seen at the other one a second after the phone before it.
+    fn told(phones: &[(&str, &str)]) -> Vec<usize> {
+        let id = |n: usize| DeviceId::parse(&format!("d{n:016x}")).unwrap();
+        let status = |(n, (here, _)): (usize, &(&str, &str))| PhoneStatus {
+            device: id(n),
+            address: ip(here),
+            also_at: None,
+            since: Timestamp::UNIX_EPOCH,
+            encrypted: false,
+            model: None,
+            replies: None,
+        };
+        let mut all: Vec<PhoneStatus> = phones.iter().enumerate().map(status).collect();
+        tell(&mut all, |phone| {
+            let n = (0..phones.len()).find(|n| id(*n) == phone.device)?;
+            let seen = Duration::from_secs(u64::try_from(n).unwrap());
+            Some((seen, ip(phones[n].1)))
+        });
+        let mut told = Vec::new();
+        for (n, (phone, (_, other))) in all.iter().zip(phones).enumerate() {
+            if let Some(also_at) = phone.also_at {
+                assert_eq!(also_at, ip(other));
+                told.push(n);
+            }
+        }
+        told
+    }
+
+    #[test]
+    fn each_two_addresses_have_one_phone_before_any_have_a_second_one() {
+        let most = limits::SECOND_PLACES_TOLD;
+        for first in [1, most / 2, most] {
+            let mut phones = [(HOME, FURTHER)].repeat(first);
+            // Whichever of the two they are at now.
+            phones.extend([(HOME, THERE), (THERE, HOME)].repeat(most));
+            let few: Vec<usize> = (0..most).collect();
+            assert_eq!(told(&phones[..most]), few);
+            let told_first = first.min(most / 2);
+            let mut expected: Vec<usize> = (first - told_first..first).collect();
+            expected.extend(phones.len() - (most - told_first)..phones.len());
+            assert_eq!(told(&phones), expected, "{first}");
+        }
+    }
+}
