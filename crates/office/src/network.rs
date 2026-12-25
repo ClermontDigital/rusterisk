@@ -45,6 +45,9 @@ struct Way {
 }
 
 const SHORTEST: Duration = Duration::from_millis(1);
+/// So much longer a message takes on a connection when a part of it was lost on the way, and had
+/// to be sent again.
+const SENT_AGAIN: Duration = Duration::from_millis(200);
 /// How often the same packet is lost while every third one is.
 const MOST_LOSSES: usize = 3;
 /// More than anyone repeats at the same time.
@@ -101,6 +104,20 @@ impl Network {
                 };
                 let delay = |n| SHORTEST + Duration::from_micros(n);
                 (0..times).map(|_| delay(self.below(39_000))).collect()
+            }
+        }
+    }
+
+    /// How long a message takes on a connection. That loses nothing, and whoever uses it keeps the
+    /// order. What the weather takes is sent again, which nobody at either end sees.
+    pub fn in_order(&mut self) -> Duration {
+        let again = |is_lost: bool| if is_lost { SENT_AGAIN } else { Duration::ZERO };
+        match self.weather {
+            Weather::Fine => SHORTEST,
+            Weather::EveryThird => SHORTEST + again(self.below(3) == 0),
+            Weather::Storm => {
+                let delay = Duration::from_micros(self.below(39_000));
+                SHORTEST + delay + again(self.below(3) == 0)
             }
         }
     }

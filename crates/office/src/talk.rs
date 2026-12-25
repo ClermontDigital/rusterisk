@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+use crate::page::Seal;
+
 /// 20 ms of G.711. A packet has one or more of these blocks.
 const SAMPLES: u32 = 160;
 pub const BLOCK: u32 = 20;
@@ -38,27 +40,45 @@ pub struct Wanted {
     pub codecs: Vec<u8>,
     /// How many milliseconds it wants in a packet.
     pub length: u32,
+    /// Only a page in a browser is told one, see `page.rs`.
+    pub seal: Option<Seal>,
 }
 
 /// `codecs` can have `KEYS` as well.
 pub fn describe(to: SocketAddr, codecs: &[u8], length: u32, version: u32) -> String {
     let (address, port) = (to.ip(), to.port());
     let list: String = codecs.iter().map(|codec| format!(" {codec}")).collect();
+    format!(
+        "v=0\r\no=- 7 {version} IN IP4 {address}\r\ns=-\r\nc=IN IP4 {address}\r\nt=0 0\r\n\
+         m=audio {port} RTP/AVP{list}\r\n{}a=ptime:{length}\r\na=sendrecv\r\n",
+        names(codecs)
+    )
+}
+
+/// The lines that say what each number means.
+pub fn names(codecs: &[u8]) -> String {
     let names = codecs.iter().map(|codec| match *codec {
         ULAW => "a=rtpmap:0 PCMU/8000\r\n".into(),
         ALAW => "a=rtpmap:8 PCMA/8000\r\n".into(),
         KEYS => "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\n".into(),
         other => format!("a=rtpmap:{other} other/8000\r\n"),
     });
-    format!(
-        "v=0\r\no=- 7 {version} IN IP4 {address}\r\ns=-\r\nc=IN IP4 {address}\r\nt=0 0\r\n\
-         m=audio {port} RTP/AVP{list}\r\n{}a=ptime:{length}\r\na=sendrecv\r\n",
-        names.collect::<String>()
-    )
+    names.collect()
 }
 
-/// Reads what the system under test offers or answers, and is strict about it.
+/// Reads what the system under test offers or answers to a desk phone, and is strict about it.
 pub fn read(sdp: &str) -> Result<Wanted, String> {
+    let wanted = read_as(sdp, "RTP/AVP")?;
+    // Reports go to the port above.
+    let port = wanted.to.port();
+    match port.is_multiple_of(2) {
+        true => Ok(wanted),
+        false => Err(format!("the port {port} for sound")),
+    }
+}
+
+/// The same for any kind of sound. `protocol` is what has to stand in `m=`.
+pub fn read_as(sdp: &str, protocol: &str) -> Result<Wanted, String> {
     let mut kinds = String::new();
     let (mut host, mut media, mut length) = (None, None, BLOCK);
     for line in sdp
@@ -106,11 +126,7 @@ pub fn read(sdp: &str) -> Result<Wanted, String> {
     let mut parts = media.split(' ');
     let (kind, port) = (parts.next(), parts.next());
     let port: u16 = port.and_then(|p| p.parse().ok()).ok_or("no port")?;
-    if kind != Some("audio")
-        || parts.next() != Some("RTP/AVP")
-        || port == 0
-        || !port.is_multiple_of(2)
-    {
+    if kind != Some("audio") || parts.next() != Some(protocol) || port == 0 {
         return Err(format!("m={media}"));
     }
     let numbers: Option<Vec<u8>> = parts.map(|n| n.parse().ok()).collect();
@@ -128,7 +144,12 @@ pub fn read(sdp: &str) -> Result<Wanted, String> {
     }
     codecs.extend(numbers.contains(&KEYS).then_some(KEYS));
     let to = SocketAddr::new(host, port);
-    Ok(Wanted { to, codecs, length })
+    Ok(Wanted {
+        to,
+        codecs,
+        length,
+        seal: None,
+    })
 }
 
 /// What a phone sends during a call.
@@ -591,8 +612,14 @@ mod tests {
         for codecs in [&[8, 0, KEYS][..], &[8, 0], &[0]] {
             for length in [20, 40] {
                 let wanted = read(&describe(to, codecs, length, 1)).unwrap();
-                let codecs = codecs.to_vec();
-                assert_eq!(wanted, Wanted { to, codecs, length });
+                let (codecs, seal) = (codecs.to_vec(), None);
+                let expected = Wanted {
+                    to,
+                    codecs,
+                    length,
+                    seal,
+                };
+                assert_eq!(wanted, expected);
             }
         }
         let good = describe(to, &[8, 0, KEYS], 20, 1);
@@ -621,6 +648,7 @@ mod tests {
             to: "192.168.1.2:10000".parse().unwrap(),
             codecs: vec![ALAW],
             length: 20,
+            seal: None,
         };
         Voice::new(Duration::ZERO, 7, &wanted, ALAW, [0xff; 10])
     }

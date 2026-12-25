@@ -13,6 +13,7 @@ use types::{Random, Repeatable};
 
 use crate::{
     message::{COOKIE, Message, Start, address, in_challenge, parameter, tag},
+    page::{self, Opened, Page},
     talk::{self, ALAW, Ear, KEYS, ULAW, Voice, Wanted},
 };
 pub use transfer::{GivenAway, Transfer};
@@ -357,6 +358,8 @@ pub struct Phone {
     pub who: u16,
     /// Whoever talks at the other end of a line. Calls come for any number there.
     pub is_behind_provider: bool,
+    /// It is a page in a browser, and no desk phone. See `page.rs`.
+    pub page: Option<Page>,
     /// Where its packets come from.
     pub address: SocketAddr,
     /// What it believes and writes. Different behind NAT.
@@ -403,6 +406,7 @@ impl Phone {
             password: login.password,
             who,
             is_behind_provider: false,
+            page: None,
             address,
             says: address,
             office,
@@ -430,6 +434,64 @@ impl Phone {
         self.says = says;
     }
 
+    /// From now on it is a page in a browser, which finds the sound of the office at `engine`.
+    pub fn in_a_browser(&mut self, engine: IpAddr) {
+        let seed = self.number();
+        self.page = Some(Page::new(seed, engine));
+    }
+
+    /// What the office is called in an address.
+    fn host(&self) -> String {
+        match &self.page {
+            Some(_) => page::OFFICE.into(),
+            None => self.office.ip().to_string(),
+        }
+    }
+
+    /// Where the sound of the office has to come from.
+    fn engine(&self) -> IpAddr {
+        let page = self.page.as_ref();
+        page.map_or(self.office.ip(), |page| page.engine)
+    }
+
+    /// A call is about to begin. It will be the next one in `calls`.
+    fn begin_sound(&mut self, sound_port: u16) {
+        let at = SocketAddr::new(self.address.ip(), sound_port);
+        if let Some(page) = &mut self.page {
+            page.begin(self.calls.len(), at);
+        }
+    }
+
+    /// What that call says about its sound at first.
+    fn first_offer(&self, sound_port: u16) -> String {
+        let (codecs, length) = (self.can(), self.habits.length);
+        let at = SocketAddr::new(self.says.ip(), sound_port);
+        match &self.page {
+            Some(page) => page.describe(self.calls.len(), &codecs, length, (1, false)),
+            None => talk::describe(at, &codecs, length, 1),
+        }
+    }
+
+    /// Somebody closes the page. Its calls are over at once, and it says nothing more.
+    pub fn is_closed(&mut self, now: Duration) {
+        for call in 0..self.calls.len() {
+            self.change(now, call, State::Ended(End::HungUpHere));
+            if let Some(it) = self.calls.get_mut(call) {
+                it.both_know_the_end.get_or_insert(now);
+            }
+        }
+        self.sent.clear();
+        self.got.clear();
+        (self.renew_at, self.registered_until) = (None, None);
+    }
+
+    /// Whether the sound of its last call is sealed with keys that both have. A desk phone needs
+    /// none.
+    pub fn is_ready(&self) -> bool {
+        let last = self.calls.len().saturating_sub(1);
+        self.page.as_ref().is_none_or(|page| page.is_ready(last))
+    }
+
     // --- What a person does ---
 
     pub fn register(&mut self, now: Duration) {
@@ -442,11 +504,11 @@ impl Phone {
     }
 
     pub fn dial(&mut self, now: Duration, number: &str) -> usize {
-        self.dial_address(now, format!("sip:{number}@{}", self.office.ip()))
+        self.dial_address(now, format!("sip:{number}@{}", self.host()))
     }
 
     pub fn dial_address(&mut self, now: Duration, uri: String) -> usize {
-        let from = format!("<sip:{}@{}>", self.user, self.office.ip());
+        let from = format!("<sip:{}@{}>", self.user, self.host());
         let to = format!("<{uri}>");
         self.dial_as(now, uri, (&from, &to), Vec::new())
     }
@@ -471,9 +533,9 @@ impl Phone {
         invite.headers.extend(more);
         let mut terms = Terms::default();
         let sound_port = self.free_port();
+        self.begin_sound(sound_port);
         if !self.habits.offers_late {
-            let to = SocketAddr::new(self.says.ip(), sound_port);
-            invite.body = talk::describe(to, &self.can(), self.habits.length, 1);
+            invite.body = self.first_offer(sound_port);
             (terms.ours, terms.number) = (invite.body.clone(), 1);
         }
         if self.habits.dials_oddly {
@@ -526,7 +588,7 @@ impl Phone {
         if it.is_outgoing || it.state != State::Ringing {
             return;
         }
-        let Ok(wanted) = talk::read(&it.invite.body) else {
+        let Ok(wanted) = read(self.page.as_ref(), &it.invite.body) else {
             return;
         };
         let Some(answer) = self.agree(now, call, &wanted, Direction::BOTH) else {
@@ -608,6 +670,11 @@ impl Phone {
 
     // --- What comes from the network ---
 
+    /// What comes to a page through its connection.
+    pub fn hears(&mut self, now: Duration, bytes: &[u8]) {
+        self.received(now, self.office, bytes);
+    }
+
     pub fn received(&mut self, now: Duration, from: SocketAddr, bytes: &[u8]) {
         if from != self.office {
             self.complain(now, &format!("a message from {from}"), bytes);
@@ -639,10 +706,49 @@ impl Phone {
         }
     }
 
-    /// `port` is where it came to. Sound comes to an even one, and reports to the one above it.
+    /// `port` is where it came to. Sound comes to an even one, and reports to the one above it. A
+    /// page gets everything at one port, sealed.
     pub fn heard(&mut self, now: Duration, from: SocketAddr, port: u16, packet: &[u8]) {
-        let is_report = port % 2 == 1;
-        let office = self.office.ip();
+        let Some(page) = &mut self.page else {
+            return self.hears_sound(now, (from, port), port % 2 == 1, packet);
+        };
+        let call = self.calls.iter().rposition(|call| call.listens_on(port));
+        let mut replies = Vec::new();
+        let opened = match call {
+            Some(call) => page.opens(now, call, packet, &mut replies),
+            None => Err("something for a port that no call has".into()),
+        };
+        let replies = replies.into_iter().map(|reply| (port, from, reply));
+        self.out.extend(replies);
+        match opened {
+            Ok(Opened::Sound(sound)) => self.hears_sound(now, (from, port), false, &sound),
+            Ok(Opened::Report(report)) => self.hears_sound(now, (from, port), true, &report),
+            Ok(Opened::Nothing) => {}
+            Err(why) => self.complain(now, &why, packet.get(..16).unwrap_or(packet)),
+        }
+        if let Some(call) = call {
+            self.gives_up_if_failed(now, call);
+        }
+    }
+
+    /// Without keys there is no sound. A page ends such a call, as its person would.
+    fn gives_up_if_failed(&mut self, now: Duration, call: usize) {
+        if self.page.as_ref().is_some_and(|page| page.has_failed(call)) {
+            self.hang_up(now, call);
+        }
+    }
+
+    /// Sound or a report that nothing hides any more.
+    fn hears_sound(
+        &mut self,
+        now: Duration,
+        (from, port): (SocketAddr, u16),
+        is_report: bool,
+        packet: &[u8],
+    ) {
+        let office = self.engine();
+        // The reports for a page come from where its sound comes from.
+        let apart = u16::from(is_report && self.page.is_none());
         let grace = |call: &Call| {
             let both_know = call.both_know_the_end;
             both_know.is_none_or(|at| now <= at + ON_THE_WAY)
@@ -663,7 +769,7 @@ impl Phone {
             }
             Some(call) if is_early(call) => Err(format!("early sound from {from}")),
             Some(call) => {
-                let place = SocketAddr::new(from.ip(), from.port() - u16::from(is_report));
+                let place = SocketAddr::new(from.ip(), from.port() - apart);
                 let hears = call.terms.hears.iter().chain(&call.terms.early);
                 let hears = hears.filter(|it| it.from == place && now <= it.until);
                 let hears: Vec<_> = hears.collect();
@@ -709,6 +815,24 @@ impl Phone {
         }
     }
 
+    /// The same for a page, where nobody on the way can see what is played, or to which call.
+    pub fn is_played_to_all(&mut self) {
+        let is_up = |call: &&mut Call| !matches!(call.state, State::Ended(_));
+        for call in self.calls.iter_mut().filter(is_up) {
+            call.ear.is_played_to = true;
+        }
+    }
+
+    /// The network of a page has changed. Its sound comes from this address now, and it looks for
+    /// the way to the office again at once.
+    pub fn moves_to(&mut self, address: IpAddr) {
+        self.address.set_ip(address);
+        self.says.set_ip(address);
+        if let Some(page) = &mut self.page {
+            page.asks_now();
+        }
+    }
+
     // --- Time ---
 
     pub fn next_due(&self) -> Option<Duration> {
@@ -732,11 +856,13 @@ impl Phone {
         let wishes = free.filter_map(|call| Some(self.calls.get(call)?.wish?.1));
         let calls = voices.chain(answers).chain(loud).chain(quiet).chain(wishes);
         let left = self.calls.iter().filter_map(|c| Some(c.has_left?.1));
+        let page = self.page.as_ref().and_then(Page::next_due);
         let all = sent
             .chain(got)
             .chain(calls)
             .chain(self.renew_at)
-            .chain(left);
+            .chain(left)
+            .chain(page);
         all.min().filter(|due| *due < Duration::MAX)
     }
 
@@ -763,14 +889,33 @@ impl Phone {
         };
         it.has_left.take_if(|(_, until)| *until <= now);
         let is_silent = !it.terms.way.sends;
+        if let Some(page) = &mut self.page {
+            let asked = page.due(now, call).into_iter();
+            let asked = asked.map(|(to, packet)| (it.sound_port, to, packet));
+            self.out.extend(asked);
+        }
         if let Some(voice) = &mut it.voice
             && let Some((packet, is_report)) = voice.due(now, is_silent)
         {
-            let mut to = voice.to;
-            to.set_port(to.port() + u16::from(is_report));
-            let port = it.sound_port + u16::from(is_report);
-            self.out.push((port, to, packet));
+            match &mut self.page {
+                // Until it has the keys, nobody could hear it.
+                Some(page) => {
+                    let sealed = page.seal(call, packet, is_report);
+                    let sealed = sealed.map(|packet| (it.sound_port, voice.to, packet));
+                    self.out.extend(sealed);
+                }
+                None => {
+                    let mut to = voice.to;
+                    to.set_port(to.port() + u16::from(is_report));
+                    let port = it.sound_port + u16::from(is_report);
+                    self.out.push((port, to, packet));
+                }
+            }
         }
+        self.gives_up_if_failed(now, call);
+        let Some(it) = self.calls.get_mut(call) else {
+            return;
+        };
         if it.state == State::Ringing && it.rings_at.take_if(|at| *at <= now).is_some() {
             self.rings(now, call);
         } else if it.answer_at.is_some_and(|at| at <= now) {
@@ -789,7 +934,7 @@ impl Phone {
             let reply = self.reply_to_invite(call, 180, "Ringing");
             return self.reply(&reply, 180, call);
         };
-        let agreed = talk::read(&it.invite.body)
+        let agreed = read(self.page.as_ref(), &it.invite.body)
             .ok()
             .and_then(|wanted| self.agree(now, call, &wanted, Direction::BOTH));
         // Then its answer will say no.
@@ -928,14 +1073,15 @@ impl Phone {
         if let Some(call) = self.calls.iter().position(|call| call.id == id) {
             return self.invited_again(now, message, call);
         }
-        let wanted = talk::read(&message.body)?;
-        if wanted.to.ip() != self.office.ip() {
+        let wanted = read(self.page.as_ref(), &message.body)?;
+        if wanted.to.ip() != self.engine() {
             return Err(format!("our sound is to go to {}", wanted.to));
         }
         let from = message.need("From");
         let here = format!("{};tag={}", message.need("To"), self.word());
         let number = 1 + self.number() % 5000;
         let sound_port = self.free_port();
+        self.begin_sound(sound_port);
         self.calls.push(Call {
             is_outgoing: false,
             state: State::Ringing,
@@ -1102,7 +1248,7 @@ impl Phone {
             None => {
                 let way = self.calls.get(call).ok_or("no call")?.terms.wants;
                 let codecs = self.can();
-                let body = self.describe(call, &codecs, way);
+                let body = self.describe(call, &codecs, way, false);
                 (Some(body), Some(Offer { codecs, way }))
             }
         };
@@ -1403,7 +1549,7 @@ impl Phone {
         self.sent
             .retain(|sent| sent.is_done || sent.message.method() != "REGISTER");
         self.register_for = seconds;
-        let host = self.office.ip();
+        let host = self.host();
         let (id, tag, number) = self.register.clone();
         self.register.2 += 1;
         let from = format!("<sip:{}@{host}>;tag={tag}", self.user);
@@ -1441,6 +1587,9 @@ impl Phone {
     /// With a new branch.
     fn via(&mut self) -> String {
         let branch = format!("{COOKIE}{}", self.word());
+        if let Some(page) = &self.page {
+            return format!("SIP/2.0/WSS {};branch={branch}", page.name);
+        }
         let rport = match self.habits.sends_from {
             Some(_) => "",
             None => ";rport",
@@ -1483,15 +1632,20 @@ impl Phone {
     }
 
     fn post(&mut self, message: Vec<u8>) {
-        self.out.push((self.port(), self.office, message));
+        match &mut self.page {
+            Some(page) => page.says.push(message),
+            None => self.out.push((self.port(), self.office, message)),
+        }
     }
 
     fn send(&mut self, now: Duration, message: Message, call: Option<usize>) {
         self.post(message.write());
+        // A connection loses nothing, so nothing is said twice there (RFC 3261, 17.1.1.2).
+        let again = self.page.is_none().then_some(now + T1);
         self.sent.push(Sent {
             message,
             call,
-            next: Some(now + T1),
+            next: again,
             wait: T1,
             until: now + GIVE_UP,
             has_reply: false,
@@ -1712,6 +1866,7 @@ impl Phone {
                         self.change(now, call, State::Ringing);
                     }
                 }
+                self.hears_early(now, call, &message.body);
                 if must_end {
                     self.cancel(now, call);
                 }
@@ -1739,15 +1894,19 @@ impl Phone {
                     self.bye(now, call);
                     return Ok(());
                 }
-                let wanted = talk::read(&message.body)?;
-                if wanted.to.ip() != office.ip() || !target.contains(&office.to_string()) {
+                let wanted = read(self.page.as_ref(), &message.body)?;
+                let is_ours = match &self.page {
+                    Some(_) => target.contains(page::OFFICE),
+                    None => target.contains(&office.to_string()),
+                };
+                if wanted.to.ip() != self.engine() || !is_ours {
                     return Err("the call is not with the office".into());
                 }
                 if let Some(late) = late {
                     return late.map(|_| ());
                 }
                 let offer = Offer {
-                    codecs: talk::read(&offered)?.codecs,
+                    codecs: codecs_of(self.page.as_ref(), &offered)?,
                     way: Direction::BOTH,
                 };
                 self.take_answer(now, call, &message.body, &offer)?;
@@ -1986,7 +2145,7 @@ impl Phone {
             Change::Ask => offer.codecs.clear(),
         }
         if change != Change::Ask {
-            invite.body = self.describe(call, &offer.codecs, offer.way);
+            invite.body = self.describe(call, &offer.codecs, offer.way, false);
         }
         if let Some(it) = self.calls.get_mut(call) {
             it.terms.early = it.terms.hears.last().map(|agreed| Hears {
@@ -2009,14 +2168,18 @@ impl Phone {
 
     /// What this phone says about its sound. It has the next number if it is anything new
     /// (RFC 3264, 8).
-    fn describe(&mut self, call: usize, codecs: &[u8], way: Direction) -> String {
+    fn describe(&mut self, call: usize, codecs: &[u8], way: Direction, is_answer: bool) -> String {
         let (host, length) = (self.says.ip(), self.habits.length);
         let Some(it) = self.calls.get_mut(call) else {
             return String::new();
         };
         let to = SocketAddr::new(host, it.moves_to.unwrap_or(it.sound_port));
+        let page = self.page.as_ref();
         let write = |number| {
-            let all = talk::describe(to, codecs, length, number);
+            let all = match page {
+                Some(page) => page.describe(call, codecs, length, (number, is_answer)),
+                None => talk::describe(to, codecs, length, number),
+            };
             all.replace(Direction::BOTH.line(), way.line())
         };
         let terms = &mut it.terms;
@@ -2034,10 +2197,11 @@ impl Phone {
         missed: u64,
         sdp: &str,
     ) -> Result<(Wanted, Direction), String> {
-        let office = self.office.ip();
+        let office = self.engine();
         let it = self.calls.get_mut(call).ok_or("no call")?;
         let way = Direction::of(sdp);
-        let wanted = talk::read(&sdp.replace(way.line(), Direction::BOTH.line()))?;
+        let both = sdp.replace(way.line(), Direction::BOTH.line());
+        let wanted = read(self.page.as_ref(), &both)?;
         if wanted.to.ip() != office {
             return Err(format!("our sound is to go to {}", wanted.to));
         }
@@ -2110,7 +2274,7 @@ impl Phone {
         let terms = &mut self.calls.get_mut(call)?.terms;
         terms.they_want = their_way;
         let way = terms.wants.and(their_way.mirrored());
-        let answer = self.describe(call, &codecs, way);
+        let answer = self.describe(call, &codecs, way, true);
         self.talk(now, call, wanted, (codec, &codecs), way);
         Some(answer)
     }
@@ -2145,6 +2309,20 @@ impl Phone {
                 (voice.to, voice.codec, voice.length) = (wanted.to, codec, wanted.length);
             }
             none => *none = Some(Voice::new(now, self.who, wanted, codec, random)),
+        }
+        if let (Some(page), Some(seal)) = (&mut self.page, &wanted.seal) {
+            page.knows(now, call, wanted.to, seal);
+        }
+    }
+
+    /// What the office says before anybody has answered. A page needs it to hear what comes
+    /// early, and a desk phone hears that anyway.
+    fn hears_early(&mut self, now: Duration, call: usize, sdp: &str) {
+        if let Some(page) = &mut self.page
+            && let Ok(wanted) = page::read(sdp)
+            && let Some(seal) = &wanted.seal
+        {
+            page.knows(now, call, wanted.to, seal);
         }
     }
 
@@ -2225,6 +2403,9 @@ impl Phone {
                 if let Some(voice) = voice {
                     voice.stop();
                 }
+                if let Some(page) = &mut self.page {
+                    page.ends(call);
+                }
             }
         }
     }
@@ -2242,6 +2423,9 @@ impl Phone {
     }
 
     pub fn contact(&self) -> String {
+        if let Some(page) = &self.page {
+            return format!("sip:{}@{};transport=ws", self.user, page.name);
+        }
         format!("sip:{}@{}{}", self.user, self.says, self.habits.contact)
     }
 
@@ -2278,6 +2462,23 @@ impl Call {
         let port = port & !1;
         port == self.sound_port || others.any(|other| other == port)
     }
+}
+
+/// Reads what the office says about its sound, as a desk phone or as a page needs it.
+fn read(page: Option<&Page>, sdp: &str) -> Result<Wanted, String> {
+    match page {
+        Some(_) => page::read(sdp),
+        None => talk::read(sdp),
+    }
+}
+
+/// What an offer of our own has named.
+fn codecs_of(page: Option<&Page>, sdp: &str) -> Result<Vec<u8>, String> {
+    let ours = match page {
+        Some(_) => talk::read_as(sdp, page::SEALED),
+        None => talk::read(sdp),
+    };
+    ours.map(|ours| ours.codecs)
 }
 
 /// The same INVITE with a second address, which is one too many (RFC 3261, 8.1.1.8), with
