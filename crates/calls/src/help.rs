@@ -443,7 +443,10 @@ impl Search {
         if !is_due || !all_had_theirs || self.rings() {
             return false;
         }
-        self.rounds_left = self.rounds_left.saturating_sub(1);
+        // One in which nothing can be tried takes none of them away.
+        if self.has_place && !lines.is_empty() {
+            self.rounds_left = self.rounds_left.saturating_sub(1);
+        }
         let next = now.saturating_add(MORE_ROUNDS_EVERY);
         self.next_round = (self.rounds_left > 0).then_some(next);
         let trunks = lines.iter().map(|line| line.trunk);
