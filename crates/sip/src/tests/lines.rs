@@ -602,7 +602,10 @@ fn the_exchange_hears_only_what_is_new_about_the_ringing() {
             ("183 Session Progress", ANSWER, true),
             ("183 Session Progress", ANSWER, false),
             ("180 Ringing", ANSWER, false),
+            ("183 Session Progress", "", false),
+            ("180 Ringing", "", true),
             ("180 Ringing", "", false),
+            ("183 Session Progress", ANSWER, true),
             ("183 Session Progress", ANSWER, false),
             ("183 Session Progress", OFFER, true),
             ("183 Session Progress", ANSWER, true),
@@ -638,6 +641,12 @@ fn only_so_many_sounds_are_told_before_the_answer() {
             };
             let is_told = n < limits::SOUNDS_BEFORE_ANSWER;
             world.events(&Vec::from_iter(is_told.then_some(rings)));
+            // With one that only rings in between, they do not begin anew.
+            if n % 3 == 0 {
+                world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
+                let rings = SignalEvent::Rings { leg, early: None };
+                world.events(&Vec::from_iter(is_told.then_some(rings)));
+            }
         }
         world.send(PROVIDER, &invite.reply("200 OK", "p", OFFER));
         let sdp = Some(sdp(OFFER));

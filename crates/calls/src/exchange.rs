@@ -737,6 +737,12 @@ impl Exchange {
             SoundEvent::Unusable { leg, id, .. } => {
                 self.leg(now, leg, out, |call, office| call.unusable(leg, id, office));
             }
+            SoundEvent::Agreed { leg, id } => {
+                self.leg(now, leg, out, |call, office| {
+                    call.agreed(leg, id, office);
+                    Ok(())
+                });
+            }
             SoundEvent::Failed { leg } => {
                 self.leg(now, leg, out, |call, office| {
                     call.lost(leg, Cause::Broken, office)
@@ -744,8 +750,7 @@ impl Exchange {
                 self.end_pair(now, leg, Cause::Broken, out);
             }
             // For later stages.
-            SoundEvent::Agreed { .. }
-            | SoundEvent::Unlisted { .. }
+            SoundEvent::Unlisted { .. }
             | SoundEvent::Direction { .. }
             | SoundEvent::FirstSound { .. }
             | SoundEvent::Quiet { .. }
