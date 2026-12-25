@@ -1,3 +1,4 @@
+# NOT FOR USE YET: it has never run with the real images.
 # The compose file of an installation. It lies in /etc/rusterisk beside .env and the three scripts.
 # What differs between machines is in .env, and deploy/example.env names every line of that. Here
 # only the lines of a key differ, which are comments until its file is there. The compose.yaml at

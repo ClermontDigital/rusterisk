@@ -193,6 +193,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'it says where it makes an installation, and goes on' real/run.sh 's/^\(  \[ "\$PWD" = \/etc\/rusterisk \] || { echo [^;]*\); exit 2; }$/\1; }/'
   # The compose file of an installation: each rule of the list, once.
   y=compose.yaml; engine='/^  engine:$/,/^  phones:$/'; phones='/^  phones:$/,/^  web:$/'; web='/^  web:$/,/^  server:$/'; server='/^  server:$/,/^networks:$/'
+  broken 'the compose file does not say that it is not for use yet' $y '1d'
   broken 'a container can write to its own file system' $y 's/^    read_only: true$/    read_only: false/'
   broken 'a container keeps the capabilities that Docker gives' $y '/^    cap_drop: \[ALL\]$/d'
   broken 'a program in a container can gain privileges' $y '/^    security_opt: /d'
@@ -672,6 +673,7 @@ as_written() { ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(STDIN.re
 list() { local by=$1 keys=$2; shift 2; env -i PATH="$PATH" "$@" jq -r --arg by "$by" --arg keys "$keys" -f "$from/compose.jq" 2>&1; }   # file|compose yes|no [LINES OF .env]: one line for each thing that is not as the list has it
 with() { sed -e "$1" "$f" | as_written | list file "${2:-no}"; }                                                   # SED [yes]: the same for the file with one thing changed
 want 'the checks of the compose file have ruby and jq' "$(command -v ruby > /dev/null && command -v jq > /dev/null && echo yes)" yes
+want 'the compose file says in its first line that it is not for use yet' "$(sed -n 1p "$f")" '# NOT FOR USE YET: it has never run with the real images.'
 want 'the compose file has four services' "$(sed -n '/^services:$/,/^networks:$/s/^  \([a-z-]*\):$/\1/p' "$f" | tr '\n' ' ')" 'engine phones web server '
 for s in engine phones web server; do want "it takes the image of $s from the line of .env that the scripts change" "$(grep -A1 "^  $s:\$" "$f" | sed -n 2p)" "    image: \${$(echo "$s" | tr '[:lower:]' '[:upper:]')_IMAGE}"; done
 want 'each service starts again unless a person has stopped it' "$(grep -c '^    restart: unless-stopped$' "$f") $(grep -c '^ *restart:' "$f")" '4 4'
