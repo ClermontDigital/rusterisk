@@ -5,6 +5,7 @@
 
 use std::{net::IpAddr, time::SystemTime};
 
+use serde::Deserialize;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use super::{Db, DbError, from_unix_seconds, mail::insert_notice, unix_seconds};
@@ -301,6 +302,14 @@ struct Entry<'a> {
     counted: Option<Counted>,
 }
 
+/// Which entries somebody asks for, if not for all.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Only {
+    /// All about calls to emergency services, also those that nobody could read.
+    Emergencies,
+}
+
 /// An entry as it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
@@ -511,10 +520,17 @@ impl Db {
     /// The newest entries older than `before`, newest first, and whether there are more.
     pub async fn audit(
         &self,
+        only: Option<Only>,
         before: Option<i64>,
         limit: u32,
     ) -> Result<(Vec<AuditEntry>, bool), DbError> {
-        let rows = sqlx::query("SELECT * FROM audit WHERE id < ? ORDER BY id DESC LIMIT ?")
+        let query = match only {
+            None => "SELECT * FROM audit WHERE id < ? ORDER BY id DESC LIMIT ?",
+            Some(Only::Emergencies) => {
+                "SELECT * FROM audit WHERE kind = 'emergency' AND id < ? ORDER BY id DESC LIMIT ?"
+            }
+        };
+        let rows = sqlx::query(query)
             .bind(before.unwrap_or(i64::MAX))
             .bind(i64::from(limit) + 1)
             .fetch_all(&self.pool)
@@ -545,6 +561,11 @@ impl Db {
         connection: &mut SqliteConnection,
         entry: &Entry<'_>,
     ) -> Result<(), DbError> {
+        // The page tells them apart by the name, and `Only` by the kind.
+        debug_assert_eq!(
+            entry.kind == EMERGENCY,
+            entry.action.starts_with("emergency_")
+        );
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
                                 device, account, number, called_at, more, more_tried) \
@@ -703,7 +724,7 @@ mod tests {
         assert_eq!(refusals, vec![("device_sign_in".to_owned(), None); 2]);
         let refusals = entries(&db, SERIOUS_REFUSAL).await;
         assert_eq!(refusals, vec![("confirm".to_owned(), None); 3]);
-        let (shown, _) = db.audit(None, 5).await.unwrap();
+        let (shown, _) = db.audit(None, None, 5).await.unwrap();
         assert!(shown.iter().all(|entry| entry.refused), "{shown:?}");
         // And changes do not push out refusals.
         for _ in 0..5 {
@@ -715,6 +736,50 @@ mod tests {
         assert_eq!(entries(&db, CHANGE).await.len(), 3);
         // The two newest ones, and the first one.
         assert_eq!(entries(&db, EMERGENCY).await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn only_the_calls_to_emergency_services_can_be_asked_for() {
+        let (_dir, db) = open().await;
+        let phone = add(&db, "101").await.unwrap();
+        let address = IpAddr::from([192, 0, 2, 9]);
+        let calls = [
+            Outcome::Tried,
+            Outcome::Connected,
+            Outcome::Failed,
+            Outcome::Unknown,
+        ];
+        for outcome in calls {
+            let call = EmergencyCall {
+                device: Some(&phone),
+                address: None,
+                number: None,
+                outcome,
+                counted: None,
+            };
+            let mut tx = db.begin().await.unwrap();
+            let recorded = db.record_emergency_call(&mut tx, SystemTime::now(), call);
+            recorded.await.unwrap();
+            tx.commit().await.unwrap();
+            let refused = db.record_refusal(Refusal::Pair, address, None);
+            refused.await.unwrap();
+        }
+        let (all, _) = db.audit(None, None, 100).await.unwrap();
+        let expected: Vec<_> = all
+            .into_iter()
+            .filter(|entry| entry.action.starts_with("emergency_"))
+            .collect();
+        assert_eq!(expected.len(), calls.len());
+
+        let only = async |before, limit| {
+            let found = db.audit(Some(Only::Emergencies), before, limit);
+            found.await.unwrap()
+        };
+        // There are other entries before the first one, and they are not `more` of these.
+        assert_eq!(only(None, 4).await, (expected.clone(), false));
+        assert_eq!(only(None, 3).await, (expected[..3].to_vec(), true));
+        let before = Some(expected[2].id);
+        assert_eq!(only(before, 1).await, (expected[3..].to_vec(), false));
     }
 
     /// However often somebody else calls, the record says that this phone has called as well.
@@ -729,7 +794,7 @@ mod tests {
             add(&db, "101").await.unwrap(),
             add(&db, "102").await.unwrap(),
         ];
-        let before = db.audit(None, 100).await.unwrap().0.len();
+        let before = db.audit(None, None, 100).await.unwrap().0.len();
         let calls = async |device: Option<&DeviceId>, outcome, times| {
             for _ in 0..times {
                 let call = EmergencyCall {
@@ -748,7 +813,7 @@ mod tests {
             }
         };
         let left = async || {
-            let (all, _) = db.audit(None, 100).await.unwrap();
+            let (all, _) = db.audit(None, None, 100).await.unwrap();
             let calls = all.iter().filter(|entry| entry.number.is_some());
             let offset = i64::try_from(before).unwrap();
             let calls: Vec<_> = calls.map(|entry| entry.id - offset).collect();
