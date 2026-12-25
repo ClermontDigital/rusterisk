@@ -1,12 +1,12 @@
 """One of several clients that together take every place of a front, and read nothing.
 
     python3 -m calltest.crowd <front> <path of something large> <how many never finish their
-        handshake> <my number> <how many we are>
+        handshake> [<first of my addresses> <how many I have>] <my number> <how many we are>
 
 On most of its connections it asks for more than it takes, until nothing more goes either way. The
 others never finish their handshake. When one has gone, the next one comes, but not while newcomers
 do. Several times a second, it writes down how many it has. The test can send those who come from then
-on to another front, and then only they count. See b14, b16, b17 and b20.
+on to another front, and then only they count. See the tests from b14 on.
 """
 
 import json
@@ -16,6 +16,7 @@ import struct
 import sys
 import time
 
+from .addresses import addresses
 from .office import NAME, as_a_browser
 from .results import WORK
 from .site import has_a_way_out
@@ -31,13 +32,15 @@ NEXT = f"{WORK}/next-front"  # the name of the other front, if there is one
 ESTABLISHED = 1  # as Linux counts, see tcp(7)
 
 
-def connect(front, port=8443):
+def connect(front, source=""):
+    """From one of its own addresses, if it has more than one."""
     connection = socket.socket()
     # Small, so that what nobody reads waits in the front and behind it, and not here.
     connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
     connection.settimeout(5)
-    connection.connect((front, port))
+    connection.bind((source, 0))
+    connection.connect((front, 8443))
     return connection
 
 
@@ -51,9 +54,9 @@ def is_open(connection):
 class Browser:
     """It asks and asks, and takes no answer."""
 
-    def __init__(self, front, path):
-        self.front = front
-        self.connection = as_a_browser().wrap_socket(connect(front), server_hostname=NAME)
+    def __init__(self, source, front, path):
+        self.front, self.source = front, source
+        self.connection = as_a_browser().wrap_socket(connect(front, source), server_hostname=NAME)
         self.connection.setblocking(False)
         self.requests = f"GET {path} HTTP/1.1\r\nHost: {NAME}\r\n\r\n".encode() * 100
         self.left = b""
@@ -82,8 +85,9 @@ class Browser:
 class Stranger:
     """It sends nearly as much as it may, and that is not the end of its first message."""
 
-    def __init__(self, front):
-        self.connection = connect(front)
+    def __init__(self, source, front):
+        self.source = source
+        self.connection = connect(front, source)
         record = struct.pack("!BHH", 22, 0x0303, 16384) + struct.pack("!BBH", 1, 0, 0xff00)
         self.connection.sendall(record.ljust(HANDSHAKE_BYTES - 1024, b"\0"))
 
@@ -95,17 +99,20 @@ def still_open(them):
     return [each for each in them if each.connection.fileno() >= 0]
 
 
-def fill(them, number, kind, *where):
+def fill(them, number, kind, sources, *where):
+    """Each comes from the address that the fewest of them have."""
     try:
         while len(them) < number:
-            them.append(kind(*where))
+            taken = [each.source for each in them]
+            them.append(kind(min(sources, key=taken.count), *where))
     except OSError:
         pass  # the front takes only so many in a second
 
 
 def main():
     assert not has_a_way_out(), "this network has a way to others"
-    front, path, unfinished, number, all_of_us = *sys.argv[1:3], *map(int, sys.argv[3:])
+    (front, path, unfinished, *own), (number, all_of_us) = sys.argv[1:-2], map(int, sys.argv[-2:])
+    sources = addresses(*own) if own else [""]
     browsers, strangers, turn = [], [], None
     with open(f"{WORK}/crowd-{number}", "w", buffering=1) as f:
         while True:
@@ -116,10 +123,10 @@ def main():
             stuck = sum(each.ask() and each.front == front for each in browsers)
             f.write(json.dumps({"at": time.time(), "holds": [stuck, len(strangers)]}) + "\n")
             if not os.path.exists(BURST):
-                fill(browsers, PLACES // all_of_us, Browser, front, path)
+                fill(browsers, PLACES // all_of_us, Browser, sources, front, path)
             # The front gives them 5 seconds. So all come at once, also those of the others.
             if turn != (turn := time.time() // TOGETHER):
-                fill(strangers, unfinished // all_of_us, Stranger, front)
+                fill(strangers, int(unfinished) // all_of_us, Stranger, sources, front)
             time.sleep(0.1)
 
 

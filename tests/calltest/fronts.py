@@ -38,6 +38,7 @@ WAITS_MB = 15
 NEWCOMER_WAITS = 1  # seconds
 # After 5 it would count as sick. In the first run, the server needed less than 0.04.
 HEALTHY_WITHIN = 1  # second
+SETTLED = 10  # seconds from its start until a front says that it is well
 LET_GO = 1  # seconds. A front that does not notice who hangs up holds on for 5 or more
 BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
@@ -111,9 +112,9 @@ def states():
     return {who: host("state", who) for who in ("front", "server")}
 
 
-def wait_until_every_place_is_taken():
+def wait_until_every_place_is_taken(after=0):
     try:
-        wait_until(lambda: taken()[0] >= FULL_FOR, FULL_WITHIN, "every place to be taken")
+        wait_until(lambda: taken(after)[0] >= FULL_FOR, FULL_WITHIN, "every place to be taken")
     except Failed as e:
         last = [them[-1]["holds"] for them in crowd() if them]
         raise Failed(f"{e}. Each should hold {SHARE}, and they hold {last}") from e
@@ -142,10 +143,10 @@ def crowd():
     return [lines(f"{WORK}/crowd-{n + 1}") for n in range(CROWD)]
 
 
-def taken():
+def taken(after=0):
     """For how long all places were taken at the same time, from when, and until when."""
     said = sorted((each["at"], n, each["holds"] == SHARE)
-                  for n, them in enumerate(crowd()) for each in them)
+                  for n, them in enumerate(crowd()) for each in them if each["at"] > after)
     had, since, longest = [0] * CROWD, None, (0, 0, 0)
     for at, n, has_all in said:
         had[n] = at if has_all else 0
@@ -231,6 +232,30 @@ def newcomers_on_a_slow_machine(office, again):
         took = [burst(turn) for turn in range(2 * BURSTS, 3 * BURSTS)]
     return (f"the front had {share['busy-front']}, and the server {share['server']}\n{UNFINISHED} came "
             f"{BURSTS} times, and the last of them had its page after {median_and_most(took)}")
+
+
+def an_address_for_everybody(office, again):
+    """Everybody in the crowd has an address of their own. Docker does not ask this front, because it
+    would do so every second and take a place each time.
+    """
+    asset, _ = the_largest(office)
+    office.hang_up()
+    host("front", "web", "busy-front", "web", "unasked")
+    settled = time.time() + SETTLED
+    try:
+        host("many", "busy-front", asset, str(UNFINISHED))
+        wait_until_every_place_is_taken(settled)
+        took = [somebody_else("busy-front", asset)]
+        front, server = healthcheck("busy-front"), healthcheck("server")
+        for _ in range(BURSTS):  # each time, one of the crowd goes, and comes back
+            wait_until_the_crowd_has_every_place()
+            took.append(somebody_else("busy-front", asset))
+    finally:
+        host("clients-go")
+    office.agree(again)
+    return (f"somebody else had a page {len(took)} times, after {median_and_most(took)}\nthe front "
+            f"said after {front * 1000:.0f} ms that it is well, and the server after "
+            f"{server * 1000:.0f}")
 
 
 def median_and_most(seconds):
@@ -375,7 +400,7 @@ def nobody_reads(office):
     asking until it has neither.
     """
     asset, _ = the_largest(office)
-    browser = Browser("front", asset)
+    browser = Browser("", "front", asset)
     wait_until(browser.ask, 10, "nothing to go any more")
     stuck_at, enough = browser.went_at, browser.sent + MORE
 
