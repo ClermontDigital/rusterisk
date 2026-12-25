@@ -1,6 +1,6 @@
 use types::{FullNumber, OfferId, Refusal, Rejection, Side, ToSend, TrunkId};
 
-use super::*;
+use super::{lines::urgent, *};
 use crate::{
     asking::Outside,
     leg::{Context, Leg, NewCall, Party},
@@ -476,10 +476,13 @@ fn a_phone_that_says_nothing() {
     let (code, why) = (0, Refusal::NoReply);
     assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
     // It wakes up after all.
+    world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+    let cancel = world.got_one(BEN_AT, "CANCEL");
+    assert!(cancel.all("Reason").is_empty());
+    world.send(BEN_AT, &cancel.reply("200 OK", "ben", ""));
+    // Somebody has picked up at the same moment.
     world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
-    let got = world.got(BEN_AT);
-    let got: Vec<&str> = got.iter().map(Got::what).collect();
-    assert_eq!(got, ["ACK", "BYE"]);
+    world.got_all(BEN_AT, &["ACK", "BYE"]);
     world.no_event();
 }
 
@@ -1598,8 +1601,9 @@ fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
     world.end(bens, Cause::HungUp);
     world.got_one(BEN_AT, "BYE");
     let mut anna = Phone::anna();
-    for n in 0..=types::limits::ENDED_CALLS {
-        // Calls for help have places of their own only while they last.
+    let most = types::limits::ENDED_CALLS;
+    // One more of each kind than there is room for.
+    for n in 0..2 * most + 2 {
         let invite = anna.invite(&mut world, if n % 2 == 0 { "000" } else { "102" });
         world.got_one(ANNA_AT, "100");
         let SignalEvent::Called { leg, .. } = world.event() else {
@@ -1615,7 +1619,7 @@ fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
         // Ben's phone does not answer, so our BYE goes out again.
         world.packets.clear();
     }
-    assert_eq!(world.sip.legs.iter().count(), types::limits::ENDED_CALLS);
+    assert_eq!(world.sip.legs.iter().count(), 2 * most);
     assert!(world.sip.legs.has(bens));
     assert!(!world.repeats(4.0, BEN_AT).is_empty());
 }
@@ -1630,11 +1634,11 @@ fn calls_of_strangers_and_of_a_line_take_no_room_from_others() {
         let (bens, _) = talk_to_ben(&mut world, 1);
         world.end(bens, Cause::HungUp);
         world.got_one(BEN_AT, "BYE");
-        ends_a_call(&mut world, 2, line(2));
+        ends_a_call(&mut world, leg(2), line(2));
         let most = types::limits::ENDED_CALLS;
         for n in 0..=u64::try_from(most).unwrap() {
             world.now += Duration::from_micros(500);
-            ends_a_call(&mut world, 10 + n, peer.clone());
+            ends_a_call(&mut world, leg(10 + n), peer.clone());
         }
         assert_eq!(world.sip.legs.iter().count(), most);
         assert!(world.sip.legs.has(bens));
@@ -1646,8 +1650,54 @@ fn calls_of_strangers_and_of_a_line_take_no_room_from_others() {
     }
 }
 
+/// Not even those of one phone, or of one line, on which all phones call.
+#[test]
+fn calls_for_help_and_all_others_take_no_room_from_each_other() {
+    let most = types::limits::ENDED_CALLS;
+    let line = types::Caller::Trunk(TrunkId(1));
+    for peer in [line, types::Caller::Device(DeviceId::parse(ANNA).unwrap())] {
+        let ways: [(LegId, fn(u64) -> LegId); 2] = [(urgent(1), leg), (leg(1), urgent)];
+        for (kept, others) in ways {
+            let mut world = World::new();
+            ends_a_call(&mut world, kept, peer.clone());
+            for n in 0..=u64::try_from(most).unwrap() {
+                world.now += Duration::from_micros(500);
+                ends_a_call(&mut world, others(10 + n), peer.clone());
+            }
+            assert_eq!(world.sip.legs.iter().count(), most + 1);
+            assert!(world.sip.legs.has(kept));
+        }
+    }
+}
+
+/// If it answers after all, 000 has to hear that nobody is there any more.
+#[test]
+fn what_is_left_of_a_call_for_help_on_a_line_goes_last() {
+    let most = u64::try_from(types::limits::ENDED_CALLS).unwrap();
+    let line = types::Caller::Trunk(TrunkId(1));
+    let phone = types::Caller::Device(DeviceId::parse(ANNA).unwrap());
+    let mut world = World::new();
+    // The line has four times as many as the phone, and older ones.
+    for n in 0..most {
+        world.now += Duration::from_micros(500);
+        let peer = if n % 5 == 4 { &phone } else { &line };
+        ends_a_call(&mut world, urgent(n), peer.clone());
+    }
+    let left = |world: &World, n| world.sip.legs.has(urgent(n));
+    for n in 0..=most / 5 {
+        assert!(left(&world, 0));
+        assert_eq!(left(&world, 4), n == 0);
+        world.now += Duration::from_micros(500);
+        ends_a_call(&mut world, urgent(most + n), line.clone());
+    }
+    // Only the line has some now, and more than there is room for.
+    assert!(!left(&world, 0));
+    assert!(left(&world, 1));
+    assert_eq!(world.sip.legs.iter().count(), types::limits::ENDED_CALLS);
+}
+
 /// What is left of a call to someone at an address of their own.
-fn ends_a_call(world: &mut World, n: u64, peer: types::Caller) {
+fn ends_a_call(world: &mut World, id: LegId, peer: types::Caller) {
     let mut out = Out::default();
     let mut context = Context {
         now: world.now,
@@ -1655,9 +1705,10 @@ fn ends_a_call(world: &mut World, n: u64, peer: types::Caller) {
         random: &mut Repeatable::new(1),
         out: &mut out,
     };
+    let n = id.n;
     let address = format!("192.168.{}.{}:5060", 20 + n / 200, 1 + n % 200);
-    let mut ended = call_from_a_leg(peer, Lane::Ordinary, path(&address), &mut context);
-    ended.id = leg(n);
+    let mut ended = call_from_a_leg(peer, id.lane, path(&address), &mut context);
+    ended.id = id;
     ended.tag = n.to_string().into();
     ended.end(Cause::HungUp, &mut context);
     world.sip.legs.put(world.now, ended);
