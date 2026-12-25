@@ -3,7 +3,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { ApiError } from "./api.ts";
-import { clockHint, explain, isStillThere, waitAfter } from "./errors.ts";
+import { clockHint, explain, explainWith, isStillThere, waitAfter } from "./errors.ts";
+import { explainLines } from "./line-errors.ts";
+
+explainWith(explainLines);
 
 const explained = (code: string, retryAfter: number | null = null) =>
   explain(new ApiError(code, "The server's own words.", 400, retryAfter));

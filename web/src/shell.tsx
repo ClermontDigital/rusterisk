@@ -1,17 +1,23 @@
 // What is around every page once someone is signed in.
 
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentType,
+  lazy,
+  type MouseEvent,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api, type SessionState } from "./api.ts";
 import { notices } from "./notices.ts";
-import { AccountPage } from "./pages/account.tsx";
-import { ActivityPage } from "./pages/activity.tsx";
-import { AddLinePage } from "./pages/add-line.tsx";
 import { ExtensionPage } from "./pages/extension.tsx";
 import { ExtensionsPage } from "./pages/extensions.tsx";
 import { GroupsPage } from "./pages/groups.tsx";
-import { LinePage } from "./pages/line.tsx";
-import { LinesPage } from "./pages/lines.tsx";
+import { NotLoadedPage } from "./pages/not-loaded.tsx";
 import { UnknownPage } from "./pages/unknown.tsx";
 import type { Route } from "./route.ts";
 import { SessionEnd } from "./session-end.tsx";
@@ -45,6 +51,21 @@ const PAGES = [
   { path: "/activity", label: "Activity", pages: ["activity"] },
   { path: "/account", label: "Account", pages: ["account"] },
 ];
+
+/** A page that is opened seldom comes only when somebody goes there. README.md says why. */
+function later<Props>(load: () => Promise<ComponentType<Props>>) {
+  return lazy(async () => {
+    try {
+      return { default: await load() };
+    } catch {
+      return { default: NotLoadedPage };
+    }
+  });
+}
+
+const AccountPage = later(async () => (await import("./pages/account.tsx")).AccountPage);
+const ActivityPage = later(async () => (await import("./pages/activity.tsx")).ActivityPage);
+const LinePages = later(async () => (await import("./pages/line-pages.tsx")).LinePages);
 
 /** Each extension and each line has a page of its own, which begins anew. */
 function keyOf(route: Route): string {
@@ -151,7 +172,9 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
             </p>
           )}
         </div>
-        <Page key={page} route={route} />
+        <Suspense key={page} fallback={<p className="loading">Loading</p>}>
+          <Page route={route} />
+        </Suspense>
         {status?.engine_status && (
           <footer className="hint">Call engine {status.engine_status.version}</footer>
         )}
@@ -170,11 +193,9 @@ function Page({ route }: { route: Route }) {
     case "groups":
       return <GroupsPage />;
     case "lines":
-      return <LinesPage />;
     case "line":
-      return <LinePage id={route.id} />;
     case "add-line":
-      return <AddLinePage />;
+      return <LinePages route={route} />;
     case "activity":
       return <ActivityPage />;
     case "account":
