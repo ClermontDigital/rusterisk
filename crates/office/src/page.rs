@@ -22,7 +22,7 @@ use sealed::{
     Identity, Print, Words,
     browser::{Browser, Heard},
 };
-use types::Repeatable;
+use types::{Repeatable, limits::UNPROVEN_PACKETS};
 
 use crate::talk::{self, Wanted};
 
@@ -89,8 +89,8 @@ struct Sealed {
     has_way: bool,
     asks_at: Option<Duration>,
     has_failed: bool,
-    /// Something sealed has come from the office, so it has the keys as well.
-    has_heard: bool,
+    /// How much that was sealed has come from the office, which has the keys as well then.
+    heard: usize,
     /// The call has ended. What still comes is opened, and nothing more is begun.
     is_over: bool,
 }
@@ -119,7 +119,7 @@ impl Page {
             has_way: false,
             asks_at: None,
             has_failed: false,
-            has_heard: false,
+            heard: 0,
             is_over: false,
         };
         self.sealed.insert(call, sealed);
@@ -157,7 +157,9 @@ impl Page {
         if let Some(sealed) = self.sealed.get_mut(&call) {
             sealed.browser.knows(seal.words.clone(), seal.print);
             // Another certificate means other keys.
-            sealed.has_heard &= sealed.browser.is_ready();
+            if !sealed.browser.is_ready() {
+                sealed.heard = 0;
+            }
             sealed.to = Some(to);
             if !sealed.is_over {
                 sealed.asks_at.get_or_insert(now);
@@ -165,11 +167,13 @@ impl Page {
         }
     }
 
-    /// Whether both have the keys of this call. A page has them first, and knows that the office
-    /// has them when something sealed comes from there.
+    /// Whether both have the keys of this call, and the office is sure where the page is. A page
+    /// has the keys first, and knows that the office has them when something sealed comes from
+    /// there. And the office has checked the address of the page when more has come than it sends
+    /// to an address that it has not checked.
     pub fn is_ready(&self, call: usize) -> bool {
         let sealed = self.sealed.get(&call);
-        sealed.is_some_and(|sealed| sealed.browser.is_ready() && sealed.has_heard)
+        sealed.is_some_and(|sealed| sealed.browser.is_ready() && sealed.heard > UNPROVEN_PACKETS)
     }
 
     /// Whether a handshake of this call came to nothing. Then it is of no use any more.
@@ -184,11 +188,12 @@ impl Page {
         }
     }
 
-    /// Its network has changed, so the office has to hear where it is now.
+    /// Its network has changed, so the office has to hear where it is now. From there the page
+    /// has no way yet, and it asks as often as it did at first until it has one.
     pub fn asks_now(&mut self) {
         let asking = self.sealed.values_mut().filter(|it| it.asks_at.is_some());
         for sealed in asking {
-            sealed.asks_at = Some(Duration::ZERO);
+            (sealed.asks_at, sealed.has_way) = (Some(Duration::ZERO), false);
         }
     }
 
@@ -250,11 +255,11 @@ impl Page {
                 Opened::Nothing
             }
             Ok(Heard::Sound(sound)) => {
-                sealed.has_heard = true;
+                sealed.heard = sealed.heard.saturating_add(1);
                 Opened::Sound(sound)
             }
             Ok(Heard::Report(report)) => {
-                sealed.has_heard = true;
+                sealed.heard = sealed.heard.saturating_add(1);
                 Opened::Report(report)
             }
             Ok(Heard::Nothing | Heard::Question | Heard::Ready) | Err(_) => Opened::Nothing,

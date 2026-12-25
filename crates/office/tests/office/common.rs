@@ -184,7 +184,11 @@ pub fn has_left_a_message(office: &mut Office, who: impl Into<Who>, weather: Wea
         panic!("{:?}", office.mailbox.left);
     };
     assert_eq!(left.who, Some(office.phone(who).who));
-    assert!((498..=510).contains(&left.length), "{left:?}");
+    // A page says through its connection that it hangs up, and in a storm that is there before
+    // the last of its sound, which is lost then.
+    let is_ahead = office.phone(who).page.is_some() && weather == Weather::Storm;
+    let shortest = if is_ahead { 492 } else { 498 };
+    assert!((shortest..=510).contains(&left.length), "{left:?}");
     // Each packet passes the network once.
     let enough = match weather {
         Weather::Fine => left.length..=left.length,
