@@ -1741,6 +1741,7 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
         is_shut,
         is_hidden: false,
         local: Vec::new(),
+        calls: calls::Settings::default(),
         to_exchange,
         memory: Memory::default(),
         disk,

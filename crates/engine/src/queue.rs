@@ -249,6 +249,7 @@ impl Message for Input {
             | Self::Site(_)
             | Self::Closed(_)
             | Self::ServerHere(_)
+            | Self::UsedUp(_)
             | Self::Attempts(_)
             | Self::Drain(_)
             | Self::Stop => None,
@@ -276,9 +277,12 @@ impl Message for Input {
             Self::Stop => Lane::Emergency,
             // The next call for help counts after these.
             Self::Attempts(_) => Lane::Emergency,
-            Self::Due | Self::Site(_) | Self::Closed(_) | Self::ServerHere(_) | Self::Drain(_) => {
-                Lane::Ordinary
-            }
+            Self::Due
+            | Self::Site(_)
+            | Self::Closed(_)
+            | Self::ServerHere(_)
+            | Self::UsedUp(_)
+            | Self::Drain(_) => Lane::Ordinary,
         }
     }
 }

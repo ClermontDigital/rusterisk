@@ -77,6 +77,7 @@ pub fn settings() -> Settings {
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
+        no_numbers: Vec::new(),
         wants_notes: false,
         for_tests: Vec::new(),
     }

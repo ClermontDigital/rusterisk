@@ -2143,6 +2143,7 @@ mod tests {
             lines: vec![line_status()],
             dropped: vec![(HERE.into(), 5)],
             strangers_may_call_anyway: true,
+            ..Seen::default()
         };
         assert_eq!(seen.await, Ok(expected));
     }
