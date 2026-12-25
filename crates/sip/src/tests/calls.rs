@@ -77,6 +77,7 @@ fn a_whole_call() {
     assert_eq!(ack.tag("To"), "ben");
     world.order(SignalOrder::Answer {
         leg: a,
+        shown: None,
         sdp: sdp(ANSWER),
     });
     let ok = world.got_one(ANNA_AT, "200");
