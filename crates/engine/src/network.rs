@@ -182,6 +182,8 @@ pub struct NetworkThread<S> {
     pub goodbye: Duration,
     /// What the last engine has left.
     pub before: Before,
+    /// Whether there is one yet. Without it, nobody knows which phones there are.
+    pub has_site: bool,
     pub disk: Disk,
     pub state: State,
 }
@@ -276,7 +278,10 @@ impl<S: Signalling> NetworkThread<S> {
     }
 
     fn tell_the_disk(&mut self) {
-        if let Some(late) = self.disk.late() {
+        // It is about the phones of a site, so it waits for the first one.
+        if self.has_site
+            && let Some(late) = self.disk.late()
+        {
             self.take_up(late);
         }
         let now = self.clock.now();
@@ -313,6 +318,7 @@ impl<S: Signalling> NetworkThread<S> {
             }
             Order::Site(site, from, use_it) => {
                 if self.step(|signalling, now, out| signalling.site(now, site, from, out)) {
+                    self.has_site = true;
                     // With a new password a phone has to go, and the next engine must not call it.
                     self.tell_the_disk();
                     // Nobody listens any more if the server has gone in the meantime.
@@ -770,6 +776,7 @@ mod tests {
             crowd,
             goodbye: Duration::from_millis(40),
             before: Before::default(),
+            has_site: true,
             disk,
             state: State::default(),
         };
@@ -1176,6 +1183,29 @@ mod tests {
             assert_eq!(events[0], Input::Attempts(expected));
             assert_eq!(events.len(), if is_late { 1 } else { 2 });
         }
+    }
+
+    /// The site is on the same disk, so it comes late as well.
+    #[tokio::test]
+    async fn what_the_disk_says_late_waits_for_the_first_site() {
+        let (mut bench, _orders) = bench(false).await;
+        bench.thread.has_site = false;
+        let (attempts, expected): (Vec<_>, Vec<_>) = attempts().into_iter().unzip();
+        let places = Places {
+            phones: vec![was_here(1)],
+            homes: vec![home(1)],
+        };
+        bench.thread.disk.comes_late(Before { places, attempts });
+        bench.thread.tell_the_disk();
+        assert_eq!((bench.told.take(), bench.events.next()), (vec![], None));
+
+        let (use_it, _in_use) = mpsc::channel(1);
+        let site = Arc::new(crate::test_support::site());
+        let comes = Told::Site(site.revision, ComesFrom::Disk);
+        let order = Order::Site(site, ComesFrom::Disk, use_it);
+        bench.thread.carry_out(order);
+        assert_eq!(bench.told.take(), [comes, Told::Restored(1, 1)]);
+        assert_eq!(bench.events.next(), Some(Input::Attempts(expected)));
     }
 
     /// The real one, with a phone that is signed in away from home.
