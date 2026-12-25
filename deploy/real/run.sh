@@ -1899,6 +1899,7 @@ if [ "$part" = compose ]; then
   else
     firmware=none
   fi
+  if [[ $firmware =~ ^[0Ff-]+$ ]]; then firmware=none; fi      # such an ID is printed on more than one machine
   # Whether it is the same, and not the ID itself, which is nobody's business.
   want 'the ID that this machine has in its firmware is in /run/rusterisk/machine, for everybody to read' \
     "$(stat -c '%a %u' /run/rusterisk/machine 2>&1) $([ -n "$firmware" ] && [ "$(cat /run/rusterisk/machine)" = "$firmware" ] && echo the-same || echo another)" \

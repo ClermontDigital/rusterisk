@@ -9,6 +9,10 @@ Before=docker.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/etc/rusterisk/machine-id
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ReadWritePaths=/run
 
 [Install]
 WantedBy=multi-user.target

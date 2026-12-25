@@ -217,6 +217,10 @@ if [ "${1:-}" = breaks ]; then
   broken 'whatever is read counts as an ID' machine/machine-id '/^\[\[ \$id =~ /d'
   broken 'the ID is written under its own name at once' machine/machine-id 's/> "\$to\/machine.new"; mv "\$to\/machine.new" "\$to\/machine" /> "$to\/machine" /'
   broken 'only root can read the ID' machine/machine-id 's/ umask 022;/ umask 077;/'
+  broken 'echo writes the ID' machine/machine-id 's/; printf .%s\\n. "\$id" > /; echo "$id" > /'
+  broken 'an ID that many machines have counts as the ID of one' machine/machine-id '/^if \[\[ \$id =~ \^\[0Ff-\]+\$ \]\]; then id=none; fi/d'
+  broken 'the unit can write wherever root can' machine/rusterisk-machine.service '/^ProtectSystem=strict$/d'
+  broken 'the unit has the network of the machine' machine/rusterisk-machine.service 's/^PrivateNetwork=yes$/PrivateNetwork=no/'
   broken 'the unit comes after Docker' machine/rusterisk-machine.service 's/^Before=/After=/'
   broken 'Docker does not start without the unit' machine/rusterisk-machine.service 's/^WantedBy=multi-user.target$/RequiredBy=docker.service/'
   broken 'everybody can enter the folder of the data' machine/rusterisk.conf 's/^\(d \/var\/lib\/rusterisk  *\)0700/\10755/'
@@ -547,15 +551,18 @@ want 'at the end of the look it takes them away, and looks whether the real ip h
 # The files of the machine. The small script of the unit runs here, on a file and a folder of its own.
 mid() {   # WHAT: what it does when the place of the ID is that: missing, folder (there, and cannot be read), empty, or what is in it. An older file is there before
   local w=$top/mid end; rm -rf "$w"; mkdir -p "$w/run"; echo before > "$w/run/machine"
-  case $1 in missing) ;; folder) mkdir "$w/id" ;; empty) : > "$w/id" ;; *) echo "$1" > "$w/id" ;; esac
+  case $1 in missing) ;; folder) mkdir "$w/id" ;; empty) : > "$w/id" ;; *) printf '%s\n' "$1" > "$w/id" ;; esac
   sed -e "s|/sys/class/dmi/id/product_uuid|$w/id|" -e "s|/run/rusterisk|$w/run|" "$from/machine/machine-id" > "$w/script"
   ( umask 077; "$BASH" "$w/script" > /dev/null 2>&1 ); end=$?
   echo "$end [$(cat "$w/run/machine")] [$(ls "$w/run" | tr '\n' ' ')]"
 }
 m=$from/machine; conf() { grep -v '^#' "$m/rusterisk.conf" | tr -s ' '; }
-want 'the unit writes the ID of the machine where the server reads it, under another name first, and for everybody to read' "$(mid 4C4C4544-0042-3510) $(ls -l "$top/mid/run/machine" | cut -c1-10) $(grep -c '; echo "\$id" > "\$to/machine.new"; mv "\$to/machine.new" "\$to/machine" ' "$m/machine-id")" '0 [4C4C4544-0042-3510] [machine ] -rw-r--r-- 1'
+want 'the unit writes the ID of the machine where the server reads it, under another name first, and for everybody to read' "$(mid 4C4C4544-0042-3510) $(ls -l "$top/mid/run/machine" | cut -c1-10) $(grep -c "; printf '%s\\\\n' \"\\\$id\" > \"\\\$to/machine.new\"; mv \"\\\$to/machine.new\" \"\\\$to/machine\" " "$m/machine-id")" '0 [4C4C4544-0042-3510] [machine ] -rw-r--r-- 1'
+want 'an ID that echo would take for an option is written as it is' "$(mid -n) $(mid -e)" '0 [-n] [machine ] 0 [-e] [machine ]'
+want 'an ID of nothing but 0, F and hyphens is the ID of no machine, and any other one stays' "$(mid FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF) $(mid 00000000-0000-0000-0000-000000000000) $(mid ffff-0000) $(mid F0F0-0001)" '0 [none] [machine ] 0 [none] [machine ] 0 [none] [machine ] 0 [F0F0-0001] [machine ]'
 want 'it writes none only on a machine that has no such ID' "$(mid missing)" '0 [none] [machine ]'
-want 'an ID that is there and cannot be read, or that is none, changes nothing' "$(mid folder) $(mid empty) $(mid "$(printf '%0129d' 0)")" '1 [before] [machine ] 1 [before] [machine ] 1 [before] [machine ]'
+want 'an ID that is there and cannot be read, or that is none, changes nothing' "$(mid folder) $(mid empty) $(mid "$(printf '%0129d' 1)")" '1 [before] [machine ] 1 [before] [machine ] 1 [before] [machine ]'
+want 'the unit can write only below /run, and has no network and no way to more rights' "$(grep -cxE 'NoNewPrivileges=yes|PrivateNetwork=yes|ProtectSystem=strict|ReadWritePaths=/run' "$m/rusterisk-machine.service") $(grep -cE '^(ReadWritePaths|BindPaths|ProtectSystem|PrivateNetwork|NoNewPrivileges)=' "$m/rusterisk-machine.service")" '4 4'
 want 'systemd runs it before Docker, and Docker starts without it' "$(grep -c '^Before=docker.service$' "$m/rusterisk-machine.service") $(grep -c '^Type=oneshot$' "$m/rusterisk-machine.service") $(grep -c '^ExecStart=/etc/rusterisk/machine-id$' "$m/rusterisk-machine.service") $(grep -c '^WantedBy=multi-user.target$' "$m/rusterisk-machine.service") $(grep -cE '^(Requires|RequiredBy|Requisite|RequisiteOf|BindsTo|PartOf|OnFailure)=' "$m/rusterisk-machine.service")" '1 1 1 1 0'
 want 'the file for tmpfiles names each folder and each file of a key with its owner and mode' "$(conf | tr '\n' '|')" 'd /etc/rusterisk 0700 root root -|d /var/lib/rusterisk 0700 root root -|d /var/lib/rusterisk/trial 0755 root root -|d /var/lib/rusterisk/copies 0700 root root 7d|d /var/lib/rusterisk/server 0700 10001 10001 -|d /var/lib/rusterisk/engine 0700 10002 10002 -|d /var/lib/rusterisk/tls 0755 root root -|d /var/lib/rusterisk/tls/phones 2750 10005 10004 -|d /var/lib/rusterisk/tls/web 2750 10005 10003 -|d /var/lib/rusterisk/certificates 0700 10005 10005 -|d /var/lib/rusterisk/certificates-state 0755 10005 10005 -|f /etc/rusterisk/apns-key.p8 0400 10001 10001 -|f /etc/rusterisk/fcm-key.json 0400 10001 10001 -|f /etc/rusterisk/smtp-password 0400 10001 10001 -|f /etc/rusterisk/smtp-ca.pem 0400 10001 10001 -|'
 taken=$(sed -n -e 's/^ *source: \(\/var\/lib\/rusterisk\/.*\)$/d \1/p' -e 's/^ *file: \(\/etc\/rusterisk\/.*\)$/f \1/p' "$from/compose.yaml" | sort -u)
