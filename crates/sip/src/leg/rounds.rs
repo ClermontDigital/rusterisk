@@ -221,6 +221,7 @@ impl Leg {
     pub(super) fn round_refused(&mut self, id: OfferId, code: u16, cx: &mut Context<'_>) {
         match code {
             // The phone does not know this call any more.
+            481 if self.is_help_under_way() => self.all_rejected(id, Rejection::NoReply, cx),
             481 => {
                 self.gone(Gone::Lost, cx);
                 self.hang_up(cx);
