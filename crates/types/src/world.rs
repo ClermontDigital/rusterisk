@@ -1,6 +1,11 @@
 //! What the parts without a clock and a network are given from outside.
 
-use std::{fmt, net::IpAddr, str::FromStr, time::Duration};
+use std::{
+    fmt,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    str::FromStr,
+    time::Duration,
+};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -82,6 +87,76 @@ impl Net {
         // The larger one of the two contains the beginning of the other one.
         self.contains(other.address) || other.contains(self.address)
     }
+}
+
+/// Whether an address that somebody has named may be one of a private network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Private {
+    Allowed,
+    Refused,
+}
+
+/// Private networks, for IPv4 those of RFC 1918 and for IPv6 those of RFC 4193.
+const PRIVATE: [Net; 4] = [
+    v4([10, 0, 0, 0], 8),
+    v4([172, 16, 0, 0], 12),
+    v4([192, 168, 0, 0], 16),
+    v6(0xfc00, 0, 7),
+];
+
+/// What else is in no way a machine on the internet, by IANA's lists of addresses with a special
+/// use. Those for documentation are not here: nobody has them either, and tests need some.
+const NOT_ON_THE_INTERNET: [Net; 9] = [
+    // Linux takes 0.0.0.0 for this machine.
+    v4([0, 0, 0, 0], 8),
+    // Between a provider of internet access and its customers. Some clouds have services there.
+    v4([100, 64, 0, 0], 10),
+    v4([127, 0, 0, 0], 8),
+    // Without a router in between. In most clouds, a machine asks 169.254.169.254 about itself.
+    v4([169, 254, 0, 0], 16),
+    v4([192, 0, 0, 0], 24),
+    v4([198, 18, 0, 0], 15),
+    // Many machines at once, then what was never given out, then all machines on the network.
+    v4([224, 0, 0, 0], 3),
+    // Two kinds with an IPv4 address inside, which could be any of those above.
+    v6(0x2001, 0, 23),
+    v6(0x2002, 0, 16),
+];
+
+/// All IPv6 addresses that were ever given out for single machines on the internet. So this machine
+/// itself, a link, many machines at once and other ways to write an IPv4 address are not in it.
+const GIVEN_OUT: Net = v6(0x2000, 0, 3);
+
+const fn v4([a, b, c, d]: [u8; 4], bits: u8) -> Net {
+    Net {
+        address: IpAddr::V4(Ipv4Addr::new(a, b, c, d)),
+        bits,
+    }
+}
+
+const fn v6(first: u16, second: u16, bits: u8) -> Net {
+    Net {
+        address: IpAddr::V6(Ipv6Addr::new(first, second, 0, 0, 0, 0, 0, 0)),
+        bits,
+    }
+}
+
+/// Whether we may send to an address only because somebody has named it: a line in what it says
+/// about its sound, or a name server. An address from the site or from where a message came does
+/// not have to go through this.
+///
+/// Never one of `ours`, which are the addresses of this machine, and never one in `local`, the
+/// networks of the phones, also if private ones are allowed.
+pub fn may_be_named(address: IpAddr, ours: &[IpAddr], local: &[Net], private: Private) -> bool {
+    let address = address.to_canonical();
+    let is_in = |nets: &[Net]| nets.iter().any(|net| net.contains(address));
+    if is_in(local) || ours.iter().any(|ours| ours.to_canonical() == address) {
+        return false;
+    }
+    if is_in(&PRIVATE) {
+        return private == Private::Allowed;
+    }
+    !is_in(&NOT_ON_THE_INTERNET) && (address.is_ipv4() || GIVEN_OUT.contains(address))
 }
 
 impl FromStr for Net {
@@ -337,6 +412,158 @@ mod tests {
         let address = "::1".parse().unwrap();
         let bits = 129;
         assert!(!Net { address, bits }.contains(address));
+    }
+
+    fn named(address: &str, private: Private) -> bool {
+        may_be_named(address.parse().unwrap(), &[], &[], private)
+    }
+
+    /// Of each network the first address, the last one, and those beside it.
+    #[test]
+    fn an_address_that_is_not_on_the_internet_is_never_named() {
+        for (first, last, before, after) in [
+            ("0.0.0.0", "0.255.255.255", None, Some("1.0.0.0")),
+            (
+                "100.64.0.0",
+                "100.127.255.255",
+                Some("100.63.255.255"),
+                Some("100.128.0.0"),
+            ),
+            (
+                "127.0.0.0",
+                "127.255.255.255",
+                Some("126.255.255.255"),
+                Some("128.0.0.0"),
+            ),
+            (
+                "169.254.0.0",
+                "169.254.255.255",
+                Some("169.253.255.255"),
+                Some("169.255.0.0"),
+            ),
+            (
+                "192.0.0.0",
+                "192.0.0.255",
+                Some("191.255.255.255"),
+                Some("192.0.1.0"),
+            ),
+            (
+                "198.18.0.0",
+                "198.19.255.255",
+                Some("198.17.255.255"),
+                Some("198.20.0.0"),
+            ),
+            (
+                "224.0.0.0",
+                "255.255.255.255",
+                Some("223.255.255.255"),
+                None,
+            ),
+        ] {
+            for private in [Private::Allowed, Private::Refused] {
+                for never in [first, last] {
+                    assert!(!named(never, private), "{never}");
+                    assert!(!named(&format!("::ffff:{never}"), private), "{never}");
+                    // The older way to write it, which counts as no IPv4 address.
+                    assert!(!named(&format!("::{never}"), private), "{never}");
+                }
+                for other in before.into_iter().chain(after) {
+                    assert!(named(other, private), "{other}");
+                    assert!(named(&format!("::ffff:{other}"), private), "{other}");
+                }
+            }
+        }
+        // One of each kind by its own name.
+        for never in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "239.1.2.3",
+            "240.0.0.1",
+            "::",
+            "::1",
+            "64:ff9b::7f00:1",
+            "100::1",
+            "1fff:ffff::1",
+            "2001::1",
+            "2001:1ff:ffff::1",
+            "2002:7f00:1::1",
+            "4000::",
+            "fbff:ffff::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+        ] {
+            assert!(!named(never, Private::Allowed), "{never}");
+        }
+        for good in [
+            "192.0.2.1",
+            "198.51.100.7",
+            "203.0.113.9",
+            "2000::1",
+            "2001:200::1",
+            "2001:db8::1",
+            "2003::1",
+            "3fff:ffff::1",
+        ] {
+            assert!(named(good, Private::Refused), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_private_address_is_named_only_where_that_is_allowed() {
+        for (first, last, before, after) in [
+            ("10.0.0.0", "10.255.255.255", "9.255.255.255", "11.0.0.0"),
+            (
+                "172.16.0.0",
+                "172.31.255.255",
+                "172.15.255.255",
+                "172.32.0.0",
+            ),
+            (
+                "192.168.0.0",
+                "192.168.255.255",
+                "192.167.255.255",
+                "192.169.0.0",
+            ),
+        ] {
+            for address in [first, last] {
+                for address in [address.into(), format!("::ffff:{address}")] {
+                    assert!(named(&address, Private::Allowed), "{address}");
+                    assert!(!named(&address, Private::Refused), "{address}");
+                }
+            }
+            for address in [before, after] {
+                assert!(named(address, Private::Refused), "{address}");
+            }
+        }
+        for address in ["fc00::", "fdff:ffff::1"] {
+            assert!(named(address, Private::Allowed), "{address}");
+            assert!(!named(address, Private::Refused), "{address}");
+        }
+    }
+
+    #[test]
+    fn nobody_names_this_machine_or_a_network_of_phones() {
+        let ours: [IpAddr; 2] = ["192.168.1.2", "203.0.113.2"].map(|it| it.parse().unwrap());
+        let local = [net("192.168.1.0/24"), net("198.51.100.0/24")];
+        let named = |address: &str, ours: &[IpAddr], local: &[Net]| {
+            may_be_named(address.parse().unwrap(), ours, local, Private::Allowed)
+        };
+        for address in ["192.168.1.2", "203.0.113.2", "::ffff:203.0.113.2"] {
+            assert!(named(address, &[], &[]), "{address}");
+            assert!(!named(address, &ours, &[]), "{address}");
+        }
+        for address in ["192.168.1.77", "198.51.100.7", "::ffff:198.51.100.7"] {
+            assert!(named(address, &ours, &[]), "{address}");
+            assert!(!named(address, &ours, &local), "{address}");
+        }
+        // The next one to each of them.
+        for address in ["203.0.113.3", "192.168.2.2", "198.51.101.1"] {
+            assert!(named(address, &ours, &local), "{address}");
+        }
+        // However ours is written.
+        let mapped: [IpAddr; 1] = ["::ffff:203.0.113.2".parse().unwrap()];
+        assert!(!named("203.0.113.2", &mapped, &[]));
     }
 
     #[test]
