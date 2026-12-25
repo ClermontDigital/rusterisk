@@ -12,6 +12,7 @@ use std::{
 
 use calls::{Earlier, Input};
 use link::{Entry, PhoneStatus, Site};
+use rustix::net::{SendFlags, sendto};
 use sip::{Out, Path, Sip};
 use tokio::{
     net::UdpSocket,
@@ -42,8 +43,6 @@ const PHONES_EVERY: Duration = Duration::from_secs(5);
 /// How long phones have to hear that their calls have ended, when the engine stops or a part of it
 /// has failed. It is enough for one repeat.
 pub const GOODBYE: Duration = Duration::from_secs(1);
-/// How long it waits at the start until it can send. That is a moment, and never this long.
-const CAN_SEND_WITHIN: Duration = Duration::from_secs(1);
 
 /// What the exchange wants of this thread.
 #[derive(Debug)]
@@ -228,9 +227,6 @@ impl<S: Signalling> NetworkThread<S> {
         let mut end = None;
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
-        // Until the runtime has looked at a new socket once, nothing can be sent. So whoever has called
-        // before the start would get no answer.
-        let _ = time::timeout(CAN_SEND_WITHIN, self.socket.writable()).await;
         let before = mem::take(&mut self.before);
         if self.has_site {
             self.take_up(before);
@@ -546,6 +542,10 @@ impl<S: Signalling> NetworkThread<S> {
     }
 }
 
+/// Asks the system itself. The runtime goes by what it last knew about the socket, and looks at it
+/// again only when this thread waits, which it does not do in a flood.
+///
+/// If the system has no room, the packet is lost, as it can be on its way.
 fn send(socket: &UdpSocket, path: Path, packet: &[u8]) -> io::Result<()> {
     let remote: SocketAddr = match path {
         Path::Udp { socket: 0, remote } => remote,
@@ -553,7 +553,8 @@ fn send(socket: &UdpSocket, path: Path, packet: &[u8]) -> io::Result<()> {
             return Err(io::Error::other("there is no such way"));
         }
     };
-    socket.try_send_to(packet, remote).map(|_| ())
+    sendto(socket, packet, SendFlags::empty(), &remote)?;
+    Ok(())
 }
 
 #[derive(Default)]
@@ -568,6 +569,7 @@ mod tests {
     use std::future::{pending, ready};
 
     use sip::Home;
+    use tokio::io::Interest;
     use types::{ContactState, Dialled, DigestSum, Registration, SipDigest, Timestamp, WayIn};
 
     use super::*;
@@ -609,11 +611,38 @@ mod tests {
         /// The calls for help that the exchange has not heard of.
         in_vain: Vec<SignalEvent>,
         breaks_for_one_in_vain: bool,
+        flood: Option<Flood>,
+    }
+
+    /// Whoever sends a new packet for each one that was read.
+    struct Flood {
+        from: std::net::UdpSocket,
+        to: SocketAddr,
+        left: usize,
+        /// Calls once, when half of it is over.
+        caller: std::net::UdpSocket,
+    }
+
+    impl Flood {
+        const PACKETS: usize = 2_000;
+
+        fn go_on(&mut self) {
+            if let Some(left) = self.left.checked_sub(1) {
+                self.left = left;
+                let _ = self.from.send_to(b"x", self.to);
+                if left == Self::PACKETS / 2 {
+                    self.caller.send_to(b"call", self.to).unwrap();
+                }
+            }
+        }
     }
 
     impl Signalling for StandIn {
         fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out) {
             self.told.add(Told::Received(path, bytes.len()));
+            if let Some(flood) = &mut self.flood {
+                flood.go_on();
+            }
             let answer = bytes.len().to_string();
             out.packets.push((path, answer.into()));
             let (leg, why) = (leg(Lane::Ordinary, 1), Gone::HungUp);
@@ -826,6 +855,7 @@ mod tests {
                 homes: Vec::new(),
                 in_vain: Vec::new(),
                 breaks_for_one_in_vain: false,
+                flood: None,
             },
             clock: Clock::start(),
             socket,
@@ -897,6 +927,52 @@ mod tests {
         assert_eq!(place(Told::Order(2)) + 1, place(Told::Order(1)));
         assert!(place(Told::Order(1)) <= PACKETS_IN_A_ROW + 2);
         assert!(place(Told::Due) <= 2 * PACKETS_IN_A_ROW + 3);
+    }
+
+    /// From now on, the last thing that the runtime knows is that a packet found no room.
+    async fn had_no_room(socket: &UdpSocket) {
+        socket.readable().await.unwrap();
+        socket.writable().await.unwrap();
+        let send = || Err::<(), _>(io::ErrorKind::WouldBlock.into());
+        socket.try_io(Interest::WRITABLE, send).unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn after_a_packet_that_found_no_room_the_next_one_goes_out() {
+        let (mut bench, _orders) = bench(false).await;
+        let (phone, _) = phone();
+        phone.send_to(b"call", bench.address).unwrap();
+        had_no_room(&bench.thread.socket).await;
+        bench.thread.read(&mut [0; 9]);
+        let answer = tokio::task::spawn_blocking(move || hear(&phone).0);
+        assert_eq!(answer.await.unwrap(), b"4");
+    }
+
+    /// The thread never waits meanwhile, so the runtime does not look at the socket.
+    #[tokio::test]
+    async fn whoever_calls_in_a_flood_gets_an_answer() {
+        let pulse = Pulse::default();
+        let (mut bench, orders) = bench(false).await;
+        let [(from, _), (phone, _)] = [phone(), phone()];
+        // So many are on their way at once, so that there is always one to read.
+        for _ in 0..PACKETS_IN_A_ROW {
+            from.send_to(b"x", bench.address).unwrap();
+        }
+        bench.thread.signalling.flood = Some(Flood {
+            from,
+            to: bench.address,
+            left: Flood::PACKETS,
+            caller: phone.try_clone().unwrap(),
+        });
+        had_no_room(&bench.thread.socket).await;
+        let answer = tokio::task::spawn_blocking(move || {
+            let answer = hear(&phone).0;
+            drop(orders);
+            answer
+        });
+        let run = bench.thread.run(pending(), &pulse);
+        time::timeout(LONG * 2, run).await.unwrap();
+        assert_eq!(answer.await.unwrap(), b"4");
     }
 
     /// The first thing that `Sip` hears, so that the first call finds its phone.
