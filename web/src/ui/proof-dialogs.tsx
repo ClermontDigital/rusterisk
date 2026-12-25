@@ -1,9 +1,9 @@
 // Whether somebody has tried a line, with a call to a mobile phone. No program can find that out.
 
 import { useState } from "react";
-
-import { api, type PhoneLine, type Tried } from "../api.ts";
+import type { PhoneLine, Tried } from "../api.ts";
 import { apart } from "../extensions.ts";
+import { lineApi } from "../line-api.ts";
 import { saidOf } from "../lines.ts";
 import { shownNumber } from "../our-numbers.ts";
 import { useSite } from "../site.ts";
@@ -26,7 +26,7 @@ export function ProveLine({ line, office, onChanged, onClose }: Props & { office
   const site = useSite();
   const [tried, setTried] = useState(NOTHING);
   const steps = useTwoSteps(async (confirm) => {
-    const answer = await api.proveLine(line.id, tried, confirm);
+    const answer = await lineApi.proveLine(line.id, tried, confirm);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -105,7 +105,7 @@ export function ProveLine({ line, office, onChanged, onClose }: Props & { office
 export function TakeBackProof({ line, onChanged, onClose }: Props) {
   const site = useSite();
   const action = useAction(async () => {
-    const answer = await api.takeBackProof(line.id);
+    const answer = await lineApi.takeBackProof(line.id);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);

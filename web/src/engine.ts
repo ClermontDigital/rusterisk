@@ -85,11 +85,15 @@ export const GROUP = "group ";
 /** One of ours in the public network. Its line stays, and so do all phones. */
 export const NUMBER = "number ";
 
+/** When somebody is there. Without them, calls to a number go one way at all times. */
+export const HOURS = "hours ";
+
 /** What a small problem means, or null for one that keeps phones from working. */
 export function smallProblem({ row, rule }: Problem): string | null {
   if (row.startsWith(GROUP)) return `Calls to it may not ring everybody who is in it. ${rule}`;
   const part = Object.entries(PARTS).find(([part]) => row.startsWith(part));
   if (part !== undefined) return `${part[1]} ${rule}`;
+  if (row.startsWith(HOURS)) return `Calls go as if somebody was always there. ${rule}`;
   if (row.startsWith(NUMBER)) return `Calls to it do not go where they should. ${rule}`;
   const known = Object.entries(SMALL_PROBLEMS).find(([start]) => rule.startsWith(start));
   return known?.[1]() ?? null;

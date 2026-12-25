@@ -1,9 +1,9 @@
 // Adding, changing and removing an office, and saying where the desk phones stand.
 
 import { useState } from "react";
-
-import { api, type Extension, type LineList, type Office } from "../api.ts";
+import type { Extension, LineList, Office } from "../api.ts";
 import { apart, search } from "../extensions.ts";
+import { lineApi } from "../line-api.ts";
 import { AREA_CODES, errorAt, errorElsewhere, FIELDS, networksIn, saidOf } from "../lines.ts";
 import {
   aboutNetworks,
@@ -95,7 +95,7 @@ export function AddOffice({ list, onChanged, onClose }: Props & { list: LineList
   const networks = networksIn(text);
   const steps = useTwoSteps(async (confirm) => {
     const office = { name: name.trim(), area_code: code, networks };
-    const answer = await aboutNetworks(networks, api.addOffice(office, confirm));
+    const answer = await aboutNetworks(networks, lineApi.addOffice(office, confirm));
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -160,7 +160,7 @@ export function RenameOffice({ office, ...props }: Props & { office: Office }) {
       {...props}
       title={`Rename the office ${apart(office.name)}`}
       name={office.name}
-      save={(name) => api.renameOffice(office.id, name)}
+      save={(name) => lineApi.renameOffice(office.id, name)}
     />
   );
 }
@@ -175,7 +175,7 @@ export function ChangeOffice({ office, list, onChanged, onClose }: OfficeProps) 
   const changed = onlyNew({ area_code: code || null, networks }, before);
   const steps = useTwoSteps(async (confirm) => {
     if (Object.keys(changed).length === 0) return onClose();
-    const answer = await aboutNetworks(networks, api.changeOffice(office.id, changed, confirm));
+    const answer = await aboutNetworks(networks, lineApi.changeOffice(office.id, changed, confirm));
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -225,7 +225,7 @@ export function ChangeOffice({ office, list, onChanged, onClose }: OfficeProps) 
 export function RemoveOffice({ office, list, onChanged, onClose }: OfficeProps) {
   const site = useSite();
   const steps = useTwoSteps(async (confirm) => {
-    const answer = await api.removeOffice(office.id, confirm);
+    const answer = await lineApi.removeOffice(office.id, confirm);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -284,7 +284,7 @@ export function PlacePhones({ offices, extensions, list, onChanged, onClose }: P
   const count = `${several.length} desk ${several.length === 1 ? "phone" : "phones"}`;
   const steps = useTwoSteps(async (confirm) => {
     const phones = several.map(({ username }) => username);
-    const answer = await api.placeDeskPhones(office, phones, confirm);
+    const answer = await lineApi.placeDeskPhones(office, phones, confirm);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);

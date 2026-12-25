@@ -65,6 +65,7 @@ const TEXTS: Record<string, string> = {
   too_many_numbers: "This is more than 100 numbers. Enter the first 100, and then the others.",
   invalid_hours: "These hours are not there any more. Load the page again and choose others.",
   invalid_zone: "The server does not know these clocks. Choose others.",
+  invalid_opening: "One of these times ends before it begins, or is in there twice. Enter it anew.",
   too_many_openings: "Somebody can be there three times on one day at the most.",
   too_many_days: "There can be 50 days that differ at the most. Remove those that are over first.",
   day_twice: "This day is in there already. Remove it first if it has to change.",

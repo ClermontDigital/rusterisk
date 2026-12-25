@@ -5,6 +5,7 @@ import { CANNOT_TELL, officeNames } from "./emergency.ts";
 import {
   APPS,
   GROUP,
+  HOURS,
   hasNoNumber,
   isAboutAside,
   isUnderstood,
@@ -454,15 +455,16 @@ function rows(id: "problems" | "small-problems", all: Problem[], text: string): 
     items.push(`${all.length - MOST_ITEMS} more, which are in the server's log`);
   }
   const isSmall = id === "small-problems";
-  const title =
-    all.length === 1
-      ? `${rowName(first.row)} does not work${isSmall ? " as it should" : ""}`
-      : `${someOf(all)} do not work${isSmall ? " as they should" : ""}`;
+  const isOne = all.length === 1 && !first.row.startsWith(HOURS);
+  const title = isOne
+    ? `${rowName(first.row)} does not work${isSmall ? " as it should" : ""}`
+    : `${someOf(all)} do not work${isSmall ? " as they should" : ""}`;
   return [{ id, title, text, items }];
 }
 
 function someOf(all: Problem[]): string {
   if (all.every(({ row }) => row.startsWith(NUMBER))) return "Some numbers";
+  if (all.every(({ row }) => row.startsWith(HOURS))) return "Some opening hours";
   const hasGroup = all.some(({ row }) => wholeRow(row).startsWith(GROUP));
   return hasGroup ? "Some extensions, groups or phones" : "Some extensions or phones";
 }
@@ -479,7 +481,11 @@ function whatIsWrong(problem: Problem): string {
   return `${rowName(row)}: ${rule}`;
 }
 
-const ROWS: Record<string, string> = { device: "The phone", trunk: "The phone line" };
+const ROWS: Record<string, string> = {
+  device: "The phone",
+  trunk: "The phone line",
+  hours: "Opening hours",
+};
 
 /**
  * Such as "The phone d1234" for "device d1234", and "Extension 101" for both "extension 101" and

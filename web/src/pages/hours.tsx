@@ -1,6 +1,5 @@
 import { useState } from "react";
-
-import { api, type Hours, type OurNumber } from "../api.ts";
+import type { Hours, OurNumber } from "../api.ts";
 import { serverNow } from "../clock.ts";
 import { apart } from "../extensions.ts";
 import {
@@ -13,6 +12,7 @@ import {
   weekWords,
   zoneName,
 } from "../hours.ts";
+import { lineApi } from "../line-api.ts";
 import { shownNumber } from "../our-numbers.ts";
 import { sentenceList } from "../sentence.ts";
 import { Button, LoadState } from "../ui/form.tsx";
@@ -28,8 +28,8 @@ const NEXT_DAYS = 3;
 const SOME_NUMBERS = 5;
 
 export function HoursPage() {
-  const loaded = useLoad(api.hours);
-  const numbers = useLoad(api.numbers);
+  const loaded = useLoad(lineApi.hours);
+  const numbers = useLoad(lineApi.numbers);
   const [open, setOpen] = useState<Open | null>(null);
   const { data } = loaded;
   const all = hoursInOrder(data?.items ?? []);

@@ -1,8 +1,7 @@
 // Who is rung when emergency services call back, and what every change says about calls to 000.
 
 import { useState } from "react";
-
-import { ApiError, api, type Extension, type LineList, type PhoneLine } from "../api.ts";
+import { ApiError, type Extension, type LineList, type PhoneLine } from "../api.ts";
 import { apart, inOrder } from "../extensions.ts";
 import { extensionName } from "../groups.ts";
 import {
@@ -15,6 +14,7 @@ import {
   whatTheyShow,
   withoutRoute,
 } from "../help.ts";
+import { lineApi } from "../line-api.ts";
 import { errorAt, FIELDS, NOBODY, saidOf } from "../lines.ts";
 import { shownNumber } from "../our-numbers.ts";
 import { useSite } from "../site.ts";
@@ -148,7 +148,7 @@ export function ChooseCallback({ line, list, extensions, onChanged, onClose }: P
   const [callback, setCallback] = useState(line.callback ?? "");
   const steps = useTwoSteps(async (confirm) => {
     if (callback === line.callback) return onClose();
-    const answer = await api.setCallback(line.id, callback, confirm);
+    const answer = await lineApi.setCallback(line.id, callback, confirm);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -194,7 +194,7 @@ export function RemoveCallback({ line, list, extensions, onChanged, onClose }: P
   const site = useSite();
   const last = useLastRoute();
   const steps = useTwoSteps(async (confirm) => {
-    const answer = await last.ask((without) => api.removeCallback(line.id, without, confirm));
+    const answer = await last.ask((without) => lineApi.removeCallback(line.id, without, confirm));
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
