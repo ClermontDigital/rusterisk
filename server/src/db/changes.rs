@@ -359,6 +359,7 @@ impl DbError {
             | Self::LastRoute { .. }
             | Self::Line(_)
             | Self::Office(_)
+            | Self::Hours(_)
             | Self::TooManyDevices
             | Self::LastAccount
             | Self::BreaksRule(_) => true,

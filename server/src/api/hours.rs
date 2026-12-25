@@ -2,10 +2,7 @@
 
 use std::time::SystemTime;
 
-use ::types::{
-    ScheduleId,
-    limits::{OPENINGS_PER_DAY, OPENINGS_PER_WEEK, SPECIAL_DAYS},
-};
+use ::types::ScheduleId;
 use axum::{
     Json,
     extract::{Path, State},
@@ -165,6 +162,8 @@ fn existing_hours(id: &str) -> Result<ScheduleId, ApiError> {
 /// The texts of the errors are fixed, and the limits are somewhere else.
 #[cfg(test)]
 mod tests {
+    use ::types::limits::{OPENINGS_PER_DAY, OPENINGS_PER_WEEK, SPECIAL_DAYS};
+
     use super::*;
 
     #[test]
