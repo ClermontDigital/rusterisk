@@ -307,7 +307,8 @@ fn no_engine_here_gets_a_line() {
 fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     let office = Office::open(None);
     let (mut server, _) = office.server();
-    assert_eq!(status(&mut server), (vec![], 1));
+    // There is no site, so nobody can sign in.
+    assert_eq!(status(&mut server), (vec![], 2));
     let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
     // After a refusal some phones wait for long. Without a reply they soon ask again.
     first.register();
@@ -467,9 +468,10 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
         matches!(hello, Some(Event::Hello { revision: 0, .. })),
         "{hello:?}"
     );
-    // There is no site, and the status says why. The journal is only in memory now.
+    // There is no site, and the status says why, and that nobody can sign in. The journal is only
+    // in memory now.
     let begin = Instant::now();
-    while status(&mut server).1 != 3 {
+    while status(&mut server).1 != 4 {
         assert!(begin.elapsed() < LONG, "{:?}", ask(&mut server).warnings);
         thread::sleep(Duration::from_millis(10));
     }
@@ -802,6 +804,29 @@ fn it_says_what_should_not_be_in_the_list_of_local_networks() {
         assert_eq!(has.is_some(), expected.is_some(), "{warnings:?}");
         assert!(has.is_none_or(|it| it.starts_with(expected.unwrap())));
         assert_eq!(told.next(), None);
+        office.close();
+    }
+}
+
+#[test]
+fn it_says_while_a_setting_about_calls_for_help_does_not_hold() {
+    for (emergency_without_sign_in, expected) in [(false, true), (true, false)] {
+        let settings = Settings {
+            emergency_without_sign_in,
+            ..settings()
+        };
+        let office = Office::open_with(settings, None, |exchange| exchange);
+        let mut server = office.server().0;
+        let is_told = |server: &mut Server| {
+            let warnings = ask(server).warnings;
+            let start = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN is `no`, but";
+            warnings.iter().any(|it| it.starts_with(start))
+        };
+        assert_eq!(is_told(&mut server), expected);
+        let answer = apply(&mut server, site(1, &["101"]), Allow::default());
+        assert_eq!(answer, applied(1));
+        assert!(!is_told(&mut server));
+        drop(server);
         office.close();
     }
 }
