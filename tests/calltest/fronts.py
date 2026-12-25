@@ -1,8 +1,8 @@
 """What only the containers of the fronts can show: how much memory the kernel counts against each of
 them, and against the server, when every place is taken and nobody reads. That many newcomers at once
-all get an answer then. That clients wait for a server that is away, and that a new front has room
-for as many as the one before it had. And that the front for desk phones is well while there is nobody
-behind it.
+all get an answer then, and that whoever hangs up gives the place back. That clients wait for a server
+that is away, and that a new front has room for as many as the one before it had. And that the front
+for desk phones is well while there is nobody behind it.
 """
 
 import collections
@@ -38,6 +38,7 @@ WAITS_MB = 15
 NEWCOMER_WAITS = 1  # seconds
 # After 5 it would count as sick. In the first run, the server needed less than 0.04.
 HEALTHY_WITHIN = 1  # second
+LET_GO = 1  # seconds. A front that does not notice who hangs up holds on for 5 or more
 BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
 AWAY = 5  # seconds that a front waits for whoever is behind it
@@ -184,27 +185,36 @@ def in_mb(look):
     return f"{look['now'] / 1e6:.1f} MB ({parts})"
 
 
+@contextlib.contextmanager
+def a_full_front(office, again, *more):
+    """One more front, with a crowd that takes every place behind the handshake. Gives the path that
+    the crowd asks for. Whoever has an account could sign in there.
+    """
+    host("server", f"RUSTERISK_URL=https://{NAME}")
+    office.agree(again)
+    asset, _ = the_largest(office)
+    host("front", "web", "busy-front", "web", *more)
+    try:
+        host("clients", "crowd", str(CROWD), "busy-front", asset, "0")
+        yield asset
+    finally:
+        host("clients-go")
+    host("server")
+    office.agree(again)
+
+
 def newcomers_at_once(office, again):
     """There are as many places before the end of a handshake as newcomers. So nobody else may be
     there: none of the crowd, and not Docker, which asks a front now and then how it is.
     """
-    host("server", f"RUSTERISK_URL=https://{NAME}")  # or nobody can sign in
-    office.agree(again)
-    asset, _ = the_largest(office)
-    host("front", "web", "busy-front", "web", "unasked")
-    host("clients", "crowd", str(CROWD), "busy-front", asset, "0")
-    host("clients", "newcomers", str(CROWD), "busy-front", str(UNFINISHED // CROWD))
-    try:
+    with a_full_front(office, again, "unasked"):
+        host("clients", "newcomers", str(CROWD), "busy-front", str(UNFINISHED // CROWD))
         alone = [burst(turn) for turn in range(BURSTS)]
         host("passwords")
         first = passwords_checked()
         beside = [burst(BURSTS + turn) for turn in range(BURSTS)]
         checked = passwords_checked() - first
-    finally:
-        host("clients-go")
     check(checked >= BURSTS, f"only {checked} passwords were checked meanwhile")
-    host("server")
-    office.agree(again)
     return (f"{UNFINISHED} came {BURSTS} times, and the last of them had its page after "
             f"{median_and_most(alone)}\nwhile {checked} passwords were checked, after "
             f"{median_and_most(beside)}")
@@ -220,7 +230,7 @@ def passwords_checked():
 
 def burst(turn):
     """All of them come once. Returns the seconds until the last one had its page."""
-    wait_until_the_crowd_has(lambda has: has == [PLACES // CROWD] * CROWD, 30, "every place")
+    wait_until_the_crowd_has_every_place()
     tell(BURST, json.dumps([turn, time.time() + 0.2]))
     try:
         wait_until(lambda: len(answers(turn)) == UNFINISHED, 20, "all newcomers to be done")
@@ -241,6 +251,10 @@ def answers(turn):
     return [got for line in each if line["turn"] == turn for got in line["got"]]
 
 
+def wait_until_the_crowd_has_every_place():
+    wait_until_the_crowd_has(lambda has: has == [PLACES // CROWD] * CROWD, 30, "every place")
+
+
 def wait_until_the_crowd_has(is_right, timeout, what):
     """Going by what each of them says after this moment."""
     since = time.time()
@@ -251,6 +265,35 @@ def wait_until_the_crowd_has(is_right, timeout, what):
             return False
         return is_right([each["holds"][0] for each in last])
     wait_until(has, timeout, f"the crowd to have {what}")
+
+
+def clients_hang_up(office, again):
+    """In the middle of a handshake, of a request and of an answer. The crowd wants every place behind
+    the handshake all the time. So if one of them is not given back, it never has all of them again.
+    """
+    with a_full_front(office, again) as asset:
+        wait_until_the_crowd_has_every_place()
+        host("clients", "leavers", str(CROWD), "busy-front", asset)
+        host("healthy", "busy-front")  # it asks itself, and has to get in for that
+        until, waited = time.monotonic() + 90, []
+        while sum(each["where"] == "a password" for each in left()) < CROWD:
+            check(time.monotonic() < until, f"after {len(left())} times they are still not done")
+            waited.append(somebody_else("busy-front", asset))
+            time.sleep(0.2)
+        host("healthcheck", "server")
+        wait_until_the_crowd_has_every_place()
+    held = [each["got"] for each in left() if each["got"]]
+    return (f"{len(left())} times, and the front let go after {median_and_most(held)}\n"
+            f"somebody else had a page {len(waited)} times, after {median_and_most(waited)}")
+
+
+def left():
+    """Where each of them has hung up, and for how long the front has held on to it."""
+    each = [line for n in range(CROWD) for line in lines(f"{WORK}/leavers-{n + 1}")]
+    bad = collections.Counter(f"{line['where']}: {line['got']}" for line in each
+                              if isinstance(line["got"], str) or (line["got"] or 0) > LET_GO)
+    check(not bad, f"{bad.total()} of {len(each)} times it went wrong: {bad.most_common(5)}")
+    return each
 
 
 def server_is_away(office, again):
@@ -358,14 +401,13 @@ def full_front_is_killed(office, again):
     host("front", "web", "busy-front", "web")
     try:
         host("clients", "crowd", str(CROWD), "busy-front", asset, "0")
-        wait_until_the_crowd_has(lambda has: has == [PLACES // CROWD] * CROWD, 30, "every place")
+        wait_until_the_crowd_has_every_place()
         tell(NEXT, "front")
         wait_until_the_crowd_has(lambda has: has == [0] * CROWD, 5, "nobody at the next front yet")
         kill("busy-front")
         killed = time.monotonic()
         took = somebody_else("front", asset)
-        wait_until_the_crowd_has(lambda has: has == [PLACES // CROWD] * CROWD, 30,
-                                 "every place of the next front")
+        wait_until_the_crowd_has_every_place()
         full_again = time.monotonic() - killed
     finally:
         host("clients-go")

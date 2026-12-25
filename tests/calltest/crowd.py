@@ -6,7 +6,7 @@
 On most of its connections it asks for more than it takes, until nothing more goes either way. The
 others never finish their handshake. When one has gone, the next one comes, but not while newcomers
 do. Several times a second, it writes down how many it has. The test can send those who come from then
-on to another front, and then only they count. See the tests b14, b16 and b20.
+on to another front, and then only they count. See b14, b16, b17 and b20.
 """
 
 import json
