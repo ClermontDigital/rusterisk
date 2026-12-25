@@ -1,9 +1,9 @@
 //! What holds for each call to emergency services as long as no line can take one.
 //!
-//! Whoever calls hears the sentence or gets a 503, in time. That ends only if somebody hangs up, if
-//! a new call takes the place, after two minutes, or with the engine. Each such call is in the
-//! journal, in an entry of its own or as a number in one. One that signalling has refused leads to
-//! that and to nothing else.
+//! Whoever calls hears the sentence or gets a 503, in time. That ends only if somebody hangs up or
+//! dials again, if a new call takes the place, after two minutes, or with the engine. Each such call
+//! is in the journal, in an entry of its own or as a number in one. One that signalling has refused
+//! leads to that and to nothing else.
 //!
 //! In `crates/calls`, a test holds the exact rules for who gives way and for which entries wait.
 
@@ -16,7 +16,7 @@ use std::{
 use link::Entry;
 use types::{
     Caller, Cause, Clip, Dialled, Gone, LegId, RecordId, SignalEvent, SignalOrder, SoundEvent,
-    SoundOrder, WayIn,
+    SoundOrder, WayIn, Where,
     limits::{
         CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, SENTENCE_HEARD_AFTER,
         SENTENCE_PROTECTED, SENTENCE_PROTECTED_WITHIN, SENTENCE_READY_WITHIN, SENTENCE_TIME,
@@ -42,7 +42,7 @@ type Asked = (String, u64);
 #[derive(Debug)]
 struct Plea {
     who: Who,
-    address: IpAddr,
+    address: Where,
     /// When the exchange has heard of it.
     since: Duration,
     /// A voice is of no use to whoever has dialled 106.
@@ -83,9 +83,11 @@ impl Plea {
 pub struct Help {
     pleas: BTreeMap<LegId, Plea>,
     /// Who has just called.
-    newest: Option<Who>,
+    newest: Option<(LegId, Who)>,
     /// Which calls can end for that one.
     can_go: BTreeSet<LegId>,
+    /// Which calls without a place have to end for it, because the same caller has dialled again.
+    given_up: BTreeSet<LegId>,
     /// When somebody has called for the last time.
     last: BTreeMap<Who, Duration>,
     has_stopped: bool,
@@ -97,7 +99,7 @@ pub struct Help {
     told: BTreeSet<String>,
 
     /// Calls that have no entry yet.
-    unwritten: BTreeMap<RecordId, (Caller, IpAddr, Dialled)>,
+    unwritten: BTreeMap<RecordId, (Caller, Where, Dialled)>,
     in_vain: BTreeSet<RecordId>,
     /// Devices that have an entry, at home or elsewhere.
     known: BTreeSet<(Caller, bool)>,
@@ -249,7 +251,7 @@ impl Help {
     /// So many calls for help. All that is known of them is about the first one.
     fn asks(
         &mut self,
-        (record, from, address, dialled): (&RecordId, &Caller, &IpAddr, &Dialled),
+        (record, from, address, dialled): (&RecordId, &Caller, &Where, &Dialled),
         is_at_home: bool,
         count: u32,
     ) {
@@ -277,7 +279,7 @@ impl Help {
             // Whoever dials again has given up the call before. Elsewhere there can be several
             // phones, and each of them has one call before one has two.
             let from_here = own.iter().filter(|(.., at)| *at == plea.address);
-            let is_second = |(_, leg, at): &&(Duration, LegId, IpAddr)| {
+            let is_second = |(_, leg, at): &&(Duration, LegId, Where)| {
                 own.iter().any(|(_, other, its)| other != leg && its == at)
             };
             let oldest = from_here
@@ -294,9 +296,15 @@ impl Help {
         } else {
             BTreeSet::new()
         };
+        let from_here = self
+            .pleas
+            .iter()
+            .filter(|(_, it)| it.who == plea.who && it.address == plea.address);
+        let given_up = from_here.filter(|(_, it)| !it.has_place);
+        self.given_up = given_up.map(|(leg, _)| *leg).collect();
         let before = self.last.insert(plea.who.clone(), now);
         plea.is_again = before.is_some_and(|at| at + SENTENCE_PROTECTED_WITHIN > now);
-        self.newest = Some(plea.who.clone());
+        self.newest = Some((leg, plea.who.clone()));
         self.pleas.insert(leg, plea);
     }
 
@@ -366,7 +374,8 @@ impl Help {
                 };
                 !plea.plays && others.count() >= all
             }
-            // One at most ends for each new call.
+            Cause::MadeRoom if self.given_up.remove(&leg) => true,
+            // One with a place at most ends for each new call.
             Cause::MadeRoom => {
                 let is_right = self.can_go.contains(&leg);
                 self.can_go.clear();
@@ -445,7 +454,14 @@ impl Help {
         }
 
         self.can_go.clear();
-        if let Some(who) = self.newest.take() {
+        let given_up = std::mem::take(&mut self.given_up);
+        if let Some((new, who)) = self.newest.take() {
+            // If the new one got a 503, nobody has given up anything.
+            let both_go_on = given_up.iter().find(|leg| self.pleas.contains_key(*leg));
+            let both_go_on = both_go_on.filter(|_| self.pleas.contains_key(&new));
+            let text = format!("{both_go_on:?}");
+            let is_over = both_go_on.is_none();
+            self.need(is_over, "calls", "a call that was given up goes on", &text);
             let with_place = || self.pleas.values().filter(|it| it.has_place);
             let own = with_place().filter(|it| it.who == who).count();
             let is_right = own <= most(&who) && with_place().count() <= EMERGENCY_CALLS;
@@ -485,9 +501,9 @@ fn is_device(caller: &Caller) -> bool {
     matches!(caller, Caller::Device(_))
 }
 
-fn who(from: &Caller, address: IpAddr, is_at_home: bool) -> Who {
+fn who(from: &Caller, address: Where, is_at_home: bool) -> Who {
     let is_alone = matches!(from, Caller::Stranger(WayIn::LocalNetwork));
-    (from.clone(), is_at_home, is_alone.then_some(address))
+    (from.clone(), is_at_home, is_alone.then_some(address.ip()))
 }
 
 fn most(who: &Who) -> usize {
