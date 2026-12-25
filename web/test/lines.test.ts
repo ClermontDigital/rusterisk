@@ -412,7 +412,7 @@ test("the list says where calls go, and that no line is in use", async () => {
   assert.ok(page.says("not in use yet"));
   await page.sees("In 24 hours, everybody together can call for 1,000 minutes, and one extension");
   assert.ok(page.says("People can call landlines and mobile phones, and no other numbers but"));
-  assert.ok(page.says("Its area code is 07."));
+  assert.ok(page.says("Head office has the area code 07. Look at the offices"));
 });
 
 test("no page about lines says that one works", async () => {
@@ -589,7 +589,7 @@ test("names need no confirmation, and an area code does", async () => {
   const sent: Record<string, unknown>[] = [];
   const naming = held(() => ({ applied: true }));
   const page = open(
-    "/lines",
+    "/offices",
     server({
       "PUT offices/1/name": (body) => {
         sent.push(body);
@@ -604,13 +604,13 @@ test("names need no confirmation, and an area code does", async () => {
   page.type("Name", "Workshop");
   await page.click("Rename");
   await page.sees("The new name is Workshop.");
-  await page.click("Change the area code of Head office");
+  await page.click("Change the office Head office");
   page.choose("Area code of the office", "03, Victoria and Tasmania");
-  await page.click("Change the area code");
+  await page.click("Change office");
   await page.sees("03 (before: 07)");
   await page.confirm();
-  await page.click("Change the area code");
-  await page.sees("The area code of Head office was changed.");
+  await page.click("Change office");
+  await page.sees("The office Head office was changed.");
   assert.deepEqual(sent.slice(0, 2), [{ name: "Workshop" }, { area_code: "03" }]);
 
   await page.click("Reception");

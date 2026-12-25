@@ -1,9 +1,9 @@
 import { Suspense, useCallback, useState } from "react";
 
-import { api, type Device, type Extension } from "../api.ts";
+import { api, type Device, type Extension, type Office } from "../api.ts";
 import { APPS } from "../engine.ts";
 import { ifUnanswered } from "../errors.ts";
-import { exactPhoneName, phoneName, platformName } from "../extensions.ts";
+import { apart, exactPhoneName, phoneName, platformName } from "../extensions.ts";
 import { afterRinging, targetName } from "../groups.ts";
 import { leadingTo } from "../our-numbers.ts";
 import { useSite } from "../site.ts";
@@ -32,10 +32,12 @@ type Open =
   | { dialog: "new-person" }
   | { dialog: "delete" }
   | { dialog: "pair" }
+  | { dialog: "desk-phone" }
   | { dialog: "unanswered" }
   | { dialog: "remove"; device: Device };
 
 const OutsideOf = later(async () => (await import("./line-pages.tsx")).OutsideOf, PartNotLoaded);
+const AskOffice = later(async () => (await import("./line-pages.tsx")).AskOffice, PartNotLoaded);
 
 export function ExtensionPage({ number }: { number: string }) {
   const site = useSite();
@@ -43,6 +45,8 @@ export function ExtensionPage({ number }: { number: string }) {
   const { data, reload } = loaded;
   const groups = useLoad(api.groups);
   const numbers = useLoad(api.numbers);
+  const offices = useLoad(api.offices);
+  const [office, setOffice] = useState<number>();
   const loadVoicemail = useCallback(
     (background: boolean, signal: AbortSignal) => api.voicemail(number, background, signal),
     [number],
@@ -52,8 +56,9 @@ export function ExtensionPage({ number }: { number: string }) {
   const close = () => setOpen(null);
   const once = useOnce();
   const adding = useTwoSteps(async (confirm) => {
-    const phone = await ifUnanswered("phone_unanswered", api.addDeskPhone(number, confirm));
+    const phone = await ifUnanswered("phone_unanswered", api.addDeskPhone(number, office, confirm));
     adding.back();
+    close();
     once.show(`Set up a desk phone for ${number}`, (close) => (
       <NewPhoneLogin
         number={number}
@@ -88,6 +93,7 @@ export function ExtensionPage({ number }: { number: string }) {
   const { name, devices, seconds, next = null } = extension;
   const places = { extensions: data ?? [], groups: groups.data ?? [] };
   const leading = leadingTo(number, numbers.data ?? []);
+  const isOneOffice = offices.data?.length === 1;
   return (
     <>
       <p className="back">
@@ -118,18 +124,33 @@ export function ExtensionPage({ number }: { number: string }) {
             <Phone
               key={device.username}
               device={device}
+              offices={offices.data ?? []}
               onRemove={() => setOpen({ dialog: "remove", device })}
             />
           ))}
         </ul>
       )}
-      <FormError error={addDeskPhone.error} />
+      {(offices.data?.length ?? 0) > 1 && (
+        <p className="hint">
+          <Link href="/offices">Say where desk phones stand</Link>
+        </p>
+      )}
+      <FormError error={isOneOffice ? addDeskPhone.error : null} />
       <div className="buttons">
-        <Button look="main" onClick={() => addDeskPhone.submit()} aria-disabled={addDeskPhone.busy}>
+        <Button
+          look="main"
+          onClick={() => (isOneOffice ? addDeskPhone.submit() : setOpen({ dialog: "desk-phone" }))}
+          aria-disabled={addDeskPhone.busy}
+        >
           Add a desk phone
         </Button>
         <Button onClick={() => setOpen({ dialog: "pair" })}>Pair a mobile phone</Button>
       </div>
+      {open?.dialog === "desk-phone" && (
+        <Suspense fallback={null}>
+          <AskOffice {...{ number, action: addDeskPhone }} onChange={setOffice} onClose={close} />
+        </Suspense>
+      )}
       <ConfirmStep
         steps={adding}
         title={`Add a desk phone to ${number}?`}
@@ -216,7 +237,17 @@ export function ExtensionPage({ number }: { number: string }) {
   );
 }
 
-function Phone({ device, onRemove }: { device: Device; onRemove: () => void }) {
+interface PhoneProps {
+  device: Device;
+  offices: Office[];
+  onRemove: () => void;
+}
+
+function Phone({ device, offices, onRemove }: PhoneProps) {
+  const { kind, office } = device;
+  // With one office there is nothing to say.
+  const isAsked = kind === "desk" && offices.length > 1;
+  const name = offices.find(({ id }) => id === office)?.name;
   return (
     <li>
       <div>
@@ -225,6 +256,11 @@ function Phone({ device, onRemove }: { device: Device; onRemove: () => void }) {
           {device.name !== null && `${platformName(device)}, `}
           username <span className="mono">{device.username}</span>, added {date(device.created_at)}
         </p>
+        {isAsked && (
+          <p>
+            {name ? `It stands in ${apart(name)}.` : "Nobody has said in which office it stands."}
+          </p>
+        )}
       </div>
       <Button onClick={onRemove} aria-label={`Remove ${exactPhoneName(device)}`}>
         Remove

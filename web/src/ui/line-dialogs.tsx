@@ -1,11 +1,10 @@
-// Changing what is there: a line, the order of the lines, the limits, and an office.
+// Changing what is there: a line, the order of the lines, and the limits.
 
 import { useState } from "react";
 
 import { api, type Limits, type LineList, type Office, type PhoneLine } from "../api.ts";
 import { apart } from "../extensions.ts";
 import {
-  AREA_CODES,
   count,
   differences,
   errorAt,
@@ -24,7 +23,7 @@ import { shownNumber } from "../our-numbers.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { ConfirmStep, useTwoSteps } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
-import { Button, Field, FormError, NAME_RULE, Select, Submit } from "./form.tsx";
+import { Button, Field, FormError, NAME_RULE, Submit } from "./form.tsx";
 import { useAction } from "./hooks.ts";
 import {
   LimitFields,
@@ -94,17 +93,6 @@ export function RenameLine({ line, ...props }: Props & { line: PhoneLine }) {
       title={`Rename the line ${apart(line.name)}`}
       name={line.name}
       save={(name) => api.renameLine(line.id, name)}
-    />
-  );
-}
-
-export function RenameOffice({ office, ...props }: Props & { office: Office }) {
-  return (
-    <Rename
-      {...props}
-      title={`Rename the office ${apart(office.name)}`}
-      name={office.name}
-      save={(name) => api.renameOffice(office.id, name)}
     />
   );
 }
@@ -194,7 +182,7 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
   );
 }
 
-function Changed({ name, from, to }: { name: string; from: string; to: string }) {
+export function Changed({ name, from, to }: { name: string; from: string; to: string }) {
   return (
     <>
       <dt>{name}</dt>
@@ -401,66 +389,5 @@ export function ChangeLimits({
         <p>{whatCanBeCalled(allowed)}</p>
       </ConfirmStep>
     </>
-  );
-}
-
-export function ChangeAreaCode({ office, onChanged, onClose }: Props & { office: Office }) {
-  const site = useSite();
-  const [code, setCode] = useState(office.area_code ?? "");
-  const steps = useTwoSteps(async (confirm) => {
-    const answer = await api.changeAreaCode(office.id, code || null, confirm);
-    site.refreshStatus();
-    onChanged();
-    closeAndFocusTitle(onClose);
-    site.say(...saidOf(`The area code of ${apart(office.name)} was changed.`, answer));
-  });
-  const error = errorAt(steps.first.error, "area_code");
-  const title = `Area code of ${apart(office.name)}`;
-  return (
-    <>
-      <Dialog title={title} onClose={onClose} busy={steps.first.busy}>
-        <form onSubmit={steps.first.submit}>
-          <AreaCodeField value={code} onChange={setCode} error={error} />
-          <FormError error={error ? null : steps.first.error} />
-          <div className="buttons">
-            <Submit action={steps.first} busy="Looking at it">
-              Change the area code
-            </Submit>
-            <CloseButton>Cancel</CloseButton>
-          </div>
-        </form>
-      </Dialog>
-      <ConfirmStep steps={steps} title={title} act="Change the area code" busy="Changing">
-        <dl className="which">
-          <Changed name="Area code" from={office.area_code ?? "nothing"} to={code || "nothing"} />
-        </dl>
-      </ConfirmStep>
-    </>
-  );
-}
-
-interface AreaCodeProps {
-  value: string;
-  onChange: (code: string) => void;
-  error: unknown;
-}
-
-export function AreaCodeField({ value, onChange, error }: AreaCodeProps) {
-  return (
-    <Select
-      label="Area code of the office"
-      hint="For numbers with eight digits, which people dial without it."
-      value={value}
-      onChange={onChange}
-      error={error}
-      required
-    >
-      <option value="">Choose one</option>
-      {Object.entries(AREA_CODES).map(([code, name]) => (
-        <option key={code} value={code}>
-          {name}
-        </option>
-      ))}
-    </Select>
   );
 }

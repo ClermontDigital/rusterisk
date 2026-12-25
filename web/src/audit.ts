@@ -115,6 +115,7 @@ export function describe(entry: AuditEntry): Line {
 /** Where it means something that there is nothing. */
 const NOTHING: Record<string, string> = {
   shows: "the main number of the line",
+  office_of_phones: "nobody knew",
   own_minutes_a_day: "as many as everybody",
 };
 
@@ -214,6 +215,12 @@ function change(entry: AuditEntry): string {
       return `${by} changed the group ${group}`;
     case "remove_group":
       return `${by} removed the group ${group}`;
+    case "add_office":
+      return `${by} added the office ${entry.office ?? "?"}`;
+    case "remove_office":
+      return `${by} removed the office ${entry.office ?? "?"}`;
+    case "place_desk_phones":
+      return `${by} said where desk phones stand`;
     case "change_office":
       return `${by} changed the office ${entry.office ?? "?"}`;
     case "rename_office":

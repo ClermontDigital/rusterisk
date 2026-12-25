@@ -9,6 +9,8 @@ export interface Device {
   kind: "desk" | "mobile";
   name: string | null;
   platform: Platform | null;
+  /** Where a desk phone stands, if somebody has said it. A server may not say. */
+  office?: number | null;
   created_at: string;
 }
 
@@ -272,9 +274,16 @@ export interface Office {
   name: string;
   /** Null while nobody has said it. */
   area_code: string | null;
+  /** Phones that call from there are in this office. */
+  networks: string[];
   /** Its phone lines, in the order in which calls try them. */
   lines: number[];
+  /** How many are said to stand here. */
+  desk_phones: number;
 }
+
+/** What of an office needs a confirmation. */
+export type OfficeSettings = Pick<Office, "area_code" | "networks">;
 
 /** Whether the engine uses lines. Null while nobody knows. */
 export type LinesState = "used" | "not_used_yet" | null;
@@ -403,6 +412,10 @@ export interface NewLine extends LineSettings {
 /** Said with a change that takes the last route for calls to 000 away from an office. */
 export interface Without {
   without_emergency?: boolean;
+}
+
+export interface AddedOffice extends LinesApplied {
+  id: number;
 }
 
 export interface AddedLine extends LinesApplied {
@@ -725,22 +738,26 @@ export const api = {
   /** The same, for the notices to find out which phones there are. */
   extensionsUnseen: (signal: AbortSignal) =>
     request<Extension[]>("GET", LIST, { background: true, unseen: true, signal }),
-  /** Without `minutes` it calls nobody outside. Null: as long as everybody. */
+  /**
+   * Without `minutes` it calls nobody outside. Null: as long as everybody. The office is where its
+   * desk phone stands.
+   */
   addExtension: (
     number: string,
     name: string,
     minutes: null | undefined,
+    office: number | undefined,
     confirm: Confirmation | null,
   ) => {
-    const body = { number, name, minutes_a_day: minutes };
+    const body = { number, name, minutes_a_day: minutes, office };
     return asked<NewExtension>("POST", "extensions", body, confirm, LIST);
   },
   renameExtension: (number: string, name: string) =>
     request<Applied>("PATCH", `extensions/${seg(number)}`, { body: { name }, shownBy: LIST }),
   deleteExtension: (number: string) =>
     request<Applied>("DELETE", `extensions/${seg(number)}`, { shownBy: LIST }),
-  addDeskPhone: (number: string, confirm: Confirmation | null) =>
-    asked<NewPhone>("POST", `extensions/${seg(number)}/devices`, {}, confirm, LIST),
+  addDeskPhone: (number: string, office: number | undefined, confirm: Confirmation | null) =>
+    asked<NewPhone>("POST", `extensions/${seg(number)}/devices`, { office }, confirm, LIST),
   offerPairing: (number: string, confirm: Confirmation | null) =>
     asked<Pairing>("POST", `extensions/${seg(number)}/pairing`, {}, confirm),
   /** A phone may have used the code meanwhile. The answer is "not_found" then. */
@@ -808,8 +825,15 @@ export const api = {
 
   offices: (background: boolean, signal?: AbortSignal) =>
     request<Office[]>("GET", OFFICES, { background, signal }),
-  changeAreaCode: (id: number, area_code: string | null, confirm: Confirmation | null) =>
-    asked<LinesApplied>("PATCH", `${OFFICES}/${id}`, { area_code }, confirm, OFFICES),
+  addOffice: (office: OfficeSettings & { name: string }, confirm: Confirmation | null) =>
+    asked<AddedOffice>("POST", OFFICES, office, confirm, OFFICES),
+  changeOffice: (id: number, change: Partial<OfficeSettings>, confirm: Confirmation | null) =>
+    asked<LinesApplied>("PATCH", `${OFFICES}/${id}`, change, confirm, OFFICES),
+  removeOffice: (id: number, confirm: Confirmation | null) =>
+    asked<LinesApplied>("DELETE", `${OFFICES}/${id}`, {}, confirm, OFFICES),
+  /** Null: nobody knows where they stand. */
+  placeDeskPhones: (office: number | null, phones: string[], confirm: Confirmation | null) =>
+    asked<LinesApplied>("PUT", "desk-phones/office", { office, phones }, confirm, LIST),
   renameOffice: (id: number, name: string) =>
     request<Applied>("PUT", `${OFFICES}/${id}/name`, { body: { name }, shownBy: OFFICES }),
 

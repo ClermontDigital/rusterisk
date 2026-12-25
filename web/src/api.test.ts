@@ -57,7 +57,10 @@ test("what the page asks by itself is marked, so that it does not keep a session
   assert.equal(await marked(() => api.audit(null, null, true)), true);
   assert.equal(await marked(() => api.status(false)), false);
   assert.equal(await marked(() => api.extensions(false)), false);
-  assert.equal(await marked(() => api.addExtension("101", "Front desk", undefined, null)), false);
+  assert.equal(
+    await marked(() => api.addExtension("101", "Front desk", undefined, undefined, null)),
+    false,
+  );
 });
 
 test("nobody waits as long for the status as for anything else", async (t) => {
@@ -264,10 +267,10 @@ test("a lost change is known again only when what shows it was loaded", async ()
   ];
 
   for (const change of [
-    () => api.addExtension("101", "Anna", undefined, null),
+    () => api.addExtension("101", "Anna", undefined, undefined, null),
     () => api.renameExtension("101", "Anna"),
     () => api.deleteExtension("101"),
-    () => api.addDeskPhone("101", null),
+    () => api.addDeskPhone("101", undefined, null),
     () => api.removePhone("d1"),
     () => api.newPerson("101", "Ben", null),
   ]) {

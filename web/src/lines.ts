@@ -357,6 +357,9 @@ export const KNOWN = "How the provider knows us";
 export const FIELDS: Record<string, string> = {
   area_code: "Area code",
   office: "Office",
+  phone_networks: "Networks of the phones there",
+  desk_phones: "Desk phones",
+  office_of_phones: "Where they stand",
   server: "Server of the provider",
   sign_in: "Signs in with a user name and a password",
   user: "User name",

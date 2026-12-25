@@ -80,6 +80,8 @@ export function whatNeedsIt({ details }: ApiError): string {
     if (why === "target") return `calls to ${whose} go to it`;
     if (why === "callback") return `it is rung when emergency services call back on ${whose}`;
     if (why === "line") return `${whose} is on it`;
+    if (why === "office") return `${whose} is in it`;
+    if (why === "desk_phone") return `a desk phone of ${whose} stands there`;
     return `${whose} uses it`;
   });
   if (typeof more === "number" && more > 0) uses.push(`${more} more need it`);

@@ -27,7 +27,6 @@ import { useSite } from "../site.ts";
 import { ConfirmStep, useTwoSteps } from "../ui/confirm.tsx";
 import { Field, FormError, LoadState, NAME_RULE, Select, Submit } from "../ui/form.tsx";
 import { useLoad } from "../ui/hooks.ts";
-import { AreaCodeField } from "../ui/line-dialogs.tsx";
 import {
   LimitFields,
   MinutesOfLine,
@@ -36,6 +35,7 @@ import {
   ProviderFields,
 } from "../ui/line-form.tsx";
 import { Link, navigate, PageTitle } from "../ui/navigation.tsx";
+import { AreaCodeField } from "../ui/office-dialogs.tsx";
 import { CallbackField } from "../ui/route-dialogs.tsx";
 import { CopyButton } from "../ui/secret.tsx";
 import { canAdd, NotUsed, WhyNoneCanBeAdded } from "./lines.tsx";

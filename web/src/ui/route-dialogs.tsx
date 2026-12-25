@@ -5,7 +5,15 @@ import { useState } from "react";
 import { ApiError, api, type Extension, type LineList, type PhoneLine } from "../api.ts";
 import { apart, inOrder } from "../extensions.ts";
 import { extensionName } from "../groups.ts";
-import { meansForHelp, type NoRoute, saying, tryAgain, whatThen, withoutRoute } from "../help.ts";
+import {
+  meansForHelp,
+  type NoRoute,
+  saying,
+  tryAgain,
+  whatThen,
+  whatTheyShow,
+  withoutRoute,
+} from "../help.ts";
 import { errorAt, FIELDS, NOBODY, saidOf } from "../lines.ts";
 import { shownNumber } from "../our-numbers.ts";
 import { useSite } from "../site.ts";
@@ -95,12 +103,17 @@ export function MeansIt({ last: { offices, isMeant, setMeant } }: { last: LastRo
 /** In the second step of every change that can mean something for calls to 000. */
 export function MeansForHelp({ steps, list }: { steps: TwoSteps; list: LineList }) {
   if (steps.needed === null) return null;
-  const { offices, lines } = meansForHelp(steps.needed);
+  const { offices, lines, phones } = meansForHelp(steps.needed);
   return (
     <>
       {offices.map((office) => (
         <p key={office.id}>
           <strong>{whatThen(office)}</strong>
+        </p>
+      ))}
+      {phones.map((office) => (
+        <p key={office.id}>
+          <strong>{whatTheyShow(office)}</strong>
         </p>
       ))}
       {/* Before lines are used, nobody can have tried one. */}
