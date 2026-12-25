@@ -1240,6 +1240,52 @@ if [ "$part" = replace ]; then
   has 'one sentence says what that cuts' "$W/out" 'Nothing of engine runs, so starting it cuts no call.'
   want 'and not that it ends every call' "$(grep -c 'This ends every call' "$W/out")" 0
 
+  section 'An engine that is started when nothing of the engine runs'
+  for x in 0 1 11; do
+    fresh
+    docker compose stop engine > /dev/null 2>&1
+    calls 1 1 "$x"
+    swap yes engine "$F"
+    end=$?
+    if [ "$x" = 0 ]; then
+      want 'calls says 0 about the new engine: it is kept, and .env names it' "$end $(engine)" '0 yes f f'
+      continue
+    fi
+    want "calls says $x about the new engine: it stays, and .env names the old one" "$end $(engine)" '1 yes f e'
+    has 'it says so, where to look, how to keep it and when to go back' "$W/out" \
+      "The new engine runs. Nothing of the engine ran before it, so it stays, and the old one does not come back by itself. .env still names the old one. What calls says stands above. Look again: docker compose exec server rusterisk-server calls   To keep the new one, once that ends with 0: ./replace engine $F   It runs already, so that ends no call, whatever its question says. To go back, only if the old one is not what had failed, and not while a call to 000 is up: ./replace engine $E"
+    want 'and it does not say that the old one comes back' "$(grep -c 'The old one' "$W/out")" 0
+    before=$(started engine)
+    calls 0
+    swap yes engine "$F"
+    want 'then the command that it names for keeping it, once calls says 0: .env names it, and it was not started again' \
+      "$? $(engine) $(started engine)" "0 yes f f $before"
+  done
+  for x in 0 1; do
+    fresh
+    docker compose stop engine > /dev/null 2>&1
+    calls 1 1 "$x"
+    swap yes engine "$E"
+    end=$?
+    if [ "$x" = 0 ]; then
+      want 'the engine that .env names is started, and calls says 0 about it: it ends well' "$end $(engine)" '0 yes e e'
+      has 'its last line names the log in place of the same command' "$W/out" \
+        'Let two phones call each other. If they do not hear each other: docker compose logs engine'
+      continue
+    fi
+    want "the engine that .env names is started, and calls says $x about it: it runs, and the script ends with 1" \
+      "$end $(engine)" '1 yes e e'
+    has 'it says so' "$W/out" \
+      'The engine runs, and it is the one that .env names, so there is no other to go back to. It is not started again.'
+    want 'and its last line names no way back' "$(tail -n 1 "$W/out" | grep -c './replace')" 0
+  done
+  fresh
+  docker compose stop engine > /dev/null 2>&1
+  swap yes engine "$G"
+  want 'a new engine that ends after 2 s: the old one gets one try, and runs' "$? $(engine)" '1 yes e e'
+  want 'and the last line says that nobody has asked about it after that start, and where to look' "$(tail -n 1 "$W/out")" \
+    'After this start nobody has asked whether the engine has the site of this server. Look: docker compose exec server rusterisk-server calls'
+
   section 'A compose file that names an image of its own'
   fresh
   printf 'services:\n  engine:\n    image: %s\n' "$E" > compose.override.yaml
