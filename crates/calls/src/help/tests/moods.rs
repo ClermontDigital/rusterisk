@@ -206,7 +206,7 @@ impl World {
                 it.rings.get_or_insert(now);
                 false
             }
-            News::IsUnusable => true,
+            News::IsUnusable | News::IsGone => true,
             News::Refuses(_) => it.tries_left == 0,
         };
         if is_over {
