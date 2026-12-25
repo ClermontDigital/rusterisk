@@ -113,7 +113,8 @@ The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory 
 
 | Thread | Owns |
 |---|---|
-| Network | The sockets for SIP, the connections of apps, and `Sip` |
+| Network | The sockets for SIP, and `Sip` |
+| Apps | The connections of apps and pages, which the front for pages brings to `ws.sock`. Each has shown its key or its ticket before anything of it reaches the network thread, and one that is slow or silent holds up nobody else. **Planned:** the front does not bring any yet |
 | Exchange | `Exchange`: every call and all the rules |
 | Sound | The sockets for sound, and `Sound` |
 | Link | The connection of the server. Reads and checks a whole site without holding up a call |
@@ -1111,6 +1112,8 @@ These are for tests only, and an engine in an office has none of them. If one is
 | `RUSTERISK_TEST_PHONE_PORT` | Another port for desk phones |
 | `RUSTERISK_TEST_LINE_PORTS` | Other ports for lines, such as `5072-5091` |
 | `RUSTERISK_TEST_SOCKET` | Another place for `engine.sock` |
+| `RUSTERISK_TEST_APPS_SOCKET` | Another place for `ws.sock` |
+| `RUSTERISK_TEST_APP_SOUND_PORT` | Another port than 3478 for the sound of apps and pages |
 | `RUSTERISK_TEST_DATA` | Another folder than `/var/lib/engine` |
 | `RUSTERISK_TEST_SENTENCE` | `notes`: as long as there is no recording of the sentence, a desk phone that calls 000 in vain hears notes in its place. Only an engine that is built with the feature `faults` plays them |
 
