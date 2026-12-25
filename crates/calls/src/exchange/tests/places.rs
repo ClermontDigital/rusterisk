@@ -64,6 +64,10 @@ fn ends(out: &[Output]) -> Ends {
 impl Bench {
     /// Dials 000 without waiting for the sentence.
     fn dial_only(&mut self, n: u64, one: &One) -> Ends {
+        self.dial_with(n, one, Some(sdp("offer of the caller")))
+    }
+
+    fn dial_with(&mut self, n: u64, one: &One, offer: Option<Sdp>) -> Ends {
         let leg = urgent(n);
         let out = self.signal(SignalEvent::Called {
             leg,
@@ -74,7 +78,7 @@ impl Bench {
             dialled: Dialled::parse("000").unwrap(),
             unknown: None,
             shown: None,
-            sdp: Some(sdp("offer of the caller")),
+            sdp: offer,
         });
         ends(&out)
     }
@@ -641,6 +645,41 @@ fn a_sentence_that_begins_anew_is_protected_only_as_long_as_there_is_time() {
     assert_eq!(bench.dial_only(20, &stranger(5)), [(20, Cause::Full)]);
     bench.ready(urgent(3));
     assert_eq!(bench.dial(21, &stranger(5)), [(3, Cause::MadeRoom)]);
+}
+
+/// Such a phone gets our offer and says with its reply where it listens. Until then nobody can know
+/// whether anybody is there.
+#[test]
+fn a_call_that_waits_for_a_reply_keeps_its_place_as_long_as_there_is_time() {
+    let begun = || {
+        let mut bench = Bench::new();
+        for n in 1..=4 {
+            assert_eq!(bench.dial_with(n.into(), &stranger(n), None), []);
+            bench.ours(urgent(n.into()), T0);
+        }
+        bench
+    };
+    let second = Duration::from_secs(1);
+    let mut bench = begun();
+    for n in 100..121 {
+        assert_eq!(bench.dial_only(n, &stranger(5)), [(n, Cause::Full)]);
+        assert_eq!(bench.pass(second), []);
+    }
+    assert_eq!(bench.dial(200, &stranger(5)), [(1, Cause::MadeRoom)]);
+
+    // With a reply in time, it is heard whole. With a later one, it goes on as long as nobody else
+    // needs the place.
+    for (after, expected) in [(20, (300, Cause::Full)), (22, (1, Cause::MadeRoom))] {
+        let mut bench = begun();
+        bench.pass(second * after);
+        for n in 1..=4 {
+            let (leg, id, sdp) = (urgent(n), T0, sdp("their answer"));
+            bench.signal(SignalEvent::Accepted { leg, id, sdp });
+            bench.ready(leg);
+        }
+        bench.pass(NOT_WHOLE);
+        assert_eq!(bench.dial_only(300, &stranger(5)), [expected]);
+    }
 }
 
 #[test]

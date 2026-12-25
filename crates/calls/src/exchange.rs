@@ -493,10 +493,9 @@ impl Exchange {
     fn sound(&mut self, now: Duration, event: SoundEvent, out: &mut Vec<Output>) {
         let leg = event.leg();
         if let Some(mut help) = leg.and_then(|leg| self.take_help(leg)) {
-            // If the sentence begins anew, it has not been heard whole any more. So whether the
-            // place is kept until then goes by the time that is left now.
-            let is_ready = matches!(event, SoundEvent::Ready { .. });
-            if is_ready && help.listener.heard_since.is_some() {
+            // The sentence begins, perhaps not for the first time. Whether the place is kept until
+            // it has been heard whole goes by the time that is left now.
+            if matches!(event, SoundEvent::Ready { .. }) {
                 help.listener.is_protected = self.has_time(now, help.whose.as_ref(), out);
             }
             return self.step(now, help, out, |help, office| help.sound(event, office));
