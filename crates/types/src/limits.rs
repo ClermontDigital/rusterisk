@@ -379,7 +379,8 @@ pub const BROKEN_ROWS_TOLD: usize = 100;
 pub const DROPPED_SENDERS_TOLD: usize = 10;
 /// Of how many phones the status names a second place where they sign in.
 pub const SECOND_PLACES_TOLD: usize = 20;
-/// A phone has a second place if it goes back twice within this time to an address that it had left.
+/// A phone has a second place if it comes back twice within this time to an address that it had
+/// left, with the `Call-ID` that it had there.
 pub const SECOND_PLACE_WITHIN: Duration = HOUR;
 /// The status names it until so long after the last time.
 pub const SECOND_PLACE_TOLD_FOR: Duration = DAY;
@@ -516,7 +517,10 @@ mod tests {
     /// What a protocol says, or what matters to nobody outside the file. Everything else belongs in
     /// this one.
     const OF_THEIR_OWN: [(&str, &[&str]); 4] = [
-        ("calls", &["CHECK_EVERY", "ROUND_TIME", "TRIES"]),
+        (
+            "calls",
+            &["CHECK_EVERY", "COMPLAIN_EVERY", "ROUND_TIME", "TRIES"],
+        ),
         (
             "sip",
             &[
