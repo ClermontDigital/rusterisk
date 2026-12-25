@@ -309,6 +309,36 @@ test("the dialog says that a code was not used once it has looked after its end"
   await until("it is closed", () => !page.dialog());
 });
 
+test("a code is not said to be unused while it may still be good for the server", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const NOTHING = "Nothing was paired with it.";
+  const { answers } = site();
+  let looks = 0;
+  const page = open("/extensions/101", {
+    ...answers,
+    "GET extensions": (...asked) => {
+      looks += 1;
+      return answers["GET extensions"]?.(...asked);
+    },
+    "POST extensions/101/pairing": () => ({
+      ...PAIRING,
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    }),
+  });
+  await showCode(page);
+  // The clock of this page can be wrong by more than this.
+  pass(603_000);
+  await page.sees("This code is too old.");
+  const before = looks;
+  await until("the page has looked again and again", () => looks > before + 5);
+  assert.ok(!page.says(NOTHING));
+  pass(4_000);
+  await page.sees(NOTHING);
+  await page.click(CANCEL);
+  await until("it is closed", () => !page.dialog());
+});
+
 test("closing the dialog cancels the code", async () => {
   const { answers, cancelled } = site();
   const page = open("/extensions/101", answers);
