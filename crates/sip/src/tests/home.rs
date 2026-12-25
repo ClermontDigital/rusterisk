@@ -340,7 +340,7 @@ fn a_phone_away_from_home_is_asked_where_it_is() {
     world.got_one(there, "ACK");
     world.wait(65.0);
     // It says nothing in the call. Outside of it, it replies, and then not any more.
-    for (says_yes, phone) in [(true, Presence::Mute), (false, Presence::Gone)] {
+    for (says_yes, phone) in [(true, Presence::Outside), (false, Presence::Gone)] {
         world.phones_say_yes = says_yes;
         world.wait(1.0);
         world.events.clear();
