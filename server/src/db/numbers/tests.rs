@@ -22,6 +22,7 @@ fn one(written: &str) -> NewNumber {
         number: dialled(written),
         name: None,
         target: NumberGoesTo::Extension(number("101")),
+        when_closed: None,
     }
 }
 
@@ -41,6 +42,7 @@ async fn change(
         numbers,
         line,
         target,
+        when_closed: None,
     };
     make(db, &Change::ChangeNumbers(to)).await
 }

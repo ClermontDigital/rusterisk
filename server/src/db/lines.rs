@@ -7,7 +7,7 @@
 use std::{net::Ipv4Addr, time::SystemTime};
 
 use ::types::{
-    Dialled, FullNumber, GroupId, Net, NumberKind, OfficeId, Private, Secret, TrunkId,
+    Dialled, FullNumber, GroupId, Net, NumberKind, OfficeId, Private, ScheduleId, Secret, TrunkId,
     limits::{
         CALLS_PER_TRUNK, LOCAL_ADDRESSES_PER_TRUNK, NETWORKS_PER_TRUNK, NUMBERS,
         TRUNK_NETWORK_BITS, TRUNK_PORTS, TRUNKS,
@@ -22,6 +22,7 @@ use super::{
     changes::{Changed, LineIs, Made, NewPort, What},
     extension_id_from, found, from_unix_seconds,
     groups::{Use, User, Uses, Why},
+    hours::{self, HoursError},
     offices::{Office, office},
     problem,
     proof::Proven,
@@ -105,6 +106,21 @@ pub struct Number {
     pub name: Option<DisplayName>,
     pub line: TrunkId,
     pub target: NumberTarget,
+    pub when_closed: Option<WhenClosed>,
+}
+
+/// Where a call goes instead while these hours are closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhenClosed {
+    pub hours: ScheduleId,
+    pub target: NumberTarget,
+}
+
+/// The same, as somebody asks for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhenClosedGoesTo {
+    pub hours: ScheduleId,
+    pub target: NumberGoesTo,
 }
 
 /// Where a call to one goes.
@@ -1129,6 +1145,43 @@ pub(super) async fn resolve(
     })
 }
 
+/// The hours, and what stands in the three columns for where calls go while they are closed.
+pub(super) struct ClosedColumns {
+    pub hours: Option<u32>,
+    pub goes_to: Option<&'static str>,
+    pub extension: Option<String>,
+    pub group: Option<u32>,
+}
+
+pub(super) async fn resolve_closed(
+    connection: &mut SqliteConnection,
+    to: Option<&WhenClosedGoesTo>,
+    hours: Place,
+    target: Place,
+) -> Result<ClosedColumns, DbError> {
+    let Some(to) = to else {
+        return Ok(ClosedColumns {
+            hours: None,
+            goes_to: None,
+            extension: None,
+            group: None,
+        });
+    };
+    hours::name_of(connection, to.hours)
+        .await
+        .map_err(|error| match error {
+            DbError::NotFound => HoursError::NotThere(hours).into(),
+            other => other,
+        })?;
+    let (goes_to, extension, group) = resolve(connection, &to.target, target).await?;
+    Ok(ClosedColumns {
+        hours: Some(to.hours.0),
+        goes_to: Some(goes_to),
+        extension: extension.map(|id| id.to_string()),
+        group: group.map(|id| id.0),
+    })
+}
+
 /// For the record and the mail: where calls to a number go. The first is the word that is stored
 /// for it, and the second is the number of the extension or the name of the group.
 pub(super) fn target_in_words(kind: &str, who: &str) -> String {
@@ -1139,6 +1192,10 @@ pub(super) fn target_in_words(kind: &str, who: &str) -> String {
         "closed" => "closed".into(),
         _ => "not in use".into(),
     }
+}
+
+pub(super) fn closed_in_words(target: &str, hours: &str) -> String {
+    format!("{target}, by the hours {hours}")
 }
 
 /// The first five, because the others help nobody in a mail.
@@ -1223,6 +1280,12 @@ impl InWords<'_> {
             NumberGoesTo::Closed => target_in_words("closed", ""),
             NumberGoesTo::NotInUse => target_in_words("not_in_use", ""),
         })
+    }
+
+    /// The same for where they go while hours are closed.
+    pub async fn when_closed(&mut self, to: &WhenClosedGoesTo) -> Result<String, DbError> {
+        let hours = hours::name_of(&mut *self.connection, to.hours).await?;
+        Ok(closed_in_words(&self.goes_to(&to.target).await?, &hours))
     }
 
     async fn extension(&mut self, id: ExtensionId) -> Result<String, DbError> {
@@ -1435,18 +1498,27 @@ pub(super) async fn read_numbers(
             problem_with("Has no name: that is not valid.");
             None
         });
-        let extension = extension_id_from(row, "extension_id")?;
-        let group: Option<i64> = row.try_get("group_id")?;
-        let group = group.and_then(|id| u32::try_from(id).ok()).map(GroupId);
-        let target = match (text(row, "goes_to")?, extension, group) {
-            (Some("extension"), Some(id), None) => NumberTarget::Extension(id),
-            (Some("messages"), Some(id), None) => NumberTarget::Messages(id),
-            (Some("group"), None, Some(id)) => NumberTarget::Group(id),
-            (Some("closed"), None, None) => NumberTarget::Closed,
-            (Some("not_in_use"), None, None) => NumberTarget::NotInUse,
-            _ => {
-                problem_with("Counts as not in use: where calls go is not valid.");
-                NumberTarget::NotInUse
+        let target = target_from(row, "goes_to", "extension_id", "group_id")?;
+        let target = target.unwrap_or_else(|| {
+            problem_with("Counts as not in use: where calls go is not valid.");
+            NumberTarget::NotInUse
+        });
+        let when_closed = match row.try_get::<Option<i64>, _>("hours")? {
+            None => None,
+            Some(hours) => {
+                let columns = ["closed_goes_to", "closed_extension_id", "closed_group_id"];
+                let [goes_to, extension, group] = columns;
+                let target = target_from(row, goes_to, extension, group)?;
+                let when_closed = u32::try_from(hours).ok().zip(target);
+                if when_closed.is_none() {
+                    problem_with(
+                        "Always goes the same way: where calls go after hours is not valid.",
+                    );
+                }
+                when_closed.map(|(hours, target)| WhenClosed {
+                    hours: ScheduleId(hours),
+                    target,
+                })
             }
         };
         numbers.push(Number {
@@ -1454,9 +1526,30 @@ pub(super) async fn read_numbers(
             name,
             line: TrunkId(line),
             target,
+            when_closed,
         });
     }
     Ok(numbers)
+}
+
+/// `None` if what is stored in these columns is not valid.
+fn target_from(
+    row: &SqliteRow,
+    goes_to: &str,
+    extension: &str,
+    group: &str,
+) -> Result<Option<NumberTarget>, DbError> {
+    let extension = extension_id_from(row, extension)?;
+    let group: Option<i64> = row.try_get(group)?;
+    let group = group.and_then(|id| u32::try_from(id).ok()).map(GroupId);
+    Ok(match (text(row, goes_to)?, extension, group) {
+        (Some("extension"), Some(id), None) => Some(NumberTarget::Extension(id)),
+        (Some("messages"), Some(id), None) => Some(NumberTarget::Messages(id)),
+        (Some("group"), None, Some(id)) => Some(NumberTarget::Group(id)),
+        (Some("closed"), None, None) => Some(NumberTarget::Closed),
+        (Some("not_in_use"), None, None) => Some(NumberTarget::NotInUse),
+        _ => None,
+    })
 }
 
 /// `None` until there is a line.

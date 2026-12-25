@@ -276,6 +276,7 @@ async fn the_first_line_brings_everything_that_it_needs() {
             name: None,
             line: id,
             target: NumberTarget::Extension(person),
+            when_closed: None,
         }]
     );
     let site = site(&db).await;

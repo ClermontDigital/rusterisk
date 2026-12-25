@@ -1,6 +1,6 @@
 //! Our numbers in the public network, and where calls to them go.
 
-use ::types::{FullNumber, TrunkId};
+use ::types::{FullNumber, ScheduleId, TrunkId};
 use axum::{
     Json,
     extract::{Path, State},
@@ -13,13 +13,14 @@ use super::{
     AppState, Body, Outcome,
     credentials::Asked,
     error::{ApiError, Detailed},
+    even_null,
     lines::{LinesOutcome, TargetView, goes_to, number},
     to_the_end,
 };
 use crate::{
     db::{
         Caller, Change, NUMBERS_AT_ONCE, NewNumber, NewNumbers, Number, NumbersChange, Outside,
-        Place, Stored,
+        Place, Stored, WhenClosed, WhenClosedGoesTo,
     },
     types::{DisplayName, ExtensionNumber, Invalid},
 };
@@ -37,8 +38,28 @@ pub struct NumberView {
     /// Whether it is what people see who are called over its line. It stays as long as the line.
     is_main: bool,
     target: TargetView,
+    /// Null: always the same way.
+    when_closed: Option<WhenClosedView>,
     /// The extensions that show it to people whom they call.
     shown_by: Vec<String>,
+}
+
+/// Where calls go instead while these hours are closed.
+#[derive(Serialize)]
+struct WhenClosedView {
+    hours: u32,
+    target: TargetView,
+}
+
+impl WhenClosedView {
+    /// With hours that the engine is not told of, calls always go the same way.
+    fn of(closed: WhenClosed, stored: &Stored) -> Option<Self> {
+        let is_there = stored.hours.iter().any(|it| it.id == closed.hours);
+        is_there.then(|| Self {
+            hours: closed.hours.0,
+            target: TargetView::of(closed.target, stored),
+        })
+    }
 }
 
 impl NumberView {
@@ -52,6 +73,9 @@ impl NumberView {
             line: number.line.0,
             is_main: line.is_some_and(|line| line.main_number == number.number),
             target: TargetView::of(number.target, stored),
+            when_closed: number
+                .when_closed
+                .and_then(|closed| WhenClosedView::of(closed, stored)),
             shown_by: shown_by.map(|it| it.number.to_string()).collect(),
         }
     }
@@ -80,6 +104,24 @@ struct NewNumberFields {
     #[serde(deserialize_with = "Option::deserialize")]
     name: Option<String>,
     target: Value,
+    #[serde(deserialize_with = "Option::deserialize")]
+    when_closed: Option<WhenClosedFields>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhenClosedFields {
+    hours: u32,
+    target: Value,
+}
+
+impl WhenClosedFields {
+    fn goes_to(self, target: Place) -> Result<WhenClosedGoesTo, Detailed> {
+        Ok(WhenClosedGoesTo {
+            hours: ScheduleId(self.hours),
+            target: goes_to(target, self.target)?,
+        })
+    }
 }
 
 pub async fn create(
@@ -96,6 +138,10 @@ pub async fn create(
                 Detailed::from(ApiError::from(invalid)).at(Place::at("numbers.name", at))
             })?,
             target: goes_to(Place::at("numbers.target", at), new.target)?,
+            when_closed: new
+                .when_closed
+                .map(|closed| closed.goes_to(Place::at("numbers.when_closed.target", at)))
+                .transpose()?,
         })
     });
     let change = Change::AddNumbers(NewNumbers {
@@ -117,6 +163,9 @@ pub struct ChangeNumbers {
     numbers: Vec<String>,
     line: Option<u32>,
     target: Option<Value>,
+    /// `null`: always the same way.
+    #[serde(default, deserialize_with = "even_null")]
+    when_closed: Option<Option<WhenClosedFields>>,
 }
 
 pub async fn change(
@@ -130,6 +179,14 @@ pub async fn change(
         target: target
             .map(|target| goes_to(Place::field("target"), target))
             .transpose()?,
+        when_closed: match asked.fields.when_closed {
+            None => None,
+            Some(closed) => Some(
+                closed
+                    .map(|closed| closed.goes_to(Place::field("when_closed.target")))
+                    .transpose()?,
+            ),
+        },
     });
     to_the_end(async move {
         asked.confirmation.save(&state, &change).await?;

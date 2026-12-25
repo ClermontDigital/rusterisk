@@ -51,6 +51,7 @@ async fn with_numbers() -> (tempfile::TempDir, Db, TrunkId, TrunkId) {
         number: dialled(written),
         name: None,
         target: NumberGoesTo::Closed,
+        when_closed: None,
     });
     let numbers = numbers.into();
     let new = Change::AddNumbers(NewNumbers { line, numbers });
@@ -184,6 +185,7 @@ async fn a_number_stays_visible_while_an_extension_shows_it() {
         numbers: vec![full(REPAIRS)],
         line: Some(sales),
         target: None,
+        when_closed: None,
     });
     assert_eq!(shown_by(make(&db, &gone).await), ["101"]);
     assert_eq!(shown_by(remove(&db, line, true).await), ["101"]);

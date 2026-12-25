@@ -404,7 +404,7 @@ A route must state who may call it. A route without a rule is refused.
 | `DELETE /api/v1/device` | device | `200 {"applied":bool}`. Signs this phone out |
 | `DELETE /api/v1/devices/{username}` | admin | `200 {"applied":bool}`. Revokes a lost phone |
 | `GET /api/v1/device/calls/{call_id}` | device | `{"state":"ringing", "answered" or "ended"}`, or 404 `call_not_found`. See "Waking a mobile phone" |
-| `GET /api/v1/audit?only=emergencies&before={id}&limit={1 to 100}` | admin | `{"entries":[{"id","at","clock_wrong":bool,"refused","action","who":{"kind","name"},"address","extension","device","account","office","office_id","group","group_id","line","line_id","changes":[{"what","from","to"}],"numbers","number","call":{"at","more","more_tried","more_connected"}}],"more":bool}`, in the order in which they came, the last one first, 50 unless `limit` says otherwise. With `only=emergencies` come only the entries about calls to emergency numbers, also those that the server cannot read, and `more` is about those alone. Any other value of `only` is refused like a wrong `limit`, and so is any name but these three. `at` is when the entry was written. `clock_wrong` is worked out when somebody asks. It is true if `at` is later than a minute from now: then the clock was wrong when the entry was written, or it is wrong now. False only says that nothing was noticed, never that the time is right. `extension` to `number` say what it was about: `account` is the account that was changed or tried, and `number` the emergency number that was called. `numbers` are our own in the public network, as one text: five at most, and how many more there were. `call` is null for everything but calls to emergency services, and for one that the server cannot read. In it, `at` is when the call was, or null if what the engine says about that makes no sense, and `more`, `more_tried` and `more_connected` are those of the engine, see "The record". `more_tried` is never larger than `more`. `more_connected` can be, because it is no part of `more`: a call that was answered can have an entry for its line all the same. `address` is null for what did not come over the network. `kind` is `account`, `admin-token`, `device`, `pairing-code`, `mail-link`, `command`, `system` or `unknown`, so that no account name can be mistaken for something else. `office`, `group` and `line` are names as they were then. `changes` is null for all but confirmed changes to offices, lines, numbers and limits |
+| `GET /api/v1/audit?only=emergencies&before={id}&limit={1 to 100}` | admin | `{"entries":[{"id","at","clock_wrong":bool,"refused","action","who":{"kind","name"},"address","extension","device","account","office","office_id","group","group_id","hours","hours_id","line","line_id","changes":[{"what","from","to"}],"numbers","number","call":{"at","more","more_tried","more_connected"}}],"more":bool}`, in the order in which they came, the last one first, 50 unless `limit` says otherwise. With `only=emergencies` come only the entries about calls to emergency numbers, also those that the server cannot read, and `more` is about those alone. Any other value of `only` is refused like a wrong `limit`, and so is any name but these three. `at` is when the entry was written. `clock_wrong` is worked out when somebody asks. It is true if `at` is later than a minute from now: then the clock was wrong when the entry was written, or it is wrong now. False only says that nothing was noticed, never that the time is right. `extension` to `number` say what it was about: `account` is the account that was changed or tried, and `number` the emergency number that was called. `numbers` are our own in the public network, as one text: five at most, and how many more there were. `call` is null for everything but calls to emergency services, and for one that the server cannot read. In it, `at` is when the call was, or null if what the engine says about that makes no sense, and `more`, `more_tried` and `more_connected` are those of the engine, see "The record". `more_tried` is never larger than `more`. `more_connected` can be, because it is no part of `more`: a call that was answered can have an entry for its line all the same. `address` is null for what did not come over the network. `kind` is `account`, `admin-token`, `device`, `pairing-code`, `mail-link`, `command`, `system` or `unknown`, so that no account name can be mistaken for something else. `office`, `group`, `hours` and `line` are names as they were then. `changes` is null for all but confirmed changes to offices, lines, numbers and limits |
 | `GET /api/v1/session` | anyone | `{"state":"setup", "signed_out" or "off"}`, or `{"state":"signed_in","account":{"name"},"expires_at"}` |
 | `POST /api/v1/setup/start` | anyone holding the setup code, rate limited | Body `{"code","name","password"}`. `200 {"enrolment","totp_secret","totp_url"}`. Creates nothing yet |
 | `POST /api/v1/setup/finish` | anyone holding the setup code, rate limited | Body `{"enrolment","totp"}`. `201 {"recovery_codes":[10 codes]}`, and signs in |
@@ -420,6 +420,10 @@ A route must state who may call it. A route without a rule is refused.
 | `POST /api/v1/groups` | admin | Body as above without `id`, with every field. `201 {"id","applied":bool}` |
 | `PATCH /api/v1/groups/{id}` | admin | Body: any of these fields. What is not there stays as it is. `200 {"applied":bool}` |
 | `DELETE /api/v1/groups/{id}` | admin | `200 {"applied":bool}`, or `409 in_use` if a `next` or a number leads to it |
+| `GET /api/v1/hours` | admin | `{"zone","items":[{"id","name","zone","week","special","is_open":bool}]}`, in the order of their names. See "Hours" below |
+| `POST /api/v1/hours` | admin | Body `{"name","zone","week","special"}`, all four. `201 {"id","applied":bool}` |
+| `PUT /api/v1/hours/{id}` | admin | Body as above: it takes the place of what was there. `200 {"applied":bool}` |
+| `DELETE /api/v1/hours/{id}` | admin | `200 {"applied":bool}`, or `409 in_use` if calls to a number go by them |
 | `GET /api/v1/offices` | admin | `[{"id","name","area_code","networks","lines":[ids],"desk_phones"}]`. `area_code` is null until somebody has set it, and `desk_phones` is how many name this office. See "Offices" |
 | `POST /api/v1/offices` | admin, confirmed | Body `{"name","area_code","networks"}`, all three. `201 {"id","applied","lines"}` |
 | `PUT /api/v1/offices/{id}/name` | admin | Body `{"name"}`. `200 {"applied":bool}` |
@@ -436,9 +440,9 @@ A route must state who may call it. A route without a rule is refused.
 | `DELETE /api/v1/lines/{id}/proof` | admin | It was not right after all. `200 {"applied","lines"}` |
 | `PUT /api/v1/lines/order` | admin, confirmed | Body `{"lines":[ids]}`, each line once. `200 {"applied","lines"}` |
 | `PUT /api/v1/lines/{id}/name` | admin | Body `{"name"}`. `200 {"applied":bool}` |
-| `GET /api/v1/numbers` | admin | `[{"number","name","line","is_main":bool,"target","shown_by":[extensions]}]`, in the order of the numbers. See "Numbers" |
-| `POST /api/v1/numbers` | admin, confirmed | Body `{"line":id,"numbers":[{"number","name","target"}]}`, 1 to 100 of them. `201 {"applied","lines"}` |
-| `PATCH /api/v1/numbers` | admin, confirmed | Body `{"numbers":[numbers],"target","line"}`. The same for all of them, and what is not there stays as it is. `200 {"applied","lines"}` |
+| `GET /api/v1/numbers` | admin | `[{"number","name","line","is_main":bool,"target","when_closed","shown_by":[extensions]}]`, in the order of the numbers. See "Numbers" |
+| `POST /api/v1/numbers` | admin, confirmed | Body `{"line":id,"numbers":[{"number","name","target","when_closed"}]}`, 1 to 100 of them. `201 {"applied","lines"}` |
+| `PATCH /api/v1/numbers` | admin, confirmed | Body `{"numbers":[numbers],"target","when_closed","line"}`. The same for all of them, and what is not there stays as it is. `200 {"applied","lines"}` |
 | `DELETE /api/v1/numbers` | admin, confirmed | Body `{"numbers":[numbers]}`. `200 {"applied","lines"}` |
 | `PUT /api/v1/numbers/{number}/name` | admin | Body `{"name"}`, or null for none. `200 {"applied":bool}` |
 | `GET /api/v1/limits` | admin | `{"minutes_a_day","extension_minutes_a_day","allowed":[kinds]}`, or null until there has been a line |
@@ -472,8 +476,18 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 
 - **None of this needs a confirmation,** because it only leads calls from one phone of the site to another.
 - **A new person** keeps the place of the extension in its groups, and what happens when nobody answers. Whoever looks after the phones changes that if it is not right any more.
-- **What stands beside the code of an error,** where that says more: `field` is the field of the request that is wrong, and `at` which one of the `members`, counted from 0. `in_use` has `used_by`, a list of `{"kind":"extension", "group", "line" or "number","id","name","why":"member", "next", "target", "callback", "line", "main_number", "shown", "office" or "desk_phone"}` with at most 10 of them, and `more`, how many others there are. `breaks_rule` has `row` and `rule`, in the words of `problems` in the status: a `next` that leads in a circle, or to more than 5 places one after the other, has the row `then of extension 101`.
+- **What stands beside the code of an error,** where that says more: `field` is the field of the request that is wrong, and `at` which one of the `members`, counted from 0. `in_use` has `used_by`, a list of `{"kind":"extension", "group", "line" or "number","id","name","why":"member", "next", "target", "hours", "callback", "line", "main_number", "shown", "office" or "desk_phone"}` with at most 10 of them, and `more`, how many others there are. `breaks_rule` has `row` and `rule`, in the words of `problems` in the status: a `next` that leads in a circle, or to more than 5 places one after the other, has the row `then of extension 101`.
 - **The codes:** `400` with `invalid_members`, `invalid_member`, `invalid_seconds` or `invalid_target`. `409` with `extension_exists` or `number_exists`, whichever has the number, `name_exists`, `site_full`, `in_use` or `breaks_rule`.
+
+**Hours.** They say when somebody is there, so that calls to a number go somewhere else at all other times. Only numbers use them, see `when_closed` there. A site has at most 50, and none of them needs a confirmation.
+
+- `week` is a list of `{"day":"monday","from":"08:30","to":"17:00"}`. Each day can have three openings at most, a day without one is closed, and `to` can be `24:00`. No two of a day overlap. What goes on after midnight is written as two.
+- `special` has up to 50 days that differ, such as public holidays: `{"date":"2026-12-25","name":"Christmas Day","open":[]}`. `open` is a list of `{"from","to"}` and counts in place of the week. Empty: closed all day. `name` is null or up to 40 letters. Days that are over stay in there until somebody takes them out.
+- `zone` is a time zone such as `Australia/Perth`, or null for the one of the site, which stands beside `items` in the list.
+- `is_open` is how the engine sees it at this moment.
+- **Hours that the engine would refuse** are left out of the site, and `problems` in the status has the row `hours Office`. Calls then go as if it was open.
+- **The `id`** stays the same for as long as they exist, and no others ever get it.
+- **The codes,** with `field` and `at` as above: `400` with `invalid_name`, `invalid_zone`, `invalid_opening`, `too_many_openings`, `too_many_days` or `day_twice`. `404 not_found`. `409` with `name_exists`, `site_full` or `in_use`.
 
 **Offices.** A new site has one, and can have up to 10. Which office a phone is in decides which lines its calls take, and which address emergency services see. "Offices, lines and numbers" says how the call engine finds out.
 
@@ -543,11 +557,12 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 **Numbers.** Each number belongs to a line, and says where a call to it goes. The main number of a line is one of them. It comes with the line and has `is_main`. A site has at most 500.
 
 - **To add them,** each is written as people dial it from the office of the line, and comes back as `+61755501235`. A number that begins with 13, 1300 or 1800 is fine here, because nobody has to show it. `target` is the same as in a line, and `name` is null or up to 40 letters. New ones need the three settings that a new line needs. To change or to remove some never does.
+- **`when_closed`** is null, or `{"hours":id,"target":target}`: while these hours are closed, calls go to this `target`, and otherwise to the one of the number. Null: always the same way. It is the same for all numbers of one request, also for a main number, and a change of it is one of the number. So it needs the confirmation, and stands in the mail and the record.
 - **To change or to remove them,** they are written as the list has them. Each is there once.
 - **All of them or none.** If one of them is wrong, nothing is changed.
 - **A number for the messages of somebody who takes none** rings the extension instead. The status has a problem that says so.
 - **A main number stays on its line.** Whoever wants to move or remove it chooses another one for the line first. Until then the answer is `409 in_use`, with the kind `line` and `main_number` for `why`.
-- **The codes,** with `field` and `at` as above: `400` with `invalid_numbers` if there are none, more than 100 or one twice, `invalid_number`, `invalid_name`, `invalid_target` or `invalid_line`. `404 number_not_found`. `409` with `number_exists`, or without a field with `numbers_full`, `setting_missing` or `in_use`.
+- **The codes,** with `field` and `at` as above: `400` with `invalid_numbers` if there are none, more than 100 or one twice, `invalid_number`, `invalid_name`, `invalid_target`, `invalid_hours` or `invalid_line`. `404 number_not_found`. `409` with `number_exists`, or without a field with `numbers_full`, `setting_missing` or `in_use`.
 - **The mail and the record** have the numbers themselves, five at most, and how many more there were.
 
 **Who can call outside.** Each extension can have two things of its own for its calls to the outside. Calls to emergency services need neither of them, and nothing here limits them.
@@ -610,10 +625,9 @@ None of these exists yet. A route moves into the table above together with the c
 | GET | `/api/v1/lines` | also right `calls` | Without the name that a line signs in with |
 | GET | `/api/v1/numbers` | also right `calls` | Also which extensions show it |
 | POST, PATCH, DELETE | Countries, addresses of pages that can call | admin, confirmed | Only a change of a name needs no confirmation |
-| POST, PATCH, DELETE | Hours | admin | |
 | PUT | `/api/v1/device/push` | device | Also has `app`, the bundle ID or package name. `409 other_app` if the server has no keys for that app |
 
-**What is in use cannot be deleted.** Groups, extensions and lines follow that rule today. The server compares the whole site before and after each change, so nobody can bring it into a state that the engine refuses.
+**What is in use cannot be deleted.** Groups, hours, extensions and lines follow that rule today. The server compares the whole site before and after each change, so nobody can bring it into a state that the engine refuses.
 
 **The password of a line** can be written and never read. A new `server` needs it again in the same request, or whoever changes the address would be sent the password. As long as the server cannot open it, a new sign-in name needs it as well.
 
