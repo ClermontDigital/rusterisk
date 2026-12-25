@@ -235,8 +235,7 @@ pub enum Presence {
     /// It has replied before, and now it replies neither in the call nor to the usual question
     /// outside it. That one counts only if the phone is signed in at the address that the call
     /// comes from. For everybody else, only the question in the call counts. Or it has begun anew
-    /// and says that it does not know this call (481). Only that last one is told so far: a phone
-    /// that falls silent is `Mute`.
+    /// and says that it does not know this call (481).
     Gone,
     /// It does not reply, and nothing says that it is gone.
     Mute,
