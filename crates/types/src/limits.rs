@@ -605,6 +605,7 @@ mod tests {
         (
             "sip",
             &[
+                "APART",
                 "AT_LEAST",
                 "COMPLAIN_EVERY",
                 "COUNT_STRANGERS_FOR",
@@ -620,12 +621,14 @@ mod tests {
                 "MOST_SIGNED",
                 "MOST_STRANGERS",
                 "NONCES",
+                "OUR_CONTACTS",
                 "REST",
                 "RETRY_AFTER",
                 "RINGING",
                 "ROUND_TRIP",
                 "SAY_EVERY",
                 "SELDOM",
+                "SHORT",
                 "SIP_PORT",
                 "SOON",
                 "USERNAME",
