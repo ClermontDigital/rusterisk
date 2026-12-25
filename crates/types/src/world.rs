@@ -120,7 +120,7 @@ impl Net {
     }
 
     fn size(&self) -> u128 {
-        let most = if self.address.is_ipv4() { 32 } else { 128 };
+        let most: u32 = if self.address.is_ipv4() { 32 } else { 128 };
         let free = most.saturating_sub(u32::from(self.bits));
         1_u128.checked_shl(free).unwrap_or(u128::MAX)
     }
