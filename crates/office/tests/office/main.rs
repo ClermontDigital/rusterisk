@@ -4,6 +4,7 @@
 
 mod calls;
 mod common;
+mod help;
 mod homes;
 mod odd;
 mod rounds;
