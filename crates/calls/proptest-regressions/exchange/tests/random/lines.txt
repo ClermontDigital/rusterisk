@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 22bbd6af85f0ce71b99fdfbdf5f81258a636e9fa4f66def15e6deace55c8907b # shrinks to lines = [(1, false), (1, false)], most_legs = 60, has_sentence = true, acts = [Dial { who: Index(0), can: None }, Dial { who: Index(0), can: None }, Settle, Touch { leg: Index(9223372036854775808), does: Ring { early: Some("80") } }]
