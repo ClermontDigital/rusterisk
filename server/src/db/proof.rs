@@ -15,8 +15,8 @@ use sqlx::{Row, SqliteConnection};
 
 use super::{
     Action, DbError,
-    changes::Changed,
-    lines::{Given, LineError, LineIs, line},
+    changes::{Changed, LineIs},
+    lines::{Given, LineError, line},
     unix_seconds,
 };
 
