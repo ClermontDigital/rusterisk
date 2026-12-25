@@ -1150,7 +1150,7 @@ impl Exchange {
 
     /// A phone that was removed is out of its calls at once, except out of an emergency call. So is
     /// one with a new password, because someone else may have the old one, or the phone, and one that
-    /// is of another kind now.
+    /// is of another kind now. A line that was removed is out of them in the same way.
     fn change_site(&mut self, now: Duration, site: Arc<Site>, out: &mut Vec<Output>) {
         let old = std::mem::replace(&mut self.site, Arc::clone(&site));
         let before = sign_ins(&old);
@@ -1171,7 +1171,7 @@ impl Exchange {
         for n in calls {
             if let Some(call) = self.take_out(n) {
                 self.step(now, call, out, |call: &mut Call, office| {
-                    call.keep_only(&devices, office)
+                    call.keep_only(&devices, &lines, office)
                 });
             }
         }
