@@ -90,10 +90,11 @@ pub const ENDED_BYTES: usize = 4 * KB;
 pub const ENDED_TIME: Duration = Duration::from_secs(32);
 pub const ENDED_CALLS: usize = 500;
 
-// Calls to emergency services. Three are counted apart in all that follows: a device at the address
-// where it is signed in, the same device at all its other addresses together, and a stranger. That
-// is an address from which nobody has signed in, or over TLS the name of a phone that was given.
-// "All strangers" are two counts as well: those on local networks, and those over TLS.
+// Calls to emergency services. Three are counted apart in all that follows: a device at its home,
+// the same device at all its other addresses together, and a stranger. That is an address from
+// which nobody has signed in, or over TLS the name of a phone that was given. An app or a browser
+// counts once, wherever it is. "All strangers" are two counts as well: those on local networks, and
+// those over TLS.
 
 /// For a device, twice: see above.
 pub const EMERGENCY_CALLS_PER_DEVICE: usize = 2;
@@ -318,6 +319,11 @@ pub const DEVICES_PER_EXTENSION: usize = 10;
 /// How many phones the exchange knows as signed in. Twice, for those of the old site and of the new
 /// one, which may still be on its way.
 pub const PHONES_SIGNED_IN: usize = 2 * DEVICES;
+/// A desk phone's home can move after so long without a sign-in from there. Only the time counts in
+/// which we run.
+pub const HOME_MISSING: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// It moves to the first address where the phone stays for so long.
+pub const HOME_STAYS: Duration = Duration::from_secs(60 * 60);
 /// Of what a phone says about itself.
 pub const MODEL_CHARACTERS: usize = 60;
 /// Two for each office.

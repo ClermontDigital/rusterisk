@@ -22,6 +22,8 @@ use tracing::warn;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use types::{Net, limits};
 
+use crate::complaints::Discreet;
+
 const SITE_FILE: &str = "RUSTERISK_SITE_FILE";
 const ADDRESS: &str = "RUSTERISK_ADDRESS";
 const LISTEN: &str = "RUSTERISK_LISTEN";
@@ -112,7 +114,7 @@ impl StartError {
 
 fn rows(broken: &[Broken]) -> String {
     let told = broken.iter().take(limits::BROKEN_ROWS_TOLD);
-    let told = told.map(|Broken { row, rule }| format!("\n  {row}: {rule}"));
+    let told = told.map(|Broken { row, rule }| format!("\n  {}: {rule}", Discreet(row)));
     let more = broken.len().saturating_sub(limits::BROKEN_ROWS_TOLD);
     let more = (more > 0).then(|| format!("\n  and {more} more"));
     told.chain(more).collect()
@@ -747,6 +749,15 @@ mod tests {
         assert_eq!(text(most).lines().count(), 1 + most);
         assert!(text(most).ends_with("extension 99: Wrong."));
         assert!(text(most + 5).ends_with("\n  and 5 more"));
+    }
+
+    #[test]
+    fn a_broken_row_shows_only_the_beginning_of_the_name_of_a_phone() {
+        let broken = Broken {
+            row: "device d3f9c2a81b7e4d605".into(),
+            rule: "Wrong.".into(),
+        };
+        assert_eq!(rows(&[broken]), "\n  device d3f9...: Wrong.");
     }
 
     #[test]
