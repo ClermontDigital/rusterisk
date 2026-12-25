@@ -68,6 +68,8 @@ pub fn settings() -> Settings {
         external: None,
         place: Place::Office,
         local: vec!["127.0.0.0/8".parse().unwrap()],
+        machine: None,
+        line_ports: None,
         emergency_without_sign_in: true,
         log: "off".parse().unwrap(),
         phone_port,
@@ -75,6 +77,7 @@ pub fn settings() -> Settings {
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
+        no_numbers: Vec::new(),
         wants_notes: false,
         for_tests: Vec::new(),
     }
@@ -115,8 +118,12 @@ impl Office {
         change: impl FnOnce(Exchange) -> R + Send + 'static,
     ) -> Self {
         let mut threads = Threads::default();
-        let disk = threads.start_disk(folder.path().join("data")).unwrap();
-        Self::open_on(threads, disk, time, folder, settings, site, change)
+        let machine = Machine {
+            here: None,
+            confirmed: settings.machine.clone(),
+        };
+        let disk = threads.start_disk(folder.path().join("data"), machine);
+        Self::open_on(threads, disk.unwrap(), time, folder, settings, site, change)
     }
 
     /// The disk answers only once the other end is gone.
@@ -188,7 +195,7 @@ impl Office {
                 clock: engine.clock,
                 signalling: engine.signalling,
                 bridge: engine.bridge,
-                socket: engine.socket,
+                sockets: engine.sockets,
                 ports: engine.ports,
                 link: engine.link,
                 before: engine.before,
@@ -197,6 +204,7 @@ impl Office {
                 journal: engine.journal,
                 used: engine.used,
                 lookout: engine.lookout,
+                own: engine.own,
             };
             let work = engine.start(threads, runtime, GOODBYE)?;
             new_runtime()?.block_on(work.watch(asked, PATIENCE))
@@ -695,11 +703,13 @@ fn a_second_engine_with_the_same_folder_answers_nobody() {
     };
     for _ in 0..5 {
         let mut threads = Threads::default();
-        let disk = threads.start_disk(data.clone()).unwrap();
+        let disk = threads.start_disk(data.clone(), Machine::default());
         let (folder, site) = (TempDir::new().unwrap(), Some(site(1, &["101"])));
         let time = Duration::ZERO;
         let settings = settings.clone();
-        let second = Office::open_on(threads, disk, time, folder, settings, site, |it| it);
+        let second = Office::open_on(threads, disk.unwrap(), time, folder, settings, site, |it| {
+            it
+        });
         let caller = Caller000::new(second.phones);
         while !second.engine.is_finished() {
             let answer = caller.dial(Duration::from_millis(1));
@@ -881,7 +891,7 @@ fn a_kept_site_that_breaks_many_rules_still_has_phones() {
     let data = folder.path().join("data");
     std::fs::create_dir(&data).unwrap();
     let files = Folder::open(&data).unwrap();
-    let mut kept = Kept::open(files, world::machine(), RELEASE, Clock::start().now());
+    let mut kept = Kept::open(files, world::boot(), RELEASE, Clock::start().now());
     keep(&mut kept, broken);
     kept.end(Duration::ZERO);
     drop(kept);
@@ -906,7 +916,7 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
     let release = world::release();
     let begin = || {
         let files = Folder::open(&data).unwrap();
-        let mut kept = Kept::open(files, world::machine(), &release, Clock::start().now());
+        let mut kept = Kept::open(files, world::boot(), &release, Clock::start().now());
         let site = kept.choose();
         (kept, site)
     };
@@ -1012,11 +1022,48 @@ fn the_status_says_who_tries_from_where_no_phone_can_be() {
     office.close();
 }
 
+/// With a port for each of two lines.
+fn with_line_ports() -> Settings {
+    let (ports, lines) = free_ports(2);
+    drop(ports);
+    Settings {
+        line_ports: Some(lines),
+        ..settings()
+    }
+}
+
 #[test]
-fn what_it_says_to_phones_is_marked_as_signalling() {
-    let opened = Opened::new(&settings()).unwrap();
-    let mark = socket2::SockRef::from(&opened.socket).tos_v4().unwrap();
-    assert_eq!(mark, Mark::Signalling as u32);
+fn what_it_says_to_phones_and_on_lines_is_marked_as_signalling() {
+    let settings = with_line_ports();
+    let opened = Opened::new(&settings).unwrap();
+    let ports = opened
+        .lines
+        .iter()
+        .map(|it| it.local_addr().unwrap().port());
+    assert!(ports.eq(settings.line_ports.unwrap()));
+    for socket in iter::once(&opened.socket).chain(&opened.lines) {
+        let socket = socket2::SockRef::from(socket);
+        assert_eq!(socket.tos_v4().unwrap(), Mark::Signalling as u32);
+    }
+}
+
+/// They are open to the internet from the start, whether there is a line or not. So nobody there
+/// hears that this is a telephone system, not even whoever calls for help. A phone does.
+#[test]
+fn a_port_without_a_line_says_nothing() {
+    let settings = with_line_ports();
+    let lines = settings.line_ports.clone().unwrap();
+    let office = Office::open_with(settings, Some(site(1, &["101"])), |it| it);
+    office.server();
+    for port in lines {
+        let caller = Caller000::new((HERE, port).into());
+        let error = caller.dial(Duration::from_millis(100)).unwrap_err();
+        let is_silent = [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+        assert!(is_silent.contains(&error.kind()), "{error}");
+    }
+    let answer = Caller000::new(office.phones).dial(LONG).unwrap();
+    assert!(answer.starts_with("SIP/2.0 "), "{answer}");
+    office.close();
 }
 
 /// A phone that somebody has lost must not go on listening, and the other one must not wait for it.

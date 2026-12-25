@@ -1,12 +1,13 @@
-//! What holds for each call to emergency services as long as no line can take one.
+//! What holds for each call to emergency services as long as no line takes one, because the site has
+//! none or each of them refuses.
 //!
-//! While sound still gets a line ready, whoever calls waits for that. This does not say for how long
-//! that may go on.
+//! While a line is tried, whoever calls waits for that, and then the sentence has to come. No line
+//! rings here, so that it comes after `SENTENCE_AFTER` at the latest.
 //!
 //! Whoever calls hears the sentence or gets a 503, in time. That ends only if somebody hangs up or
 //! dials again, if a new call takes the place, after two minutes, or with the engine. Each such call
-//! is in the journal, in an entry of its own or as a number in one. One that signalling has refused
-//! leads to that and to nothing else.
+//! is in the journal, in an entry of its own or as a number in one, and once more for each other line
+//! that is called for it. One that signalling has refused leads to that and to nothing else.
 //!
 //! In `crates/calls`, a test holds the exact rules for who gives way and for which entries wait.
 
@@ -18,12 +19,12 @@ use std::{
 
 use link::Entry;
 use types::{
-    Caller, Cause, Clip, Dialled, Gone, LegId, RecordId, SignalEvent, SignalOrder, SoundEvent,
-    SoundOrder, WayIn, Where,
+    Caller, Cause, Clip, Destination, Dialled, Gone, LegId, RecordId, SignalEvent, SignalOrder,
+    SoundEvent, SoundOrder, TrunkId, WayIn, Where,
     limits::{
-        CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, SENTENCE_HEARD_AFTER,
-        SENTENCE_PROTECTED, SENTENCE_PROTECTED_WITHIN, SENTENCE_READY_WITHIN, SENTENCE_TIME,
-        STRANGER_CALLS,
+        CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, SENTENCE_AFTER,
+        SENTENCE_HEARD_AFTER, SENTENCE_PROTECTED, SENTENCE_PROTECTED_WITHIN, SENTENCE_READY_WITHIN,
+        SENTENCE_TIME, STRANGER_CALLS,
     },
 };
 
@@ -38,8 +39,20 @@ const ANSWER_WITHIN: Duration = SENTENCE_READY_WITHIN.saturating_add(Duration::f
 /// signed in. These share places.
 type Who = (Caller, bool, Option<IpAddr>);
 
+/// What an entry says about whoever has called.
+type Whence = (Caller, Where, Dialled);
+
 /// A request of a phone: `Call-ID`, and the number in `CSeq`.
 type Asked = (String, u64);
+
+/// A request that has no answer yet.
+#[derive(Debug)]
+struct Unanswered {
+    /// Since when it could have one.
+    since: Duration,
+    /// The call that it has become.
+    leg: Option<LegId>,
+}
 
 /// Somebody who has called for help, until that call is over.
 #[derive(Debug)]
@@ -85,6 +98,14 @@ impl Plea {
         };
         is_heard || self.is_again
     }
+
+    /// It waits for a line until now, and nothing else could happen before.
+    fn waits_for_line(&mut self, now: Duration) {
+        self.alone_since = now;
+        if let Some(by) = &mut self.goes_on_by {
+            *by = now + SENTENCE_READY_WITHIN;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -100,14 +121,18 @@ pub struct Help {
     last: BTreeMap<Who, Duration>,
     has_stopped: bool,
 
-    /// What the engine has got from phones and not answered yet, and since when.
-    waits: BTreeMap<Asked, Duration>,
+    /// What the engine has got from phones and not answered yet.
+    waits: BTreeMap<Asked, Unanswered>,
     answered: BTreeSet<Asked>,
     /// Each call that got a 200 or a 503.
     told: BTreeSet<String>,
 
     /// Calls that have no entry yet.
-    unwritten: BTreeMap<RecordId, (Caller, Where, Dialled)>,
+    unwritten: BTreeMap<RecordId, Whence>,
+    /// Those that have one, and the lines that are named in all of its entries.
+    entries: BTreeMap<RecordId, (Whence, BTreeSet<TrunkId>)>,
+    /// The lines that were called for each of them.
+    called: BTreeSet<(RecordId, TrunkId)>,
     in_vain: BTreeSet<RecordId>,
     /// Devices that have an entry, at home or elsewhere.
     known: BTreeSet<(Caller, bool)>,
@@ -145,7 +170,11 @@ impl Help {
             && is_for_help(uri)
             && !self.answered.contains(&asked)
         {
-            self.waits.entry(asked).or_insert(now);
+            let new = Unanswered {
+                since: now,
+                leg: None,
+            };
+            self.waits.entry(asked).or_insert(new);
         }
     }
 
@@ -278,6 +307,11 @@ impl Help {
     }
 
     fn comes(&mut self, now: Duration, leg: LegId, mut plea: Plea) {
+        // The exchange hears of them in the order in which they came.
+        let nameless = self.waits.values_mut().filter(|it| it.leg.is_none());
+        if let Some(first) = nameless.min_by_key(|it| it.since) {
+            first.leg = Some(leg);
+        }
         let with_place = || self.pleas.iter().filter(|(_, it)| it.has_place);
         let own: Vec<_> = with_place()
             .filter(|(_, it)| it.who == plea.who)
@@ -342,7 +376,10 @@ impl Help {
 
     pub fn calls_order(&mut self, now: Duration, order: &SignalOrder) {
         match order {
-            SignalOrder::Call { record, .. } => {
+            SignalOrder::Call { record, to, .. } => {
+                if let Destination::Trunk { trunk, .. } = to {
+                    self.called.insert((*record, *trunk));
+                }
                 let is_right = !self.in_vain.contains(record);
                 let text = format!("{order:?}");
                 self.need(is_right, "calls", "nobody waits for this call", &text);
@@ -396,9 +433,16 @@ impl Help {
         }
     }
 
-    pub fn calls_order_sound(&mut self, order: &SoundOrder) {
+    pub fn calls_order_sound(&mut self, now: Duration, order: &SoundOrder) {
         match order {
             SoundOrder::Play { leg, clips, repeat } => {
+                let Some(plea) = self.pleas.get_mut(leg) else {
+                    return;
+                };
+                if !plea.plays && !plea.tries.is_empty() {
+                    plea.waits_for_line(now);
+                    self.can_be_answered(*leg, now);
+                }
                 let Some(plea) = self.pleas.get_mut(leg) else {
                     return;
                 };
@@ -421,12 +465,32 @@ impl Help {
                     plea.plays = false;
                 }
                 if matches!(order, SoundOrder::Close { .. }) {
-                    for plea in self.pleas.values_mut() {
-                        plea.tries.remove(leg);
-                    }
+                    self.ends_try(now, *leg);
                 }
             }
             _ => {}
+        }
+    }
+
+    fn ends_try(&mut self, now: Duration, line: LegId) {
+        let mut plea = self.pleas.iter_mut();
+        let Some((leg, plea)) = plea.find(|(_, plea)| plea.tries.contains(&line)) else {
+            return;
+        };
+        let leg = *leg;
+        plea.tries.remove(&line);
+        if plea.plays {
+            plea.alone_since = now;
+        } else {
+            plea.waits_for_line(now);
+            self.can_be_answered(leg, now);
+        }
+    }
+
+    /// Until now, the phone had to wait for a line.
+    fn can_be_answered(&mut self, leg: LegId, now: Duration) {
+        for asked in self.waits.values_mut().filter(|it| it.leg == Some(leg)) {
+            asked.since = now;
         }
     }
 
@@ -444,10 +508,23 @@ impl Help {
         else {
             return;
         };
-        self.written += 1 + more;
+        self.written += more;
         self.first.remove(record);
-        let call = self.unwritten.remove(record);
-        let is_right = call.is_some_and(|call| call == (by.clone(), *address, dialled.clone()));
+        let from = (by.clone(), *address, dialled.clone());
+        let line = tried.as_ref().map(|tried| tried.trunk);
+        let is_right = if let Some(its) = self.unwritten.remove(record) {
+            self.written += 1;
+            let is_right = its == from;
+            self.entries
+                .insert(*record, (its, line.into_iter().collect()));
+            is_right
+        } else {
+            // One more about the same call has to name another line.
+            let entry = self.entries.get_mut(record);
+            entry.is_some_and(|(its, lines)| {
+                *its == from && line.is_some_and(|line| lines.insert(line))
+            })
+        };
         let text = format!("{entry:?}");
         self.need(
             is_right,
@@ -455,25 +532,26 @@ impl Help {
             "nobody has called for help like this",
             &text,
         );
-        let has_line = tried.is_some() || *connected;
-        self.need(!has_line, "calls", "there is no line", &text);
+        let was_called = line.is_none_or(|line| self.called.contains(&(*record, line)));
+        self.need(was_called, "calls", "this line was not called", &text);
+        self.need(!connected, "calls", "nobody has answered", &text);
     }
 
     // --- After each step ---
 
     pub fn look(&mut self, now: Duration) -> Vec<String> {
         let mut wrong = Vec::new();
-        for (leg, plea) in &mut self.pleas {
-            if !plea.plays && !plea.tries.is_empty() {
-                plea.alone_since = now;
-                if let Some(by) = &mut plea.goes_on_by {
-                    *by = now + SENTENCE_READY_WITHIN;
+        for (leg, plea) in &self.pleas {
+            let is_tried = !plea.tries.is_empty();
+            if !plea.plays && is_tried {
+                if plea.since + SENTENCE_AFTER < now {
+                    wrong.push((*leg, "the sentence waits too long for a line"));
                 }
             } else if !plea.plays {
                 wrong.push((*leg, "neither the sentence nor a 503"));
             } else if plea.goes_on_by.is_some_and(|by| by < now) {
                 wrong.push((*leg, "the sentence has not begun in time"));
-            } else if plea.alone_since + SENTENCE_TIME < now {
+            } else if !is_tried && plea.alone_since + SENTENCE_TIME < now {
                 wrong.push((*leg, "the sentence goes on for more than two minutes"));
             }
         }
@@ -499,8 +577,14 @@ impl Help {
             self.need(is_right, "calls", "nobody has given way", &text);
         }
 
-        let is_late = |since: Duration| since + ANSWER_WITHIN < now;
-        let late = self.waits.iter().find(|(_, since)| is_late(**since));
+        let waits_for_line = |leg: &LegId| {
+            let plea = self.pleas.get(leg);
+            plea.is_some_and(|plea| !plea.plays && !plea.tries.is_empty())
+        };
+        let is_late = |it: &Unanswered| {
+            it.since + ANSWER_WITHIN < now && !it.leg.as_ref().is_some_and(waits_for_line)
+        };
+        let late = self.waits.iter().find(|(_, it)| is_late(it));
         if let Some(asked) = late.map(|(asked, _)| asked.clone()) {
             self.waits.remove(&asked);
             let text = format!("{asked:?}");

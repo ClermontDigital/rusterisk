@@ -109,6 +109,14 @@ impl Shares {
     }
 }
 
+/// The same for each port of a line. The system gives them what it gives the one for phones, so there
+/// is nothing more to say.
+pub fn make_room_for_lines(sockets: &[std::net::UdpSocket]) {
+    for socket in sockets {
+        let _ = SockRef::from(socket).set_send_buffer_size(SEND_BUFFER);
+    }
+}
+
 /// Asks for a send buffer that is large enough. Calls work with any, so nothing ends if the system
 /// gives less. Then the status has to say so.
 pub fn make_room(socket: &std::net::UdpSocket) -> Option<&'static str> {
@@ -286,7 +294,10 @@ mod tests {
     /// The last two of these three minutes are a flood, and only what is for known phones leaves.
     #[test]
     fn during_a_flood_a_phone_still_replies_to_our_questions() {
-        let mut sip = new_sip(Arc::new(site()));
+        // What goes to a line is not for a phone, and leaves by another port.
+        let mut site = site();
+        site.trunks.clear();
+        let mut sip = new_sip(Arc::new(site));
         let (mut shares, mut out) = (Shares::default(), Out::default());
         let at = |since_start| Now {
             since_start,

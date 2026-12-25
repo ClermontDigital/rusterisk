@@ -136,6 +136,8 @@ pub type Packet = (u16, SocketAddr, Vec<u8>);
 pub struct Leg {
     pub id: LegId,
     pub joined: Option<LegId>,
+    /// Nothing at all is sent to it yet.
+    waits: bool,
     /// When the next report to this phone is due.
     pub report_at: Duration,
     /// When the next packet of the clip is due. `None` as long as it hears the other phone.
@@ -210,6 +212,7 @@ impl Leg {
         Self {
             id,
             joined: None,
+            waits: false,
             report_at: now + rtcp::wait(u16::from_be_bytes(some(random))),
             play_at: None,
             playing: None,
@@ -250,6 +253,16 @@ impl Leg {
             name: u64::from_be_bytes(some(random)),
             has_reported: false,
         }
+    }
+
+    /// Until `starts`, nothing goes out to it. Whoever calls on a line has proved nothing before it
+    /// knows of our answer, and could have named an address that is not its own.
+    pub fn waits(&mut self) {
+        self.waits = true;
+    }
+
+    pub fn starts(&mut self) {
+        self.waits = false;
     }
 
     pub fn join(&mut self, other: LegId) {
@@ -305,7 +318,7 @@ impl Leg {
     /// Begins with the clip as soon as the phone can hear it, and says so. If what both had agreed
     /// on is gone, the clip waits where it is, and no part of it is lost.
     pub fn begins_to_play(&mut self, now: Duration) -> bool {
-        if self.clip_format().is_none() {
+        if self.waits || self.clip_format().is_none() {
             (self.play_at, self.is_ready) = (None, false);
             return false;
         }
@@ -349,7 +362,7 @@ impl Leg {
     ///
     /// From the moment when both have agreed, which can be before somebody is there.
     pub fn begins_to_fill(&mut self, now: Duration) {
-        if self.fill_at.is_none() && self.is_line() && self.has_agreed() {
+        if self.fill_at.is_none() && self.is_line() && self.has_agreed() && !self.waits {
             self.fill_at = Some(now);
         }
     }
@@ -618,8 +631,10 @@ impl Leg {
                 let is_used = named.is_some_and(|named| named.sound.is_some());
                 self.stray = Some(Stray { address, is_used });
             }
-            self.sound.begin(named.and_then(|named| named.sound));
-            self.reports.begin(named.and_then(|named| named.reports));
+            let (sound, reports) = named.map_or((None, None), |it| (it.sound, it.reports));
+            let is_lost = self.is_line() && sound.is_none();
+            self.sound.begin(sound, is_lost);
+            self.reports.begin(reports, is_lost);
         }
     }
 
@@ -813,7 +828,7 @@ impl Leg {
 
     /// Lets this phone hear a frame that lies in `packet`, unless it hears a clip.
     pub fn send(&mut self, now: Duration, frame: &Frame, packet: &mut [u8]) -> Option<Packet> {
-        if self.play_at.is_some() {
+        if self.waits || self.play_at.is_some() {
             return None;
         }
         let to = self.hears_at()?;
@@ -845,6 +860,9 @@ impl Leg {
     pub fn report(&mut self, now: Now, is_last: bool) -> Option<Packet> {
         #[cfg(test)]
         assert!(!self.is_faulty, "on purpose");
+        if self.waits {
+            return None;
+        }
         let theirs = self.theirs()?;
         let sound = self.sound.found().map(|sound| sound.ip());
         let address = sound.or_else(|| self.address_at_first());

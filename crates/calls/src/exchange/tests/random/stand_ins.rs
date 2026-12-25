@@ -100,6 +100,8 @@ pub struct Sip {
     pub says: Lanes<SignalEvent>,
     /// For each `Check` on its way: the legs that the exchange knew when it wrote the list.
     known: Lanes<BTreeSet<LegId>>,
+    /// These make room for a call for help.
+    leaves: BTreeSet<LegId>,
     said: u32,
 }
 
@@ -290,6 +292,12 @@ impl Sip {
         }
     }
 
+    /// The order for that goes in the lane of the calls for help. Here, every lane is as fast as it
+    /// likes, so a list that was written after the order can arrive before it.
+    pub fn has_to_make_room(&mut self, leg: LegId) {
+        self.leaves.insert(leg);
+    }
+
     /// The exchange has written a list of the legs in this lane.
     pub fn is_checked(&mut self, which: Lane) {
         let is_new = |leg: &LegId| {
@@ -297,7 +305,8 @@ impl Sip {
             says.any(|it| matches!(it, SignalEvent::Called { leg: new, .. } if new == leg))
         };
         let here = self.legs.keys().filter(|leg| leg.lane == which);
-        let known = here.filter(|leg| !is_new(leg)).copied().collect();
+        let known = here.filter(|leg| !is_new(leg) && !self.leaves.contains(leg));
+        let known = known.copied().collect();
         self.known[usize::from(which == Lane::Ordinary)].push_back(known);
     }
 
@@ -424,6 +433,8 @@ pub struct SoundLeg {
     /// It has to play something, and has said that this can begin.
     plays: bool,
     is_ready: bool,
+    /// Whoever called has our answer, which is said once.
+    has_started: bool,
 }
 
 #[derive(Debug)]
@@ -621,6 +632,12 @@ impl Sound {
             }
             SoundOrder::Silence { leg } => {
                 self.legs.get_mut(&leg).unwrap().plays = false;
+                return true;
+            }
+            SoundOrder::Start { leg } => {
+                let it = self.legs.get_mut(&leg).unwrap();
+                assert!(!it.has_started, "{leg:?} has started before");
+                it.has_started = true;
                 return true;
             }
             SoundOrder::MakeAnswer { leg, id, .. } if self.legs[&leg].refused == Some(id) => {

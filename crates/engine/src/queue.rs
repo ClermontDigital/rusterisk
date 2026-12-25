@@ -12,11 +12,12 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
 use calls::Input;
+use sip::NewCalls;
 use types::{
     Lane, LegId, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
     limits::{EMERGENCY_LEGS, EMERGENCY_QUEUE_MESSAGES, LEGS, QUEUE_MESSAGES},
@@ -48,20 +49,42 @@ pub trait Message {
 /// A lane is crowded from three quarters full until it is half empty again. The distance keeps new
 /// calls from being refused and accepted in turns.
 #[derive(Clone, Default)]
-pub struct Crowd(Arc<AtomicUsize>);
+pub struct Crowd(Arc<Reasons>);
+
+#[derive(Default)]
+struct Reasons {
+    count: AtomicUsize,
+    /// Memory is so short that not even emergency services may call back.
+    is_last: AtomicBool,
+}
 
 impl Crowd {
-    pub fn is_here(&self) -> bool {
-        self.0.load(Ordering::Relaxed) > 0
+    pub fn new_calls(&self) -> NewCalls {
+        if self.0.is_last.load(Ordering::Relaxed) {
+            NewCalls::OnlyForHelp
+        } else if self.0.count.load(Ordering::Relaxed) > 0 {
+            NewCalls::CallsBack
+        } else {
+            NewCalls::All
+        }
     }
 
     pub fn begin(&self) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.0.count.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Once for each `begin`.
     pub fn end(&self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.count.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub fn is_last(&self, is_last: bool) {
+        self.0.is_last.store(is_last, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn is_here(&self) -> bool {
+        self.new_calls() != NewCalls::All
     }
 }
 
@@ -249,6 +272,7 @@ impl Message for Input {
             | Self::Site(_)
             | Self::Closed(_)
             | Self::ServerHere(_)
+            | Self::UsedUp(_)
             | Self::Attempts(_)
             | Self::Drain(_)
             | Self::Stop => None,
@@ -276,9 +300,12 @@ impl Message for Input {
             Self::Stop => Lane::Emergency,
             // The next call for help counts after these.
             Self::Attempts(_) => Lane::Emergency,
-            Self::Due | Self::Site(_) | Self::Closed(_) | Self::ServerHere(_) | Self::Drain(_) => {
-                Lane::Ordinary
-            }
+            Self::Due
+            | Self::Site(_)
+            | Self::Closed(_)
+            | Self::ServerHere(_)
+            | Self::UsedUp(_)
+            | Self::Drain(_) => Lane::Ordinary,
         }
     }
 }

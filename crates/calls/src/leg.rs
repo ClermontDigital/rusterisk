@@ -1,19 +1,19 @@
 //! One end of a call, and what a call can see and do while it takes a step.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::IpAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     time::Duration,
 };
 
-use link::{Entry, Site, Store};
+use link::{Budget, Entry, Site, Store};
 use types::{
-    Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, SignalOrder, SoundKind,
-    SoundOrder,
+    Cause, ContactId, DeviceId, DeviceKind, FullNumber, Lane, LegId, Maker, Random, ScheduleId,
+    SignalOrder, SoundKind, SoundOrder, TrunkId,
 };
 
-use crate::{Output, Settings};
+use crate::{Output, Settings, minutes::Minutes, plan::For};
 
 /// Where a phone has signed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,16 +26,34 @@ pub struct Place {
     pub seems_gone: bool,
 }
 
+/// What a line is good for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineNow {
+    pub has_room: bool,
+    /// The last call or question there has failed. It comes after the others and is not left out,
+    /// because this can be old.
+    pub is_down: bool,
+}
+
 pub struct Office<'a> {
     pub now: Duration,
     pub settings: &'a Settings,
     pub site: &'a Site,
+    /// The schedules that are closed now.
+    pub closed: &'a BTreeSet<ScheduleId>,
     pub places: &'a BTreeMap<DeviceId, Place>,
+    /// The lines of the site, if the call may want one.
+    pub lines: &'a BTreeMap<TrunkId, LineNow>,
+    /// For whom another call is passed on to a number outside just now.
+    pub passed_on: &'a BTreeSet<For>,
+    pub minutes: &'a Minutes,
     pub random: &'a mut dyn Random,
     /// How many more legs there can be.
     pub room: usize,
     pub last_leg: &'a mut u64,
     pub out: &'a mut Vec<Output>,
+    /// The legs that this step has ended, and why.
+    pub ended: Vec<(LegId, Cause)>,
     /// Something has broken that the step can do without.
     pub has_caught: bool,
     /// How much more a step can do before it breaks.
@@ -66,6 +84,7 @@ impl Office<'_> {
         #[cfg(test)]
         self.burn();
         self.room = self.room.saturating_add(1);
+        self.ended.push((leg.id, why));
         leg.end(why, self.out);
     }
 
@@ -111,20 +130,34 @@ pub struct End {
     pub who: link::Party,
     /// Where its sound comes from: a desk phone, an app, a browser or a line.
     pub sound: SoundKind,
+    /// Whose minutes are used up while it is in a call. Empty for whatever costs nothing.
+    pub pays: Vec<Budget>,
+    /// Of a line: which of our numbers it shows, or which one was called. A phone has none.
+    pub ours: Option<FullNumber>,
+}
+
+/// The sound of a device that has signed in from there.
+pub fn sound_of(kind: DeviceKind, address: IpAddr) -> SoundKind {
+    match kind {
+        DeviceKind::Desk => SoundKind::Desk {
+            signed_in_from: address,
+        },
+        DeviceKind::App => SoundKind::App { browser_at: None },
+        DeviceKind::Browser => SoundKind::App {
+            browser_at: Some(address),
+        },
+    }
 }
 
 impl End {
     pub fn of_device(who: link::Party, kind: DeviceKind, address: IpAddr) -> Self {
-        let sound = match kind {
-            DeviceKind::Desk => SoundKind::Desk {
-                signed_in_from: address,
-            },
-            DeviceKind::App => SoundKind::App { browser_at: None },
-            DeviceKind::Browser => SoundKind::App {
-                browser_at: Some(address),
-            },
-        };
-        Self { who, sound }
+        let (sound, pays) = (sound_of(kind, address), Vec::new());
+        Self {
+            who,
+            sound,
+            pays,
+            ours: None,
+        }
     }
 
     pub fn device(&self) -> Option<&DeviceId> {
@@ -171,13 +204,11 @@ impl Leg {
         }
     }
 
-    pub fn open(&mut self, kind: SoundKind, office: &mut Office) {
+    /// With `wait`, it hears nothing before `Start`.
+    pub fn open(&mut self, kind: SoundKind, wait: bool, office: &mut Office) {
         self.in_sound = true;
-        office.sound(SoundOrder::Open {
-            leg: self.id,
-            kind,
-            wait: false,
-        });
+        let leg = self.id;
+        office.sound(SoundOrder::Open { leg, kind, wait });
     }
 
     /// Tells everyone who has it that it is over. It takes the leg, so nothing can end twice or be

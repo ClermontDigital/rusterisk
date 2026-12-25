@@ -31,6 +31,11 @@ services:
       RUSTERISK_LISTEN: ${RUSTERISK_LISTEN:-}
       RUSTERISK_EXTERNAL_ADDRESS: ${RUSTERISK_EXTERNAL_ADDRESS:-}
       RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN: ${RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN:-}
+      # Without the first, no call goes outside but those to emergency services.
+      RUSTERISK_MOST_MINUTES_A_DAY: ${RUSTERISK_MOST_MINUTES_A_DAY:-}
+      RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY: ${RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY:-}
+      # Only after a move to another machine.
+      RUSTERISK_MACHINE: ${RUSTERISK_MACHINE:-}
       RUSTERISK_PHONES_NAME: ${RUSTERISK_PHONES_NAME:-}
       RUSTERISK_LOG: ${RUSTERISK_LOG:-}
     volumes:
@@ -40,6 +45,14 @@ services:
         target: /var/lib/engine
         bind:
           create_host_path: false
+      # The ID of the machine. Of two machines with the same disk, only the one that it belongs to
+      # signs in at a provider. The engine starts without this folder too.
+      - type: bind
+        source: /run/rusterisk
+        target: /run/rusterisk
+        read_only: true
+        bind:
+          create_host_path: true
       # Where the server connects. The volume is the engine's, and whoever else mounts it can only
       # read, which is enough to connect.
       - type: volume
@@ -210,7 +223,8 @@ services:
         bind:
           create_host_path: false
       # The ID of the machine, by which the server knows a copy of the data that comes from another
-      # one. The one folder that Docker may make, so that the server starts without it too.
+      # one. The one folder that Docker may make, so that the server and the engine start without it
+      # too.
       - type: bind
         source: /run/rusterisk
         target: /run/rusterisk

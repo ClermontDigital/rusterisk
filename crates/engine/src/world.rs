@@ -2,12 +2,14 @@
 
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Read as _},
     time::{Duration, Instant, SystemTime},
 };
 
 use tracing::warn;
 use types::{FileSum, Now, Random, Timestamp};
+
+use crate::kept::Id;
 
 /// Every thread has a copy of the same one, so that all of them count from the same start.
 #[derive(Debug, Clone, Copy)]
@@ -49,9 +51,23 @@ pub fn is_within_a_day(one: Timestamp, other: Timestamp) -> bool {
 
 /// Which start of the machine this is. All containers on it have the same one. `None`: this system
 /// does not say.
-pub fn machine() -> Option<Box<str>> {
+pub fn boot() -> Option<Box<str>> {
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     Some(id.trim().into())
+}
+
+/// Where a unit of the machine writes at each boot which one it is. The folder is in memory, so it is
+/// gone with the machine and never on a copy of its disk.
+const MACHINE: &str = "/run/rusterisk/machine";
+/// More than an ID has.
+const LONGEST_ID: u64 = 1024;
+
+/// `None`: nobody knows it.
+pub fn machine() -> Option<Id> {
+    let mut id = String::new();
+    let file = File::open(MACHINE).ok()?;
+    file.take(LONGEST_ID).read_to_string(&mut id).ok()?;
+    Id::parse(&id)
 }
 
 /// So much of the sum of a program says which one it is.

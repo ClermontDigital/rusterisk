@@ -151,6 +151,8 @@ pub struct Office {
     trace: Vec<String>,
     /// Packets that went to nobody.
     astray: Vec<String>,
+    /// What goes out for lines. Nobody replies there yet.
+    pub to_lines: Vec<(SocketAddr, Vec<u8>)>,
     /// Where a test sends packets of its own from, and what came back there.
     strangers: BTreeMap<SocketAddr, Vec<Vec<u8>>>,
     /// Every message that the phones have sent.
@@ -232,6 +234,7 @@ impl Setup {
             public: None,
             local: local.clone(),
             emergency_without_sign_in: true,
+            signs_in: true,
         };
         let sound_ports: Vec<u16> = (0..self.sound_legs)
             .map(|n| FIRST_SOUND_PORT + 2 * n)
@@ -271,6 +274,7 @@ impl Setup {
                 self.weather, self.seed, self.luck
             )],
             astray: Vec::new(),
+            to_lines: Vec::new(),
             strangers: BTreeMap::new(),
             sent: Vec::new(),
             offers_may_cross: false,
@@ -732,12 +736,14 @@ impl Office {
         let (now, mut out) = (self.moment(), sip::Out::default());
         work(&mut self.sip, now, &mut out);
         for (path, bytes) in out.packets {
-            let Path::Udp { socket: 0, remote } = path else {
-                self.astray.push(format!("sip sends to {path:?}"));
-                continue;
-            };
-            let from = SocketAddr::from((OFFICE, SIP_PORT));
-            self.send(from, remote, bytes);
+            match path {
+                Path::Udp { socket: 0, remote } => {
+                    let from = SocketAddr::from((OFFICE, SIP_PORT));
+                    self.send(from, remote, bytes);
+                }
+                Path::Udp { remote, .. } => self.to_lines.push((remote, bytes)),
+                _ => self.astray.push(format!("sip sends to {path:?}")),
+            }
         }
         for event in out.events {
             self.say(format_args!("sip   > calls  {event:?}"));

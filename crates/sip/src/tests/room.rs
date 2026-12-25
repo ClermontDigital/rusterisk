@@ -4,6 +4,7 @@ use types::{GivenName, OfferId, Presence, Rejection, Side, TrunkId, limits};
 
 use super::{registering::with_a_trunk, *};
 use crate::{
+    gate::For,
     leg::{Leg, Party},
     lines::Reach,
     message::{Parsed, parse},
@@ -476,8 +477,10 @@ fn talks(world: &mut World, n: usize, peer: &types::Caller, at: &str) -> (Caller
     };
     let mut leg = world.sip.legs.take(id).unwrap();
     leg.peer = peer.clone();
-    if matches!(peer, types::Caller::Trunk(_)) {
+    if let types::Caller::Trunk(line) = peer {
         leg.record = None;
+        // Its line lets it in.
+        world.sip.gate.keep(For::Leg(id), *line);
     }
     (leg.path, leg.invited_from) = (path(at), path(at));
     world.sip.legs.put(world.now, leg);
@@ -549,7 +552,12 @@ fn whoever_is_no_device_asks_twenty_times_a_second_in_each_call() {
         };
         for n in 0..30 {
             let is_too_much = n >= limits::REQUESTS_PER_SECOND;
-            let code = if is_too_much { "500" } else { "200" };
+            let code = match peer {
+                _ if !is_too_much => "200",
+                // After a 500, a provider may leave the line alone for minutes.
+                Trunk(_) => "491",
+                _ => "500",
+            };
             ask(&mut world, &calls[0], "OPTIONS", code);
         }
         // Another call has its own room, and hanging up needs none.

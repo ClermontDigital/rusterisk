@@ -301,11 +301,15 @@ if [ "${1:-}" = breaks ]; then
   broken 'the server can write in the folder of the socket of the engine' $y "${server}{/^        target: \/run\/engine\$/{n;d;};}"
   broken 'the server can write what a front says about its certificate' $y '/^        target: \/problem\/web$/{n;d;}'
   broken 'the server can write in the folder of a trial' $y '/^        target: \/trial$/{n;d;}'
-  broken 'the server can write where the ID of the machine is' $y '/^        target: \/run\/rusterisk$/{n;d;}'
+  broken 'the server can write where the ID of the machine is' $y "${server}{/^        target: \/run\/rusterisk\$/{n;d;};}"
+  broken 'the engine can write where the ID of the machine is' $y "${engine}{/^        target: \/run\/rusterisk\$/{n;d;};}"
   broken 'the server can write what the program for certificates says' $y '/^        target: \/certificates-state$/{n;d;}'
   broken 'Docker makes the folder of the data when it is missing' $y '/^        target: \/data$/,/create_host_path/s/create_host_path: false/create_host_path: true/'
   broken 'a mount does not say whether Docker makes its folder' $y '/^        target: \/trial$/,/create_host_path/{/^        bind:$/d;/create_host_path/d;}'
-  broken 'the server does not start without the folder of the ID of the machine' $y 's/^          create_host_path: true$/          create_host_path: false/'
+  broken 'the server does not start without the folder of the ID of the machine' $y "${server}s/^          create_host_path: true\$/          create_host_path: false/"
+  broken 'the engine does not start without that folder' $y "${engine}s/^          create_host_path: true\$/          create_host_path: false/"
+  broken 'the engine does not get the ID of the machine' $y "${engine}s/^        source: \/run\/rusterisk\$/        source: \/run\/other/"
+  broken 'the engine does not get the most minutes of a day' $y '/^      RUSTERISK_MOST_MINUTES_A_DAY: /d'
   broken 'a front has the socket of the other' $y "${phones}s/^        source: phones\$/        source: web/"
   broken 'a front has the socket that the server connects to' $y "${web}s/^        source: web\$/        source: run/"
   broken 'the data of the server lies in another folder than the scripts copy from' $y 's/^        source: \/var\/lib\/rusterisk\/server$/        source: \/var\/lib\/rusterisk\/data/'

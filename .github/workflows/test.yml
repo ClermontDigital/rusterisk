@@ -176,8 +176,9 @@ jobs:
           done
       - if: ${{ !cancelled() }}
         run: |
-          cargo test --locked --package office --no-run
-          .github/quietly.sh 10 cargo test --locked --package office --no-fail-fast
+          office=(cargo test --locked --config .github/office.toml --package office)
+          "${office[@]}" --no-run
+          .github/quietly.sh 10 "${office[@]}" --no-fail-fast
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:

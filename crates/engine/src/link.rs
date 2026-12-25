@@ -16,9 +16,10 @@ use std::{
     time::Duration,
 };
 
+use calls::OnLines;
 use link::{
-    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, OfficeStatus, Order,
-    PROTOCOL, PhoneStatus, Reader, Site, Trunk, Unreadable,
+    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, LineStatus,
+    OfficeStatus, Order, PROTOCOL, PhoneStatus, Reader, Site, Trunk, Unreadable,
 };
 use rustix::time::{ClockId, clock_gettime};
 use sip::names_an_office;
@@ -34,8 +35,8 @@ use tokio::{
 use tracing::{error, info, warn};
 use types::{
     DeviceId, DeviceKind, DisplayName, ExtensionNumber, JournalId, Lane, LegId, Net, OfficeId,
-    Timestamp,
-    limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER},
+    Timestamp, TrunkId, TrunkState,
+    limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER, STRANGE_THINGS_TOLD},
 };
 
 use crate::{
@@ -93,6 +94,9 @@ pub struct Seen {
     pub legs: usize,
     pub emergency_legs: usize,
     pub phones: Vec<PhoneStatus>,
+    pub lines: Vec<LineStatus>,
+    /// What the exchange knows of them.
+    pub on_lines: OnLines,
     /// Who tries from where no phone can be, and how often.
     pub dropped: Vec<(IpAddr, u32)>,
     /// The setting says that nobody can call for help without a sign-in, and that does not hold.
@@ -128,6 +132,8 @@ pub struct Link {
     pub is_hidden: bool,
     /// Where the phones are, as the settings say.
     pub local: Vec<Net>,
+    /// Those of the exchange.
+    pub calls: calls::Settings,
 }
 
 pub struct LinkThread {
@@ -150,6 +156,7 @@ impl LinkThread {
             is_shut,
             is_hidden,
             local,
+            calls,
         } = self.link;
         let door = Door {
             path,
@@ -165,6 +172,7 @@ impl LinkThread {
                 is_shut,
                 is_hidden,
                 local,
+                calls,
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
@@ -316,6 +324,7 @@ struct Desk {
     is_shut: bool,
     is_hidden: bool,
     local: Vec<Net>,
+    calls: calls::Settings,
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
@@ -589,11 +598,18 @@ impl Desk {
                 return false;
             }
         }
-        let before = no_way_in(self.is_shut, self.site().as_deref());
+        let old = self.site();
+        let before = no_way_in(self.is_shut, old.as_deref());
         *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(site));
         let now = no_way_in(self.is_shut, Some(site.as_ref()));
         if let Some(warning) = now.filter(|_| before.is_none()) {
             warn!("{warning}");
+        }
+        let before = about_minutes(&self.calls, old.as_deref());
+        for warning in about_minutes(&self.calls, Some(site.as_ref())) {
+            if !before.contains(&warning) {
+                warn!("{warning}");
+            }
         }
         true
     }
@@ -633,7 +649,9 @@ impl Desk {
     async fn status(&self) -> Option<Event> {
         let seen = self.look().await?;
         let site = self.site();
-        let offices = site.as_deref().map(offices);
+        let offices = site.as_deref().map(|site| offices(site, &seen.lines));
+        let lines = site.as_deref();
+        let lines = lines.map(|site| of_site(site, seen.lines, &seen.on_lines));
         let disk = self.disk.report();
         let is_on_disk = |site| disk.saved.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
         let saved = site.as_ref().is_some_and(is_on_disk);
@@ -648,6 +666,7 @@ impl Desk {
             is_shut: self.is_shut,
             is_hidden: self.is_hidden,
             local: &self.local,
+            calls: &self.calls,
             strangers_may_call_anyway: seen.strangers_may_call_anyway,
             now,
         };
@@ -662,11 +681,10 @@ impl Desk {
             memory_kb: used_kb(),
             processor_ms: processor_ms(),
             phones: seen.phones,
-            // No trunk can be called yet.
-            lines: Vec::new(),
+            lines: lines.unwrap_or_default(),
             offices: offices.unwrap_or_default(),
-            minutes: 0,
-            overseas_minutes: 0,
+            minutes: seen.on_lines.minutes,
+            overseas_minutes: seen.on_lines.overseas_minutes,
             dropped: seen.dropped,
             warnings,
         })))
@@ -684,6 +702,7 @@ struct Facts<'a> {
     is_shut: bool,
     is_hidden: bool,
     local: &'a [Net],
+    calls: &'a calls::Settings,
     strangers_may_call_anyway: bool,
     now: Timestamp,
 }
@@ -693,6 +712,8 @@ impl Facts<'_> {
     fn warnings(&self) -> Vec<Box<str>> {
         let Self { disk, journal, .. } = self;
         let nobody_can_sign_in = self.site.is_none_or(Site::nobody_can_sign_in);
+        let mut lines = self.site.into_iter().flat_map(|site| &site.trunks);
+        let signs_in = lines.any(|line| line.sign_in.as_ref().is_some_and(|it| it.register));
         let texts = [
             self.site.is_none().then(|| no_site(disk)),
             nobody_can_sign_in.then_some(NOBODY_CAN_SIGN_IN),
@@ -706,6 +727,7 @@ impl Facts<'_> {
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
             journal.is_in_memory.then_some(ONLY_IN_MEMORY),
             journal.leaves_some.then_some(LEAVES_SOME),
+            disk.about_machine.filter(|_| signs_in),
         ];
         let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, self.now);
         let failures = disk.failed_at.iter().filter(is_recent).count();
@@ -732,7 +754,8 @@ impl Facts<'_> {
             (!wide_lines.is_empty()).then(|| format!("{WIDE_LINES} {wide_lines}")),
             (!hidden.is_empty()).then(|| format!("{HIDDEN_FROM_LINES} {hidden}")),
         ];
-        let texts = texts.into_iter().flatten().map(shortened);
+        let minutes = about_minutes(self.calls, self.site);
+        let texts = texts.into_iter().flatten().chain(minutes).map(shortened);
         let more = more.iter().flatten().map(|it| shortened(it));
         let settings = self.settings.iter().map(|it| shortened(it));
         texts.chain(settings).chain(more).collect()
@@ -781,15 +804,55 @@ fn lost(entries: &Each<u64>) -> String {
     named.join(", ")
 }
 
-/// What a call to emergency services would find. No trunk can be called yet.
-fn offices(site: &Site) -> Vec<OfficeStatus> {
-    let emergency = match site.emergency.is_empty() {
-        true => EmergencyState::NoRoute,
+/// Signalling and this thread can have another site for a moment, so it counts what this one has.
+fn of_site(site: &Site, lines: Vec<LineStatus>, on_lines: &OnLines) -> Vec<LineStatus> {
+    let of_site = |mut status: LineStatus| {
+        let line = site.trunks.iter().find(|line| line.id == status.trunk)?;
+        status.lacks_password = line.lacks_password();
+        let mut others = on_lines.lines.iter();
+        if let Some(on_line) = others.find(|it| it.trunk == status.trunk) {
+            status.calls = on_line.calls.try_into().unwrap_or(u16::MAX);
+            status.minutes = on_line.minutes;
+            status.unknown.clone_from(&on_line.unknown);
+            // Where its messages come from matters more than where it wants its sound, because
+            // without that no call comes in. So those stand at the end.
+            let for_calls = std::mem::take(&mut status.unlisted);
+            let for_sound = on_line.unlisted.iter().copied();
+            let for_sound = for_sound.filter(|address| !for_calls.contains(address));
+            let all: Vec<_> = for_sound.chain(for_calls.iter().copied()).collect();
+            let too_many = all.len().saturating_sub(STRANGE_THINGS_TOLD);
+            status.unlisted = all.into_iter().skip(too_many).collect();
+        }
+        Some(status)
+    };
+    lines.into_iter().filter_map(of_site).collect()
+}
+
+/// What a call to emergency services would find. Only a line with a route counts, although the
+/// others are tried as well.
+fn offices(site: &Site, lines: &[LineStatus]) -> Vec<OfficeStatus> {
+    let is_ready = |line: TrunkId| {
+        let mut lines = lines.iter();
+        lines.any(|it| it.trunk == line && it.state == TrunkState::Ready)
+    };
+    let with_route = site.trunks.iter();
+    let with_route = with_route.filter(|line| site.emergency.iter().any(|it| it.trunk == line.id));
+    let ready: Vec<OfficeId> = with_route
+        .filter(|line| is_ready(line.id))
+        .map(|line| line.office)
+        .collect();
+    let of = |office: OfficeId| match ready.contains(&office) {
+        _ if site.emergency.is_empty() => EmergencyState::NoRoute,
+        true => EmergencyState::LineAnswers,
+        false if !ready.is_empty() => EmergencyState::OtherOffice,
         false => EmergencyState::NoTrunkAnswers,
     };
     let offices = site.offices.iter().map(|office| office.id);
     offices
-        .map(|office| OfficeStatus { office, emergency })
+        .map(|office| OfficeStatus {
+            office,
+            emergency: of(office),
+        })
         .collect()
 }
 
@@ -825,6 +888,32 @@ pub fn no_way_in(is_shut: bool, site: Option<&Site>) -> Option<&'static str> {
     let has_desk_phone = devices.any(|it| it.kind == DeviceKind::Desk);
     (is_shut && has_desk_phone).then_some(NO_WAY_IN)
 }
+
+/// For the log and for the server: which limits of the site do not hold, because the engine has
+/// smaller ones of its own.
+pub fn about_minutes(settings: &calls::Settings, site: Option<&Site>) -> Vec<&'static str> {
+    let site = site.filter(|site| !site.trunks.is_empty());
+    let Some(spending) = site.and_then(|site| site.spending.as_ref()) else {
+        return Vec::new();
+    };
+    let is_less = spending.minutes_a_day > settings.most_minutes;
+    let is_less_overseas = spending.overseas_minutes_a_day > settings.most_overseas_minutes;
+    let texts = [
+        (settings.most_minutes == 0).then_some(NO_MINUTES),
+        (is_less && settings.most_minutes > 0).then_some(FEWER_MINUTES),
+        (is_less_overseas && !spending.overseas.is_empty()).then_some(FEWER_OVERSEAS_MINUTES),
+    ];
+    texts.into_iter().flatten().collect()
+}
+
+const NO_MINUTES: &str = "RUSTERISK_MOST_MINUTES_A_DAY is missing or 0, so no call goes outside \
+     but those to emergency services.";
+
+const FEWER_MINUTES: &str = "The minutes to the outside end earlier than the pages say, because \
+     RUSTERISK_MOST_MINUTES_A_DAY is a smaller number.";
+
+const FEWER_OVERSEAS_MINUTES: &str = "The minutes overseas end earlier than the pages say, because \
+     RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY is missing or a smaller number.";
 
 /// Not true any more once desk phones can connect over 5061 from anywhere.
 const NO_WAY_IN: &str = "No desk phone can connect, and none can call 000: RUSTERISK_LOCAL_NETS \

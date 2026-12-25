@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use calls::UsedUp;
 use link::{Entry, Renumbered, Site};
 use tokio::{sync::oneshot, time};
 use tracing::info;
@@ -19,7 +20,7 @@ use types::{Now, Timestamp};
 use crate::{
     files::{Files, InUse, reserve::Reserve},
     journal::{Book, Past, shelf::Shelf},
-    kept::{Chosen, Kept, Places},
+    kept::{Chosen, Kept, Machine, Places, minutes},
     world::{self, Clock, SystemRandom},
 };
 
@@ -38,6 +39,7 @@ struct Wanted {
     takes_back: bool,
     next: Option<Next>,
     phones: Option<(Now, Places)>,
+    minutes: Option<(Now, Vec<UsedUp>)>,
     /// It has something for the disk.
     journal: Option<Arc<Mutex<Book>>>,
 }
@@ -51,7 +53,8 @@ enum Next {
 impl Wanted {
     fn is_empty(&self) -> bool {
         let has_sites = self.uses.is_some() || self.takes_back || self.next.is_some();
-        !self.ends && !has_sites && self.phones.is_none() && self.journal.is_none()
+        let has_more = self.phones.is_some() || self.minutes.is_some() || self.journal.is_some();
+        !self.ends && !has_sites && !has_more
     }
 }
 
@@ -80,6 +83,8 @@ pub struct Report {
     pub is_behind: bool,
     /// It has not answered for longer than anyone waits for it.
     pub is_slow: bool,
+    /// See `Kept::about_machine`.
+    pub about_machine: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -107,10 +112,11 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What the network has said until now, it has said without this.
+    /// What the network and the exchange have said until now, they have said without this.
     fn comes_late(&self, before: Before) {
         let mut state = self.state();
-        (state.late, state.wanted.phones) = (Some((Instant::now(), before)), None);
+        state.late = Some((Instant::now(), before));
+        (state.wanted.phones, state.wanted.minutes) = (None, None);
     }
 }
 
@@ -173,10 +179,21 @@ impl Disk {
         }
     }
 
+    /// How many minutes to the outside are used up now. The same holds as for `phones`: once the
+    /// exchange has heard of the earlier ones, it says all of them.
+    pub fn minutes(&self, now: Now, parts: Vec<UsedUp>) {
+        let mut state = self.shared.state();
+        if state.late.is_none() {
+            state.wanted.minutes = Some((now, parts));
+            self.shared.changed.notify_all();
+        }
+    }
+
     /// What the disk has said only after the engine has begun, or before there was a site.
     pub fn late(&self) -> Option<Before> {
         let (since, mut before) = self.shared.state().late.take()?;
         before.places.go_on(since.elapsed());
+        minutes::go_on(&mut before.minutes, since.elapsed());
         Some(before)
     }
 
@@ -218,12 +235,17 @@ impl Disk {
     }
 }
 
-/// What the network has to know of the last engine.
+/// What the network has to know of the last engine, and through it the exchange.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Before {
     pub places: Places,
     /// The calls for help, the oldest first.
     pub attempts: Vec<(Timestamp, Entry)>,
+    /// The minutes to the outside that are used up.
+    pub minutes: Vec<UsedUp>,
+    /// Whether lines may sign in from this machine. As long as the disk has not said that, none
+    /// does.
+    pub may_sign_in: bool,
 }
 
 /// What the last engine has left.
@@ -279,9 +301,15 @@ pub struct Opening {
     opened: oneshot::Sender<Result<(), InUse>>,
     read: oneshot::Receiver<(Clock, bool)>,
     found: oneshot::Sender<Found>,
+    machine: Machine,
 }
 
 impl Opening {
+    /// Which machine this is. Without it, nobody knows that.
+    pub fn on(self, machine: Machine) -> Self {
+        Self { machine, ..self }
+    }
+
     /// The whole life of the thread. It fails if another engine has the folder. `release` can take
     /// a while, because it reads the program.
     pub fn run<F: Files>(
@@ -306,7 +334,7 @@ impl Opening {
         let mut kept = if needs_site {
             let release = release();
             info!(%release, "looking for what the last engine has left");
-            Kept::open(files, world::machine(), &release, clock.now())
+            Kept::open(files, world::boot(), &release, clock.now())
         } else {
             Kept::open_uncounted(files, clock.now())
         };
@@ -318,6 +346,8 @@ impl Opening {
         let before = Before {
             places: kept.read_phones(clock.now().wall),
             attempts: attempts.unwrap_or_default(),
+            minutes: kept.read_minutes(clock.now().wall),
+            may_sign_in: kept.may_sign_in(&self.machine),
         };
         let mut thread = DiskThread::new(kept, clock, self.shared);
         thread.shelf = shelf;
@@ -371,6 +401,7 @@ pub fn begin(patience: Duration) -> (Disk, Opening, AtStart) {
         opened: say_opened,
         read: asked,
         found: say_found,
+        machine: Machine::default(),
     };
     let at_start = AtStart {
         opened,
@@ -490,6 +521,9 @@ impl<F: Files> DiskThread<F> {
         if let Some((now, phones)) = wanted.phones {
             self.kept.set_phones(now, phones);
         }
+        if let Some((now, parts)) = wanted.minutes {
+            self.kept.set_minutes(now, parts);
+        }
         self.book = wanted.journal.or_else(|| self.book.take());
         if let (Some(shelf), Some(book)) = (&mut self.shelf, &self.book) {
             shelf.catch_up(book, now);
@@ -518,6 +552,7 @@ impl<F: Files> DiskThread<F> {
             is_full: self.reserve.is_missing(&self.files),
             is_behind: self.kept.is_behind() || journal.is_some(),
             is_slow: false,
+            about_machine: self.kept.about_machine(),
         };
         self.shared.state().report = report;
     }
