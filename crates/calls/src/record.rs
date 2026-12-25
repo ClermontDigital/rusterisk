@@ -16,17 +16,15 @@ pub struct Record {
     pub n: u64,
     /// What everyone else knows it by.
     pub id: RecordId,
-    pub from: Caller,
     began: Duration,
     answered: Option<Duration>,
 }
 
 impl Record {
-    pub fn new(n: u64, id: RecordId, from: Caller, began: Duration) -> Self {
+    pub fn new(n: u64, id: RecordId, began: Duration) -> Self {
         Self {
             n,
             id,
-            from,
             began,
             answered: None,
         }
