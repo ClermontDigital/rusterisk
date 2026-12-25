@@ -21,12 +21,12 @@ const fn line(n: u64) -> LegId {
     }
 }
 
-fn main_number(trunk: u32) -> FullNumber {
+pub fn main_number(trunk: u32) -> FullNumber {
     FullNumber::parse(&format!("+617333344{trunk:02}")).unwrap()
 }
 
 /// One office with so many lines, each of them set up for calls for help.
-fn site_with_lines(count: u32) -> Site {
+pub fn site_with_lines(count: u32) -> Site {
     let trunk = &site_with_a_trunk().trunks[0];
     let trunks = (1..=count).map(|id| Trunk {
         id: TrunkId(id),
