@@ -18,6 +18,10 @@ export function ActivityPage() {
         Who changed what, what was refused, and calls to emergency numbers. Nobody can change this
         record here. A call can be missing, so a missing entry does not prove that nobody called.
       </p>
+      <p>
+        The times are those of the clock in the phone system. If it was wrong, an entry can stand
+        under another day.
+      </p>
       <details>
         <summary>Which calls can be missing</summary>
         <p>
@@ -140,9 +144,13 @@ function Entry({ entry }: { entry: AuditEntry }) {
   const at = timeOf(entry);
   return (
     <li className={kind}>
-      <time dateTime={at} title={dateAndTime(at)}>
-        {clockTime(at)}
-      </time>
+      {entry.clock_wrong ? (
+        <span />
+      ) : (
+        <time dateTime={at} title={dateAndTime(at)}>
+          {clockTime(at)}
+        </time>
+      )}
       <div>
         <p>
           {kind !== "change" && (
@@ -164,17 +172,21 @@ function Entry({ entry }: { entry: AuditEntry }) {
 
 /**
  * Each day once, the newest first. A call from just before midnight can be written down after it.
- * Within a day everything stays in the order of the record.
+ * Within a day everything stays in the order of the record. What has no time comes before all days,
+ * or its place would be that of a time that is wrong.
  */
 function byDay(entries: AuditEntry[]): { name: string; entries: AuditEntry[] }[] {
   const now = Date.now();
   const days = new Map<number, { name: string; entries: AuditEntry[] }>();
+  const unknown = entries.filter((entry) => entry.clock_wrong);
   for (const entry of entries) {
+    if (entry.clock_wrong) continue;
     const at = timeOf(entry);
     const start = startOfDay(Date.parse(at));
     const known = days.get(start);
     if (known === undefined) days.set(start, { name: day(at, now), entries: [entry] });
     else known.entries.push(entry);
   }
-  return [...days].sort(([a], [b]) => b - a).map(([, one]) => one);
+  const sorted = [...days].sort(([a], [b]) => b - a).map(([, one]) => one);
+  return unknown.length === 0 ? sorted : [{ name: "Time not known", entries: unknown }, ...sorted];
 }
