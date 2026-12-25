@@ -55,11 +55,20 @@ fn extension(n: u32, devices: Vec<Device>) -> Extension {
     }
 }
 
+fn office(id: u32, name: &str, area_code: Option<&str>) -> Office {
+    Office {
+        id: OfficeId(id),
+        name: DisplayName::parse(name).unwrap(),
+        area_code: area_code.map(|code| AreaCode::parse(code).unwrap()),
+    }
+}
+
 fn stored(extensions: Vec<Extension>) -> Stored {
     Stored {
+        offices: vec![office(1, "Office", None)],
         extensions,
         has_phones: true,
-        problems: Vec::new(),
+        ..Stored::default()
     }
 }
 
@@ -267,15 +276,19 @@ fn where_calls_go_that_nobody_takes_is_left_out_alone() {
 #[test]
 fn people_see_numbers_in_place_of_ids() {
     let office = stored(vec![extension(101, Vec::new())]);
-    let numbers = describe(database(), office, &facts()).numbers;
-    let name = |row: String| numbers.name(refusal(&row)).row;
+    let names = describe(database(), office, &facts()).names;
+    let name = |row: String| names.name(refusal(&row)).row;
     let (known, unknown) = (extension_id(101), extension_id(102));
     let expected = "extension 101";
     assert_eq!(*name(format!("extension {known}")), *expected);
     let expected = "then of extension 101";
     assert_eq!(*name(format!("then of extension {known}")), *expected);
+    assert_eq!(*name("office 1".into()), *"office Office");
     for same in [
         format!("extension {unknown}"),
+        format!("office {known}"),
+        "office 2".into(),
+        "trunk 1".into(),
         "device d3f9c2a81b7e4d605".into(),
         "then of group 101".into(),
         "site".into(),
@@ -283,7 +296,40 @@ fn people_see_numbers_in_place_of_ids() {
     ] {
         assert_eq!(*name(same.clone()), *same);
     }
-    assert_eq!(numbers.name(refusal("site")), refusal("site"));
+    assert_eq!(names.name(refusal("site")), refusal("site"));
+}
+
+#[test]
+fn the_engine_is_told_of_every_office() {
+    let offices = vec![
+        office(1, "Head office", Some("02")),
+        office(7, "Brisbane", None),
+    ];
+    let stored = Stored {
+        offices,
+        ..stored(Vec::new())
+    };
+    let described = describe(database(), stored, &facts());
+    assert_eq!((described.left_out, described.unusable), (vec![], vec![]));
+    let offices = described.site.offices.iter();
+    let offices = offices.map(|it| (it.id.0, it.name.as_str(), &*it.area_code));
+    let expected = [(1, "Head office", "02"), (7, "Brisbane", "07")];
+    assert_eq!(offices.collect::<Vec<_>>(), expected);
+}
+
+/// Calls to emergency services depend on them, so nobody decides that without a person.
+#[test]
+fn an_office_is_never_left_out() {
+    let twice = vec![office(1, "Head office", None), office(1, "Brisbane", None)];
+    let stored = Stored {
+        offices: twice,
+        ..stored(vec![extension(101, Vec::new())])
+    };
+    let mut described = describe(database(), stored, &facts());
+    assert_eq!(rows(&described.unusable), ["office Brisbane"]);
+    described.leave_out(&[refusal("office 1")]);
+    assert_eq!(described.site.offices.len(), 2);
+    assert_eq!(described.left_out, []);
 }
 
 #[test]

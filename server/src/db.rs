@@ -35,12 +35,12 @@ mod audit;
 mod files;
 mod journal;
 mod mail;
+mod offices;
 mod push;
 mod restored;
 mod sent;
 mod voicemail;
 
-use self::audit::{Action, Keep};
 pub use self::{
     accounts::{
         DamagedAccount, ListedAccount, NewAuthenticator, NewSession, Proof, SecondFactor, Session,
@@ -50,6 +50,7 @@ pub use self::{
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     journal::{JournalEntry, Seen},
     mail::{Claim, DueMail, DueNotice, Patience},
+    offices::Office,
     push::Sleeper,
     restored::{Recipient, Restored},
     sent::Removed,
@@ -57,6 +58,10 @@ pub use self::{
         ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
         VoicemailChange, VoicemailSettings, Wanted,
     },
+};
+use self::{
+    audit::{Action, Keep},
+    offices::read_offices,
 };
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
@@ -200,11 +205,14 @@ pub struct Device {
 /// next change may be the removal of a stolen phone.
 #[derive(Debug, Default)]
 pub struct Stored {
+    pub offices: Vec<Office>,
     pub extensions: Vec<Extension>,
     /// Whether there are any phones at all, valid or not.
     pub has_phones: bool,
     /// What was left out or replaced.
     pub problems: Vec<Broken>,
+    /// What is not valid and cannot be left out, so that the engine gets nothing.
+    pub unusable: Vec<Broken>,
 }
 
 /// A change to what the engine is told.
@@ -218,7 +226,7 @@ struct SiteChange {
 impl SiteChange {
     /// Refuses it if it breaks a rule that nothing broke before.
     async fn commit(mut self) -> Result<(), DbError> {
-        let after = site::broken(read_extensions(&mut self.tx).await?);
+        let after = site::broken(read_site(&mut self.tx).await?);
         if let Some(new) = after.into_iter().find(|row| !self.before.contains(row)) {
             return Err(DbError::BreaksRule(new));
         }
@@ -386,7 +394,7 @@ impl Db {
 
     async fn begin_site_change(&self, by: &Caller) -> Result<SiteChange, DbError> {
         let mut tx = self.begin_for(by).await?;
-        let before = site::broken(read_extensions(&mut tx).await?);
+        let before = site::broken(read_site(&mut tx).await?);
         Ok(SiteChange { tx, before })
     }
 
@@ -419,9 +427,13 @@ impl Db {
         change.commit().await
     }
 
-    /// Every extension in order of number, each with its desk phones first.
-    pub async fn extensions(&self) -> Result<Stored, DbError> {
-        read_extensions(&mut *self.pool.acquire().await?).await
+    /// What the engine is told, all from one moment. The extensions are in the order of their
+    /// numbers, each with its desk phones first.
+    pub async fn stored(&self) -> Result<Stored, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let stored = read_site(&mut tx).await?;
+        tx.commit().await?;
+        Ok(stored)
     }
 
     pub async fn rename_extension(
@@ -669,8 +681,10 @@ async fn extension_to_pair(
     Ok(row.try_get("extension_id")?)
 }
 
-async fn read_extensions(connection: &mut SqliteConnection) -> Result<Stored, DbError> {
-    // One statement, so the answer is one moment in time.
+/// Give this a transaction, so that all of it is from one moment.
+async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError> {
+    let mut stored = Stored::default();
+    stored.offices = read_offices(connection, &mut stored.unusable).await?;
     let rows = sqlx::query(
         "SELECT e.id, e.number, e.name AS display_name, e.voicemail, \
                 (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
@@ -683,7 +697,6 @@ async fn read_extensions(connection: &mut SqliteConnection) -> Result<Stored, Db
     .fetch_all(connection)
     .await?;
 
-    let mut stored = Stored::default();
     let mut current: Option<(&[u8], Option<Extension>)> = None;
     for row in &rows {
         // Compared as they are, so that two bad ones are not taken for the same.
@@ -963,6 +976,7 @@ mod tests {
 
             let number = (200 + polls).to_string();
             cut_off(add(&db, &number), polls).await;
+            cut_off(db.stored(), polls).await;
             let next = (300 + polls).to_string();
             let next = timeout(Duration::from_secs(10), add(&db, &next)).await;
             next.expect("in time").unwrap();
@@ -997,7 +1011,7 @@ mod tests {
         let watch = tokio::spawn(db.clone().until_stuck(IMPATIENT));
         for _ in 0..20 {
             sleep(IMPATIENT.look_every).await;
-            let read = timeout(Duration::from_secs(1), db.extensions()).await;
+            let read = timeout(Duration::from_secs(1), db.stored()).await;
             read.expect("nobody holds it up").unwrap();
         }
         assert!(!watch.is_finished());
@@ -1168,8 +1182,8 @@ mod tests {
         std::fs::copy(dir.path().join("test.db"), &copy).unwrap();
         let copy = Db::open(&copy).await.unwrap();
         assert_eq!(
-            copy.extensions().await.unwrap().extensions,
-            db.extensions().await.unwrap().extensions
+            copy.stored().await.unwrap().extensions,
+            db.stored().await.unwrap().extensions
         );
     }
 
@@ -1242,7 +1256,7 @@ mod tests {
             },
             has_voicemail: true,
         };
-        let described = describe(database, db.extensions().await.unwrap(), &facts);
+        let described = describe(database, db.stored().await.unwrap(), &facts);
         assert_eq!(described.left_out, []);
         assert_eq!(
             described.content().unwrap(),
@@ -1257,7 +1271,7 @@ mod tests {
         let used = new_code(&db, "101", MINUTE).await;
         let unused = new_code(&db, "101", MINUTE).await;
         pair(&db, &used).await.unwrap();
-        let before = db.extensions().await.unwrap().extensions;
+        let before = db.stored().await.unwrap().extensions;
         db.close().await;
 
         let (_files, migrations) = with_migration(
@@ -1284,7 +1298,7 @@ mod tests {
         .await;
         let path = dir.path().join("test.db");
         let db = Db::open_with(&path, &migrations).await.unwrap();
-        assert_eq!(db.extensions().await.unwrap().extensions, before);
+        assert_eq!(db.stored().await.unwrap().extensions, before);
         assert_eq!(before[0].devices.len(), 2);
         assert!(pair(&db, &unused).await.is_ok());
         // Foreign keys are back on: what belongs to the extension goes with it.
@@ -1312,7 +1326,7 @@ mod tests {
         let (_dir, db) = open().await;
         add(&db, "101").await.unwrap();
         assert!(matches!(add(&db, "101").await, Err(DbError::AlreadyExists)));
-        let extensions = db.extensions().await.unwrap().extensions;
+        let extensions = db.stored().await.unwrap().extensions;
         assert_eq!(extensions.len(), 1);
         assert_eq!(extensions[0].devices.len(), 1);
     }
@@ -1330,10 +1344,7 @@ mod tests {
         assert!(db.device_with_token(&token).await.unwrap().is_none());
         add(&db, "101").await.unwrap();
         assert!(matches!(pair(&db, &unused).await, Err(DbError::NotFound)));
-        assert_eq!(
-            db.extensions().await.unwrap().extensions[0].devices.len(),
-            1
-        );
+        assert_eq!(db.stored().await.unwrap().extensions[0].devices.len(), 1);
     }
 
     #[tokio::test]
@@ -1353,10 +1364,7 @@ mod tests {
                 .iter()
                 .all(|r| matches!(r, Ok(_) | Err(DbError::NotFound)))
         );
-        assert_eq!(
-            db.extensions().await.unwrap().extensions[0].devices.len(),
-            2
-        );
+        assert_eq!(db.stored().await.unwrap().extensions[0].devices.len(), 2);
     }
 
     #[tokio::test]
@@ -1390,7 +1398,7 @@ mod tests {
         for number in ["1000", "20", "101"] {
             add(&db, number).await.unwrap();
         }
-        let extensions = db.extensions().await.unwrap().extensions;
+        let extensions = db.stored().await.unwrap().extensions;
         let numbers: Vec<&str> = extensions.iter().map(|e| e.number.as_str()).collect();
         assert_eq!(numbers, ["20", "101", "1000"]);
     }
@@ -1405,7 +1413,7 @@ mod tests {
         }
         let changed = sqlx::query(change).bind(value).execute(&db.pool);
         assert!(changed.await.unwrap().rows_affected() > 0);
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         let other = stored.extensions.last().unwrap();
         assert_eq!(other.number.as_str(), "102");
         assert_eq!(other.devices.len(), 2);
@@ -1486,7 +1494,7 @@ mod tests {
                 assert_eq!(change.unwrap().rows_affected(), 1);
             }
         }
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         let rows: Vec<&str> = stored
             .problems
             .iter()
@@ -1536,7 +1544,7 @@ mod tests {
         let (_dir, db) = open().await;
         assert!(ExtensionNumber::parse_new("112").is_err());
         add(&db, "112").await.unwrap();
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         assert_eq!(stored.extensions[0].number.as_str(), "112");
         assert!(stored.problems.is_empty());
     }
@@ -1547,7 +1555,7 @@ mod tests {
         let mut ids = Vec::new();
         for _ in 0..2 {
             add(&db, "101").await.unwrap();
-            ids.push(db.extensions().await.unwrap().extensions[0].id);
+            ids.push(db.stored().await.unwrap().extensions[0].id);
             let number = ExtensionNumber::parse("101").unwrap();
             db.delete_extension(&Caller::admin(), &number)
                 .await
@@ -1574,7 +1582,7 @@ mod tests {
         db.add_desk_phone(&by, &number, desk.device())
             .await
             .unwrap();
-        let extension = db.extensions().await.unwrap().extensions.remove(0);
+        let extension = db.stored().await.unwrap().extensions.remove(0);
         assert_eq!(extension.name, name);
         assert_eq!(extension.devices.len(), 2);
         for _ in 2..MAX_DEVICES_PER_EXTENSION {
@@ -1591,16 +1599,16 @@ mod tests {
     #[tokio::test]
     async fn a_database_without_phones_says_so() {
         let (_dir, db) = open().await;
-        assert!(!db.extensions().await.unwrap().has_phones);
+        assert!(!db.stored().await.unwrap().has_phones);
         let desk = add(&db, "101").await.unwrap();
-        assert!(db.extensions().await.unwrap().has_phones);
+        assert!(db.stored().await.unwrap().has_phones);
         // One that cannot be read is still one.
         let bad = "UPDATE devices SET digest = 'x'";
         sqlx::query(bad).execute(&db.pool).await.unwrap();
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         assert!(stored.extensions[0].devices.is_empty() && stored.has_phones);
         db.delete_device(&Caller::admin(), &desk).await.unwrap();
-        assert!(!db.extensions().await.unwrap().has_phones);
+        assert!(!db.stored().await.unwrap().has_phones);
     }
 
     /// The engine would refuse everything for it, also the removal of a stolen phone.
@@ -1625,7 +1633,7 @@ mod tests {
             panic!("{refused:?}");
         };
         assert_eq!(&*broken.row, "device d00000000000000a1");
-        assert_eq!(db.extensions().await.unwrap().extensions.len(), 1);
+        assert_eq!(db.stored().await.unwrap().extensions.len(), 1);
     }
 
     #[tokio::test]
@@ -1641,11 +1649,11 @@ mod tests {
         assert_eq!(change.await.unwrap().rows_affected(), 1);
 
         add(&db, "103").await.unwrap();
-        let stolen = db.extensions().await.unwrap().extensions[1].devices[0].clone();
+        let stolen = db.stored().await.unwrap().extensions[1].devices[0].clone();
         let by = Caller::admin();
         db.delete_device(&by, &stolen.username).await.unwrap();
         // And it can be repaired.
         db.delete_device(&by, &bad).await.unwrap();
-        assert!(site::broken(db.extensions().await.unwrap()).is_empty());
+        assert!(site::broken(db.stored().await.unwrap()).is_empty());
     }
 }

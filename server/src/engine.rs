@@ -39,7 +39,7 @@ use crate::{
     mail::Caretaker,
     push::Reach,
     shut::{Gate, NO_FOLDER, Trial, Waits},
-    site::{Facts, Numbers, describe, format_for},
+    site::{Facts, Names, describe, format_for},
     types::{DeviceId, DeviceKind, ExtensionNumber},
     wake::WakeEvent,
 };
@@ -147,6 +147,9 @@ enum Trouble {
     OtherDatabase,
     #[error("it refused {}: {}", .0.row, .0.rule)]
     Refused(Broken),
+    /// Something in the database is wrong that cannot be left out.
+    #[error("it gets no site, because {} is not right: {}", .0.row, .0.rule)]
+    Unusable(Broken),
     #[error("the site cannot be sent: {0}")]
     Write(FrameError),
     #[error("it has failed with this site at every start, and has set it aside")]
@@ -180,6 +183,7 @@ impl Trouble {
             Self::Nonsense(_) => "unknown",
             Self::Db(_)
             | Self::Refused(_)
+            | Self::Unusable(_)
             | Self::Write(_)
             | Self::SetAside(_)
             | Self::GoesBack(..)
@@ -250,6 +254,13 @@ impl Trouble {
                 .into();
             }
             Self::OlderCopy => Waits::OlderCopy.text(),
+            Self::Unusable(Broken { row, rule }) => {
+                return format!(
+                    "The call engine gets no changes, because {row} in the server's database is \
+                     not right: {rule} Ask whoever runs the server to repair it."
+                )
+                .into();
+            }
             Self::Refused(Broken { row, rule }) => {
                 return format!("The call engine refused the changes, because of {row}: {rule}")
                     .into();
@@ -458,7 +469,7 @@ impl Engine {
             tried_at: Instant::now(),
             in_use: None,
             refused: Vec::new(),
-            numbers: Numbers::default(),
+            names: Names::default(),
             untold: None,
             relapses: Relapses::default(),
             settles: None,
@@ -689,8 +700,8 @@ struct Worker {
     in_use: Option<SiteId>,
     /// Rows that the engine did not take, since the last change.
     refused: Vec<Broken>,
-    /// Of the extensions in the last site.
-    numbers: Numbers,
+    /// Of what is in the last site.
+    names: Names,
     untold: Option<Untold>,
     relapses: Relapses,
     /// When the site that is in use has worked for long enough.
@@ -1039,7 +1050,7 @@ impl Worker {
             self.settings.gate.older_copy_found();
             return Err(Trouble::OlderCopy);
         }
-        let mut stored = self.db.extensions().await?;
+        let mut stored = self.db.stored().await?;
         if waits {
             // Desk phones have to reach emergency services. An app could be anywhere by now.
             for extension in &mut stored.extensions {
@@ -1060,13 +1071,20 @@ impl Worker {
             remove_emergency: start_empty || !to.uses_lines,
         };
         let mut described = describe(database, stored, &facts);
+        // What is wrong with the site as a whole can come from the settings. The engine says that.
+        let unusable = described.unusable.iter().find(|row| &*row.row != "site");
+        if let Some(row) = unusable.cloned() {
+            described.unusable.append(&mut described.left_out);
+            self.tell_problems(described.unusable);
+            return Err(Trouble::Unusable(row));
+        }
         // The number is for what the engine should have, whatever it does not like of it.
         let content = described.content().map_err(FrameError::Write);
         let content = content.map_err(Trouble::Write)?;
         let revision = self.db.revision_of(&content, to.revision, to.set_aside);
         let revision = revision.await?;
         described.leave_out(&self.refused);
-        self.numbers = described.numbers;
+        self.names = described.names;
         self.tell_problems(described.left_out);
         let id = SiteId { database, revision };
         if to.set_aside == Some(revision) {
@@ -1210,7 +1228,7 @@ impl Worker {
             self.refused = why;
             return Some(Instant::now());
         }
-        let again = self.failed(target, &Trouble::Refused(self.numbers.name(first)));
+        let again = self.failed(target, &Trouble::Refused(self.names.name(first)));
         // It may only have had no time. To a row it would say no again.
         is_about_all.then_some(again)
     }

@@ -646,7 +646,7 @@ mod tests {
         assert_eq!(mail.header("Subject"), "Calls are not being recorded");
         let text = mail.text.replace("=\r\n", "");
         assert!(text.contains("another program"), "{text}");
-        server.db.extensions().await.unwrap();
+        server.db.stored().await.unwrap();
 
         sql("ROLLBACK").await;
         until(|| async { (fake.unconfirmed() == 0).then_some(()) }).await;

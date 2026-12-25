@@ -7,12 +7,12 @@
 use std::collections::HashMap;
 
 use ::types::{GroupId, OfficeId};
-use link::{Broken, FORMAT, Office, Site, Target, check};
+use link::{Broken, FORMAT, Site, Target, check};
 
 use crate::{
-    db::{Device, Extension, Stored},
+    db::{Device, Extension, Office, Stored},
     push::Reach,
-    types::{DatabaseId, DisplayName, ExtensionId, ExtensionNumber, SecretHash},
+    types::{AreaCode, DatabaseId, DisplayName, ExtensionId, ExtensionNumber, SecretHash},
 };
 
 /// The formats of a site that this server can write, the newest first.
@@ -20,6 +20,10 @@ const FORMATS: [u16; 1] = [FORMAT];
 
 /// How long a phone rings before the caller hears that nobody answers. Nobody can choose it yet.
 const RING_SECONDS: u8 = 30;
+
+/// Of an office where nobody has said it yet. It makes no difference until a number outside can be
+/// dialled.
+const ANY_AREA_CODE: &str = "07";
 
 /// What the engine has to know that is not in the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,25 +42,41 @@ pub struct Described {
     pub site: Site,
     /// As people know the rows.
     pub left_out: Vec<Broken>,
-    pub numbers: Numbers,
+    /// The same for what is broken and cannot be left out. The engine would refuse this site.
+    pub unusable: Vec<Broken>,
+    pub names: Names,
 }
 
-/// The number of each extension. In a site and in what breaks its rules, extensions have IDs that
-/// nobody has ever seen.
+/// How people know what a site has. In there and in what breaks its rules, extensions and offices
+/// have IDs that nobody has ever seen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Numbers(HashMap<ExtensionId, ExtensionNumber>);
+pub struct Names {
+    extensions: HashMap<ExtensionId, ExtensionNumber>,
+    offices: HashMap<OfficeId, DisplayName>,
+}
 
-impl Numbers {
+impl Names {
     fn of(site: &Site) -> Self {
         let extensions = site.extensions.iter();
-        Self(extensions.map(|it| (it.id, it.number.clone())).collect())
+        let offices = site.offices.iter();
+        Self {
+            extensions: extensions.map(|it| (it.id, it.number.clone())).collect(),
+            offices: offices.map(|it| (it.id, it.name.clone())).collect(),
+        }
     }
 
-    /// Such as `extension 101` for `extension 4f1d7c0a92be4e35a8d6b3097c21e5f8`.
+    /// Such as `extension 101` for `extension 4f1d7c0a92be4e35a8d6b3097c21e5f8`, and `office
+    /// Brisbane` for `office 1`.
     pub fn name(&self, broken: Broken) -> Broken {
         let named = broken.row.rsplit_once(' ').and_then(|(what, id)| {
-            let number = self.0.get(&ExtensionId::parse(id).ok()?)?;
-            Some(format!("{what} {number}").into())
+            let name = match what {
+                "office" => self.offices.get(&OfficeId(id.parse().ok()?))?.to_string(),
+                _ => self
+                    .extensions
+                    .get(&ExtensionId::parse(id).ok()?)?
+                    .to_string(),
+            };
+            Some(format!("{what} {name}").into())
         });
         match named {
             Some(row) => Broken { row, ..broken },
@@ -74,13 +94,14 @@ pub fn format_for(engine_reads: &[u16]) -> Option<u16> {
 /// The revision is still 0.
 pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Described {
     let mut left_out = stored.problems;
-    let mut site = whole_site(database, stored.extensions, facts);
+    let mut site = whole_site(database, stored.offices, stored.extensions, facts);
     shorten(&mut site, &mut left_out);
-    let numbers = Numbers::of(&site);
+    let names = Names::of(&site);
     let mut described = Described {
         site,
         left_out,
-        numbers,
+        unusable: stored.unusable,
+        names,
     };
     described.leave_out_broken();
     described
@@ -107,7 +128,7 @@ impl Described {
 
     fn leave_out_row(&mut self, row: Broken) {
         if remove(&mut self.site, &row.row) {
-            self.left_out.push(self.numbers.name(row));
+            self.left_out.push(self.names.name(row));
         }
     }
 
@@ -115,21 +136,26 @@ impl Described {
     fn leave_out_broken(&mut self) {
         while let Err(broken) = check(&self.site) {
             let before = self.left_out.len();
-            for row in broken {
-                self.leave_out_row(row);
+            for row in &broken {
+                self.leave_out_row(row.clone());
             }
             if self.left_out.len() == before {
-                // Nothing can be left out for this, and the engine will say the same.
+                // Nothing can be left out for this, and the engine would say the same. If a row was
+                // not even valid, this only follows from that.
+                if self.unusable.is_empty() {
+                    let named = broken.into_iter().map(|row| self.names.name(row));
+                    self.unusable = named.collect();
+                }
                 break;
             }
         }
     }
 }
 
-/// What the engine would not be told of this, with the rows as people know them.
-pub fn left_out(stored: Stored) -> Vec<Broken> {
+/// The site that the engine would be told of this, for a look at what is wrong with it.
+pub fn describe_any(stored: Stored) -> Described {
     let (database, facts) = any_site();
-    describe(database, stored, &facts).left_out
+    describe(database, stored, &facts)
 }
 
 /// For questions to which none of this makes a difference.
@@ -143,20 +169,25 @@ fn any_site() -> (DatabaseId, Facts) {
     (database, facts)
 }
 
-/// Every rule that these extensions would break, with the rows as people know them. Nothing is left
+/// Every rule that this would break, with the rows as people know them. Nothing is left
 /// out.
 pub fn broken(stored: Stored) -> Vec<Broken> {
     let (database, facts) = any_site();
-    let site = whole_site(database, stored.extensions, &facts);
-    let numbers = Numbers::of(&site);
+    let site = whole_site(database, stored.offices, stored.extensions, &facts);
+    let names = Names::of(&site);
     let broken = check(&site).err().unwrap_or_default().into_iter();
-    broken.map(|row| numbers.name(row)).collect()
+    broken.map(|row| names.name(row)).collect()
 }
 
-fn whole_site(database: DatabaseId, extensions: Vec<Extension>, facts: &Facts) -> Site {
+fn whole_site(
+    database: DatabaseId,
+    offices: Vec<Office>,
+    extensions: Vec<Extension>,
+    facts: &Facts,
+) -> Site {
     Site {
         zone: facts.zone.clone(),
-        offices: vec![only_office()],
+        offices: offices.into_iter().map(office_for_engine).collect(),
         extensions: extensions
             .into_iter()
             .map(|extension| for_engine(extension, facts))
@@ -165,14 +196,13 @@ fn whole_site(database: DatabaseId, extensions: Vec<Extension>, facts: &Facts) -
     }
 }
 
-/// All phones are in one until offices can be set up. Its area code says nothing yet, because no
-/// number outside can be dialled.
-fn only_office() -> Office {
-    Office {
-        id: OfficeId(1),
-        name: DisplayName::parse("Office").expect("this is a name"),
+fn office_for_engine(office: Office) -> link::Office {
+    let area_code = office.area_code.map_or(ANY_AREA_CODE, AreaCode::as_str);
+    link::Office {
+        id: office.id,
+        name: office.name,
         networks: Vec::new(),
-        area_code: "07".into(),
+        area_code: area_code.into(),
     }
 }
 
@@ -249,7 +279,7 @@ fn remove(site: &mut Site, row: &str) -> bool {
             let place = extension.devices.iter().rposition(is_it);
             place.map(|place| extension.devices.remove(place)).is_some()
         }),
-        // There is nothing else yet, and a route to emergency services is never left out silently.
+        // An office is never left out, and neither is a route to emergency services.
         _ => false,
     }
 }

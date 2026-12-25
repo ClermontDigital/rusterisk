@@ -970,7 +970,7 @@ mod tests {
         let (_dir, db) = open().await;
         let desk = add(&db, "101").await.unwrap();
         let code = new_code(&db, "101", MINUTE).await;
-        let before = db.extensions().await.unwrap().extensions;
+        let before = db.stored().await.unwrap().extensions;
         sqlx::query("DROP TABLE audit")
             .execute(&db.pool)
             .await
@@ -982,6 +982,6 @@ mod tests {
         assert!(db.delete_extension(&by, &number("101")).await.is_err());
         let renamed = db.rename_extension(&by, &number("101"), &new_name()).await;
         assert!(renamed.is_err());
-        assert_eq!(db.extensions().await.unwrap().extensions, before);
+        assert_eq!(db.stored().await.unwrap().extensions, before);
     }
 }
