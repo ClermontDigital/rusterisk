@@ -986,6 +986,7 @@ fn only_whoever_hears_the_sentence_gives_way_to_others() {
     bench.ready(urgent(3));
     // The line is tried again later, and this caller has some time left for that.
     bench.wait(limits::SENTENCE_PROTECTED.as_secs() - 1);
+    bench.refuses(line(5), 486);
     assert_eq!(bench.help_from(6, STRANGER)[0], end(urgent(6), Cause::Full));
     bench.wait(1);
     let out = bench.help_from(7, STRANGER);

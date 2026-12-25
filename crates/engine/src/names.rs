@@ -15,11 +15,12 @@ use std::{
 };
 
 use ::names::{Answer, Kind, LONGEST, MOST, NoAnswer, Question, WholeName};
+use socket2::SockRef;
 use thiserror::Error;
 use tokio::{net::UdpSocket, task::JoinSet, time::timeout};
 use types::{Net, Private, Random as _, may_be_named};
 
-use crate::world::SystemRandom;
+use crate::{settings, world::SystemRandom};
 
 /// Those of name servers and of phone systems, if nobody says another one.
 const PORT: u16 = 53;
@@ -224,8 +225,10 @@ async fn ask_one(server: SocketAddr, kind: Kind, name: &WholeName) -> Result<Ans
         SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
-    let socket = UdpSocket::bind((here, 0)).await?;
-    socket.connect(server).await?;
+    let socket = settings::bind((here, 0).into())?;
+    socket.set_nonblocking(true)?;
+    SockRef::from(&socket).connect(&server.into())?;
+    let socket = UdpSocket::from_std(socket)?;
     socket.send(question.bytes()).await?;
     // Room for one more, or a longer answer would look as if it was whole.
     let mut packet = [0; LONGEST + 1];
