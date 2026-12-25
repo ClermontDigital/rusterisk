@@ -7,7 +7,7 @@ use std::{
     cmp::Reverse,
     collections::BTreeMap,
     mem,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
 };
 
@@ -184,25 +184,15 @@ impl Gate {
 
     /// Gives the message without what stands in front of it.
     pub fn check<'a>(&mut self, path: Path, bytes: &'a [u8]) -> Result<&'a [u8], Dropped> {
-        // Apps have no way in yet.
-        let Path::Udp { socket, remote } = path else {
-            return Err(Dropped::Stranger);
-        };
-        let address = remote.ip();
-        let may_send = match path.is_of_a_line() {
-            true => {
-                let mut doors = self.doors.iter().chain(&self.closing);
-                doors.any(|door| door.lets_in(socket, address))
+        let longest = match path {
+            Path::Udp { socket, remote } => {
+                self.lets_in(path, socket, remote)?;
+                limits::SIP_BYTES_UDP
             }
-            false => self.is_local(address),
+            // Whoever has a connection has shown before who it is.
+            Path::App { .. } => limits::SIP_BYTES_APP,
         };
-        if !may_send {
-            self.count(address.to_canonical());
-        }
-        if !may_send || remote.port() == 0 {
-            return Err(Dropped::Stranger);
-        }
-        if bytes.len() > limits::SIP_BYTES_UDP {
+        if bytes.len() > longest {
             return Err(Dropped::TooLong);
         }
         let is_break = |byte: &u8| matches!(byte, b'\r' | b'\n');
@@ -220,6 +210,24 @@ impl Gate {
             return Err(Dropped::TooManyHeaders);
         }
         Ok(message)
+    }
+
+    fn lets_in(&mut self, path: Path, socket: u16, remote: SocketAddr) -> Result<(), Dropped> {
+        let address = remote.ip();
+        let may_send = match path.is_of_a_line() {
+            true => {
+                let mut doors = self.doors.iter().chain(&self.closing);
+                doors.any(|door| door.lets_in(socket, address))
+            }
+            false => self.is_local(address),
+        };
+        if !may_send {
+            self.count(address.to_canonical());
+        }
+        match may_send && remote.port() != 0 {
+            true => Ok(()),
+            false => Err(Dropped::Stranger),
+        }
     }
 
     /// If there is no room for another sender, all of them lose one instead. So whoever sends more
@@ -303,8 +311,21 @@ mod tests {
         ] {
             assert_eq!(check(from(remote)), Err(Dropped::Stranger), "{remote}");
         }
+    }
+
+    /// Who has a connection was looked at before, and there is no packet that could be too long.
+    #[test]
+    fn connections_get_in() {
         let app = Path::App { connection: 1 };
-        assert_eq!(check(app), Err(Dropped::Stranger));
+        for (length, is_good) in [
+            (limits::SIP_BYTES_UDP + 1, true),
+            (limits::SIP_BYTES_APP, true),
+            (limits::SIP_BYTES_APP + 1, false),
+        ] {
+            let bytes = vec![b'a'; length];
+            let expected = is_good.then_some(&bytes[..]).ok_or(Dropped::TooLong);
+            assert_eq!(gate().check(app, &bytes), expected);
+        }
     }
 
     #[test]

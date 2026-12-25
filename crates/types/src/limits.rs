@@ -48,6 +48,14 @@ pub const KEYLESS_HEADER_BYTES: usize = 8 * KB;
 pub const TICKETS_PER_DEVICE: usize = 5;
 pub const TICKETS: usize = 500;
 pub const TICKET_TIME: Duration = MINUTE;
+/// After this long a page has to come in with a new ticket, so that its own server is asked again
+/// whether this person may still call. A call that is up is not cut off.
+pub const BROWSER_CONNECTION_TIME: Duration = Duration::from_secs(12 * 60 * 60);
+/// A connection that only waits for the end of its call is closed so long after that at the latest.
+pub const CONNECTION_LOOKED_AT_AGAIN: Duration = Duration::from_secs(1);
+/// A call goes on for so long without a connection and without sound. An app or a page whose
+/// network has changed is back within a few seconds.
+pub const CUT_OFF_FOR: Duration = Duration::from_secs(30);
 
 // Signing in.
 

@@ -5,12 +5,14 @@
 //!
 //! A packet passes `gate`, then `message` reads it, and only a phone that has shown its password can
 //! begin something that is kept (`transaction`, `leg`). For a call for help it is enough to answer a
-//! challenge, and `dials` says how often that is.
+//! challenge, and `dials` says how often that is. Apps and pages come in through `connections`, and
+//! have shown who they are before.
 
 mod answers;
 mod asking;
 mod auth;
 mod complaints;
+mod connections;
 mod dialog;
 mod dials;
 mod gate;
@@ -39,9 +41,9 @@ use std::{
 use link::{PhoneStatus, Site};
 use tracing::{debug, error, field::display, info};
 use types::{
-    CallId, Caller, Cause, Destination, DeviceId, Dialled, FullNumber, Gone, Lane, LegId, Maker,
-    Net, Now, Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown,
-    SignalEvent, SignalOrder, ToSend, TrunkId, WayIn, Where, limits,
+    CallId, Caller, Cause, Destination, DeviceId, DeviceKind, Dialled, FullNumber, Gone, Lane,
+    LegId, Maker, Net, Now, Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp,
+    Shown, SignalEvent, SignalOrder, ToSend, TrunkId, WayIn, Where, limits,
 };
 
 use crate::{
@@ -49,7 +51,8 @@ use crate::{
     asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
     complaints::{Complaints, Strangers, clean, short},
-    dialog::tag_of_branch,
+    connections::{Connection, Connections},
+    dialog::{Us, tag_of_branch},
     dials::{Dial, Dials, InVain},
     gate::{Dropped, For, Gate},
     home::Homes,
@@ -66,6 +69,7 @@ use crate::{
     whose::Whose,
 };
 pub use crate::{
+    connections::Closing,
     gate::names_an_office,
     home::Home,
     lines::{LineAt, LineLook},
@@ -103,15 +107,6 @@ impl Path {
     fn remote(&self) -> Option<SocketAddr> {
         match self {
             Self::Udp { remote, .. } => Some(*remote),
-            Self::App { .. } => None,
-        }
-    }
-
-    /// From where it came. Whatever looks for an office or a home asks here, so nothing else has to
-    /// know which way in proves an address. `None` for a connection, which does not say it yet.
-    fn address(&self) -> Option<Where> {
-        match self {
-            Self::Udp { remote, .. } => Some(Where::Direct(remote.ip().to_canonical())),
             Self::App { .. } => None,
         }
     }
@@ -170,8 +165,8 @@ impl Settings {
 pub struct Out {
     pub packets: Vec<(Path, Vec<u8>)>,
     pub events: Vec<SignalEvent>,
-    /// Connections of apps to close, once `packets` are on their way.
-    pub close: Vec<u64>,
+    /// Connections of apps and pages to close, once `packets` are on their way.
+    pub close: Vec<(u64, Closing)>,
 }
 
 /// Something that has begun, how much was in `Out` before it, and what is left if it breaks.
@@ -205,6 +200,7 @@ pub struct Sip {
     places: Places,
     upkeep: Upkeep,
     auth: Auth,
+    connections: Connections,
     registrar: Registrar,
     homes: Homes,
     dials: Dials,
@@ -266,6 +262,7 @@ impl Sip {
             places,
             upkeep: Upkeep::new(&site.trunks, &mut *random),
             auth: Auth::new(&site, &mut *random),
+            connections: Connections::default(),
             registrar: Registrar::default(),
             homes: Homes::default(),
             dials: Dials::default(),
@@ -409,9 +406,80 @@ impl Sip {
         });
     }
 
+    /// An app or a page has come in through a connection, and has shown that it is this device: the
+    /// app with its key, the page with a ticket. `address`: where the front has seen it. `false`:
+    /// the site has no such app or page now, and the connection is of no use.
+    ///
+    /// Of the pages of one person, the newest is the phone. An older one is closed, but not in the
+    /// middle of a call.
+    pub fn opened(
+        &mut self,
+        now: Now,
+        connection: u64,
+        device: &DeviceId,
+        address: IpAddr,
+        out: &mut Out,
+    ) -> bool {
+        self.begin(out);
+        let kind = self.auth.kind(device);
+        let Some(kind) = kind.filter(|kind| *kind != DeviceKind::Desk) else {
+            return false;
+        };
+        let now = now.since_start;
+        self.connections
+            .opened(now, connection, device, kind, address);
+        self.close_connections(now, out);
+        true
+    }
+
+    /// A connection has ended, whoever has ended it. `has_left`: the page has said goodbye, so its
+    /// calls end with it. Otherwise they wait for a while whether it comes back by another one.
+    pub fn closed(&mut self, now: Now, connection: u64, has_left: bool, out: &mut Out) {
+        self.begin(out);
+        self.connection_ended(now.since_start, connection, has_left, out);
+    }
+
+    fn connection_ended(&mut self, now: Duration, id: u64, has_left: bool, out: &mut Out) {
+        let path = Path::App { connection: id };
+        let Some(Connection { device, .. }) = self.connections.close(id) else {
+            return;
+        };
+        let legs = self.legs.iter().filter(|leg| leg.path == path);
+        let legs: Vec<_> = legs.filter(|leg| leg.is_open()).map(|leg| leg.id).collect();
+        if let Some(contact) = self.registrar.find(&device).filter(|it| it.path == path) {
+            if !legs.is_empty() && !has_left {
+                let call_id = contact.call_id.clone();
+                self.connections.has_left(device.clone(), call_id, path);
+            }
+            self.registrar.is_cut_off(&device);
+            out.events.push(unregistered(device));
+        }
+        for leg in legs {
+            let instead = (!has_left).then(Out::default);
+            self.step_or(instead, now, leg, out, |leg, cx| {
+                leg.connection_ended(has_left, cx);
+            });
+        }
+    }
+
+    /// Those whose time is over, and those for which a newer page has come. A call holds them.
+    fn close_connections(&mut self, now: Duration, out: &mut Out) {
+        let legs = &self.legs;
+        let has_call = |path| legs.iter().any(|leg| leg.is_open() && leg.path == path);
+        let over = self.connections.over(now, has_call);
+        for (connection, why) in over {
+            out.close.push((connection, why));
+            self.connection_ended(now, connection, true, out);
+        }
+    }
+
     pub fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out) {
         self.begin(out);
         let now = now.since_start;
+        if matches!(path, Path::App { .. }) && self.connections.get(path).is_none() {
+            debug!(?path, "a message from a connection that is closed");
+            return;
+        }
         let message = match self.gate.check(path, bytes) {
             Ok(message) => message,
             Err(why) => {
@@ -678,11 +746,8 @@ impl Sip {
         self.site = Arc::clone(&site);
         self.homes
             .set_site(false, |device| self.auth.desk_phone(device));
-        for (device, path) in self.registrar.sign_out(&devices) {
+        for (device, _) in self.registrar.sign_out(&devices) {
             self.homes.signed_out(&device);
-            if let Path::App { connection } = path {
-                out.close.push(connection);
-            }
             out.events.push(unregistered(device));
         }
         let loses = |leg: &&Leg| {
@@ -692,6 +757,11 @@ impl Sip {
         let lost: Vec<_> = self.legs.iter().filter(loses).map(|leg| leg.id).collect();
         for leg in lost {
             self.step_or(None, now.since_start, leg, out, |leg, cx| leg.sign_out(cx));
+        }
+        // Also of those that have not signed in yet.
+        for connection in self.connections.of(&devices) {
+            out.close.push((connection, Closing::Over));
+            self.connection_ended(now.since_start, connection, false, out);
         }
         self.forget_removed();
     }
@@ -718,6 +788,8 @@ impl Sip {
     fn forget_removed(&mut self) {
         let has_leg = |device: &_| self.legs.iter().any(|leg| leg.device() == Some(device));
         self.auth.forget_removed(has_leg);
+        let has_call = |path| self.legs.iter().any(|leg| leg.path == path);
+        self.connections.forget(has_call);
         self.gate.forget(|whom| match whom {
             For::Leg(leg) => self.legs.has(leg),
             For::SignOut(line) => self.upkeep.leaving().any(|leaving| leaving == line),
@@ -859,6 +931,8 @@ impl Sip {
         self.begin(out);
         self.tend(now, out, |upkeep, cx| upkeep.due(cx));
         self.begin(out);
+        self.close_connections(now, out);
+        self.begin(out);
         self.forget_removed();
     }
 
@@ -933,7 +1007,8 @@ impl Sip {
         let legs = self.legs.next_due();
         let (registrar, dials) = (self.registrar.next_due(), self.dials.next_due());
         let (replies, lines) = (self.replies.next_due(), self.upkeep.next_due());
-        let all = [legs, registrar, dials, replies, lines];
+        let connections = self.connections.next_due();
+        let all = [legs, registrar, dials, replies, lines, connections];
         all.into_iter().flatten().min()
     }
 
@@ -1264,8 +1339,10 @@ impl Sip {
         is_stale: bool,
         out: &mut Out,
     ) {
-        let Some(remote) = path.remote() else { return };
-        let challenge = self.auth.challenge(now, remote.ip(), is_stale);
+        let Some(whence) = self.connections.whence(path) else {
+            return;
+        };
+        let challenge = self.auth.challenge(now, whence.ip(), is_stale);
         let echo = &request.echo;
         let draft = echo.reply(401, &self.auth.tag(echo));
         let draft = draft.header("WWW-Authenticate", challenge);
@@ -1282,7 +1359,7 @@ impl Sip {
         is_emergency: bool,
         out: &mut Out,
     ) -> Option<(Sender, Where)> {
-        let (remote, address) = (path.remote()?, path.address()?);
+        let address = self.connections.whence(path)?;
         let echo = &request.echo;
         // A call for help is worth a try, whatever else the phone wants from it.
         let refusal = self.wants_too_much(request).filter(|_| !is_emergency);
@@ -1293,23 +1370,49 @@ impl Sip {
             reply_to_stranger(path, echo, draft, out);
             return None;
         }
-        let why = match self.auth.check(now, remote.ip(), request, is_emergency) {
+        let connected = self.connections.get(path).cloned();
+        if connected.as_ref().is_some_and(|it| it.is_replaced) && request.to_tag.is_none() {
+            // It only goes on with its call. Or it would take the place back.
+            self.reply(403, path, request, out);
+            return None;
+        }
+        if let Some(page) = connected
+            .as_ref()
+            .filter(|it| it.kind == DeviceKind::Browser)
+        {
+            // Its ticket has said who it is, and there is nothing that it could sign with.
+            if request.sender().as_ref() != Some(&page.device) {
+                self.unreadable(now, path, "a page has another name in its From");
+                self.reply(403, path, request, out);
+                return None;
+            }
+            return Some((Sender::Device(page.device.clone()), address));
+        }
+        let why = match self.auth.check(now, address.ip(), request, is_emergency) {
+            // With the password of another one, the key of this app would let that one in.
+            Ok(device) if connected.is_some_and(|it| it.device != device) => {
+                self.unreadable(now, path, "an app signs with the name of another one");
+                self.reply(403, path, request, out);
+                return None;
+            }
             Ok(device) => {
                 self.registrar.heard(now, &device, path, out);
                 return Some((Sender::Device(device), address));
             }
             Err(why) => why,
         };
+        // Where the front has seen somebody is never a local network, whatever it looks like.
+        let is_local = !address.is_encrypted() && self.gate.may_be_a_phone(address.ip());
         match why {
             NotSignedIn::TooOften => {}
             NotSignedIn::Wrong(answer) | NotSignedIn::NoList(answer)
-                if is_emergency && self.gate.may_be_a_phone(remote.ip()) =>
+                if is_emergency && is_local =>
             {
                 return Some((Sender::Stranger(answer), address));
             }
             NotSignedIn::NoList(_) => {
                 if is_emergency && let Some(unsaid) = self.not_taken.add(now) {
-                    let address = display(remote.ip());
+                    let address = display(address.ip());
                     error!(
                         unsaid,
                         address,
@@ -1364,7 +1467,13 @@ impl Sip {
             return;
         }
         let random = &mut *self.random;
-        let change = self.registrar.register(now, &device, path, request, random);
+        let at = (path, address);
+        let mut change = self.registrar.register(now, &device, at, request, random);
+        if let Ok(Change::Here { was_at, .. }) = &mut change
+            && let Some(before) = self.connections.is_back(&device, &request.call_id)
+        {
+            was_at.get_or_insert(before);
+        }
         self.look_for_home(now, &device, address, request);
         let code = change.as_ref().map_or_else(|(code, _)| *code, |_| 200);
         let contact = self.registrar.find(&device);
@@ -1379,6 +1488,15 @@ impl Sip {
         out.packets.push((path, reply.clone()));
         match (change, contact.map(|contact| contact.id)) {
             (Ok(Change::Here { was_at, anew }), Some(contact)) => {
+                // What was cut off can have something to say, now that there is a way again.
+                let legs = self.legs.iter().filter(|leg| leg.device() == Some(&device));
+                let cut_off: Vec<_> = legs
+                    .filter(|leg| leg.is_cut_off())
+                    .map(|leg| leg.id)
+                    .collect();
+                for leg in cut_off {
+                    self.step(now, leg, out, |leg, _| leg.phone_is_at(path, was_at, anew));
+                }
                 self.legs.phone_is_at(&device, path, was_at, anew);
                 let address = address.ip();
                 out.events.push(SignalEvent::Registered {
@@ -1412,7 +1530,7 @@ impl Sip {
             return;
         };
         let contact = self.registrar.find(device);
-        let is_here = contact.and_then(|contact| contact.path.address()) == Some(address);
+        let is_here = contact.is_some_and(|contact| contact.whence == address);
         if self.homes.signed(now, device, digest, address, is_here) {
             let device = short(device.as_str());
             info!(
@@ -1682,7 +1800,7 @@ impl Sip {
         let (target, path) = (contact.uri.clone(), contact.path);
         let reach = Reach::Inside;
         let us = self.settings.us(reach, path);
-        let host = host(us);
+        let host = us.host();
         let to = format!("<sip:{device}@{host}>");
         let party = Party {
             id,
@@ -1742,7 +1860,7 @@ impl Sip {
         };
         let reach = lines::reach(line);
         let us = self.settings.us(reach, path);
-        let host = host(us);
+        let host = us.host();
         let words = lines::words(line, number, shown, &host);
         let party = Party {
             id,
@@ -1782,7 +1900,7 @@ impl Sip {
         }
     }
 
-    fn begin_call(&mut self, now: Duration, us: SocketAddr, call: NewCall<'_>, out: &mut Out) {
+    fn begin_call(&mut self, now: Duration, us: Us, call: NewCall<'_>, out: &mut Out) {
         let cx = &mut Context {
             now,
             us,
@@ -1808,9 +1926,12 @@ fn contact(request: &Request, path: Path, lane: Lane) -> Result<String, &'static
     if lane == Lane::Ordinary {
         return request.contact().map(str::to_owned);
     }
-    let here = path.remote().map(|here| format!("sip:{here}"));
     let contact = request.any_contact().map(str::to_owned);
-    contact.or(here).ok_or(WRONG_CONTACT)
+    Ok(contact.unwrap_or_else(|| match path.remote() {
+        Some(here) => format!("sip:{here}"),
+        // Whatever stands there, it goes through the connection.
+        None => "sip:there.invalid;transport=ws".to_owned(),
+    }))
 }
 
 /// Nothing is kept of it, and it is never repeated.
@@ -1845,13 +1966,6 @@ fn unregistered(device: DeviceId) -> SignalEvent {
 fn unavailable(leg: LegId) -> SignalEvent {
     let (code, why) = (0, Refusal::Unavailable);
     SignalEvent::Refused { leg, code, why }
-}
-
-fn host(address: SocketAddr) -> String {
-    match address {
-        SocketAddr::V4(address) => address.ip().to_string(),
-        SocketAddr::V6(address) => format!("[{}]", address.ip()),
-    }
 }
 
 /// The value of `From`, without a tag. A hidden caller looks as RFC 3323 says.

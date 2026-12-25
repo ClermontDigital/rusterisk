@@ -4,7 +4,7 @@
 
 use std::{collections::VecDeque, time::Duration};
 
-use types::{Gone, Maker, OfferId, Random, Rejection, Sdp, Side, SignalEvent, limits};
+use types::{Gone, Maker, OfferId, Presence, Random, Rejection, Sdp, Side, SignalEvent, limits};
 
 use crate::{
     Path,
@@ -105,8 +105,19 @@ impl Leg {
         if !self.is_open() {
             return;
         }
-        if (is_done || self.is_asked_outside) && std::mem::take(&mut self.must_ask) {
-            self.send_question(cx);
+        match self.cut_off {
+            // It can still come back, and is asked then.
+            Some(cut_off) if !cut_off.is_over => {}
+            Some(_) => {
+                if std::mem::take(&mut self.must_ask) {
+                    self.asked(Presence::Gone, cx);
+                }
+            }
+            None => {
+                if (is_done || self.is_asked_outside) && std::mem::take(&mut self.must_ask) {
+                    self.send_question(cx);
+                }
+            }
         }
         if !is_done {
             return;

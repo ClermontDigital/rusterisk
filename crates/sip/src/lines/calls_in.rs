@@ -36,7 +36,7 @@ impl Sip {
         let site = Arc::clone(&self.site);
         let line = self.gate.line_at(path);
         let line = line.and_then(|id| site.trunks.iter().find(|line| line.id == id));
-        let (Some(line), Some(address)) = (line, path.address()) else {
+        let (Some(line), Some(address)) = (line, self.connections.whence(path)) else {
             return;
         };
         // If something breaks from here on, nothing is left of the call.
