@@ -118,8 +118,10 @@ fn a_caller_has_ten_in_an_hour() {
 
 #[test]
 fn what_was_left_before_a_restart_counts() {
-    let mut bench = Bench::default();
-    bench.now = 5 * SECOND;
+    let mut bench = Bench {
+        now: 5 * SECOND,
+        ..Bench::default()
+    };
     let half_an_hour = MESSAGES_PER_CALLER_WITHIN / 2;
     let sheet = |ago: Duration| Sheet {
         left_at: wall() - ago,
