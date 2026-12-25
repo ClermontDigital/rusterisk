@@ -206,6 +206,7 @@ async fn about_calls_for_help() -> Value {
             connected,
             more,
             more_tried: more / 2,
+            more_connected: 0,
             waited: 0,
         };
         test.engine.writes(Store::Emergency, call);

@@ -147,6 +147,17 @@ impl New {
         }
     }
 
+    /// Their own calls from the same address that have no place. Whoever dials again has given those
+    /// up as well, and nothing else would end them. Over TLS that holds only for a silent one, as in
+    /// `instead_of_own`.
+    pub fn given_up<'a>(&self, calls: impl Iterator<Item = (u64, &'a Listener)>) -> Vec<u64> {
+        let own = calls.filter(|(_, call)| {
+            let is_own = call.who == self.who && call.address == self.address;
+            is_own && !call.has_place && (call.is_quiet || !self.who.is_over_tls())
+        });
+        own.map(|(n, _)| n).collect()
+    }
+
     /// The oldest of their own calls from the same address, because whoever dials again has given
     /// up the one before. At its other addresses a device can be in several places at once, and
     /// there everybody has one call before anybody has two.

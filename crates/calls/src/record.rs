@@ -5,7 +5,7 @@ use std::{net::IpAddr, time::Duration};
 use link::{Entry, Party, Tried};
 use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, Timestamp, TrunkId};
 
-pub use crowd::{Crowd, Whose};
+pub use crowd::{Crowd, Whose, Written};
 
 mod crowd;
 
@@ -109,9 +109,25 @@ pub struct Attempt {
     pub office: Option<OfficeId>,
     pub tried: Option<Tried>,
     pub connected: bool,
-    /// Calls without an entry that this one speaks for, and how many of them had reached a line.
-    pub more: u32,
-    pub more_tried: u32,
+    pub left_out: LeftOut,
+}
+
+/// Earlier calls that this entry speaks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Those that have no entry, and how many of them had reached a line.
+    pub calls: u32,
+    pub tried: u32,
+    /// Those that were answered, and have no entry that says so. They can have one for their line.
+    pub connected: u32,
+}
+
+impl LeftOut {
+    fn add(&mut self, others: Self) {
+        self.calls = self.calls.saturating_add(others.calls);
+        self.tried = self.tried.saturating_add(others.tried);
+        self.connected = self.connected.saturating_add(others.connected);
+    }
 }
 
 impl Attempt {
@@ -132,8 +148,20 @@ impl Attempt {
             office: None,
             tried: None,
             connected: false,
-            more: 0,
-            more_tried: 0,
+            left_out: LeftOut::default(),
+        }
+    }
+
+    /// Whether this entry says what is new here.
+    pub fn is_in(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Emergency {
+                record,
+                tried,
+                connected,
+                ..
+            } => (*record, tried, *connected) == (self.record, &self.tried, self.connected),
+            _ => false,
         }
     }
 
@@ -151,8 +179,9 @@ impl Attempt {
             office: self.office,
             tried: self.tried,
             connected: self.connected,
-            more: self.more,
-            more_tried: self.more_tried,
+            more: self.left_out.calls,
+            more_tried: self.left_out.tried,
+            more_connected: self.left_out.connected,
             waited: seconds(self.heard, now),
         }
     }

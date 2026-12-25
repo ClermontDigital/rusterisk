@@ -1026,10 +1026,16 @@ impl Town {
         let is_over_tls = whose == (None, true);
         // All are at the same address, and the one with the lowest number has called first.
         let gives_way = own.into_iter().min().filter(|_| has_all && !is_over_tls);
-        if gives_way.is_none() && self.free(Lane::Emergency) == 0 {
+        // So of all others, only one that something broken has let in has no place.
+        let given_up = self
+            .listeners()
+            .filter(|(_, it)| !it.has_place && it.whose == whose && !is_over_tls);
+        let mut over: BTreeSet<_> = given_up.map(|(leg, _)| leg).collect();
+        over.extend(gives_way);
+        if over.is_empty() && self.free(Lane::Emergency) == 0 {
             return Err(Cause::Full);
         }
-        self.over.extend(gives_way);
+        self.over = over;
         Ok(Plea {
             whose,
             has_place: !has_all || gives_way.is_some(),
@@ -1581,9 +1587,12 @@ impl Town {
                     .iter()
                     .skip_while(|it| !matches!(it, Output::Journal(..)));
                 let entries: Vec<_> = entries.cloned().collect();
-                if has_broken && let Some(listener) = self.listener(*leg) {
-                    // Whoever has a place may not be known then.
-                    let has_place = listener.has_place;
+                let has_place = self.listener(*leg).map(|it| it.has_place);
+                if has_broken && (has_place == Some(false) || told == Some(Cause::Full)) {
+                    // Whoever has a place may not be known then, and nobody gives way.
+                    self.over.clear();
+                }
+                if has_broken && let Some(has_place) = has_place {
                     let known = self.ledger.get_mut(leg).unwrap();
                     known.help.as_mut().unwrap().has_place = has_place;
                 }
