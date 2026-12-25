@@ -413,6 +413,11 @@ impl Warnings {
                 "the call engine was lost three times within an hour".into()
             }
             Warning::Trial { file, .. } => self.gate.why(Shut::Trial(Trial::On(*file))),
+            Warning::LinePassword(lines) => format!(
+                "the file \"totp-key\" is not the one that the passwords of phone lines were saved \
+                 with, so {} of them cannot be read",
+                lines.len()
+            ),
             Warning::NoFolder => self.gate.why(Shut::Trial(Trial::NoFolder)),
             Warning::Waits(waits) => self.gate.why(Shut::Data(*waits)),
             Warning::Certificate(front, trouble) => {
