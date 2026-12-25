@@ -220,7 +220,12 @@ impl<S: Signalling> NetworkThread<S> {
         // before the start would get no answer.
         let _ = time::timeout(CAN_SEND_WITHIN, self.socket.writable()).await;
         let before = mem::take(&mut self.before);
-        self.take_up(before);
+        if self.has_site {
+            self.take_up(before);
+        } else if before != Before::default() {
+            // It waits for the first site, like what the disk says late.
+            self.disk.comes_late(before);
+        }
         for (remote, packet) in mem::take(&mut self.early) {
             self.received(remote, &packet);
         }
@@ -1228,27 +1233,48 @@ mod tests {
         }
     }
 
-    /// The site is on the same disk, so it comes late as well.
+    /// The disk has none, or it is so slow that the engine has begun without what is on it.
     #[tokio::test]
-    async fn what_the_disk_says_late_waits_for_the_first_site() {
-        let (mut bench, _orders) = bench(false).await;
-        bench.thread.has_site = false;
-        let (attempts, expected): (Vec<_>, Vec<_>) = attempts().into_iter().unzip();
-        let places = Places {
-            phones: vec![was_here(1)],
-            homes: vec![home(1)],
-        };
-        bench.thread.disk.comes_late(Before { places, attempts });
-        bench.thread.tell_the_disk();
-        assert_eq!((bench.told.take(), bench.events.next()), (vec![], None));
-
-        let (use_it, _in_use) = mpsc::channel(1);
-        let site = Arc::new(crate::test_support::site());
-        let comes = Told::Site(site.revision, ComesFrom::Disk);
-        let order = Order::Site(site, ComesFrom::Disk, use_it);
-        bench.thread.carry_out(order);
-        assert_eq!(bench.told.take(), [comes, Told::Restored(1, 1)]);
-        assert_eq!(bench.events.next(), Some(Input::Attempts(expected)));
+    async fn where_the_phones_were_waits_for_the_first_site() {
+        for is_late in [false, true] {
+            let (mut bench, orders) = bench(false).await;
+            bench.thread.has_site = false;
+            let (attempts, expected): (Vec<_>, Vec<_>) = attempts().into_iter().unzip();
+            let places = Places {
+                phones: vec![was_here(1)],
+                homes: vec![home(1)],
+            };
+            let before = Before { places, attempts };
+            if is_late {
+                bench.thread.disk.comes_late(before);
+            } else {
+                bench.thread.before = before;
+            }
+            let (phone, remote) = phone();
+            phone.send_to(b"x", bench.address).unwrap();
+            let told = bench.told.clone();
+            let site = Arc::new(crate::test_support::site());
+            let comes = Told::Site(site.revision, ComesFrom::Server);
+            let server = async {
+                while told.0.lock().unwrap().is_empty() {
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                let without_a_site = told.take();
+                let (use_it, _in_use) = mpsc::channel(1);
+                let order = Order::Site(site, ComesFrom::Server, use_it);
+                orders.unwrap().send(order).unwrap();
+                without_a_site
+            };
+            let pulse = Pulse::default();
+            let run = bench.thread.run(pending(), &pulse);
+            let both = async { tokio::join!(run, server) };
+            let ((), without_a_site) = time::timeout(LONG, both).await.unwrap();
+            let path = Path::Udp { socket: 0, remote };
+            assert_eq!(without_a_site, [Told::Received(path, 1)]);
+            assert_eq!(bench.told.take(), [comes, Told::Restored(1, 1)]);
+            let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
+            assert_eq!(events.last(), Some(&Input::Attempts(expected)));
+        }
     }
 
     /// The real one, with a phone that is signed in away from home.
