@@ -17,7 +17,7 @@ use sip::{Out, Path, Sip};
 use tokio::{
     net::UdpSocket,
     sync::{Notify, mpsc, oneshot},
-    time,
+    task, time,
 };
 use tracing::{error, info, warn};
 use types::{
@@ -249,6 +249,9 @@ impl<S: Signalling> NetworkThread<S> {
                     // If there is no room for it, the exchange hangs and cannot end calls anyway.
                     let _ = self.to_exchange.send(Input::Stop);
                     info!("stopping");
+                    // The runtime looks at the socket again, so that what phones have said until now is
+                    // read below. Otherwise they would hear once more what they have confirmed.
+                    task::yield_now().await;
                     end = Some(self.clock.now().since_start.saturating_add(self.goodbye));
                 }
                 () = self.rung.notified() => {}
@@ -1021,6 +1024,24 @@ mod tests {
             received(remote, 1),
         ];
         assert_eq!(bench.told.take(), expected);
+    }
+
+    #[tokio::test]
+    async fn what_phones_have_said_before_the_stop_is_still_heard() {
+        let pulse = Pulse::default();
+        let (bench, orders) = bench(false).await;
+        let (phone, remote) = phone();
+        // As when the thread was busy: the runtime has not looked since this came, and the exchange
+        // ends at once.
+        let stop = async {
+            phone.send_to(b"x", bench.address).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            drop(orders);
+        };
+        let run = bench.thread.run(stop, &pulse);
+        time::timeout(LONG, run).await.unwrap();
+        let path = Path::Udp { socket: 0, remote };
+        assert_eq!(bench.told.take(), [Told::Received(path, 1)]);
     }
 
     #[tokio::test]
