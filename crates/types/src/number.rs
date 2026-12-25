@@ -150,12 +150,18 @@ impl FullNumber {
     }
 
     /// What a provider sends, as the number that was called or that calls. `area_code` is that of the
-    /// office that the line belongs to. Some providers leave out the `+`, and nobody dials like that.
+    /// office that the line belongs to. Some providers leave out the `+` or the 0 in front, and nobody
+    /// dials like that.
+    ///
+    /// Without the 0 it has nine digits. So has a number of a few small countries without its `+`,
+    /// and it is taken for one of ours.
     pub fn from_line(sent: &Dialled, area_code: &str) -> Option<Self> {
         let number = sent.as_str();
         match (number.as_bytes(), number.len()) {
             ([b'6', b'1', b'1'..=b'9', ..], 11)
             | ([b'6', b'1', b'1', b'3' | b'8', b'0', ..], 12) => Self::with_country(number),
+            // The second one is a satellite phone. No other number with nine digits begins with 1.
+            ([b'2'..=b'9', ..] | [b'1', b'4', ..], 9) => Self::at_home(number),
             _ => Self::read(sent, area_code),
         }
     }
@@ -192,6 +198,15 @@ impl FullNumber {
             Some(number) if number.starts_with('1') && number.len() != 9 => number.to_owned(),
             Some(number) => format!("0{number}"),
             None => format!("0011{digits}"),
+        }
+    }
+
+    /// The same without the 0 in front. Numbers in other countries still begin with 0011.
+    pub fn national_without_zero(&self) -> String {
+        let number = self.national();
+        match number.strip_prefix('0') {
+            Some(rest) if !rest.starts_with('0') => rest.to_owned(),
+            _ => number,
         }
     }
 }
@@ -504,6 +519,33 @@ mod tests {
             assert_eq!(number.national(), national);
             assert_eq!(number.place(), place, "{full}");
             assert_eq!(Dialled::from(&number).as_str(), full);
+            let without_zero = number.national_without_zero();
+            assert_eq!(from_line(&without_zero).as_deref(), Some(full));
+        }
+    }
+
+    #[test]
+    fn a_line_can_leave_out_the_zero() {
+        for (full, sent) in [
+            ("+61733334444", "733334444"),
+            ("+61412345678", "412345678"),
+            ("+61145333444", "145333444"),
+        ] {
+            assert_eq!(from_line(sent).as_deref(), Some(full));
+            assert_eq!(read(sent), None, "{sent}");
+            let number = FullNumber::parse(full).unwrap();
+            assert_eq!(number.national_without_zero(), sent);
+        }
+        // These have no 0 in front, or more than that.
+        for (full, sent) in [
+            ("+61131234", "131234"),
+            ("+611300333444", "1300333444"),
+            ("+611800333444", "1800333444"),
+            ("+611802333", "1802333"),
+            ("+6433334444", "00116433334444"),
+        ] {
+            let number = FullNumber::parse(full).unwrap();
+            assert_eq!(number.national_without_zero(), sent);
         }
     }
 
@@ -559,8 +601,8 @@ mod tests {
             "1234567890",
             "11333444",
             "3333444",
-            "333344445",
             "073333444",
+            "33334444*",
             "07333344445",
             "07*3334444",
             "0033334444",
@@ -658,13 +700,15 @@ mod tests {
             ] {
                 let Some(full) = full else { continue };
                 prop_assert_eq!(FullNumber::parse(full.as_str()), Ok(full.clone()));
-                // The two forms that a line can be sent lead back to it. Not every number of a
-                // country is as long as those that people can dial.
+                // The forms that a line can be sent lead back to it. Not every number of a country
+                // is as long as those that people can dial.
                 let again = FullNumber::read(&Dialled::from(&full), "07");
                 prop_assert_eq!(again.as_ref(), Some(&full));
                 if full.place() != Place::Closed {
                     let national = Dialled::parse(&full.national()).unwrap();
-                    prop_assert_eq!(FullNumber::read(&national, "02"), Some(full));
+                    prop_assert_eq!(FullNumber::read(&national, "02").as_ref(), Some(&full));
+                    let without_zero = Dialled::parse(&full.national_without_zero()).unwrap();
+                    prop_assert_eq!(FullNumber::from_line(&without_zero, "02"), Some(full));
                 }
             }
         }

@@ -121,23 +121,33 @@ fn whole(message: &Got) -> String {
 fn what_a_line_gets() {
     // As each kind of line wants them: the number that is called, and the one that is shown.
     let numbers = [
-        (mobile(), ["0491570156", "61491570156", "+61491570156"], 0),
         (
-            number("+6421234567"),
-            ["00116421234567", "6421234567", "+6421234567"],
+            mobile(),
+            ["0491570156", "491570156", "61491570156", "+61491570156"],
             0,
         ),
-        (help("000"), ["000"; 3], 1),
-        (help("112"), ["000"; 3], 1),
-        (help("106"), ["106"; 3], 1),
+        (
+            number("+6421234567"),
+            [
+                "00116421234567",
+                "00116421234567",
+                "6421234567",
+                "+6421234567",
+            ],
+            0,
+        ),
+        (help("000"), ["000"; 4], 1),
+        (help("112"), ["000"; 4], 1),
+        (help("106"), ["106"; 4], 1),
     ];
     let shown = [
-        ["0733335555", "61733335555", "+61733335555"],
+        ["0733335555", "733335555", "61733335555", "+61733335555"],
         // Whoever calls for help shows the main number.
-        ["0733334444", "61733334444", "+61733334444"],
+        ["0733334444", "733334444", "61733334444", "+61733334444"],
     ];
     let formats = [
         NumberFormat::National,
+        NumberFormat::NationalWithoutZero,
         NumberFormat::International,
         NumberFormat::InternationalWithPlus,
     ];
