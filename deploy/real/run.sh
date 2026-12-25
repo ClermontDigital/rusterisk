@@ -558,6 +558,7 @@ if [ "$part" = update-server ]; then
   want 'a journal that is not empty' $? 1
   has 'it says that the server did not end cleanly' "$W/out" \
     'The server did not end cleanly: its database has a journal that is not empty.'
+  want 'and its last line names the log, if this comes again' "$(tail -n 1 "$W/out" | grep -c '   Then begin again\.   If this comes again: docker compose logs server$')" 1
   forget
   by_word
   want 'then what it says' "$(state)" "$OLD"
