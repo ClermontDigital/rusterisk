@@ -793,7 +793,7 @@ The engine speaks SIP over UDP with desk phones. **Planned:** over UDP with trun
 - **A test number** goes over the same connection as a call to 000, has to be signed, and plays a sentence. It needs no line and calls nobody.
 - **`Via` names TLS, and `Contact` the name in the certificate:** `RUSTERISK_PHONES_NAME`, port 5061, `transport=tls`. With an address in numbers, a phone that connects again would refuse the certificate.
 - **Empty lines** between messages are skipped. Two in a row get one back (RFC 5626, 5.4), because phones find out in this way whether they are still connected.
-- **What the engine says last before it closes a phone reaches the phone only if the kernel takes all of it at once.** The phone then has two seconds for it, see "The front", also if it says something itself in the same moment. Otherwise the connection is reset, and what has not arrived is lost, also of what the engine said before. The kernel takes less while it still holds something for that phone, and more than 64 KB at once is never sure to arrive. Saying that it sends no more counts as a close. A piece that a phone does not take has 10 seconds, and then the front ends the connection.
+- **What the engine says last before it closes a phone reaches the phone only if the kernel takes all of it at once.** The phone then has two seconds for it, see "The front", also if it says something itself in the same moment. Otherwise the connection is reset, and what has not arrived is lost, also of what the engine said before. The kernel takes only so much for a phone, and less while it still holds something for that phone. A piece that still waits when the engine has ended ends the connection. Saying that it sends no more counts as a close. A piece that a phone does not take has 10 seconds, and then the front ends the connection.
 
 ## Sound
 
@@ -947,7 +947,7 @@ For a person on the machine, and for the scripts of an update. They run in the c
 
 **Its health check** finishes a handshake from 127.0.0.1, and says yes once the front has run for 10 seconds. Nothing that comes from there is ever passed on. So a front never runs on the host's network, and nothing stands before it in its own container.
 
-**How a connection ends.** In an ordinary end, the kernel has taken everything that was for the client, and the client is told that this is the end. It then has two seconds to take it. At most 64 connections have that at a time, and for one more the oldest gives way. What the server says last has up to 10 seconds to get as far as the kernel. For the engine see "Desk phones over the internet". Every other end is a reset, and what has not arrived is lost. After its two seconds an ordinary one is reset too, if the client has not closed the connection by then.
+**How a connection ends.** In an ordinary end, the kernel has taken everything that was for the client, and the client is told that this is the end. It then has two seconds to take it. At most 64 connections have that at a time, and for one more the address with the most gives up its oldest. What the server says last has up to 10 seconds to get as far as the kernel. For the engine see "Desk phones over the internet". Every other end is a reset, and what has not arrived is lost. After its two seconds an ordinary one is reset too, if the client has not closed the connection by then.
 
 A restart of a front resets its connections. **Planned:** Docker starts one that has ended again, and later each time if it ends within 10 seconds, up to a minute.
 
