@@ -614,6 +614,11 @@ impl Leg {
         Ok(sdp)
     }
 
+    /// Whether it is a line, and not a phone.
+    pub fn is_line(&self) -> bool {
+        matches!(self.peer, Peer::Line { .. })
+    }
+
     /// The address that it has named, if that counts.
     fn named_address(&self) -> Option<IpAddr> {
         self.named?.sound.map(|sound| sound.ip())
