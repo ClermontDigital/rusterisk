@@ -41,11 +41,10 @@ use std::{
 };
 
 use crate::{
-    disk::{AtStart, Disk, Found},
+    disk::{AtStart, Before, Disk, Found},
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
     journal::{Book, Journal},
-    kept::Places,
     link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
     log::{Lines, Log},
     memory::{Memory, Meter, Used},
@@ -334,7 +333,7 @@ struct Engine<R, S, B> {
     socket: UdpSocket,
     ports: Ports,
     link: Link,
-    phones: Places,
+    before: Before,
     disk: Disk,
     journal: Journal,
     used: Used,
@@ -417,7 +416,7 @@ impl Engine<Exchange, Sip, Sound> {
                     .collect(),
                 is_shut,
             },
-            phones: found.phones,
+            before: found.before,
             journal: Journal::new(book, disk.clone()),
             disk,
             used: memory::used,
@@ -479,7 +478,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_exchange,
             crowd: crowd.clone(),
             goodbye,
-            were_here: self.phones,
+            before: self.before,
             disk: self.disk.clone(),
             state: network::State::default(),
         };
