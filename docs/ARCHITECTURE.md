@@ -854,7 +854,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | Call without sound | **Planned.** After 60 seconds, and in a call to 000 after 10, the engine asks the phone, and again after the same time as long as it is quiet, also while it is on hold. A phone that sends only reports (RTCP) is not quiet. An ordinary call ends only if the phone is gone, and goes on if it is mute, see "Asking phones". A call to 000 that is connected ends by itself only when both ends could not be reached for 10 minutes. "Who has a place, and who gives way" says when it ends for another one |
 | SIP message | 8 KB over UDP, 32 KB from the app, 100 headers, 16 KB of SDP |
 | Requests of a device | 20 a second. `BYE` and `CANCEL` are not counted |
-| Requests of a line in a call | 20 a second for each call. One more gets 500, and the call goes on. `BYE` and `CANCEL` are not counted. **Planned:** the same for a phone without a sign-in |
+| Requests in a call of a line, or of a phone without a sign-in | 20 a second for each call. One more gets 500, and the call goes on. `BYE` and `CANCEL` are not counted |
 | Offers in one call | 20 waiting |
 | Failed sign-ins | After 10 in a minute, that device gets one answer in 5 seconds at that address. An emergency call is not held up by this |
 | What is left of a call after its end | 4 KB for 32 seconds, and 500 of them in all |
