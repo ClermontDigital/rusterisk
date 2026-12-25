@@ -6,7 +6,7 @@
 mod phone;
 
 use std::{
-    net::UdpSocket as Socket,
+    net::{Ipv4Addr, UdpSocket as Socket},
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
