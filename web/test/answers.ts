@@ -113,11 +113,19 @@ type Unknown<Sent, Known, In extends string> = Sent extends readonly (infer One)
     : never
   : Sent extends object
     ? {
-        [Name in keyof Sent & string]-?: Name extends keyof Known
-          ? Unknown<Sent[Name], NonNullable<Known[Name]>, Name>
+        [Name in keyof Sent & string]-?: Name extends NameIn<Known>
+          ? Unknown<Sent[Name], NonNullable<ValueIn<Known, Name>>, Name>
           : `${In}.${Name}`;
       }[keyof Sent & string]
     : never;
+
+/** Every name in any of several forms, such as those of a target. */
+type NameIn<Known> = Known extends unknown ? keyof Known : never;
+type ValueIn<Known, Name> = Known extends unknown
+  ? Name extends keyof Known
+    ? Known[Name]
+    : never
+  : never;
 
 /**
  * What the pages leave out on purpose, and why. "npm run check" fails here for any other name that

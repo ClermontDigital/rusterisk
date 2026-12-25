@@ -761,6 +761,12 @@ impl State {
             let devices = devices.map(|device| format!("device {}", device.id));
             devices.chain([format!("extension {}", extension.number)])
         });
+        let groups = new.groups.iter();
+        let groups = groups.flat_map(|group| {
+            let then = group.then.as_ref().map(|_| format!("then of group {}", group.id));
+            then.into_iter().chain([format!("group {}", group.id)])
+        });
+        let rows = rows.chain(groups);
         let is_new_phone = |row: &String| {
             let known = self.only_phones.as_ref();
             known.is_some_and(|known| row.starts_with("device ") && !known.contains(row))

@@ -1319,7 +1319,10 @@ mod tests {
                  mail_key_hash TEXT UNIQUE,
                  mail_key_expires_at INTEGER,
                  mail_recording INTEGER NOT NULL DEFAULT 0,
-                 mail_link  INTEGER NOT NULL DEFAULT 1
+                 mail_link  INTEGER NOT NULL DEFAULT 1,
+                 seconds    INTEGER NOT NULL DEFAULT 30,
+                 then_extension TEXT REFERENCES extensions (id) ON UPDATE CASCADE,
+                 then_group INTEGER REFERENCES groups (id)
              ) STRICT;
              INSERT INTO new_extensions
                  (id, number, name, language, created_at, voicemail)
