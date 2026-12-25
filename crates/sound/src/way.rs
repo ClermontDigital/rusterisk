@@ -22,12 +22,14 @@ pub enum Peer {
         local: Arc<[Net]>,
     },
     Line {
+        /// By the site. Too much can be in it, such as a whole office.
         networks: Vec<Net>,
         /// In a call to 000, the address that the line names counts as well, because it must not
         /// stay silent only because `networks` is not complete.
         is_emergency: bool,
-        /// Never one of these, whoever names it, and never one where phones are.
+        /// Never one of these, also if it is in `networks`.
         ours: [IpAddr; 2],
+        /// Where phones are. A line can be there only if that is in `networks`.
         local: Arc<[Net]>,
     },
 }
@@ -45,22 +47,28 @@ impl Peer {
                 Some(address.unwrap_or(*signed_in_from))
             }
             Self::Line {
-                networks,
                 is_emergency,
                 ours,
                 local,
+                ..
             } => address.filter(|ip| {
                 let may_be = || may_be_named(*ip, ours, local, Private::Refused);
-                is_in(networks, *ip) || *is_emergency && may_be()
+                self.is_listed(*ip) || *is_emergency && may_be()
             }),
         }
     }
 
     /// Whether somebody has written down that it can be there. For a phone nobody has to.
+    ///
+    /// A line can be in a private network, such as an adapter in the office or a provider with a
+    /// connection of its own to us. But nothing in the list makes it one of our own addresses, or
+    /// one that no other machine has.
     pub fn is_listed(&self, address: IpAddr) -> bool {
         match self {
             Self::Desk { .. } => true,
-            Self::Line { networks, .. } => is_in(networks, address),
+            Self::Line { networks, ours, .. } => {
+                is_in(networks, address) && may_be_named(address, ours, &[], Private::Listed)
+            }
         }
     }
 
@@ -90,7 +98,7 @@ impl Peer {
     pub fn may_be_at(&self, address: IpAddr, named: Option<IpAddr>) -> bool {
         let is_known = match self {
             Self::Desk { signed_in_from, .. } => *signed_in_from == address,
-            Self::Line { networks, .. } => is_in(networks, address),
+            Self::Line { .. } => self.is_listed(address),
         };
         is_known || named == Some(address)
     }

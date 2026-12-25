@@ -53,6 +53,16 @@ impl Outside {
     /// Up to our offer to the line, which comes back as well. The phone has not heard an answer
     /// yet.
     fn begun(is_emergency: bool, inside: bool, public: Option<&str>) -> (Self, String) {
+        Self::begun_in(NETWORK, is_emergency, inside, public)
+    }
+
+    /// The same with a line whose list has this network.
+    fn begun_in(
+        network: &str,
+        is_emergency: bool,
+        inside: bool,
+        public: Option<&str>,
+    ) -> (Self, String) {
         let mut bench = Bench::new([10000, 10002]);
         bench.sound.public(public.map(ip));
         let local = ["192.168.0.0/16", "198.51.100.64/26"];
@@ -60,7 +70,7 @@ impl Outside {
         bench.open(A, A_IP);
         bench.take_offer(A, &sdp(A_IP, 5004, "8 101"));
         let kind = SoundKind::Trunk {
-            networks: vec![NETWORK.parse().unwrap()],
+            networks: vec![network.parse().unwrap()],
             emergency: is_emergency,
             inside,
         };
@@ -262,6 +272,55 @@ fn in_a_call_for_help_the_address_that_a_line_names_counts_as_well() {
     let mut call = Outside::new(true, ELSEWHERE_IP);
     assert!(call.is_heard("203.0.113.6:7000"));
     assert_eq!(call.to().unwrap(), "203.0.113.6:7000");
+}
+
+/// Such as an adapter in the office, or a provider with a connection of its own to us.
+#[test]
+fn a_line_can_be_in_a_private_network_that_is_in_its_list() {
+    for is_emergency in [false, true] {
+        for (network, address) in [
+            ("192.168.1.0/24", "192.168.1.12"),
+            ("192.168.1.12/32", "192.168.1.12"),
+            ("10.0.0.0/8", "10.1.2.3"),
+            ("100.64.0.0/10", "100.64.0.1"),
+            ("fd00::/8", "fd00::9"),
+        ] {
+            let (mut call, _) = Outside::begun_in(network, is_emergency, true, Some(PUBLIC));
+            let there = SocketAddr::new(ip(address), 9000).to_string();
+            assert!(call.is_heard(&there), "{address}");
+            call.answers(&sdp(address, 9000, "8"));
+            call.bench.make_answer(A, B);
+            assert_eq!(call.to().as_ref(), Some(&there), "{address}");
+            assert!(call.is_heard(&there), "{address}");
+        }
+    }
+}
+
+/// Somebody can have written down a whole office, or every address that there is.
+#[test]
+fn no_list_brings_the_sound_of_a_line_to_this_machine_or_to_nobody() {
+    let everything = "0.0.0.0/0";
+    for is_emergency in [false, true] {
+        for (network, address) in [
+            ("192.168.1.0/24", OFFICE),
+            ("198.51.100.0/24", PUBLIC),
+            (everything, "0.1.2.3"),
+            (everything, "127.0.0.1"),
+            (everything, "169.254.169.254"),
+            (everything, "224.0.0.1"),
+            (everything, "255.255.255.255"),
+            ("::/0", "::1"),
+            ("::/0", "fe80::1"),
+            ("::/0", "ff02::1"),
+        ] {
+            let (mut call, _) = Outside::begun_in(network, is_emergency, true, Some(PUBLIC));
+            let there = SocketAddr::new(ip(address), 9000).to_string();
+            assert!(!call.is_heard(&there), "{address}");
+            call.answers_in_vain(&sdp(address, 9000, "8"), Unusable::Malformed);
+            assert_eq!(call.to(), None, "{address}");
+            assert!(!call.is_heard(&there), "{address}");
+        }
+    }
 }
 
 /// Whoever answers a call must not be able to aim our sound at somebody else in the office, or at
