@@ -254,6 +254,9 @@ impl World {
             assert!(is_whole, "half an end of a line in {text:?}");
             let got = Got { text };
             self.seen.extend(address(path));
+            if path.is_of_a_line() {
+                assert_eq!(lines::unfit(&self.sip.site, &got), None, "{}", got.text);
+            }
             match self.phones_say_yes && got.is_question() {
                 true => questions.push((path, got)),
                 false => self.packets.push_back((path, got)),
