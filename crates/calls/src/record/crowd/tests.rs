@@ -64,6 +64,15 @@ fn who(whose: &Whose) -> Who {
     }
 }
 
+/// For how long an entry can wait.
+fn most(who: &Who) -> Duration {
+    match who {
+        Who::Here(_) | Who::Elsewhere(_) => RECORD_SELDOM,
+        // First alone, and then together with all others.
+        Who::Local | Who::OverTls => 2 * RECORD_SELDOM,
+    }
+}
+
 /// Somebody who calls for help again and again, and what is written of that.
 struct Diary {
     crowd: Crowd,
@@ -80,6 +89,8 @@ struct Diary {
     tried: BTreeMap<(Who, Option<u32>), Duration>,
     /// When there was something new about each call.
     heard: BTreeMap<RecordId, Duration>,
+    /// Since when something about a call is not written yet.
+    waits: BTreeMap<RecordId, Duration>,
     written: Vec<(Duration, Entry)>,
 }
 
@@ -116,6 +127,7 @@ impl Diary {
             on_line: BTreeSet::new(),
             tried: BTreeMap::new(),
             heard: BTreeMap::new(),
+            waits: BTreeMap::new(),
             written: Vec::new(),
         }
     }
@@ -124,7 +136,7 @@ impl Diary {
         self.now - self.started
     }
 
-    /// Each entry says how long ago it was that somebody called.
+    /// Each entry says how long ago it was that somebody called, and that is never too long.
     fn write(&mut self, entries: Vec<Entry>) {
         for entry in entries {
             let Entry::Emergency { record, waited, .. } = &entry else {
@@ -132,6 +144,8 @@ impl Diary {
             };
             let time = self.now - self.heard[record];
             assert_eq!(u64::from(*waited), time.as_secs(), "{entry:?}");
+            let time = self.now - self.waits.remove(record).unwrap_or(self.now);
+            assert!(time <= most(&self.who[record]), "{time:?} {entry:?}");
             self.written.push((self.now, entry));
         }
     }
@@ -201,6 +215,9 @@ impl Diary {
             assert_eq!(*entry, expected.entry(now));
         }
         let is_written = entry.is_some();
+        if !is_written {
+            self.waits.entry(call.record).or_insert(self.now);
+        }
         self.write(entry.into_iter().collect());
 
         // Whatever else there was, the first attempt on a line in 24 hours does not wait. After a
@@ -257,6 +274,7 @@ impl Diary {
     /// The same, but nobody knows yet what is on the disk. Gives that.
     fn start_again(&mut self, after: Duration) -> Vec<Earlier> {
         self.stop();
+        self.waits.clear();
         self.now += after;
         self.started = self.now.saturating_sub(5 * SECOND);
         self.crowd = Crowd::default();
@@ -625,6 +643,91 @@ fn the_last_call_is_always_written() {
             assert!(*at <= called + most, "{at:?} {called:?}");
             diary.check();
         }
+    }
+}
+
+/// Two calls go on, and they are none of the first ones. Whatever others do meanwhile, all that is
+/// new about those two is in the journal in time.
+#[test]
+fn a_call_that_goes_on_is_written_in_time() {
+    type Dials = fn(usize) -> (Caller, IpAddr);
+    let home: Dials = |_| (phone(1), HOME);
+    let away: Dials = |_| (phone(1), AWAY);
+    let [local, over_tls] = ways().map(|way| way.stranger);
+    for dials in [home, away, local, over_tls] {
+        for (count, before) in [(100, SECOND / 10), (10_000, 5 * SECOND)] {
+            // Many others, and so few that each of them is written at once.
+            for pause in [SECOND, 50 * SECOND] {
+                let mut diary = Diary::new();
+                let others = |diary: &mut Diary, n: usize, pause| {
+                    let (by, from) = dials(10 + n % 500);
+                    diary.call(&by, from, &[1]);
+                    diary.wait(pause);
+                };
+                for n in 0..count {
+                    others(&mut diary, n, before);
+                }
+                let calls = [1, 2].map(|n| {
+                    let (by, from) = dials(n);
+                    diary.begin(&by, from)
+                });
+                for connected in [false, true] {
+                    let heard = diary.now;
+                    for call in &calls {
+                        assert!(!diary.hear(call, Some(1), connected, 0));
+                    }
+                    let latest = heard + most(&who(&calls[0].whose));
+                    let waits = |diary: &Diary| {
+                        let mut calls = calls.iter();
+                        calls.any(|call| diary.waits.contains_key(&call.record))
+                    };
+                    let mut n = 0;
+                    while waits(&diary) && diary.now <= latest {
+                        others(&mut diary, n, pause);
+                        n += 1;
+                    }
+                    for call in &calls {
+                        let is_this = |(at, entry): &&(Duration, Entry)| {
+                            let (record, is_up, ..) = parts(entry);
+                            *at <= latest && (record, is_up) == (call.record, connected)
+                        };
+                        let count = diary.written.iter().filter(is_this).count();
+                        assert_eq!(count, 1, "{call:?} {connected} {before:?} {pause:?}");
+                    }
+                }
+                for call in &calls {
+                    diary.over(call);
+                }
+                diary.wait(2 * RECORD_SELDOM);
+                assert_eq!(diary.crowd.next_due(), None);
+                diary.check();
+            }
+        }
+    }
+}
+
+/// What has waited longest is written first, and something new about a call that goes on does not
+/// take the entry of a later one.
+#[test]
+fn an_earlier_call_that_goes_on_and_the_last_one_are_both_written() {
+    let phone = &phone(1);
+    for (line, expected) in [(1, [60, 120]), (2, [1, 61])] {
+        let mut diary = Diary::new();
+        diary.flood(phone, HOME, &[1], 100, Duration::ZERO);
+        let first = diary.begin(phone, HOME);
+        assert!(!diary.hear(&first, Some(1), false, 0));
+        diary.wait(SECOND);
+        assert!(!diary.call(phone, HOME, &[1]));
+        let last = name(diary.calls);
+        // The first attempt on a line does not wait.
+        assert_eq!(diary.hear(&first, Some(line), true, 0), line == 2);
+        diary.wait(2 * RECORD_SELDOM);
+        diary.over(&first);
+        let written = diary.written.iter().rev().take(2).rev();
+        let written = written.map(|(at, entry)| (at.as_secs(), parts(entry).0));
+        let expected = [(expected[0], first.record), (expected[1], last)];
+        assert_eq!(written.collect::<Vec<_>>(), expected);
+        diary.check();
     }
 }
 
