@@ -29,7 +29,7 @@ fn to(extension: &str) -> Value {
 }
 
 fn new(number: &str, target: Value) -> Value {
-    json!({"number": number, "name": null, "target": target})
+    json!({"number": number, "name": null, "target": target, "when_closed": null})
 }
 
 #[tokio::test]
@@ -39,7 +39,7 @@ async fn numbers_are_added_changed_and_removed() {
         let is_main = number == "+61755501234";
         json!({
             "number": number, "name": name, "line": line, "is_main": is_main, "target": target,
-            "shown_by": [],
+            "when_closed": null, "shown_by": [],
         })
     };
     let main = is("+61755501234", Value::Null, to("101"));
@@ -48,7 +48,12 @@ async fn numbers_are_added_changed_and_removed() {
     let body = json!({
         "line": line,
         "numbers": [
-            {"number": "5550 1236", "name": "Repairs", "target": to("102")},
+            {
+                "number": "5550 1236",
+                "name": "Repairs",
+                "target": to("102"),
+                "when_closed": null,
+            },
             new("07 5550 1235", json!({"kind": "closed"})),
         ],
     });
@@ -167,7 +172,12 @@ async fn whatever_is_wrong_with_a_number_is_named() {
             at("number_exists", "numbers.number", 1),
         ),
         (
-            json!([good(), {"number": "07 5550 1236", "name": "", "target": to("101")}]),
+            json!([good(), {
+                "number": "07 5550 1236",
+                "name": "",
+                "target": to("101"),
+                "when_closed": null,
+            }]),
             400,
             at("invalid_name", "numbers.name", 1),
         ),
@@ -186,9 +196,24 @@ async fn whatever_is_wrong_with_a_number_is_named() {
         ),
         (json!(["07 5550 1235"]), 400, body()),
         (
-            json!([{"number": "07 5550 1235", "target": to("101")}]),
+            json!([{"number": "07 5550 1235", "target": to("101"), "when_closed": null}]),
             400,
             body(),
+        ),
+        (
+            json!([{"number": "07 5550 1235", "name": null, "target": to("101")}]),
+            400,
+            body(),
+        ),
+        (
+            json!([good(), {
+                "number": "07 5550 1236",
+                "name": null,
+                "target": to("101"),
+                "when_closed": {"hours": 7, "target": to("101")},
+            }]),
+            400,
+            at("invalid_hours", "numbers.when_closed.hours", 1),
         ),
     ] {
         let asked = json!({"line": line, "numbers": numbers});

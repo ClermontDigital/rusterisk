@@ -174,6 +174,8 @@ pub enum What {
     Target,
     /// Of the numbers that this is about.
     Targets,
+    /// The same while hours are closed.
+    WhenClosed,
     Line,
     Numbers,
     Order,
@@ -211,6 +213,7 @@ impl What {
             Self::Callback => "callback",
             Self::EmergencyOffices => "emergency_offices",
             Self::Target | Self::Targets => "target",
+            Self::WhenClosed => "when_closed",
             Self::Line => "line",
             Self::Numbers => "numbers",
             Self::Order => "order",
@@ -249,6 +252,7 @@ impl What {
             Self::EmergencyOffices => "Offices with a line for calls to emergency services",
             Self::Target => "Calls to the main number go to",
             Self::Targets => "Calls to them go to",
+            Self::WhenClosed => "While hours are closed, calls to them go to",
             Self::Line => "Line",
             Self::Numbers => "Numbers",
             Self::Order => "Order of the lines",

@@ -26,8 +26,8 @@ use tracing::{error, warn};
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{
     db::{
-        Changed, DbError, Emergency, EndsCalls, LineError, NoRoute, OfficeError, Place, Taken, Use,
-        User, Why, WhyNoRoute,
+        Changed, DbError, Emergency, EndsCalls, HoursError, LineError, NoRoute, OfficeError, Place,
+        Taken, Use, User, Why, WhyNoRoute,
     },
     mail::MailTrouble,
     signin::passwords::HashError,
@@ -165,6 +165,10 @@ impl ApiError {
         message: "There already is an office with this name.",
         ..Self::NAME_EXISTS
     };
+    pub const HOURS_NAME_EXISTS: Self = Self {
+        message: "There already are hours with this name.",
+        ..Self::NAME_EXISTS
+    };
     pub const LINE_NUMBER_EXISTS: Self = Self {
         message: "This number is on a line already.",
         ..Self::NUMBER_EXISTS
@@ -220,6 +224,37 @@ impl ApiError {
         message: "The request has this phone more than once.",
         ..Self::INVALID_DESK_PHONE
     };
+    pub const INVALID_ZONE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_zone",
+        "This is not the name of a time zone, such as Australia/Melbourne.",
+    );
+    pub const INVALID_OPENING: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_opening",
+        "An opening ends after it has begun, on the same day, and no two of a day overlap. Past \
+         midnight it needs two: until 24:00, and from 00:00 on the next day.",
+    );
+    pub const TOO_MANY_OPENINGS: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "too_many_openings",
+        "A day has 3 openings at most.",
+    );
+    pub const TOO_MANY_DAYS: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "too_many_days",
+        "Hours can have 50 days at most that differ. Remove some that are over.",
+    );
+    pub const DAY_TWICE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "day_twice",
+        "The request has this day more than once.",
+    );
+    pub const INVALID_HOURS: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_hours",
+        "There are no such hours.",
+    );
     pub const INVALID_CALLBACK: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "invalid_callback",
@@ -329,7 +364,8 @@ impl ApiError {
     pub const SITE_FULL: Self = Self::new(
         StatusCode::CONFLICT,
         "site_full",
-        "This site has as many extensions, phones or groups as it can have. Remove one first.",
+        "This site has as many extensions, phones, groups or hours as it can have. Remove one \
+         first.",
     );
     pub const BREAKS_RULE: Self = Self::new(
         StatusCode::CONFLICT,
@@ -603,6 +639,7 @@ impl From<DbError> for ApiError {
             DbError::TooManyDevices => Self::TOO_MANY_DEVICES,
             DbError::Taken(Taken::Name) => Self::NAME_EXISTS,
             DbError::Taken(Taken::OfficeName) => Self::OFFICE_NAME_EXISTS,
+            DbError::Taken(Taken::HoursName) => Self::HOURS_NAME_EXISTS,
             DbError::Taken(Taken::ByGroup) => Self::NUMBER_EXISTS,
             DbError::Taken(Taken::ByExtension) => Self::EXTENSION_EXISTS,
             DbError::NoSuchMember(_) => Self::INVALID_MEMBER,
@@ -611,6 +648,7 @@ impl From<DbError> for ApiError {
             DbError::LastRoute { .. } => Self::LAST_ROUTE,
             DbError::Line(error) => refused_line(error).error,
             DbError::Office(error) => refused_office(error).error,
+            DbError::Hours(error) => refused_hours(error).error,
             DbError::LastAccount => Self::LAST_ACCOUNT,
             DbError::NotLetIn => Self::UNAUTHORIZED,
             DbError::InvalidLink => Self::INVALID_LINK,
@@ -772,7 +810,7 @@ impl From<DbError> for Detailed {
             .with("rule", &*rule),
             DbError::Taken(taken) => {
                 let field = match taken {
-                    Taken::Name | Taken::OfficeName => "name",
+                    Taken::Name | Taken::OfficeName | Taken::HoursName => "name",
                     Taken::ByGroup | Taken::ByExtension => "number",
                 };
                 Self::from(ApiError::from(DbError::Taken(taken))).with("field", field)
@@ -801,6 +839,7 @@ impl From<DbError> for Detailed {
             }
             DbError::Line(error) => refused_line(error),
             DbError::Office(error) => refused_office(error),
+            DbError::Hours(error) => refused_hours(error),
             error => ApiError::from(error).into(),
         }
     }
@@ -871,6 +910,20 @@ fn refused_office(error: OfficeError) -> Detailed {
     }
 }
 
+/// The same for hours.
+fn refused_hours(error: HoursError) -> Detailed {
+    match error {
+        HoursError::NoSuchZone => Detailed::from(ApiError::INVALID_ZONE).at(Place::field("zone")),
+        HoursError::Opening(place) => Detailed::from(ApiError::INVALID_OPENING).at(place),
+        HoursError::TooManyOpenings(place) => Detailed::from(ApiError::TOO_MANY_OPENINGS).at(place),
+        HoursError::TooManyDays => {
+            Detailed::from(ApiError::TOO_MANY_DAYS).at(Place::field("special"))
+        }
+        HoursError::DayTwice(place) => Detailed::from(ApiError::DAY_TWICE).at(place),
+        HoursError::NotThere(place) => Detailed::from(ApiError::INVALID_HOURS).at(place),
+    }
+}
+
 fn named(id: u32, name: &str) -> Value {
     json!({ "id": id, "name": name })
 }
@@ -892,6 +945,7 @@ fn in_use_by(used: &Use) -> Value {
         Why::Member => "member",
         Why::Then => "next",
         Why::Target => "target",
+        Why::Hours => "hours",
         Why::Callback => "callback",
         Why::Line => "line",
         Why::MainNumber => "main_number",

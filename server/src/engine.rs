@@ -459,9 +459,15 @@ pub struct Engine {
     /// Somebody wants to know now how things are.
     look: Arc<Notify>,
     wait: Duration,
+    zone: Box<str>,
 }
 
 impl Engine {
+    /// The time zone of the site, as the engine is told it.
+    pub fn zone(&self) -> &str {
+        &self.zone
+    }
+
     /// The calls for which phones have to be woken come out of the second one.
     pub fn start(
         db: Db,
@@ -474,6 +480,7 @@ impl Engine {
             progress: progress.clone(),
             look: look.clone(),
             wait: timing.wait,
+            zone: settings.facts.zone.clone(),
         };
         let (wakes, wake_events) = mpsc::channel(WAITING_WAKES);
         let worker = Worker {
@@ -701,6 +708,7 @@ impl Engine {
             progress: Arc::new(watch::Sender::new(Progress::new(Reach::default()))),
             look: Arc::default(),
             wait: Duration::ZERO,
+            zone: "UTC".into(),
         }
     }
 

@@ -4,12 +4,15 @@
 //! left out here, and the pages say which. Otherwise a mistake in one row would also block the
 //! removal of a stolen phone.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    iter, mem,
+};
 
-use ::types::{FullNumber, GroupId, OfficeId, TrunkId};
+use ::types::{FullNumber, GroupId, OfficeId, ScheduleId, TrunkId};
 use link::{
-    Broken, EmergencyRoute, FORMAT, OutsideNumber, Prompt, Site, Spending, Target, TrunkPassword,
-    TrunkSignIn, check,
+    Broken, EmergencyRoute, FORMAT, OutsideNumber, Prompt, Schedule, Site, Spending, Target,
+    TrunkPassword, TrunkSignIn, check,
 };
 
 use crate::{
@@ -73,6 +76,7 @@ pub struct Names {
     extensions: HashMap<ExtensionId, ExtensionNumber>,
     groups: HashMap<GroupId, DisplayName>,
     offices: HashMap<OfficeId, DisplayName>,
+    hours: HashMap<ScheduleId, DisplayName>,
     lines: HashMap<TrunkId, DisplayName>,
 }
 
@@ -81,11 +85,13 @@ impl Names {
         let extensions = site.extensions.iter();
         let groups = site.groups.iter();
         let offices = site.offices.iter();
+        let hours = site.schedules.iter();
         let lines = site.trunks.iter();
         Self {
             extensions: extensions.map(|it| (it.id, it.number.clone())).collect(),
             groups: groups.map(|it| (it.id, it.name.clone())).collect(),
             offices: offices.map(|it| (it.id, it.name.clone())).collect(),
+            hours: hours.map(|it| (it.id, it.name.clone())).collect(),
             lines: lines.map(|it| (it.id, it.name.clone())).collect(),
         }
     }
@@ -95,8 +101,10 @@ impl Names {
     pub fn name(&self, broken: Broken) -> Broken {
         let named = broken.row.rsplit_once(' ').and_then(|(what, id)| {
             let line = || self.lines.get(&TrunkId(id.parse().ok()?));
+            let hours = || self.hours.get(&ScheduleId(id.parse().ok()?));
             let name = match what {
                 "trunk" => return Some(format!("line {}", line()?).into()),
+                "schedule" => return Some(format!("hours {}", hours()?).into()),
                 ROUTE => line()?.to_string(),
                 "office" => self.offices.get(&OfficeId(id.parse().ok()?))?.to_string(),
                 "group" | "then of group" => {
@@ -144,6 +152,7 @@ pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Describe
         left_out.extend(broken_lines);
         stored.lines.clear();
         stored.numbers.clear();
+        stored.hours.clear();
         stored.limits = None;
         for extension in &mut stored.extensions {
             extension.shows = None;
@@ -349,10 +358,17 @@ fn ring_instead(stored: &mut Stored, has_voicemail: bool, left_out: &mut Vec<Bro
     let takes_them = extensions.filter(|it| has_voicemail && it.takes_messages);
     let takes_them: HashSet<_> = takes_them.map(|it| it.id).collect();
     for number in &mut stored.numbers {
-        if let NumberTarget::Messages(id) = number.target
-            && !takes_them.contains(&id)
-        {
-            number.target = NumberTarget::Extension(id);
+        let closed = number.when_closed.as_mut().map(|closed| &mut closed.target);
+        let mut rings = false;
+        for target in iter::once(&mut number.target).chain(closed) {
+            if let NumberTarget::Messages(id) = *target
+                && !takes_them.contains(&id)
+            {
+                *target = NumberTarget::Extension(id);
+                rings = true;
+            }
+        }
+        if rings {
             left_out.push(Broken {
                 row: format!("number {}", number.number).into(),
                 rule: "Calls to it ring the extension, which takes no messages.".into(),
@@ -373,13 +389,21 @@ fn whole_site(database: DatabaseId, stored: Stored, facts: &Facts) -> Site {
         })
     });
     let extensions = stored.extensions.into_iter();
+    let hours = stored.hours.iter();
+    let schedules: Vec<_> = hours
+        .map(|it| it.plan.schedule(it.id, &facts.zone))
+        .collect();
+    let numbers = stored.numbers.into_iter();
     Site {
         zone: facts.zone.clone(),
         emergency: routes.collect(),
         offices: stored.offices.into_iter().map(office_for_engine).collect(),
         extensions: extensions.map(|it| for_engine(it, facts)).collect(),
         groups: stored.groups.into_iter().map(group_for_engine).collect(),
-        numbers: stored.numbers.into_iter().map(number_for_engine).collect(),
+        numbers: numbers
+            .map(|number| number_for_engine(number, &schedules))
+            .collect(),
+        schedules,
         trunks: stored.lines.into_iter().map(line_for_engine).collect(),
         allowed: limits
             .as_ref()
@@ -432,17 +456,29 @@ pub fn line_for_engine(line: Line) -> link::Trunk {
     }
 }
 
-fn number_for_engine(number: Number) -> OutsideNumber {
+/// If the hours of a number are not there, it is as if they were always open.
+fn number_for_engine(number: Number, schedules: &[Schedule]) -> OutsideNumber {
+    let to = |target| match target {
+        NumberTarget::Extension(id) => Target::Extension(id),
+        NumberTarget::Group(id) => Target::Group(id),
+        NumberTarget::Messages(id) => Target::Messages(id),
+        NumberTarget::Closed => Target::Say(Prompt::Closed),
+        NumberTarget::NotInUse => Target::Say(Prompt::NotInUse),
+    };
+    let open = to(number.target);
+    let closed = number.when_closed;
+    let closed = closed.filter(|it| schedules.iter().any(|schedule| schedule.id == it.hours));
     OutsideNumber {
         number: number.number,
         name: number.name,
         trunk: number.line,
-        target: match number.target {
-            NumberTarget::Extension(id) => Target::Extension(id),
-            NumberTarget::Group(id) => Target::Group(id),
-            NumberTarget::Messages(id) => Target::Messages(id),
-            NumberTarget::Closed => Target::Say(Prompt::Closed),
-            NumberTarget::NotInUse => Target::Say(Prompt::NotInUse),
+        target: match closed {
+            Some(closed) => Target::ByHours {
+                schedule: closed.hours,
+                open: Box::new(open),
+                closed: Box::new(to(closed.target)),
+            },
+            None => open,
         },
         if_unreachable: None,
     }
@@ -569,6 +605,9 @@ fn remove(site: &mut Site, row: &str) -> bool {
             .parse()
             .is_ok_and(|id| remove_from_groups(site, GroupId(id))),
         "number" => FullNumber::parse(name).is_ok_and(|number| remove_number(site, &number)),
+        "schedule" => name
+            .parse()
+            .is_ok_and(|id| remove_hours(site, ScheduleId(id))),
         // An office is never left out, and neither is a line or a route to emergency services: it
         // could be the only one.
         _ => false,
@@ -594,6 +633,23 @@ fn remove_number(site: &mut Site, number: &FullNumber) -> bool {
         site.numbers.remove(place);
     }
     !is_needed
+}
+
+/// Without them, calls go as if it were always open: a phone that rings is better than a call that
+/// reaches nobody. Says if there were some.
+fn remove_hours(site: &mut Site, id: ScheduleId) -> bool {
+    let Some(place) = site.schedules.iter().rposition(|it| it.id == id) else {
+        return false;
+    };
+    site.schedules.remove(place);
+    for number in &mut site.numbers {
+        if let Target::ByHours { schedule, open, .. } = &mut number.target
+            && *schedule == id
+        {
+            number.target = mem::replace(&mut **open, Target::Say(Prompt::NotInUse));
+        }
+    }
+    true
 }
 
 /// Takes the members out of this group that are not there any more. If that is not what is wrong
