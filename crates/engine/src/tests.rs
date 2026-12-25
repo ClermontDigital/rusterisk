@@ -9,7 +9,7 @@ use std::{
 };
 
 use calls::{Input, Output};
-use sip::Path;
+use sip::{Home, Path};
 use tempfile::TempDir;
 use types::{
     Caller, Cause, DeviceId, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
@@ -634,7 +634,79 @@ fn it_starts_as_soon_as_the_machine_has_its_address() {
     let opened = runtime.block_on(once_it_can(|| from_last.pop().unwrap()));
     assert_eq!(opened.unwrap(), "open");
     // For anything else, a person has to do something.
-    let mut from_last = vec![Ok("open"), fails(io::ErrorKind::AddrInUse)];
+    let mut from_last = vec![Ok("open"), fails(io::ErrorKind::PermissionDenied)];
     let opened = runtime.block_on(once_it_can(|| from_last.pop().unwrap()));
     assert!(matches!(opened, Err(StartError::Port { .. })));
+}
+
+/// When two engines start in the same moment, the one without the folder can have a port first, and
+/// ends. If the other one did not wait for that, there would be none.
+#[test]
+fn it_waits_a_few_seconds_for_a_port_that_somebody_else_has() {
+    let is_taken = |_| {
+        let (at, error) = ((HERE, 5060).into(), io::ErrorKind::AddrInUse.into());
+        Err(StartError::Port { at, error })
+    };
+    // Gives how many attempts it did not need as well.
+    let open_after = async |times: usize| {
+        let mut from_last = vec![Ok("open")];
+        from_last.extend((0..times).map(is_taken));
+        let opened = once_it_can(|| from_last.pop().unwrap()).await;
+        (opened, from_last.len())
+    };
+    let start = Instant::now();
+    let both = async { tokio::join!(open_after(3), open_after(5)) };
+    let (soon, too_late) = new_runtime().unwrap().block_on(both);
+    let time = start.elapsed();
+    assert!(matches!(soon, (Ok("open"), 0)), "{soon:?}");
+    assert!(matches!(too_late, (Err(StartError::Port { .. }), 2)), "{too_late:?}");
+    assert!((Duration::from_secs(2)..LONG).contains(&time), "{time:?}");
+}
+
+/// Otherwise the next one that starts would put the places of the phones aside, and then the site.
+#[test]
+fn a_start_that_ends_at_a_port_does_not_count() {
+    let files = MadeUp::default();
+    let site = Arc::new(whole::site(1, &["101"]));
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, test_support::sent(Arc::clone(&site)));
+    let home = Home {
+        device: site.extensions[0].devices[0].id.clone(),
+        address: HERE.into(),
+        missing: Duration::ZERO,
+    };
+    let places = Places {
+        homes: vec![home.clone()],
+        ..Places::default()
+    };
+    kept.set_phones(Clock::start().now(), places);
+    kept.end(Duration::ZERO);
+
+    let (has_it, at) = phone();
+    let settings = Settings {
+        phone_port: at.port(),
+        ..whole::settings()
+    };
+    let runtime = new_runtime().unwrap();
+    let start = |patience| {
+        let (disk, opening, at_start) = disk::begin(LONG);
+        let on_it = files.clone();
+        let thread = thread::spawn(move || opening.run(|| Ok(on_it), || RELEASE.into()));
+        let prepared = Prepared::new(&settings, at_start, Clock::start);
+        let prepared = runtime.block_on(async { time::timeout(patience, prepared).await });
+        // Nobody asks it to end, as after a fault.
+        drop(disk);
+        thread.join().unwrap().unwrap();
+        prepared
+    };
+    // While it tries again, somebody ends it. The last one gives up by itself.
+    for _ in 0..3 {
+        assert!(start(TRY_AGAIN / 4).is_err());
+    }
+    let why = start(LONG).unwrap().err();
+    assert!(matches!(why, Some(StartError::Port { .. })), "{why:?}");
+    drop(has_it);
+    let found = start(LONG).unwrap().unwrap().found;
+    assert_eq!(found.site, Some(site));
+    assert_eq!(found.before.places.homes, [home]);
 }

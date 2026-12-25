@@ -447,6 +447,29 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     assert!(is_well, "{said}");
 }
 
+/// One of them can get the folder and the other one the ports.
+#[test]
+fn of_two_engines_that_start_in_the_same_moment_one_works() {
+    let site = Site::this_test_never_dials(SITE);
+    for _ in 0..10 {
+        let [mut one, mut other] = [(); 2].map(|()| Running::begin(&mut site.command()));
+        let start = Instant::now();
+        while !one.has_ended() && !other.has_ended() {
+            assert!(start.elapsed() < LONG, "both of them run");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (second, mut first) = match one.has_ended() {
+            true => (one, other),
+            false => (other, one),
+        };
+        let (is_well, said) = second.end();
+        assert!(!is_well && said.contains("another engine uses"), "{said}");
+        first.wait_until("ready for calls");
+        let (is_well, said) = first.stop(Signal::TERM);
+        assert!(is_well, "{said}");
+    }
+}
+
 /// After a power cut, the router can take longer than the engine.
 #[test]
 fn without_its_address_it_waits_and_still_stops_when_asked() {

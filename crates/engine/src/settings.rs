@@ -110,6 +110,11 @@ impl StartError {
             _ => false,
         }
     }
+
+    /// Whether somebody else has a port, perhaps only for a moment.
+    pub fn is_taken(&self) -> bool {
+        matches!(self, Self::Port { error, .. } if error.kind() == io::ErrorKind::AddrInUse)
+    }
 }
 
 fn rows(broken: &[Broken]) -> String {

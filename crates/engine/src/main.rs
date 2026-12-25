@@ -146,8 +146,11 @@ const PATIENCE: Patience = Patience {
 };
 /// How long a start waits for the disk in all. Some take minutes when a machine starts.
 const LONGEST_READ: Duration = Duration::from_secs(10);
-/// Between two attempts to get the address of the office.
+/// Between two attempts to open the ports.
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// How many more attempts there are while somebody else has a port. When two engines start in the
+/// same moment, one can get the folder and the other the ports, and that one ends at once.
+const MORE_ATTEMPTS: u32 = 3;
 /// When a thread hangs, the others get only this long to tell the phones. The engine has to be back
 /// soon.
 const END_AFTER_HANG: Duration = Duration::from_secs(2);
@@ -258,9 +261,10 @@ impl Opened {
     }
 }
 
-/// Tries again as long as this machine does not have its address yet.
+/// Tries again as long as this machine does not have its address yet, and a few times if somebody
+/// else has a port.
 async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Result<T, StartError> {
-    let mut is_told = false;
+    let (mut is_told, mut attempts) = (false, 0..MORE_ATTEMPTS);
     loop {
         match open() {
             Err(error) if error.may_pass() => {
@@ -268,6 +272,7 @@ async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Resu
                     warn!("waiting for the network: {error}");
                 }
             }
+            Err(error) if error.is_taken() && attempts.next().is_some() => {}
             opened => return opened,
         }
         time::sleep(TRY_AGAIN).await;
