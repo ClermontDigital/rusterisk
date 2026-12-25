@@ -24,6 +24,10 @@ use crate::{
     round::{Party, ROUND_TIME, THEIRS},
 };
 
+mod machine;
+
+use machine::Machine;
+
 /// What every step gives back. `Err`: the call is over, and why. Then the exchange ends all its
 /// legs and writes it down.
 pub type Outcome = Result<(), Cause>;
@@ -107,6 +111,8 @@ pub struct Call {
     /// The caller has been told, and the two phones are joined.
     is_joined: bool,
     ends: Duration,
+    /// Nobody has answered, and the engine takes a message. Then there are no phones.
+    machine: Option<Machine>,
 }
 
 #[derive(Debug)]
@@ -187,6 +193,7 @@ impl Call {
             asked: 0,
             is_joined: false,
             ends: Duration::ZERO,
+            machine: None,
         }
     }
 
@@ -227,6 +234,10 @@ impl Call {
 
     /// When `due` has to run.
     pub fn until(&self) -> Duration {
+        if let Some(machine) = &self.machine {
+            let caller = self.caller.next_due(None);
+            return caller.map_or(machine.until, |at| at.min(machine.until));
+        }
         match &self.first {
             Some(phone) if self.is_joined => {
                 let caller = self.caller.next_due(Some(&phone.party));
@@ -241,6 +252,11 @@ impl Call {
                 .unreachable_at
                 .map_or(self.ring_until, |at| at.min(self.ring_until)),
         }
+    }
+
+    /// Whoever calls has our answer, and is connected to a phone or to the engine.
+    fn is_up(&self) -> bool {
+        self.is_joined || self.machine.as_ref().is_some_and(Machine::has_answered)
     }
 
     /// All its legs are in the same one.
@@ -343,16 +359,22 @@ impl Call {
                     self.next = Some(Step::To(*there));
                     continue;
                 }
-                // Nothing can speak or take a message yet. To ring without an end or to stay silent
-                // would be worse than to hang up. If nobody was to be rung before, whoever calls
-                // hears what their own provider says about such a number.
+                Step::To(Target::Messages(extension)) => {
+                    if self.asks_for_message(extension, office) {
+                        return Ok(());
+                    }
+                    break;
+                }
+                // Nothing can speak yet. To ring without an end or to stay silent would be worse than
+                // to hang up. If nobody was to be rung before, whoever calls hears what their own
+                // provider says about such a number.
                 Step::To(Target::Say(Prompt::NotInUse)) => {
                     if self.unanswered == Cause::Offline {
                         self.unanswered = Cause::NotFound;
                     }
                     break;
                 }
-                Step::To(Target::Messages(_) | Target::Say(Prompt::Closed)) => break,
+                Step::To(Target::Say(Prompt::Closed)) => break,
                 #[cfg(any(test, feature = "faults"))]
                 Step::Break => panic!("the fault that someone has dialled"),
                 #[cfg(any(test, feature = "faults"))]
@@ -738,9 +760,9 @@ impl Call {
 
     /// Sound has made something for a phone.
     pub fn ours(&mut self, leg: LegId, id: OfferId, sdp: Sdp, office: &mut Office) -> Outcome {
-        if self.is_joined {
+        if self.is_up() {
             return self.round(leg, office, |party, other, office| {
-                party.ours(Some(other), id, sdp, office);
+                party.ours(other, id, sdp, office);
             });
         }
         let may_be_help = self.may_be_help.is_some();
@@ -821,7 +843,7 @@ impl Call {
     pub fn agreed(&mut self, leg: LegId, id: OfferId, office: &mut Office) {
         if id == OURS && self.has_looked(leg) && self.rings_still(leg) {
             self.reply = Reply::Early(leg);
-            self.ask_for_reply(leg, office);
+            self.ask_for_reply(Some(leg), office);
         }
     }
 
@@ -890,13 +912,14 @@ impl Call {
         if let Reply::Offer(sdp) = mem::replace(&mut self.reply, Reply::Asked) {
             return self.connect(sdp, None, office);
         }
-        self.ask_for_reply(like, office);
+        self.ask_for_reply(Some(like), office);
         Ok(())
     }
 
-    fn ask_for_reply(&mut self, like: LegId, office: &mut Office) {
+    /// `like` is the phone that the caller is going to hear. `None`: it is the engine.
+    fn ask_for_reply(&mut self, like: Option<LegId>, office: &mut Office) {
         self.asked = self.asked.saturating_add(1);
-        let (leg, id, like) = (self.caller.leg.id, THEIRS, Some(like));
+        let (leg, id) = (self.caller.leg.id, THEIRS);
         office.sound(if self.has_offered {
             SoundOrder::MakeAnswer { leg, id, like }
         } else {
@@ -920,6 +943,9 @@ impl Call {
         }
         if self.first.is_some() {
             return self.connect(sdp, Some(OURS), office);
+        }
+        if self.machine.as_ref().is_some_and(Machine::waits_for_reply) {
+            return self.has_reply(sdp, office);
         }
         if !self.has_offered {
             self.reply = Reply::Offer(sdp);
@@ -993,6 +1019,11 @@ impl Call {
     /// This leg cannot go on. As long as the caller has not been told of an answer, the other
     /// phones go on ringing.
     pub fn lost(&mut self, leg: LegId, why: Cause, office: &mut Office) -> Outcome {
+        if self.is_up() && !self.is_joined {
+            // Whoever has left a message has not talked to anybody, so it is still a call that nobody
+            // has answered.
+            return Err(self.unanswered);
+        }
         if self.is_joined || leg == self.caller.leg.id {
             return Err(why);
         }
@@ -1056,6 +1087,9 @@ impl Call {
     }
 
     pub fn due(&mut self, office: &mut Office) -> Outcome {
+        if let Some(outcome) = self.machine_due(office) {
+            return outcome;
+        }
         if let Some(phone) = &mut self.first {
             if self.ends <= office.now {
                 // Without a reply, sound has never said whether it can do this.
@@ -1131,7 +1165,7 @@ impl Call {
         // RFC 3261, 14.1: a phone that does not reply any more has lost the call. But nobody loses
         // a call for help only because of that.
         let is_lost = why == Rejection::NoReply && id.by == Side::Us;
-        if is_lost && self.is_joined && self.lane() == Lane::Ordinary {
+        if is_lost && self.is_up() && self.lane() == Lane::Ordinary {
             return Err(Cause::Broken);
         }
         if let Some(party) = self.party(leg) {
@@ -1143,7 +1177,7 @@ impl Call {
     /// Sound could not use what a phone has said. After the first round, what was agreed before
     /// still counts.
     pub fn unusable(&mut self, leg: LegId, id: OfferId, office: &mut Office) -> Outcome {
-        if !self.is_joined {
+        if !self.is_up() {
             // It has not answered, or not with this. So it goes on, only not to be heard.
             if id == OURS && self.has_looked(leg) {
                 if self.rings_still(leg) {
@@ -1163,20 +1197,29 @@ impl Call {
         &mut self,
         leg: LegId,
         office: &mut Office,
-        event: impl FnOnce(&mut Party, &Party, &mut Office),
+        event: impl FnOnce(&mut Party, Option<&Party>, &mut Office),
     ) -> Outcome {
         if let Some(Called { party, .. }) = &mut self.first {
             if leg == self.caller.leg.id {
-                event(&mut self.caller, party, office);
+                event(&mut self.caller, Some(party), office);
             } else {
-                event(party, &self.caller, office);
+                event(party, Some(&self.caller), office);
             }
+        } else if self.is_up() {
+            event(&mut self.caller, None, office);
         }
         self.agree(office)
     }
 
     /// Goes on with everything that two phones that talk have to agree on.
     fn agree(&mut self, office: &mut Office) -> Outcome {
+        if self.machine.as_ref().is_some_and(Machine::has_answered) {
+            if self.caller.is_silent() {
+                return Err(Cause::NoCodec);
+            }
+            while self.caller.go_on(None, office) {}
+            return Ok(());
+        }
         let first = self.first.as_mut().filter(|_| self.is_joined);
         let Some(Called { party, .. }) = first else {
             return Ok(());

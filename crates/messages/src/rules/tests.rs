@@ -159,8 +159,8 @@ fn a_mailbox_has_an_end() {
     bench.leave(asks(2, "0201")).unwrap();
     bench.end(last, 1000);
     assert_eq!(bench.leave(caller(201)), Err(No::MailboxFull));
-    // Those that were heard leave room for new ones.
-    for n in 1..=NEW_MESSAGES {
+    // Those that were heard leave room for new ones. One of these is in the other mailbox.
+    for n in 1..=NEW_MESSAGES + 1 {
         bench.boxes.heard(extension(1), message(n));
     }
     for n in 0..NEW_MESSAGES {
