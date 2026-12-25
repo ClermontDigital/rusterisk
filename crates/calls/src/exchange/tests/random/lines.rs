@@ -75,6 +75,8 @@ fn act() -> impl Strategy<Value = Act> {
 #[derive(Debug, Default)]
 struct Story {
     began: Duration,
+    /// When a line was tried for the first time.
+    tried: Option<Duration>,
     is_up: bool,
     in_signalling: bool,
     has_offered: bool,
@@ -486,8 +488,10 @@ impl Storm {
                 like: Some(caller),
                 ..
             } if self.new.remove(leg) => {
+                let now = self.bench.now;
                 let story = self.story(*caller);
                 assert_eq!(story.joined, None);
+                story.tried.get_or_insert(now);
                 story.lines.insert(*leg, OnLine::default());
             }
             SoundOrder::Close { leg } => {
@@ -586,19 +590,22 @@ impl Storm {
             }
             assert!(story.lines.len() <= limits::LINES_AT_ONCE);
             let rings = story.lines.values().any(|line| line.rings);
-            let quiet_since = match story.hears {
+            let until = match story.hears {
                 Hears::Sentence => {
                     assert!(!rings, "{story:?}");
                     continue;
                 }
                 Hears::Ringing if rings => continue,
-                Hears::Ringing => story.rang,
+                Hears::Ringing => story.rang + limits::SENTENCE_AFTER,
                 Hears::Nothing => {
                     assert!(!rings, "{story:?}");
-                    story.began
+                    // Whoever has dialled so often waits until a line is tried.
+                    let tried = story.tried.map(|at| at + limits::SENTENCE_AFTER);
+                    tried.unwrap_or(story.began + limits::HUNG_UP_WAIT)
                 }
             };
-            assert!(quiet_since + limits::SENTENCE_AFTER > now, "{story:?}");
+            assert!(until > now, "{story:?}");
+            assert!(exchange.next_due().is_some_and(|due| due <= until));
         }
         let known = exchange.legs.iter();
         let known: BTreeMap<_, _> = known
@@ -699,10 +706,15 @@ impl Storm {
         assert!(self.sound.legs.is_empty(), "{:?}", self.sound.legs);
     }
 
-    /// Whatever has happened before, whoever calls now gets through at once.
+    /// Whatever has happened before, whoever calls now gets through at once, or after a moment if
+    /// they have dialled so often.
     fn next_one_gets_through(&mut self) {
         self.site(0);
         self.dial(Caller::Device(device("101", 1)), Some("80"));
+        self.settle();
+        if self.stories[&urgent(self.last)].tried.is_none() {
+            self.wait(limits::HUNG_UP_WAIT);
+        }
         self.all_say_yes();
         let story = &self.stories[&urgent(self.last)];
         assert!(story.joined.is_some(), "{story:?}");

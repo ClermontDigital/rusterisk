@@ -10,14 +10,14 @@ const MOST: u64 = limits::EMERGENCY_CALLS as u64;
 
 /// A phone, and where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct One {
-    from: Caller,
-    address: [u8; 4],
-    is_at_home: bool,
+pub struct One {
+    pub from: Caller,
+    pub address: [u8; 4],
+    pub is_at_home: bool,
 }
 
 /// One that has signed in, of which there are enough.
-fn at_home(n: u8) -> One {
+pub fn at_home(n: u8) -> One {
     One {
         from: Caller::Device(device("101", n)),
         address: [192, 168, 1, n],
@@ -26,7 +26,7 @@ fn at_home(n: u8) -> One {
 }
 
 /// The phone `n` or somebody who has its password, somewhere else.
-fn elsewhere(n: u8, address: u8) -> One {
+pub fn elsewhere(n: u8, address: u8) -> One {
     One {
         address: [203, 0, 113, address],
         is_at_home: false,
@@ -34,7 +34,7 @@ fn elsewhere(n: u8, address: u8) -> One {
     }
 }
 
-fn stranger(n: u8) -> One {
+pub fn stranger(n: u8) -> One {
     One {
         from: STRANGER,
         address: [192, 168, 9, n],
@@ -63,7 +63,7 @@ fn ends(out: &[Output]) -> Ends {
 
 impl Bench {
     /// Dials 000 without waiting for the sentence.
-    fn dial_only(&mut self, n: u64, one: &One) -> Ends {
+    pub fn dial_only(&mut self, n: u64, one: &One) -> Ends {
         self.dial_with(n, one, Some(sdp("offer of the caller")))
     }
 
