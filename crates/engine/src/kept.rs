@@ -459,12 +459,15 @@ impl<F: Files> Kept<F> {
     /// The first start with a new format finds no site of its own. Until the server has sent one,
     /// the small one of the format before is enough to call for help. It becomes one of this
     /// format, so if the engine fails with it, that one goes aside like any other.
+    ///
+    /// Whatever there is of this format is newer, also if nobody can read it. A line that it does
+    /// not have any more must not come back.
     fn take_over_small(&self) {
-        let [own, aside] = [Place::Small.path(), Place::Small.aside()];
-        if self.has_file(&own) || self.has_file(&aside) {
+        let mut ours = Place::ALL.iter().flat_map(|it| [it.path(), it.aside()]);
+        if ours.any(|path| self.is_there(&path).unwrap_or(true)) {
             return;
         }
-        let before = Place::Small.path_in(FORMAT - 1);
+        let [own, before] = [FORMAT, FORMAT - 1].map(|format| Place::Small.path_in(format));
         let take_over = || {
             let small = files::read(&self.files, &before, SITE_BYTES)?;
             let small = small.map(|json| files::replace(&self.files, &own, &json));
@@ -484,9 +487,14 @@ impl<F: Files> Kept<F> {
     }
 
     fn has_file(&self, path: &str) -> bool {
+        self.is_there(path).unwrap_or_default()
+    }
+
+    /// The error is that the disk does not say.
+    fn is_there(&self, path: &str) -> io::Result<bool> {
         let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
-        let names = self.files.names(folder).unwrap_or_default();
-        names.iter().any(|name| name == file)
+        let names = self.files.names(folder)?;
+        Ok(names.iter().any(|name| name == file))
     }
 
     /// What was left out of this place, or could not even be read.
