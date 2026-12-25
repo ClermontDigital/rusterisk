@@ -973,6 +973,9 @@ fn what_belongs_to_no_call_gets_only_so_many_replies_on_a_line() {
         assert!(packets.iter().all(|(to, _)| *to == path(at)));
         packets.len()
     };
+    // Nobody replies to these, so they take no room.
+    let stray = question.replace("OPTIONS", "ACK");
+    assert_eq!(ask(&mut world, PROVIDER, &stray, most), 0);
     // Another machine of it has no more room of its own.
     let other = "1/203.0.113.77:6000";
     assert_eq!(ask(&mut world, PROVIDER, &question, 10), 10);
@@ -986,7 +989,17 @@ fn what_belongs_to_no_call_gets_only_so_many_replies_on_a_line() {
     // The call goes on, and what comes in it is not counted.
     world.send(PROVIDER, &says(&ack, 1, "OPTIONS", ""));
     world.got_one(PROVIDER, "200");
-    world.send(PROVIDER, &says(&ack, 2, "BYE", ""));
+    world.send(PROVIDER, &says(&ack, 2, "INVITE", OFFER));
+    world.got_one(PROVIDER, "100");
+    assert!(matches!(world.event(), SignalEvent::Offered { .. }));
+    // Some leave the tag out here. The branch says as well which one it is about.
+    let cancel = says(&ack, 2, "CANCEL", "").replace("z9hG4bKCANCEL", "z9hG4bKINVITE");
+    let cancel = cancel.replace(&format!(";tag={}", ack.tag("From")), "");
+    world.send(PROVIDER, &cancel);
+    world.got_all(PROVIDER, &["200", "487"]);
+    assert!(matches!(world.event(), SignalEvent::Rejected { .. }));
+    world.send(PROVIDER, &says(&ack, 2, "ACK", ""));
+    world.send(PROVIDER, &says(&ack, 3, "BYE", ""));
     world.got_one(PROVIDER, "200");
     assert_eq!(world.event(), gone(leg(1), Gone::HungUp));
 
@@ -1314,12 +1327,15 @@ fn whatever_begins_with_us_goes_to_where_the_call_went() {
     let yes = sdp(ANSWER);
     world.order(SignalOrder::Accept { leg, id, sdp: yes });
     world.got_one(other, "200");
-    // It has not heard us.
+    // It has not heard us, and asks again from another port.
     world.wait(0.5);
     world.got_one(other, "200");
-    world.send(other, &says(&ack, 2, "INVITE", OFFER));
-    world.got_one(other, "200");
-    world.send(other, &says(&ack, 2, "ACK", ""));
+    let moved = "1/203.0.113.77:6001";
+    world.send(moved, &says(&ack, 2, "INVITE", OFFER));
+    world.got_one(moved, "200");
+    world.wait(1.0);
+    world.got_one(moved, "200");
+    world.send(moved, &says(&ack, 2, "ACK", ""));
     we_ask(&mut world);
 
     world.send(other, &says(&ack, 3, "INVITE", OFFER));
