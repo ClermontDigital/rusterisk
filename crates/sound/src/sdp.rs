@@ -107,7 +107,7 @@ impl Formats {
         self.sounds().next().is_some()
     }
 
-    fn sounds(&self) -> impl Iterator<Item = (u8, Codec)> {
+    pub fn sounds(&self) -> impl Iterator<Item = (u8, Codec)> {
         self.0.iter().copied().filter(|(_, codec)| codec.is_sound())
     }
 

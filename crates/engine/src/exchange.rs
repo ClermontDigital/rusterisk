@@ -10,7 +10,7 @@ use std::{
 };
 
 use calls::{Exchange, Input, Output};
-use link::Store;
+use link::{Entry, Store};
 use tracing::{debug, error, warn};
 use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
@@ -227,6 +227,12 @@ impl<R: Rules> ExchangeThread<R> {
             Output::Journal(store, entry) => {
                 match store {
                     // The log has room for this also when nobody reads it.
+                    Store::Emergency if is_without_a_line(&entry) => {
+                        error!(
+                            ?entry,
+                            "somebody calls for help and is not connected: no line"
+                        );
+                    }
                     Store::Emergency => warn!(?entry, "somebody calls for help"),
                     // Whom somebody has called is nobody's business who only reads the log.
                     Store::Calls | Store::Lines => debug!(?store, ?entry, "for the journal"),
@@ -240,6 +246,11 @@ impl<R: Rules> ExchangeThread<R> {
             }
         }
     }
+}
+
+/// Whether this is about a call for help that was not even tried.
+fn is_without_a_line(entry: &Entry) -> bool {
+    matches!(entry, Entry::Emergency { tried: None, .. })
 }
 
 #[cfg(any(test, feature = "faults"))]
@@ -260,12 +271,17 @@ fn leg_to_end(lost: &impl Message) -> Option<LegId> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
+    use link::Tried;
+    use types::{Caller, Dialled, FullNumber, TrunkId};
+
     use super::*;
     use crate::{
         disk,
         memory::Meter,
         queue::{Crowd, queue},
-        test_support::{self, Diary, LANES, leg, record},
+        test_support::{self, Diary, LANES, leg, log_of, record},
     };
 
     /// Keeps what it is told, and lets the thread end after `most` of it.
@@ -498,6 +514,46 @@ mod tests {
         assert_eq!(orders(&network), [end]);
         assert_eq!((sound.next(), sound.next()), (Some(close), None));
         assert!(network.is_over() && sound.is_over());
+    }
+
+    /// Also when it speaks for others, who have none. If there was no line, it is an error.
+    #[test]
+    fn each_entry_about_a_call_for_help_has_its_line_in_the_log() {
+        let line = Tried {
+            trunk: TrunkId(1),
+            shown: FullNumber::parse("+61733334444").unwrap(),
+        };
+        let entries = [(None, 0), (None, 6), (Some(line), 7)].map(|(tried, more)| {
+            let entry = Entry::Emergency {
+                record: record(),
+                by: Caller::Stranger,
+                address: Ipv4Addr::LOCALHOST.into(),
+                dialled: Dialled::parse("000").unwrap(),
+                office: None,
+                tried,
+                connected: false,
+                more,
+                more_tried: 0,
+                waited: 0,
+            };
+            Output::Journal(Store::Emergency, entry)
+        });
+        let mut bench = Bench::new(1, None);
+        bench.thread.rules.answers = entries.into();
+        bench.signal(Lane::Emergency, 1);
+        let log = log_of(|| {
+            bench.run();
+        });
+        let lines = log.lines();
+        let lines = lines.filter(|line| line.contains("somebody calls for help"));
+        let lines: Vec<_> = lines.collect();
+        assert_eq!(lines.len(), 3, "{log}");
+        for (line, more) in lines.iter().zip(["more: 0,", "more: 6,", "more: 7,"]) {
+            assert!(line.contains(more), "{log}");
+            // An error if there was no line for it.
+            let is_error = line.contains("ERROR") && line.contains("is not connected");
+            assert_eq!(is_error, line.contains("tried: None"), "{log}");
+        }
     }
 
     #[test]
