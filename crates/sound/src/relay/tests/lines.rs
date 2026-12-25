@@ -6,7 +6,7 @@ use super::{clips::in_a_row, ways::any_report, *};
 use crate::clip::{bytes, recording, silence};
 
 const SECOND: Duration = Duration::from_secs(1);
-/// After this long without any packet, a line in a call to 000 hears silence.
+/// After this long without any packet, a line hears silence.
 const GAP: Duration = SECOND;
 
 /// Our address outside.
@@ -542,9 +542,6 @@ fn a_line_hears_silence_until_the_phone_says_something() {
             assert_eq!(real.sequence, last.sequence.wrapping_add(1));
             assert_eq!((real.source, real.marker), (last.source.clone(), true));
             assert_eq!(call.bench.listen(GAP), []);
-            // An ordinary line does without from then on.
-            let is_silent = call.bench.listen(SECOND).is_empty();
-            assert_eq!(is_silent, !is_emergency);
         }
     }
 }
@@ -558,7 +555,7 @@ fn a_key_stops_the_silence_as_well() {
         let key = rtp(101, 1000, 0, 1, &[5, 0x0a, 0, 160]);
         assert_eq!(call.bench.heard(10000, A_AT, &key).number, 101);
         assert_eq!(call.bench.listen(GAP), []);
-        assert_eq!(call.bench.listen(GAP).is_empty(), !is_emergency);
+        assert!(!call.bench.listen(GAP).is_empty());
     }
 }
 
@@ -585,53 +582,56 @@ fn packets_that_come_late_and_all_at_once_go_out_as_they_are() {
     assert_eq!(in_a_row(&heard).len(), bytes(SECOND * 3 + PACKET));
 }
 
-/// Whoever answers a call to 000 must not think that nobody is there any more.
+/// Whoever answers a call to 000 must not think that nobody is there any more, and some providers end
+/// a call in which nothing comes for five minutes.
 #[test]
-fn in_a_call_for_help_a_line_never_hears_nothing_for_long() {
-    let mut call = Outside::new(true, LINE_IP);
-    let mut last = call.says();
-    // It says nothing for a while, such as with silence left out.
-    for time in [SECOND, SECOND * 2, GAP + PACKET] {
+fn a_line_never_hears_nothing_for_long() {
+    for is_emergency in [false, true] {
+        let mut call = Outside::new(is_emergency, LINE_IP);
+        let mut last = call.says();
+        // It says nothing for a while, such as with silence left out.
+        for time in [SECOND, SECOND * 2, GAP + PACKET] {
+            assert_eq!(call.bench.listen(GAP), []);
+            let heard = call.bench.listen(time);
+            assert_eq!(heard.len() as u128, time.as_millis() / PACKET.as_millis());
+            after_a_pause(&heard, &last, GAP);
+            last = call.says();
+            let before = heard.last().unwrap();
+            assert_eq!(last.sequence, before.sequence.wrapping_add(1));
+            assert_eq!(last.timestamp, before.timestamp.wrapping_add(160));
+        }
+        // The phone holds the call.
+        let hold = sdp(A_IP, 5004, "8") + "a=inactive\r\n";
+        let events = call.bench.order(take_offer(A, their(1), &hold));
+        assert_eq!(events, []);
+        call.bench.ours(A, their(1), Some(B));
         assert_eq!(call.bench.listen(GAP), []);
-        let heard = call.bench.listen(time);
-        assert_eq!(heard.len() as u128, time.as_millis() / PACKET.as_millis());
-        after_a_pause(&heard, &last, GAP);
-        last = call.says();
-        let before = heard.last().unwrap();
-        assert_eq!(last.sequence, before.sequence.wrapping_add(1));
-        assert_eq!(last.timestamp, before.timestamp.wrapping_add(160));
+        after_a_pause(&call.bench.listen(QUIET_BEFORE_ASKING * 10), &last, GAP);
+        // That is no sign of life of the phone.
+        let mut events = call.bench.out.events.iter();
+        assert!(events.any(|event| matches!(event, SoundEvent::Quiet { leg, .. } if *leg == A)));
     }
-    // The caller holds the call.
-    let hold = sdp(A_IP, 5004, "8") + "a=inactive\r\n";
-    let events = call.bench.order(take_offer(A, their(1), &hold));
-    assert_eq!(events, []);
-    call.bench.ours(A, their(1), Some(B));
-    assert_eq!(call.bench.listen(GAP), []);
-    after_a_pause(&call.bench.listen(SECOND), &last, GAP);
-    // That is no sign of life of the phone.
-    call.bench.listen(QUIET_BEFORE_ASKING);
-    let mut events = call.bench.out.events.iter();
-    assert!(events.any(|event| matches!(event, SoundEvent::Quiet { leg, .. } if *leg == A)));
 }
 
 #[test]
-fn a_line_that_holds_a_call_for_help_hears_nothing() {
-    let mut call = Outside::new(true, LINE_IP);
-    for (n, more, hears) in [(0, "a=sendonly\r\n", false), (1, "", true)] {
-        call.changes(n, &(sdp(LINE_IP, 9000, "8") + more));
-        let heard = call.bench.listen(SECOND * 2);
-        assert_eq!(!heard.is_empty(), hears, "{more}");
-    }
-    // The old way to say it, in its answer to us.
-    for (n, address, hears) in [(1, "0.0.0.0", false), (2, LINE_IP, true)] {
-        let (leg, id) = (B, our(n));
-        call.bench.ours(leg, id, None);
-        let events = call
-            .bench
-            .order(take_answer(leg, id, &sdp(address, 9000, "8")));
-        let agreed = SoundEvent::Agreed { leg, id };
-        assert_eq!(events, [agreed, direction(leg, true, hears)]);
-        assert_eq!(!call.bench.listen(SECOND * 2).is_empty(), hears);
+fn a_line_that_holds_the_call_hears_nothing() {
+    for is_emergency in [false, true] {
+        let mut call = Outside::new(is_emergency, LINE_IP);
+        for (n, more, hears) in [(0, "a=sendonly\r\n", false), (1, "", true)] {
+            call.changes(n, &(sdp(LINE_IP, 9000, "8") + more));
+            let heard = call.bench.listen(SECOND * 2);
+            assert_eq!(!heard.is_empty(), hears, "{more}");
+        }
+        // The old way to say it, in its answer to us.
+        for (n, address, hears) in [(1, "0.0.0.0", false), (2, LINE_IP, true)] {
+            let (leg, id) = (B, our(n));
+            call.bench.ours(leg, id, None);
+            let answer = take_answer(leg, id, &sdp(address, 9000, "8"));
+            let agreed = SoundEvent::Agreed { leg, id };
+            let expected = [agreed, direction(leg, true, hears)];
+            assert_eq!(call.bench.order(answer), expected);
+            assert_eq!(!call.bench.listen(SECOND * 2).is_empty(), hears);
+        }
     }
 }
 
