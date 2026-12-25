@@ -12,12 +12,16 @@ use std::{
 
 use calls::{Earlier, Input};
 use link::{Entry, PhoneStatus, Site};
-use rustix::net::{SendFlags, sendto};
+use rustix::{
+    io::Errno,
+    net::{RecvFlags, SendFlags, recvfrom, sendto},
+};
 use sip::{Out, Path, Sip};
 use tokio::{
+    io::Interest,
     net::UdpSocket,
     sync::{Notify, mpsc, oneshot},
-    task, time,
+    time,
 };
 use tracing::{error, info, warn};
 use types::{
@@ -249,9 +253,6 @@ impl<S: Signalling> NetworkThread<S> {
                     // If there is no room for it, the exchange hangs and cannot end calls anyway.
                     let _ = self.to_exchange.send(Input::Stop);
                     info!("stopping");
-                    // The runtime looks at the socket again, so that what phones have said until now is
-                    // read below. Otherwise they would hear once more what they have confirmed.
-                    task::yield_now().await;
                     end = Some(self.clock.now().since_start.saturating_add(self.goodbye));
                 }
                 () = self.rung.notified() => {}
@@ -416,7 +417,7 @@ impl<S: Signalling> NetworkThread<S> {
     fn read(&mut self, bytes: &mut [u8]) {
         for _ in 0..PACKETS_IN_A_ROW {
             self.look_at_the_crowd();
-            match self.socket.try_recv_from(bytes) {
+            match receive(&self.socket, bytes) {
                 Ok((length, remote)) => {
                     self.received(remote, bytes.get(..length).unwrap_or_default());
                 }
@@ -560,6 +561,21 @@ fn send(socket: &UdpSocket, path: Path, packet: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Not by the runtime either: it knows nothing of what has come since it last looked itself. When
+/// the engine is asked to stop, nothing would be read any more.
+fn receive(socket: &UdpSocket, bytes: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+    match recvfrom(socket, bytes, RecvFlags::empty()) {
+        Ok((length, _, Some(remote))) => Ok((length, remote.try_into()?)),
+        Ok((_, _, None)) => Err(io::Error::other("nobody has sent it")),
+        // The runtime hears of that, or `readable` would never wait again.
+        Err(Errno::AGAIN) => {
+            let is_empty = || Err(Errno::AGAIN.into());
+            socket.try_io(Interest::READABLE, is_empty)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[derive(Default)]
 struct Troubles {
     queue: Complaints,
@@ -572,7 +588,6 @@ mod tests {
     use std::future::{pending, ready};
 
     use sip::Home;
-    use tokio::io::Interest;
     use types::{ContactState, Dialled, DigestSum, Registration, SipDigest, Timestamp, WayIn};
 
     use super::*;
@@ -949,6 +964,23 @@ mod tests {
         bench.thread.read(&mut [0; 9]);
         let answer = tokio::task::spawn_blocking(move || hear(&phone).0);
         assert_eq!(answer.await.unwrap(), b"4");
+    }
+
+    /// Otherwise the thread would never rest again.
+    #[tokio::test]
+    async fn once_everything_is_read_the_runtime_waits_for_the_next_message() {
+        let (mut bench, _orders) = bench(false).await;
+        let (phone, remote) = phone();
+        let path = Path::Udp { socket: 0, remote };
+        for _ in 0..2 {
+            phone.send_to(b"x", bench.address).unwrap();
+            let comes = time::timeout(LONG, bench.thread.socket.readable());
+            comes.await.unwrap().unwrap();
+            bench.thread.read(&mut [0; 9]);
+            assert_eq!(bench.told.take(), [Told::Received(path, 1)]);
+            let comes = time::timeout(Duration::from_millis(10), bench.thread.socket.readable());
+            assert!(comes.await.is_err());
+        }
     }
 
     /// The thread never waits meanwhile, so the runtime does not look at the socket.
