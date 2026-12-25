@@ -22,7 +22,9 @@ WORKDIR /src
 # Build the dependencies on their own first, so that a change to our code does not repeat it.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/calls/Cargo.toml crates/calls/
+COPY crates/certificates/Cargo.toml crates/certificates/
 COPY crates/engine/Cargo.toml crates/engine/
+COPY crates/front/Cargo.toml crates/front/
 COPY crates/link/Cargo.toml crates/link/
 COPY crates/messages/Cargo.toml crates/messages/
 COPY crates/office/Cargo.toml crates/office/
