@@ -601,6 +601,8 @@ fn a_phone_that_has_never_replied_is_mute() {
     let mut world = new_world();
     let contact = Phone::ben().register(&mut world);
     ben_answers(&mut world, leg(1), contact);
+    // It has signed in before the question, and not at the same moment.
+    world.wait(1.0);
     // Also when it is signed out by then.
     for _ in 0..15 {
         let silence = without_a_reply(&mut world, leg(1));
@@ -616,6 +618,7 @@ fn a_phone_that_has_replied_only_in_the_call_can_be_gone() {
     let contact = Phone::ben().register(&mut world);
     let leg = leg(1);
     ben_answers(&mut world, leg, contact);
+    world.wait(1.0);
     assert_eq!(without_a_reply(&mut world, leg).0, Presence::Mute);
     world.order(SignalOrder::Ask { leg });
     let questions = world.got(BEN_AT);
