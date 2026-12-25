@@ -609,11 +609,12 @@ fn providers_that_take_no_call() {
         ),
         (
             Moods {
+                // It has said yes, so nobody can see that it means no. We go by our own time then.
                 grants: Some(0),
                 refuses_calls: Some(503),
                 ..usual()
             },
-            failed,
+            TrunkState::Ready,
         ),
     ];
     for (moods, state) in moods {

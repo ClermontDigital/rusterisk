@@ -588,7 +588,10 @@ impl Desk {
             site.keep_passwords(&own);
         }
         let is_without = site.trunks.iter().any(Trunk::lacks_password);
-        if is_without && !self.disk.report().has_read {
+        let disk = self.disk.report();
+        // A disk that was too slow for the start can have it as well.
+        let comes_late = disk.can_try && self.site().is_none();
+        if is_without && (!disk.has_read || comes_late) {
             return self.refuse(revision, vec![rule(NO_PASSWORD_YET)]);
         }
         let accidents = || {
