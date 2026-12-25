@@ -250,10 +250,9 @@ fn what_the_status_says_of_a_phone() {
     let at_second = |second| Timestamp::from_second(second).unwrap();
     let mut expected = PhoneStatus {
         device: DeviceId::parse(BEN).unwrap(),
-        address: "192.168.1.12".parse().unwrap(),
+        address: direct(BEN_AT),
         also_at: None,
         since: at_second(1000),
-        encrypted: false,
         model: PhoneModel::of("Example T1 2.0"),
         replies: None,
     };
@@ -273,7 +272,7 @@ fn what_the_status_says_of_a_phone() {
     world.wait(50.0);
     let mut ben = Phone::new(BEN, "ben's", "192.168.1.99:5060");
     register(&mut world, &mut ben, &here);
-    expected.address = "192.168.1.99".parse().unwrap();
+    expected.address = direct("192.168.1.99:5060");
     expected.since = at_second(1150);
     (expected.model, expected.replies) = (None, None);
     assert_eq!(world.phones(), [expected]);

@@ -38,7 +38,7 @@ flowchart LR
     server -->|"engine.sock, only the server"| engine
 ```
 
-For apps, the office router forwards two ports to the machine, and none at all if no app is used outside. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. Do not open any of these ports before what is behind them is built.
+For apps, the office router forwards two ports to the machine. If no app is used outside the office, it forwards only TCP 443, for the certificates from Let's Encrypt, and none with certificates of one's own. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. Do not open any of these ports before what is behind them is built.
 
 ## Each door, and who stands in it
 

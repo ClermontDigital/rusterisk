@@ -33,7 +33,7 @@ use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
     ExtensionId, ExtensionNumber, Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret,
-    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp,
+    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, WayIn, Where,
 };
 
 use crate::{Out, Path, Settings, Sip};
@@ -59,6 +59,12 @@ fn path(address: &str) -> Path {
 
 fn address(path: Path) -> Option<IpAddr> {
     path.remote().map(|remote| remote.ip().to_canonical())
+}
+
+/// Whoever is there on a local network, with a port or without.
+fn direct(address: &str) -> Where {
+    let host = address.split(':').next().unwrap();
+    Where::Direct(host.parse().unwrap())
 }
 
 fn sdp(text: &str) -> Sdp {
@@ -273,7 +279,7 @@ impl World {
         }
         let open = self.sip.legs.iter().filter(|leg| leg.is_open());
         let mut there: BTreeSet<IpAddr> = open.filter_map(|leg| address(leg.path)).collect();
-        there.extend(self.phones().iter().map(|phone| phone.address));
+        there.extend(self.phones().iter().map(|phone| phone.address.ip()));
         for address in &self.seen {
             let is_there = there.contains(address);
             assert_eq!(self.sip.knows(*address), is_there, "{address}");
@@ -289,19 +295,26 @@ impl World {
 
     /// `Trying` comes once, and before what the first reply means.
     fn hears(&mut self, event: SignalEvent) {
-        match event {
+        match &event {
             SignalEvent::Trying { leg } => {
-                assert!(!self.tried.contains(&leg), "{leg:?} was heard before");
-                self.tried.push(leg);
+                assert!(!self.tried.contains(leg), "{leg:?} was heard before");
+                self.tried.push(*leg);
                 return;
             }
             SignalEvent::Rings { leg, .. }
             | SignalEvent::Answered { leg, .. }
             | SignalEvent::Refused { leg, code: 1.., .. } => {
-                assert!(
-                    self.tried.contains(&leg),
-                    "a reply before {leg:?} was heard"
-                );
+                assert!(self.tried.contains(leg), "a reply before {leg:?} was heard");
+            }
+            SignalEvent::Called { from, address, .. }
+            | SignalEvent::InVain { from, address, .. } => {
+                // Both say by which way somebody has come.
+                let is_over_tls = match from {
+                    types::Caller::Stranger(WayIn::LocalNetwork) => false,
+                    types::Caller::Stranger(WayIn::Tls(_)) => true,
+                    types::Caller::Device(_) | types::Caller::Trunk(_) => address.is_encrypted(),
+                };
+                assert_eq!(address.is_encrypted(), is_over_tls, "{from:?} {address:?}");
             }
             _ => {}
         }
@@ -566,7 +579,7 @@ impl Phone {
                 address,
             } => {
                 assert_eq!(device.as_str(), self.id);
-                assert_eq!(path(&at).remote().unwrap().ip(), address);
+                assert_eq!(direct(&at).ip(), address);
                 contact
             }
             other => panic!("{other:?}"),

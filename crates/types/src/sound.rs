@@ -34,7 +34,8 @@ pub enum SoundOrder {
         wait: bool,
     },
     /// This and `MakeAnswer` give `Ours`, or `NoNews` for an offer that nobody needs. `like` limits
-    /// it to what that leg can do, so that nothing has to be converted.
+    /// it to what that leg can do, so that nothing has to be converted except one kind of G.711
+    /// into the other.
     MakeOffer {
         leg: LegId,
         id: OfferId,

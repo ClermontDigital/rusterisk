@@ -54,7 +54,7 @@ test("what the page asks by itself is marked, so that it does not keep a session
   assert.equal(await marked(() => api.status(true)), true);
   assert.equal(await marked(() => api.extensions(true)), true);
   assert.equal(await marked(() => api.accounts(true)), true);
-  assert.equal(await marked(() => api.audit(null, true)), true);
+  assert.equal(await marked(() => api.audit(null, null, true)), true);
   assert.equal(await marked(() => api.status(false)), false);
   assert.equal(await marked(() => api.extensions(false)), false);
   assert.equal(await marked(() => api.addExtension("101", "Front desk")), false);
@@ -258,7 +258,7 @@ test("a lost change is known again only when what shows it was loaded", async ()
   const others = [
     () => api.status(true),
     () => api.accounts(true),
-    () => api.audit(null, true),
+    () => api.audit(null, null, true),
     () => api.extensionsUnseen(signal),
     () => api.recording("v1", signal),
   ];

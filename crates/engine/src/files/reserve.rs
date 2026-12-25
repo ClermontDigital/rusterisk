@@ -76,7 +76,7 @@ fn look(files: &impl Files) -> Option<bool> {
     Some(names.iter().any(|name| name == RESERVE))
 }
 
-fn is_full(error: &io::Error) -> bool {
+pub fn is_full(error: &io::Error) -> bool {
     let full = [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded];
     full.contains(&error.kind())
 }

@@ -585,7 +585,8 @@ impl Engine {
     pub fn encrypted_phones(&self) -> Option<Vec<DeviceId>> {
         let progress = self.progress.borrow();
         let (status, _) = progress.status.as_ref()?;
-        let encrypted = status.phones.iter().filter(|phone| phone.encrypted);
+        let encrypted = status.phones.iter();
+        let encrypted = encrypted.filter(|phone| phone.address.is_encrypted());
         Some(encrypted.map(|phone| phone.device.clone()).collect())
     }
 

@@ -7,10 +7,11 @@
 use std::{net::IpAddr, time::Duration};
 
 use types::{
-    Caller, DeviceId, GivenName, WayIn,
+    Caller, DeviceId, GivenName, WayIn, Where,
     limits::{
-        CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, SENTENCE_HEARD_AFTER,
-        SENTENCE_PROTECTED, STRANGER_CALLS, STRANGER_CALLS_WITHOUT_LIST,
+        CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE,
+        EMERGENCY_QUIET_BEFORE_ASKING, SENTENCE_HEARD_AFTER, SENTENCE_PROTECTED, STRANGER_CALLS,
+        STRANGER_CALLS_WITHOUT_LIST,
     },
 };
 
@@ -27,12 +28,12 @@ pub enum Who {
 }
 
 impl Who {
-    pub fn new(by: &Caller, address: IpAddr, is_at_home: bool) -> Self {
+    pub fn new(by: &Caller, address: Where, is_at_home: bool) -> Self {
         match by {
             Caller::Device(id) if is_at_home => Self::Home(id.clone()),
             Caller::Device(id) => Self::Elsewhere(id.clone()),
             Caller::Stranger(WayIn::Tls(given)) => Self::OverTls(given.clone()),
-            Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => Self::Local(address),
+            Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => Self::Local(address.ip()),
         }
     }
 
@@ -52,7 +53,7 @@ impl Who {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listener {
     pub who: Who,
-    pub address: IpAddr,
+    pub address: Where,
     /// Not if others have all places that this one could have, and none of them gives way.
     pub has_place: bool,
     /// When the engine asked for the sentence.
@@ -61,8 +62,10 @@ pub struct Listener {
     pub heard_since: Option<Duration>,
     /// Until it is heard whole, nobody else gets the place.
     pub is_protected: bool,
-    /// Its phone has sent no sound for a while.
-    pub is_quiet: bool,
+    /// Its phone sends nothing, as far as sound has said. It says so again and again as long as that
+    /// is true, and not a word when only something else than sound comes again. So this does not
+    /// hold for longer than until then.
+    pub quiet_until: Duration,
 }
 
 /// How easily somebody gives way when all places are taken. The first one goes first.
@@ -76,6 +79,18 @@ enum Hears {
 }
 
 impl Listener {
+    pub fn falls_quiet(&mut self, now: Duration) {
+        self.quiet_until = now.saturating_add(EMERGENCY_QUIET_BEFORE_ASKING);
+    }
+
+    pub fn is_heard(&mut self) {
+        self.quiet_until = Duration::ZERO;
+    }
+
+    fn is_quiet(&self, now: Duration) -> bool {
+        now < self.quiet_until
+    }
+
     fn hears(&self, now: Duration) -> Hears {
         let is_whole = match self.heard_since {
             Some(since) => since.saturating_add(SENTENCE_HEARD_AFTER) <= now,
@@ -109,7 +124,7 @@ pub enum Room {
 #[derive(Debug)]
 pub struct New {
     pub who: Who,
-    pub address: IpAddr,
+    pub address: Where,
     /// Whether some of the time is left in which their calls are protected. Nobody else's sentence
     /// is cut short for somebody without.
     pub has_time: bool,
@@ -153,7 +168,7 @@ impl New {
     pub fn given_up<'a>(&self, calls: impl Iterator<Item = (u64, &'a Listener)>) -> Vec<u64> {
         let own = calls.filter(|(_, call)| {
             let is_own = call.who == self.who && call.address == self.address;
-            is_own && !call.has_place && (call.is_quiet || !self.who.is_over_tls())
+            is_own && !call.has_place && (call.is_quiet(self.now) || !self.who.is_over_tls())
         });
         own.map(|(n, _)| n).collect()
     }
@@ -173,7 +188,7 @@ impl New {
         if self.who.is_over_tls() {
             // Anybody can give a name. So the call of whoever gave it first goes on as long as
             // something comes from there.
-            return oldest(&|(_, call)| call.is_quiet);
+            return oldest(&|(_, call)| call.is_quiet(self.now));
         }
         oldest(&|(_, call)| call.address == self.address).or_else(|| oldest(&is_second))
     }

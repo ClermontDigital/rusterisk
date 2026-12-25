@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use types::{
-    Cause, Clip, Sdp, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+    Cause, Clip, Sdp, Shown, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
     limits::{SENTENCE_READY_WITHIN, SENTENCE_TIME},
 };
 
@@ -25,6 +25,8 @@ pub struct Help {
     pub listener: Listener,
     /// For whom the time counts in which the sentence is heard. `None`: nobody knows.
     pub whose: Option<Whose>,
+    /// What the phone shows once it has our answer. `None`: whatever it wants.
+    shown: Option<Shown>,
     caller: Party,
     /// If not, it wants our offer.
     has_offered: bool,
@@ -37,13 +39,20 @@ pub struct Help {
 }
 
 impl Help {
-    pub fn new(record: Record, caller: Party, listener: Listener, whose: Option<Whose>) -> Self {
+    pub fn new(
+        record: Record,
+        caller: Party,
+        listener: Listener,
+        whose: Option<Whose>,
+        shown: Option<Shown>,
+    ) -> Self {
         Self {
             record,
             begins_by: Some(listener.since.saturating_add(SENTENCE_READY_WITHIN)),
             ends: listener.since.saturating_add(SENTENCE_TIME),
             listener,
             whose,
+            shown,
             caller,
             has_offered: false,
             ours: None,
@@ -147,8 +156,8 @@ impl Help {
             SoundEvent::Unusable { .. } | SoundEvent::Failed { .. } => {
                 return Err(Cause::NoTrunk);
             }
-            SoundEvent::Quiet { .. } => self.listener.is_quiet = true,
-            SoundEvent::FirstSound { .. } => self.listener.is_quiet = false,
+            SoundEvent::Quiet { .. } => self.listener.falls_quiet(office.now),
+            SoundEvent::FirstSound { .. } => self.listener.is_heard(),
             SoundEvent::Direction { .. } | SoundEvent::Played { .. } | SoundEvent::Digit { .. } => {
             }
         }
@@ -167,7 +176,7 @@ impl Help {
         let leg = self.caller.leg.id;
         office.signal(SignalOrder::Answer {
             leg,
-            shown: None,
+            shown: self.shown.take(),
             sdp,
         });
         self.has_answered = true;

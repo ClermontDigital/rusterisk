@@ -2,14 +2,13 @@
 
 use std::time::{Duration, SystemTime};
 
-use ::types::{JournalId, Timestamp};
+use ::types::{Caller, JournalId, Timestamp, WayIn};
 use link::{Entry, Store};
 use sqlx::{Row, SqliteConnection};
 
 use super::{
     Db, DbError,
-    audit::{Counted, EmergencyCall, Outcome},
-    unix_seconds,
+    audit::{Counted, EmergencyCall, Outcome, latest},
 };
 use crate::calls::LastEmergency;
 
@@ -25,9 +24,6 @@ pub struct JournalEntry {
 
 /// No entry waits for more than 20 minutes. If the engine says more than this, that makes no sense.
 const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
-
-/// If a call is further ahead than this, the clock was wrong then or is wrong now.
-const CLOCKS_DIFFER: Duration = Duration::from_secs(60);
 
 /// Up to which number everything was saved.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -59,19 +55,19 @@ impl Db {
     /// When somebody last tried to call emergency services.
     pub async fn last_emergency(&self) -> Result<LastEmergency, DbError> {
         // The one that came last can be older, if the engine was without its disk for a while.
-        let now = unix_seconds(SystemTime::now() + CLOCKS_DIFFER);
+        let latest = latest();
         let row = sqlx::query(
             "WITH calls AS \
              (SELECT id, ifnull(called_at, at) AS called FROM audit WHERE kind = 'emergency') \
              SELECT (SELECT called FROM calls ORDER BY id DESC LIMIT 1) AS came_last, \
              (SELECT max(called) FROM calls WHERE called <= ?) AS newest",
         );
-        let row = row.bind(now).fetch_one(&self.pool).await?;
+        let row = row.bind(latest).fetch_one(&self.pool).await?;
         let came_last: Option<i64> = row.try_get("came_last")?;
         let newest: Option<i64> = row.try_get("newest")?;
         Ok(match (came_last, newest) {
             (None, _) => LastEmergency::Never,
-            (Some(came_last), Some(newest)) if came_last <= now => {
+            (Some(came_last), Some(newest)) if came_last <= latest => {
                 let at = Timestamp::from_second(newest);
                 LastEmergency::At(at.map_err(|_| DbError::Corrupt("time of a call"))?)
             }
@@ -186,16 +182,19 @@ impl Db {
                 connected,
                 more,
                 more_tried,
+                more_connected,
                 waited,
                 ..
             }) => EmergencyCall {
                 device: match by {
-                    ::types::Caller::Device(device) => Some(device),
+                    Caller::Device(device) => Some(device),
                     // A name that a stranger has given proves nothing, so the phone of that name
                     // is not the one that called.
-                    ::types::Caller::Stranger(_) | ::types::Caller::Trunk(_) => None,
+                    Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
+                        None
+                    }
                 },
-                address: Some(*address),
+                address: Some(address.ip()),
                 number: Some(dialled.as_str()),
                 outcome: match (connected, tried) {
                     (true, _) => Outcome::Connected,
@@ -205,7 +204,9 @@ impl Db {
                 counted: Some(Counted {
                     at: called_at(entry.at.into(), *waited),
                     more: *more,
-                    more_tried: *more_tried,
+                    // They are some of those, whatever the engine says.
+                    more_tried: (*more_tried).min(*more),
+                    more_connected: *more_connected,
                 }),
             },
             Err(_) if entry.store == Store::Emergency => EmergencyCall {
