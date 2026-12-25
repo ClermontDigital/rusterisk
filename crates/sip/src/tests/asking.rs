@@ -865,7 +865,7 @@ fn a_silent_phone_that_answers_a_call_is_there() {
         lane: Lane::Emergency,
         ..leg(1)
     };
-    call(&mut world, help, contact);
+    call_that_may_be_help(&mut world, help, contact, true);
     let invite = world.got_one(BEN_AT, "INVITE");
     world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
     world.got_one(BEN_AT, "ACK");
