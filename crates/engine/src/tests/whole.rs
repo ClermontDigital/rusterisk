@@ -32,7 +32,7 @@ struct Office {
 }
 
 /// Every phone has the password that `Phone` knows.
-fn site(revision: u64, numbers: &[&str]) -> Site {
+pub fn site(revision: u64, numbers: &[&str]) -> Site {
     let extensions = numbers.iter().map(|number| {
         let id = DeviceId::parse(&id_of(number)).unwrap();
         let digest = SipDigest::new(&id, &Secret::parse(&password_of(number)).unwrap());
@@ -56,7 +56,7 @@ fn site(revision: u64, numbers: &[&str]) -> Site {
 }
 
 /// Without a site, and with ports that are free.
-fn settings() -> Settings {
+pub fn settings() -> Settings {
     let (ports, sound_ports) = free_ports(8);
     drop(ports);
     let free = Socket::bind((HERE, 0)).unwrap();
