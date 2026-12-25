@@ -17,6 +17,7 @@ mod legs;
 mod message;
 mod registrar;
 mod transaction;
+mod whose;
 
 use std::{
     borrow::Cow,
@@ -49,6 +50,7 @@ use crate::{
     },
     registrar::{Change, Registrar},
     transaction::{Key, Replies},
+    whose::Whose,
 };
 
 /// How we call ourselves in messages.
@@ -868,9 +870,9 @@ impl Sip {
         }
         let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
         let is_emergency = request.uri.is_for_help();
-        let (lane, most) = match is_emergency {
-            true => (Lane::Emergency, limits::EMERGENCY_LEGS),
-            false => (Lane::Ordinary, limits::LEGS),
+        let lane = match is_emergency {
+            true => Lane::Emergency,
+            false => Lane::Ordinary,
         };
         let request = &*as_wanted(request, lane);
         let contact = match contact(request, path, lane) {
@@ -901,35 +903,44 @@ impl Sip {
         let mut instead = Out::default();
         self.reply(500, path, request, &mut instead);
         self.begin_with(None, instead, out);
-        let is_full = self.legs.count_open(lane) >= most;
         let id = LegId {
             maker: Maker::Signalling,
             lane,
             n: self.next(),
         };
-        let is_at_home = self.is_at_home(&device, remote.ip());
+        let address = remote.ip();
+        let is_at_home = self.is_at_home(&device, address);
         let from = Caller::Device(device);
         let peer = from.clone();
+        let whose = Whose::new(&from, address, is_at_home).filter(|_| is_emergency);
+        let has_room = self.has_room(lane, whose.as_ref());
         #[cfg(any(test, feature = "faults"))]
         let faults = dialled.iter().filter(|it| it.as_str() == FAULT).count();
         let record = RecordId::generate(&mut *self.random);
+        // The exchange writes down each call for help, also one that has to be refused here.
+        let in_vain = dialled.clone().filter(|_| is_emergency);
+        let in_vain = in_vain.map(|dialled| SignalEvent::InVain {
+            record,
+            from: from.clone(),
+            address,
+            is_at_home,
+            dialled,
+            count: 1,
+        });
+        if let Some(begun) = &mut self.begun {
+            begun.instead.events.extend(in_vain.clone());
+        }
         let called = dialled.map(|dialled| SignalEvent::Called {
             leg: id,
             record,
             from,
-            address: remote.ip(),
+            address,
             is_at_home,
             dialled,
             unknown: None,
             shown: None,
             sdp: request.content.sdp(),
         });
-        // The exchange writes down each call for help, also one that has to be refused here.
-        let in_vain = called.iter().filter(|_| is_emergency);
-        let in_vain: Vec<SignalEvent> = in_vain.flat_map(|it| [it.clone(), broken(id)]).collect();
-        if let Some(begun) = &mut self.begun {
-            begun.instead.events.clone_from(&in_vain);
-        }
         let party = Party {
             id,
             record,
@@ -938,6 +949,7 @@ impl Sip {
             path,
         };
         let mut leg = Leg::received(now, party, request, &contact);
+        leg.whose = whose;
         #[cfg(any(test, feature = "faults"))]
         {
             leg.faults = faults;
@@ -950,7 +962,7 @@ impl Sip {
         };
         match called {
             None => leg.refuse(404, cx),
-            Some(_) if is_full => {
+            Some(_) if !has_room => {
                 leg.refuse(503, cx);
                 cx.out.events.extend(in_vain);
             }
@@ -961,6 +973,21 @@ impl Sip {
             }
         }
         self.legs.put(now, leg);
+    }
+
+    /// Whether one more leg fits. For help there are a few more than the exchange has places for, so
+    /// that it can choose who gets one.
+    fn has_room(&self, lane: Lane, whose: Option<&Whose>) -> bool {
+        let most = match lane {
+            Lane::Emergency => limits::EMERGENCY_LEGS,
+            Lane::Ordinary => limits::LEGS,
+        };
+        let strangers = match self.auth.nobody_can_sign_in() {
+            true => limits::STRANGER_LEGS_WITHOUT_LIST,
+            false => limits::STRANGER_LEGS,
+        };
+        let has_room = |whose| self.legs.have_room_for(whose, strangers);
+        self.legs.count_open(lane) < most && whose.is_none_or(has_room)
     }
 
     fn response(&mut self, now: Duration, path: Path, response: &Response, out: &mut Out) {
