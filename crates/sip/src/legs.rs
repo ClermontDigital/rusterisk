@@ -11,7 +11,7 @@ use std::{
 
 use types::{DeviceId, Lane, LegId, limits};
 
-use crate::{leg::Leg, transaction::Key};
+use crate::{leg::Leg, transaction::Key, whose::Whose};
 
 #[derive(Debug, Default)]
 pub struct Legs {
@@ -107,6 +107,22 @@ impl Legs {
     pub fn count_open(&self, lane: Lane) -> usize {
         let is_open = |leg: &&Leg| leg.is_open() && leg.id.lane == lane;
         self.iter().filter(is_open).count()
+    }
+
+    /// Whether there is room for one more call for help of this one. `strangers` is how many all of
+    /// those together can have. The calls themselves are counted, so nobody has to be remembered
+    /// for it, and it holds for any number of addresses.
+    pub fn have_room_for(&self, whose: &Whose, strangers: usize) -> bool {
+        let is_stranger = |whose: &&Whose| matches!(whose, Whose::Stranger(_));
+        let open = || self.iter().filter(|leg| leg.is_open());
+        let all = || open().filter_map(|leg| leg.whose.as_ref());
+        let own = all().filter(|it| *it == whose).count();
+        match whose {
+            Whose::Home(_) | Whose::Elsewhere(_) => own < limits::EMERGENCY_LEGS_PER_DEVICE,
+            Whose::Stranger(_) => {
+                own < limits::LEGS_PER_STRANGER && all().filter(is_stranger).count() < strangers
+            }
+        }
     }
 
     pub fn due(&self, now: Duration) -> Vec<LegId> {
