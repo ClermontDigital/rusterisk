@@ -12,7 +12,7 @@ use std::{
 };
 
 use ::types::{
-    CallId, DeviceId, ExtensionId, JournalId, PhoneModel, Timestamp,
+    CallId, DeviceId, ExtensionId, JournalId, PhoneModel, Timestamp, Where,
     limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
 };
 use link::{
@@ -790,10 +790,9 @@ impl State {
 pub fn phone(device: &DeviceId) -> PhoneStatus {
     PhoneStatus {
         device: device.clone(),
-        address: [203, 0, 113, 9].into(),
+        address: Where::Direct([203, 0, 113, 9].into()),
         also_at: None,
         since: Timestamp::UNIX_EPOCH,
-        encrypted: false,
         model: PhoneModel::of("Desk phone 5"),
         replies: Some(true),
     }
