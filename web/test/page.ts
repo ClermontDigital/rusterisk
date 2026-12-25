@@ -13,6 +13,7 @@ import type {
   LineList,
   LinkedMessage,
   Message,
+  Office,
   SessionState,
   Status,
   Voicemail,
@@ -140,6 +141,15 @@ export const LINKED: LinkedMessage = {
   message: MESSAGE,
   expires_at: "2026-02-07T09:30:00Z",
 };
+/** A site has at least one. */
+export const HEAD_OFFICE: Office = {
+  id: 1,
+  name: "Head office",
+  area_code: "07",
+  networks: [],
+  lines: [],
+  desk_phones: 0,
+};
 /** While nobody has added one, on a machine that has all it needs. */
 export const NO_LINES: LineList = {
   lines: "not_used_yet",
@@ -192,7 +202,7 @@ export function server(answers: Server = {}): Server {
     "GET lines": () => NO_LINES,
     "GET limits": () => null,
     "GET numbers": () => [],
-    "GET offices": () => [{ id: 1, name: "Head office", area_code: "07", lines: [] }],
+    "GET offices": () => [HEAD_OFFICE],
     "GET extensions/101/voicemail": () => VOICEMAIL,
     "GET accounts": () => [ACCOUNT],
     "GET audit": () => ({ entries: [], more: false }),

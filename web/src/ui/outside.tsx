@@ -22,6 +22,7 @@ import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, Field, FormError, LoadState, Select, Submit } from "./form.tsx";
 import { useLoad } from "./hooks.ts";
 import { closeAndFocusTitle } from "./navigation.tsx";
+import { MeansForHelp } from "./route-dialogs.tsx";
 
 interface Props {
   extension: Extension;
@@ -204,6 +205,7 @@ function ChangeOutside({ extension, list, limits, onChanged, onClose }: ChangePr
             </>
           )}
         </dl>
+        <MeansForHelp {...{ steps, list }} />
         {steps.needed && <NewCallers needed={steps.needed} extension={extension} />}
       </ConfirmStep>
     </>

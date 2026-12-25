@@ -37,6 +37,11 @@ const ChooseOutside = later(
   async () => (await import("../pages/line-pages.tsx")).ChooseOutside,
   PartNotLoaded,
 );
+/** And this one only for a site with several offices. */
+const ChooseOffice = later(
+  async () => (await import("../pages/line-pages.tsx")).ChooseOffice,
+  PartNotLoaded,
+);
 
 export function AddExtension({ all, onChanged, onClose }: Props & { all: Extension[] }) {
   const site = useSite();
@@ -44,9 +49,10 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
   const [number, setNumber] = useState(() => suggestNumber(all));
   const [name, setName] = useState("");
   const [callsOutside, setCallsOutside] = useState(false);
+  const [office, setOffice] = useState<number>();
   const steps = useTwoSteps(async (confirm) => {
     const minutes = callsOutside ? null : undefined;
-    const adding = api.addExtension(number.trim(), name.trim(), minutes, confirm);
+    const adding = api.addExtension(number.trim(), name.trim(), minutes, office, confirm);
     const phone = await ifUnanswered("extension_unanswered", adding);
     once.show(`Set up the phone for ${phone.number}`, (close) => (
       <NewPhoneLogin
@@ -91,6 +97,7 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
             maxLength={60}
           />
           <Suspense fallback={null}>
+            <ChooseOffice onChange={setOffice} />
             <ChooseOutside value={callsOutside} onChange={setCallsOutside} />
           </Suspense>
           <FormError error={numberError || nameError ? null : error} />

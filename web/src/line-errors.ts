@@ -36,6 +36,11 @@ const TEXTS: Record<string, string> = {
   password_needed:
     "Enter the password as well. The saved one counts only for the server that it was entered for, " +
     "and only while it can be read.",
+  offices_full: "There are as many offices as there can be. Remove one that is not used any more.",
+  last_office: "This is the only office, so it has to stay.",
+  invalid_phone:
+    "One of these phones is not there any more. Close this, open it again and choose anew.",
+  invalid_phones: "Choose 1 to 200 desk phones at once.",
   lines_full: "There are as many lines as there can be. Remove one that is no longer used first.",
   numbers_full:
     "There are as many numbers as there can be. Remove one that is no longer used first.",
@@ -76,6 +81,15 @@ export function explainLines({ code, details }: ApiError): string | null {
       "box if you mean it."
     );
   }
+  if (code === "office_without_area_code") {
+    return (
+      `Once there are several offices, each of them needs an area code. ${nameIn(details.office)} ` +
+      "has none yet, so set that one first."
+    );
+  }
+  // No provider has these two.
+  const isOfOffice = ["public_network", "network_taken"].includes(code);
+  if (isOfOffice || details.of_office === true) return aboutNetwork(code, details);
   if (code === "invalid_network") {
     return (
       `${details.value ?? "One of these"} is not an address of a provider. It is such as ` +
@@ -133,6 +147,38 @@ export function explainLines({ code, details }: ApiError): string | null {
     );
   }
   return TEXTS[`${code} ${details.field}`] ?? TEXTS[code] ?? null;
+}
+
+/** The name of an office that the server names in an error. */
+function nameIn(office: unknown): string {
+  const isNamed = typeof office === "object" && office !== null && "name" in office;
+  return isNamed ? apart(String(office.name)) : "Another office";
+}
+
+/** The networks of an office, which are not those of a provider. */
+function aboutNetwork(
+  code: string,
+  { value = "This", office }: ApiError["details"],
+): string | null {
+  switch (code) {
+    case "invalid_network":
+      return `${value} is not a network of phones. One is such as 192.168.1.0/24.`;
+    case "invalid_networks":
+      return "An office can have 50 networks at the most.";
+    case "public_network":
+      return (
+        `${value} is on the internet, and not inside an office. Enter the network that the phones ` +
+        "are in, such as 192.168.1.0/24. The settings of the router there say it."
+      );
+    case "network_taken":
+      return (
+        `${value} is a network of ${nameIn(office)} already, or a part of one. Two offices cannot ` +
+        "share it. If both really have the same addresses, take it out in both of them, and say " +
+        "of each desk phone where it stands."
+      );
+    default:
+      return null;
+  }
 }
 
 function whoShowsIt(uses: unknown): string[] {

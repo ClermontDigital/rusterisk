@@ -8,12 +8,21 @@ import { describe } from "../src/audit.ts";
 import { whatThen, withoutRoute } from "../src/help.ts";
 import { REAL } from "./answers.ts";
 import { LINE, list, SALES } from "./line.ts";
-import { open, RECEPTION, Refused, type Server, server, until, words } from "./page.ts";
+import {
+  HEAD_OFFICE,
+  open,
+  RECEPTION,
+  Refused,
+  type Server,
+  server,
+  until,
+  words,
+} from "./page.ts";
 
 const KITCHEN: Extension = { ...RECEPTION, number: "102", name: "Kitchen" };
 const CELLAR: Extension = { ...RECEPTION, number: "103", name: "Cellar", devices: [] };
-const HOME: Office = { id: 1, name: "Head office", area_code: "07", lines: [7, 8] };
-const WORKSHOP: Office = { id: 2, name: "Workshop", area_code: "07", lines: [] };
+const HOME: Office = { ...HEAD_OFFICE, lines: [7, 8] };
+const WORKSHOP: Office = { ...HEAD_OFFICE, id: 2, name: "Workshop" };
 const DONE = { applied: true, lines: "not_used_yet" };
 const TITLE = "Calls to 000";
 

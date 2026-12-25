@@ -53,11 +53,38 @@ export function whatThen({ id, name, shown }: NoRoute): string {
   );
 }
 
+/** Phones that show emergency services a number of this office after a change, and not before. */
+interface Elsewhere {
+  id: number;
+  name: string;
+  phones: number;
+}
+
+const isElsewhere = (one: unknown): one is Elsewhere =>
+  typeof one === "object" && one !== null && "name" in one && "phones" in one;
+
+export function whatTheyShow({ name, phones }: Elsewhere): string {
+  const office = apart(name);
+  const whose = phones === 1 ? "1 of the phones" : `${phones} of the phones`;
+  return (
+    `Calls to 000 from ${whose} then show a number of ${office}, and did not until now. So ` +
+    `emergency services may go to the address of ${office}. Make sure that ` +
+    `${phones === 1 ? "this phone is" : "these phones are"} there.`
+  );
+}
+
+interface ForHelp {
+  offices: NoRoute[];
+  lines: string[];
+  phones: Elsewhere[];
+}
+
 /** Before somebody confirms a change: what it means for calls to 000. */
-export function meansForHelp({ details }: ApiError): { offices: NoRoute[]; lines: string[] } {
-  const { offices, lines } = (details.emergency ?? {}) as Record<string, unknown>;
+export function meansForHelp({ details }: ApiError): ForHelp {
+  const { offices, lines, phones } = (details.emergency ?? {}) as Record<string, unknown>;
   const names = Array.isArray(lines) ? lines.map((name) => apart(String(name))) : [];
-  return { offices: withoutRoute(offices), lines: names };
+  const elsewhere = Array.isArray(phones) ? phones.filter(isElsewhere) : [];
+  return { offices: withoutRoute(offices), lines: names, phones: elsewhere };
 }
 
 export function tryAgain(lines: string[]): string {

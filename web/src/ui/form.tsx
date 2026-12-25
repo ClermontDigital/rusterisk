@@ -174,10 +174,14 @@ export function FieldError({ id, error }: { id?: string; error: unknown }) {
   );
 }
 
-type LongFieldProps = Pick<FieldProps, "label" | "value" | "onChange" | "hint" | "error">;
+type LongFieldProps = Pick<
+  FieldProps,
+  "label" | "value" | "onChange" | "hint" | "error" | "required"
+>;
 
 /** For something that can have several lines, or be copied out of a letter. */
-export function LongField({ label, value, onChange, hint, error }: LongFieldProps) {
+export function LongField(props: LongFieldProps) {
+  const { label, value, onChange, hint, error, required = true } = props;
   const id = useId();
   const element = useRef<HTMLTextAreaElement>(null);
   const isWrong = error !== null && error !== undefined;
@@ -194,7 +198,7 @@ export function LongField({ label, value, onChange, hint, error }: LongFieldProp
         </p>
       )}
       <textarea
-        required
+        required={required}
         spellCheck={false}
         autoCapitalize="none"
         autoComplete="off"
