@@ -182,6 +182,8 @@ test("a stolen phone can be removed as soon as nothing holds the database any mo
 
 const NOT_DONE = "If you were changing something, it was not done.";
 const UNSURE = "This page cannot tell whether your last change was done.";
+/** It can be that nobody can sign in, for example after a copy was put back. */
+const NO_WAY_IN = "If signing in does not work, open “I cannot sign in” below.";
 const SIGNED_OUT = new Refused(401, "unauthorized");
 
 async function rename(page: Page): Promise<void> {
@@ -208,6 +210,7 @@ test("after a sign-out, the page says whether a change was done only when it kno
   let page = open("/extensions/101", { ...answers, "PATCH extensions/101": () => SIGNED_OUT });
   await rename(page);
   await page.sees(NOT_DONE);
+  assert.ok(page.says(NO_WAY_IN));
 
   // On its way when the page heard of it from something else.
   const renaming = held(() => ({ applied: true }));
@@ -217,7 +220,7 @@ test("after a sign-out, the page says whether a change was done only when it kno
   isIn = false;
   page.comeBack();
   await page.sees(UNSURE);
-  assert.ok(!page.says(NOT_DONE));
+  assert.ok(!page.says(NOT_DONE) && page.says(NO_WAY_IN));
   // The answer comes too late for the page that asked, and must not wake it up again.
   asked = 0;
   renaming.release();
@@ -381,15 +384,25 @@ test("the first page goes on by itself when the server can answer again", async 
     [NO_ANSWER, "The Rusterisk server does not answer"],
   ] as const) {
     let answer = (): unknown => refusal;
-    const page = open("/", server({ "GET session": () => answer() }));
-    await page.sees(title);
-    const next = held(() => ANNA);
-    let isAsked = false;
-    answer = () => {
-      isAsked = true;
-      return next.answer({}, {});
+    let asked = 0;
+    const session = () => {
+      asked += 1;
+      return answer();
     };
-    await until("it asks again", () => isAsked);
+    const page = open("/", server({ "GET session": session }));
+    await page.sees(title);
+    page.leave();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const unseen = asked;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(asked, unseen, "not while nobody sees the page");
+    // At once when someone comes back, and after that by itself.
+    page.comeBack();
+    await until("it asks again and again", () => asked > unseen + 6);
+    const next = held(() => ANNA);
+    answer = () => next.answer({}, {});
+    const before = asked;
+    await until("it is asking", () => asked > before);
     assert.ok(page.says(title), "that is so until there is an answer");
     next.release();
     await page.sees("Reception");
@@ -448,7 +461,6 @@ test("this tab notices when another one signed in as someone else, or out", asyn
   page.comeBack();
   await page.sees("You were signed out. That happens after 30 minutes without use,");
   assert.ok(page.says("or work on the server."));
-  assert.ok(page.says("open “I cannot sign in” below."), "it can be that nobody can sign in");
 });
 
 test("a sign-in that cannot go on for longer says so, whatever the reason is", async () => {
@@ -491,7 +503,8 @@ test("whoever stays signed in sees that the page asks, and why it did not work",
 
 test("a sign-out from the warning says that it is on its way, and then why it failed", async () => {
   const expires_at = new Date(Date.now() + 90_000).toISOString();
-  const leaving = held(() => new Refused(503, "database_held"));
+  const fails = () => held(() => new Refused(503, "database_held"));
+  let leaving = fails();
   let stays = 0;
   const status = (_: unknown, headers: Record<string, string>) => {
     if ("X-Rusterisk-Background" in headers) return FINE;
@@ -503,7 +516,7 @@ test("a sign-out from the warning says that it is on its way, and then why it fa
     server({
       "GET session": () => ({ ...ANNA, expires_at }),
       "GET status": status,
-      "DELETE session": leaving.answer,
+      "DELETE session": () => leaving.answer({}, {}),
     }),
   );
   await page.sees("Are you still there?");
@@ -519,9 +532,12 @@ test("a sign-out from the warning says that it is on its way, and then why it fa
   await page.click("Stay signed in");
   await until("why nobody stays signed in", () => says(LOST));
   assert.ok(!says(HELD));
+  leaving = fails();
   await page.click("Sign out now");
-  await until("why nobody was signed out", () => says(HELD));
+  await until("it says so", () => page.has("Signing out"));
   assert.ok(!says(LOST));
+  leaving.release();
+  await until("why nobody was signed out", () => says(HELD));
 });
 
 test("a page that has gone does not go on asking how long someone is signed in", async (t) => {
