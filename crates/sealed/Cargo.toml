@@ -1,0 +1,31 @@
+[package]
+name = "sealed"
+description = "Sound that nobody on the way can hear: SRTP, its keys, and where they come from"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A made-up browser, for the tests of others.
+testing = []
+
+[dependencies]
+aes.workspace = true
+ctr.workspace = true
+dimpl.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+types.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+types = { workspace = true, features = ["testing"] }
