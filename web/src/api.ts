@@ -189,8 +189,18 @@ export interface RecoveryCodes {
   recovery_codes: string[];
 }
 
+/** A call to emergency services, or an attempt to make one. */
+export interface EmergencyCall {
+  /** Null when nobody can say when it was. */
+  at: string | null;
+  /** How many calls have no entry of their own, and for how many of those a line was tried. */
+  more: number;
+  more_tried: number;
+}
+
 export interface AuditEntry {
   id: number;
+  /** When it was written down. A call can have been up to 20 minutes before that. */
   at: string;
   refused: boolean;
   action: string;
@@ -200,6 +210,8 @@ export interface AuditEntry {
   device: string | null;
   account: string | null;
   number: string | null;
+  /** Null for all that is not about such a call, and when the server knows no more about one. */
+  call?: EmergencyCall | null;
 }
 
 export interface AuditPage {

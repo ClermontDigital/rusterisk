@@ -191,10 +191,10 @@ async fn about_calls_for_help() -> Value {
         trunk: TrunkId(1),
         shown: FullNumber::parse("+61733334444").unwrap(),
     };
-    for (by, tried, connected) in [
-        (Caller::Device(phone.clone()), Some(line.clone()), false),
-        (Caller::Device(phone), Some(line), true),
-        (Caller::Stranger(WayIn::LocalNetwork), None, false),
+    for (by, tried, connected, more) in [
+        (Caller::Device(phone.clone()), Some(line.clone()), false, 3),
+        (Caller::Device(phone), Some(line), true, 0),
+        (Caller::Stranger(WayIn::LocalNetwork), None, false, 0),
     ] {
         let call = Entry::Emergency {
             record: RecordId::parse(&"a".repeat(32)).unwrap(),
@@ -204,8 +204,9 @@ async fn about_calls_for_help() -> Value {
             office: Some(OfficeId(1)),
             tried,
             connected,
-            more: 0,
-            more_tried: 0,
+            more,
+            more_tried: more / 2,
+            more_connected: 0,
             waited: 0,
         };
         test.engine.writes(Store::Emergency, call);

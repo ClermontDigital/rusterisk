@@ -99,44 +99,100 @@ fn it_says_why_a_phone_is_refused() {
 }
 
 /// Anna's phone calls this number, with something else in place of a part of its message.
-fn broken_call(number: &str, from: &str, to: &str) -> String {
+pub fn broken_call(number: &str, from: &str, to: &str) -> String {
     let uri = format!("sip:{number}@192.168.1.2");
-    let invite = Phone::anna().request("INVITE", &uri, &format!("<{uri}>"), "");
+    let more = format!("Contact: <sip:a@{ANNA_AT}>\r\nUser-Agent: A phone\r\n");
+    let invite = Phone::anna().request("INVITE", &uri, &format!("<{uri}>"), &more);
     assert!(invite.contains(from), "{from:?}");
     invite.replacen(from, to, 1)
 }
 
-#[test]
-fn a_call_for_help_that_cannot_be_read_has_a_line_of_its_own() {
+/// A call for help that cannot be read.
+pub struct Unread {
+    pub call: String,
+    pub why: &'static str,
+    /// Whether it says who has sent it.
+    pub can_be_told: bool,
+}
+
+pub fn unread_calls_for_help() -> Vec<Unread> {
     let too_long = "x".repeat(types::limits::SIP_BYTES_UDP);
     let too_long = format!("\r\nX: {too_long}\r\n\r\n");
-    let too_many = "X: y\r\n".repeat(types::limits::SIP_HEADERS) + "Via: ";
+    let long_body = format!("\r\n{too_long}");
+    let too_many = "X: y\r\n".repeat(types::limits::SIP_HEADERS);
+    let too_many_first = format!("{too_many}Via: ");
+    let too_many_last = format!("{too_many}Contact: ");
     let uri = "sip:000@192.168.1.2 ";
-    for (from, to, why) in [
-        ("Call-ID: ", "Call-ID: a ", "a mistake in its Call-ID"),
-        ("Via: ", "Via ", "a line of it is not a header"),
-        ("\r\nVia", "\nVia", "ends in an unusual way"),
-        ("\r\n\r\n", "", "its headers do not end"),
-        ("\r\n\r\n", too_long.as_str(), "it is too long"),
-        ("Via: ", too_many.as_str(), "too many headers"),
-        ("INVITE", "\r\n\r\nINVITE", "a mistake in its Call-ID"),
-        ("SIP/2.0", "SIP/3.0", "it is not SIP/2.0"),
-        ("INVITE ", "INVITE  ", "a mistake in its first line"),
-        (uri, "<sip:000@192.168.1.2> ", "address in its first line"),
-        (uri, "sip:+61000@a;b=\"c\" ", "address in its first line"),
-        (uri, "000@192.168.1.2 ", "address in its first line"),
-        (uri, "000@192.168.1.2:5060 ", "address in its first line"),
-        (uri, "<000@192.168.1.2> ", "address in its first line"),
-        (uri, "tel:000 ", "a mistake in its Call-ID"),
-        (uri, "urn:service:sos ", "a mistake in its Call-ID"),
-    ] {
-        let mut world = World::new();
+    let calls = [
+        ("Call-ID: ", "Call-ID: a ", "a mistake in its Call-ID", true),
+        ("Via: ", "Via ", "a line of it is not a header", false),
+        ("Via: ", "Via: a", "nobody can answer it", false),
+        ("From: ", "X: ", "nobody can answer it", false),
+        ("To: ", "To ", "a line of it is not a header", false),
+        ("CSeq: ", "X: ", "nobody can answer it", false),
+        (
+            "Contact: ",
+            "Contact ",
+            "a line of it is not a header",
+            true,
+        ),
+        ("\r\nVia", "\nVia", "ends in an unusual way", true),
+        ("\r\n\r\n", "", "its headers do not end", true),
+        ("\r\n\r\n", too_long.as_str(), "it is too long", true),
+        ("\r\n\r\n", long_body.as_str(), "it is too long", true),
+        ("Via: ", too_many_first.as_str(), "too many headers", false),
+        (
+            "Contact: ",
+            too_many_last.as_str(),
+            "too many headers",
+            true,
+        ),
+        ("INVITE", "\r\n\r\nINVITE", "a mistake in its Call-ID", true),
+        ("SIP/2.0", "SIP/3.0", "it is not SIP/2.0", true),
+        ("INVITE ", "INVITE  ", "a mistake in its first line", true),
+        (
+            uri,
+            "<sip:000@192.168.1.2> ",
+            "address in its first line",
+            true,
+        ),
+        (
+            uri,
+            "sip:+61000@a;b=\"c\" ",
+            "address in its first line",
+            true,
+        ),
+        (uri, "000@192.168.1.2 ", "address in its first line", true),
+        (
+            uri,
+            "000@192.168.1.2:5060 ",
+            "address in its first line",
+            true,
+        ),
+        (uri, "<000@192.168.1.2> ", "address in its first line", true),
+        (uri, "tel:000 ", "a mistake in its Call-ID", true),
+        (uri, "urn:service:sos ", "a mistake in its Call-ID", true),
+    ];
+    let calls = calls.map(|(from, to, why, can_be_told)| {
         let call = broken_call("000", from, to);
         // This is wrong as well, for those that have no mistake yet.
         let call = match why.ends_with("Call-ID") {
             true => call.replace("Call-ID: 1@", "Call-ID: a 1@"),
             false => call,
         };
+        Unread {
+            call,
+            why,
+            can_be_told,
+        }
+    });
+    calls.into()
+}
+
+#[test]
+fn a_call_for_help_that_cannot_be_read_has_a_line_of_its_own() {
+    for Unread { call, why, .. } in unread_calls_for_help() {
+        let mut world = World::new();
         let lines = said(&mut world, ANNA_AT, &call);
         one_line(&lines, &["call to emergency services cannot be read", why]);
         one_line(&lines, &["ERROR ", "unsaid=0 ", "address=192.168.1.11 "]);

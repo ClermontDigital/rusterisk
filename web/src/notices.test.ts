@@ -839,6 +839,12 @@ test("there can be more phones in two places than the engine names", () => {
   assert.equal(all?.title, "At least 20 desk phones sign in from two places");
   assert.equal(all?.items?.length, 20, "nowhere else can anybody see the others");
   assert.equal(hint(...phones.slice(1))[0]?.title, "19 desk phones sign in from two places");
+  const more = Array.from({ length: 5 }, (_, at) => inTwo(`e${at}`, "999", `192.0.2.${100 + at}`));
+  const [tooMany] = hint(...more, ...phones);
+  assert.equal(tooMany?.title, "At least 25 desk phones sign in from two places");
+  assert.equal(tooMany?.items?.length, 21);
+  assert.deepEqual(tooMany?.items?.slice(0, 20), all?.items);
+  assert.equal(tooMany?.items?.at(-1), "5 more");
   // The number is a limit of the engine.
   const limits = readFileSync(new URL("../../crates/types/src/limits.rs", import.meta.url), "utf8");
   assert.match(limits, /SECOND_PLACES_TOLD: usize = 20;/);

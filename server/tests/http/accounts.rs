@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use ::types::{Caller, Dialled, RecordId, WayIn};
 use link::{Entry, Store};
 use rusterisk_server::{
     check::check_database, http::listener::WebUsers, server::Ended, signin::reset::reset_account,
@@ -763,7 +764,20 @@ async fn it_says_whether_calls_are_up() {
     assert!(!unhealthy.await.unwrap().status.success());
 
     test.engine.has_emergency_legs(2);
-    test.engine.writes(Store::Emergency, Entry::Started);
+    let call = Entry::Emergency {
+        record: RecordId::parse(&"a".repeat(32)).unwrap(),
+        by: Caller::Stranger(WayIn::LocalNetwork),
+        address: [192, 0, 2, 7].into(),
+        dialled: Dialled::parse("000").unwrap(),
+        office: None,
+        tried: None,
+        connected: false,
+        more: 0,
+        more_tried: 0,
+        more_connected: 0,
+        waited: 0,
+    };
+    test.engine.writes(Store::Emergency, call);
     until(async || test.engine.unconfirmed() == 0).await;
     let emergency = run(&test, &["calls"]).await;
     assert_eq!(emergency.status.code(), Some(9), "{emergency:?}");
@@ -875,7 +889,7 @@ async fn the_record_says_who_changed_what() {
     let shown: Vec<_> = entries
         .iter()
         .map(|e| {
-            assert_eq!(e.as_object().unwrap().len(), 10);
+            assert_eq!(e.as_object().unwrap().len(), 11);
             assert!(e["at"].as_str().unwrap().ends_with('Z'));
             let is_local = e["who"]["kind"] == "command";
             assert_eq!(e["address"].is_null(), is_local);

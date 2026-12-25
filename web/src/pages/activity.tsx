@@ -1,8 +1,8 @@
 import { useState } from "react";
 
 import { type AuditEntry, type AuditPage, api } from "../api.ts";
-import { describe } from "../audit.ts";
-import { clockTime, dateAndTime, day } from "../time.ts";
+import { describe, timeOf } from "../audit.ts";
+import { clockTime, dateAndTime, day, startOfDay } from "../time.ts";
 import { Button, FormError, LoadState } from "../ui/form.tsx";
 import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
@@ -27,8 +27,26 @@ export function ActivityPage() {
       <PageTitle title="Activity" />
       <p>
         Who changed what, what was refused, and calls to emergency numbers. Nobody can change this
-        record here.
+        record here. A call can be missing, so a missing entry does not prove that nobody called.
       </p>
+      <details>
+        <summary>Which calls can be missing</summary>
+        <p>
+          Most calls to an emergency number have an entry of their own here. If somebody calls again
+          and again, most of the later calls are only counted: from the 21st call of a phone within
+          ten minutes, and sooner if there are very many calls. An entry then says how many more
+          calls have none.
+        </p>
+        <p>
+          If the call engine breaks down or loses its power, some calls from the last 20 minutes can
+          be missing. A call can also be missing if it never reached the call engine, or if the
+          phone could not sign in.
+        </p>
+        <p>
+          The newest 1,000 entries about emergency numbers are kept, and besides them the first and
+          the last one of each phone.
+        </p>
+      </details>
       <LoadState loaded={loaded} />
       {data !== null && entries.length === 0 && <p>Nothing has happened yet.</p>}
       {byDay(entries).map(({ name, entries }) => (
@@ -56,33 +74,44 @@ export function ActivityPage() {
 const MARKS = { change: null, refused: "Refused", emergency: "Emergency call" };
 
 function Entry({ entry }: { entry: AuditEntry }) {
-  const { kind, text } = describe(entry);
+  const { kind, text, notes } = describe(entry);
+  const at = timeOf(entry);
   return (
     <li className={kind}>
-      <time dateTime={entry.at} title={dateAndTime(entry.at)}>
-        {clockTime(entry.at)}
+      <time dateTime={at} title={dateAndTime(at)}>
+        {clockTime(at)}
       </time>
-      <p>
-        {kind !== "change" && (
-          <strong className="mark">
-            <WarningIcon />
-            {MARKS[kind]}:
-          </strong>
-        )}{" "}
-        {text}
-      </p>
+      <div>
+        <p>
+          {kind !== "change" && (
+            <strong className="mark">
+              <WarningIcon />
+              {MARKS[kind]}:
+            </strong>
+          )}{" "}
+          {text}
+        </p>
+        {notes.map((note) => (
+          <p key={note}>{note}</p>
+        ))}
+      </div>
       {entry.address !== null && <p className="hint">From {entry.address}</p>}
     </li>
   );
 }
 
+/**
+ * Each day once, the newest first. A call from just before midnight can be written down after it.
+ * Within a day everything stays in the order of the record.
+ */
 function byDay(entries: AuditEntry[]): { name: string; entries: AuditEntry[] }[] {
-  const days: { name: string; entries: AuditEntry[] }[] = [];
+  const days = new Map<number, { name: string; entries: AuditEntry[] }>();
   for (const entry of entries) {
-    const name = day(entry.at, Date.now());
-    const last = days.at(-1);
-    if (last?.name === name) last.entries.push(entry);
-    else days.push({ name, entries: [entry] });
+    const at = timeOf(entry);
+    const start = startOfDay(Date.parse(at));
+    const known = days.get(start);
+    if (known === undefined) days.set(start, { name: day(at, Date.now()), entries: [entry] });
+    else known.entries.push(entry);
   }
-  return days;
+  return [...days].sort(([a], [b]) => b - a).map(([, one]) => one);
 }

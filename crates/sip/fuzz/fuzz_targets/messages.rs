@@ -4,7 +4,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use crate::message::{Content, Parsed, parse};
+use crate::message::{Content, Echo, Parsed, parse, whom_to_tell};
 
 /// Nobody outside of `sip` can reach it, so it is taken from its file.
 #[allow(dead_code)]
@@ -13,6 +13,9 @@ mod message;
 
 fuzz_target!(|bytes: &[u8]| {
     let source = "192.168.1.5:5060".parse().ok();
+    if let Some(echo) = whom_to_tell(bytes, source) {
+        check(&echo);
+    }
     let echo = match parse(bytes, source) {
         Ok(Parsed::Request(request)) => {
             let _ = (request.contact(), request.any_contact());
@@ -23,6 +26,11 @@ fuzz_target!(|bytes: &[u8]| {
         Ok(Parsed::Refused { echo, .. }) => echo,
         Ok(Parsed::Response(_)) | Err(_) => return,
     };
+    check(&echo);
+});
+
+/// Whether a reply is a whole message.
+fn check(echo: &Echo) {
     let reply = echo.reply(400, "ours").finish(None);
     let reply = String::from_utf8(reply).expect("a reply is text");
     let (head, body) = reply.split_once("\r\n\r\n").expect("the headers end");
@@ -33,4 +41,4 @@ fuzz_target!(|bytes: &[u8]| {
         assert!(!line.contains(['\r', '\n']), "half of a line end: {line:?}");
         assert!(line.contains(": "), "not a header: {line:?}");
     }
-});
+}

@@ -35,19 +35,19 @@ npm run dev      # http://localhost:5173, with the server at http://localhost:80
 
 ## In a real browser
 
-The job "Pages in a real browser" in `.github/workflows/test.yml` opens the built pages in Chrome, with the real server and the real call engine. `browser/pages.mjs` sets up an account, signs out and in, adds phones, copies a password, pairs a mobile phone, stops the engine and the server, shuts the pages as an update on trial does, opens a link from an email, and looks at every page 360 wide, in light and in dark. At the end it signs out while a password is shown. It also fails when the browser complains about anything, such as something that the policy blocks, and when a page puts anything into the browser's storage. Pictures of the pages are kept with each run, for somebody to look at.
+The job "Pages in a real browser" in `.github/workflows/test.yml` opens the built pages in Chrome, with the real server and the real call engine. `browser/pages.mjs` sets up an account, signs out and in, adds phones, copies a password, pairs a mobile phone, stops the engine and the server, stops the pages for 20 seconds as on a laptop that sleeps, shuts them as an update on trial does, plays a message, opens a link from an email, and looks at every page 360 wide, in light and in dark, also with four notices. At the end it signs out while a password is shown. It also fails when the browser complains about anything, such as something that the policy blocks, and when a page puts anything into the browser's storage. Pictures of the pages are kept with each run, for somebody to look at.
 
-Playwright drives the browser. It is in `browser/` with a lock of its own, so that the pages do not depend on it, and it downloads no browser.
+Playwright drives the browser. It is in `browser/` with a lock of its own, so that the pages do not depend on it, and it downloads no browser. Two steps need commands that Chrome calls experimental. If Chrome does not have one of them any more, the run passes without that step, and says "NOT TRIED" on its page and in its log.
 
 Some things need a person, and nobody has looked at them yet. Somebody has to, before the pages are given to an office:
 
-- **The dialog with the password of a new phone, with a screen reader.** Is what it says about the call engine read out when it changes? It points to the notices at the top of the page. They are behind the dialog, and a screen reader does not reach them while it is open.
+- **The dialog with the password of a new phone, with a screen reader.** Is what it says about the call engine read out when it changes? The job checks only that the words change in a part of the page that asks for that. The dialog points to the notices at the top of the page, which are behind it and out of reach while it is open. Is that understood?
 - **A notice that comes and goes, with VoiceOver and with NVDA.** Only the new one should be read out, once, and with its button.
-- **The notice about desk phones in two places, with VoiceOver and with NVDA.** Its title should be read out when it comes, and its list should not be read out again when only the addresses change.
-- **A laptop that wakes from sleep.** What was so before has to be gone about 4 seconds after the page runs again, unless the server answers by then. How long does "The Rusterisk server does not answer" stay until the network is back?
-- **The band about emergency services with four notices below it, on a narrow phone.** How much of the page is left? Does the band stand out from the notices, in light and in dark?
-- **Playing a recording,** once the call engine takes messages, from the server itself and not from `npm run dev`, which does not send the policy.
-- **All of it in Safari and in Firefox.**
+- **The notice about desk phones in two places, with VoiceOver and with NVDA.** Its title should be read out when it comes, and its list should not be read out again when only the addresses change. When one phone leaves the list and another comes, nothing is read out, because the title has only their number. Is that enough?
+- **A real laptop that wakes from sleep.** The job stops the pages of Chrome for 20 seconds instead, and writes down how long they take then. What was so before should be gone after about 4 seconds, and "The Rusterisk server does not answer" about 3 seconds after the network is back. Is it so on a laptop, and how long does its network take?
+- **The band about emergency services with four notices below it, on a narrow phone.** The pictures `notices-…` show it. The band has the same colour as the notices. Does it stand out all the same, in light and in dark? Is too little of the page left?
+- **Playing a message that somebody has left,** once the call engine takes them. The job plays one that it made itself.
+- **All of it in Safari.** Firefox comes into the job together with calls in the browser, because people will talk in whatever browser they have. It has to be downloaded for that.
 
 ## Where things are
 
