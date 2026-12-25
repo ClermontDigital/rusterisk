@@ -1,7 +1,4 @@
-use std::{
-    net::IpAddr,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::{fmt::Write, net::IpAddr, sync::mpsc};
 
 use link::{
     Device, Extension, Group, NumberFormat, Office, OutsideNumber, Prompt, ShownIn, Target, Trunk,
@@ -1728,16 +1725,22 @@ fn news_for_later_stages_disturbs_no_call() {
     assert_eq!(bench.exchange.legs.len(), 2);
 }
 
-/// Counts the lines of the log.
-struct Log(Arc<AtomicUsize>);
+/// Hands on each line of the log, as long as somebody wants them.
+struct Log(mpsc::Sender<String>);
 
 impl tracing::Subscriber for Log {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
         true
     }
 
-    fn event(&self, _: &tracing::Event<'_>) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = String::new();
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                write!(line, "{field}={value:?} ").unwrap();
+            },
+        );
+        let _ = self.0.send(line);
     }
 
     // Nobody here uses spans.
@@ -1755,20 +1758,21 @@ impl tracing::Subscriber for Log {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Runs this with a log that counts its lines.
-fn with_log<T>(lines: &Arc<AtomicUsize>, run: impl FnOnce() -> T) -> T {
+/// Runs this, and gives the lines that it has written into the log.
+fn log_of(run: impl FnOnce()) -> Vec<String> {
     // While there is only one log, `tracing` asks the thread that comes to a line first whether
     // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
-    let _ = tracing::subscriber::set_global_default(Log(Arc::default()));
-    tracing::subscriber::with_default(Log(Arc::clone(lines)), run)
+    let _ = tracing::subscriber::set_global_default(Log(mpsc::channel().0));
+    let (log, lines) = mpsc::channel();
+    tracing::subscriber::with_default(Log(log), run);
+    lines.try_iter().collect()
 }
 
 /// The engine has a line for each entry that it writes, and that is enough. A phone that dials 000
 /// again and again must not push out what else is in the log.
 #[test]
 fn the_exchange_itself_says_nothing_about_calls_for_help() {
-    let lines = Arc::new(AtomicUsize::new(0));
-    with_log(&lines, || {
+    let lines = log_of(|| {
         let mut bench = Bench::new();
         for n in 1..=1000 {
             let out = bench.call_from(theirs(n), Caller::Device(device("101", 1)), "000");
@@ -1776,5 +1780,32 @@ fn the_exchange_itself_says_nothing_about_calls_for_help() {
             bench.wait(1);
         }
     });
-    assert_eq!(lines.load(Ordering::Relaxed), 0);
+    assert_eq!(lines, [""; 0]);
+}
+
+/// Whoever dials can cause the same fault again and again. The log says it at once, and then every
+/// 10 seconds how often it came. No line has the name of a phone.
+#[test]
+fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
+    for (number, says) in [
+        ("*994", "the site gives no answer"),
+        ("*990", "the call ends"),
+        ("000", "begins anew"),
+    ] {
+        let lines = log_of(|| {
+            let mut bench = Bench::new();
+            for n in 1..=101 {
+                // Only a call for help comes to this.
+                bench.exchange.breaks_the_count = 1;
+                bench.call(number);
+                assert_eq!(bench.exchange.caught(), n, "{number}");
+                bench.now += Duration::from_millis(100);
+            }
+        });
+        assert_eq!(lines.len(), 2, "{number}: {lines:?}");
+        for (line, left_out) in lines.iter().zip(["left_out=0 ", "left_out=99 "]) {
+            assert!(line.contains(says) && line.contains(left_out), "{line}");
+            assert!(!line.contains(device("101", 1).as_str()), "{line}");
+        }
+    }
 }
