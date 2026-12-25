@@ -334,14 +334,19 @@ fn a_phone_is_asked_only_if_something_changes_for_it() {
         ("a=inactive\r\n", 5004, "8 0 101", None),
         ("", 5006, "8 0 101", None),
         ("", 5004, "101 0 8", None),
-        // One kind of G.711 is as good as both, and keys that are gone may come back.
+        // One kind of G.711 is as good as both, and keys that are gone during a hold may come back.
         ("", 5004, "0 101", None),
-        ("", 5004, "8 0", None),
-        ("", 5004, "0", None),
+        ("a=sendonly\r\n", 5004, "8 0", None),
+        ("a=inactive\r\n", 5004, "0", None),
+        ("a=recvonly\r\n", 5004, "8", None),
+        // Now they are gone for good, and B sends its tones as sound.
+        ("", 5004, "8 0", Some("8 0")),
+        ("", 5004, "0", Some("0 8")),
         // The packets of B do not fit any more. If it has to be asked, it hears all that is new,
-        // and keeps its keys.
+        // and keeps its keys during a hold.
         ("a=ptime:30\r\n", 5004, "8 0 101", Some("8 0 101")),
-        ("a=ptime:30\r\n", 5004, "0", Some("0 8 101")),
+        ("a=ptime:30\r\n", 5004, "0", Some("0 8")),
+        ("a=ptime:30\r\na=sendonly\r\n", 5004, "0", Some("0 8 101")),
     ] {
         for [(one, address), (other, _)] in [[(A, A_IP), (B, B_IP)], [(B, B_IP), (A, A_IP)]] {
             let mut bench = Bench::new([10000, 10002]);
@@ -366,10 +371,11 @@ fn a_phone_is_asked_only_if_something_changes_for_it() {
     }
 }
 
-/// A phone can leave them out while it holds the call. The other one does not have to give them up,
-/// or nobody could press one any more. That holds also if it is asked for packets of another length
-/// meanwhile, and if it agrees again, as some phones do every few minutes: with an offer, or `late`
-/// with an answer to ours.
+/// A phone can leave them out while it holds the call. The other one does not have to give them up
+/// for that. It keeps them also if it is asked for packets of another length meanwhile, and if it
+/// agrees again, as some phones do every few minutes: with an offer, or `late` with an answer to
+/// ours. If the phone goes on without them, the other one gives them up, and it hears of it when
+/// they are back.
 #[test]
 fn keys_that_a_phone_leaves_out_come_back() {
     let [a, b] = [(A, A_IP, 5004, 10000, A_AT), (B, B_IP, 6000, 10002, B_AT)];
@@ -400,16 +406,19 @@ fn leaves_keys_out(bench: &mut Bench, (one, other): (Place, Place), late: bool, 
         assert!(is_right, "not {formats}: {sdp}");
     };
     let agrees = sdp(other.1, other.2, "8 101");
-    for (n, formats, more, arrives) in [
-        (1, "8", "a=sendonly\r\n", None),
-        (2, "8", "", None),
-        (3, "8 101", "", Some(101)),
+    let (with, without) = (("8 0 101", "8 101"), ("8 0", "8"));
+    for (n, formats, more, (offered, answered), arrives) in [
+        (1, "8", "a=sendonly\r\n", with, None),
+        (2, "8", "", without, None),
+        (3, "8 101", "", with, Some(101)),
+        (4, "8", "a=inactive\r\n", with, None),
+        (5, "8 101", "", with, Some(101)),
     ] {
         let what = format!("{formats} {more} {length} {late}");
         let says = sdp(one.1, one.2, formats) + length + more;
         assert_eq!(bench.order(take_offer(one.0, their(n), &says)), []);
-        if n == 1 && !length.is_empty() {
-            names(&bench.ours(other.0, our(n), Some(one.0)), "8 0 101");
+        if n == 2 || n == 3 || n == 1 && !length.is_empty() {
+            names(&bench.ours(other.0, our(n), Some(one.0)), offered);
             assert_eq!(bench.order(take_answer(other.0, our(n), &agrees)), []);
         } else {
             let asked = bench.order(make(other.0, our(n), Some(one.0)));
@@ -420,7 +429,7 @@ fn leaves_keys_out(bench: &mut Bench, (one, other): (Place, Place), late: bool, 
 
         // The other one agrees again.
         if late {
-            names(&bench.late_offer(other.0, their(n), one.0), "8 0 101");
+            names(&bench.late_offer(other.0, their(n), one.0), offered);
             assert_eq!(bench.order(take_answer(other.0, their(n), &agrees)), []);
         } else {
             assert_eq!(bench.order(take_offer(other.0, their(n), &agrees)), []);
@@ -428,11 +437,153 @@ fn leaves_keys_out(bench: &mut Bench, (one, other): (Place, Place), late: bool, 
         let asked = bench.order(make(one.0, our(n), Some(other.0)));
         assert_eq!(asked, no_news(one.0, our(n)), "{what}");
         if !late {
-            names(&bench.ours(other.0, their(n), Some(one.0)), "8 101");
+            names(&bench.ours(other.0, their(n), Some(one.0)), answered);
         }
         assert_eq!(key(bench, other), arrives, "{what}");
     }
     assert_eq!(key(bench, one), Some(101));
+}
+
+/// It could end that by its answer, though nobody has pressed anything. When it goes on, it hears
+/// what has changed, or the other one does.
+#[test]
+fn a_phone_that_holds_the_call_is_not_asked_because_of_keys() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8 101", "8 101");
+    let hold = "a=sendonly\r\n";
+    let named = |sdp: &str| {
+        line(sdp, "m=")
+            .split(" RTP/AVP ")
+            .last()
+            .unwrap()
+            .to_owned()
+    };
+    for (n, says, answered) in [(1, "8", "8"), (3, "8 101", "8 101")] {
+        let offer = sdp(A_IP, 5004, "8 101") + hold;
+        assert_eq!(bench.order(take_offer(A, their(n), &offer)), []);
+        bench.ours(A, their(n), Some(B));
+
+        let offer = sdp(B_IP, 6000, says);
+        assert_eq!(bench.order(take_offer(B, their(n), &offer)), []);
+        assert_eq!(bench.order(make(A, our(n), Some(B))), no_news(A, our(n)));
+        assert_eq!(named(&bench.ours(B, their(n), Some(A))), "8");
+
+        let offer = sdp(A_IP, 5004, "8 101");
+        assert_eq!(bench.order(take_offer(A, their(n + 1), &offer)), []);
+        if n == 3 {
+            assert_eq!(named(&bench.ours(B, our(n), Some(A))), "8 0 101");
+            let answer = sdp(B_IP, 6000, "8 101");
+            assert_eq!(bench.order(take_answer(B, our(n), &answer)), []);
+        }
+        assert_eq!(named(&bench.ours(A, their(n + 1), Some(B))), answered);
+        let id = our(n + 1);
+        assert_eq!(bench.order(make(A, id, Some(B))), no_news(A, id));
+        assert_eq!(bench.order(make(B, id, Some(A))), no_news(B, id));
+    }
+}
+
+/// Both hold the call and leave them out. When both go on with them, they are there again.
+#[test]
+fn keys_come_back_after_both_have_left_them_out() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8 101", "8 101");
+    let says = |leg: LegId, formats: &str, more: &str| match leg == A {
+        true => sdp(A_IP, 5004, formats) + more,
+        false => sdp(B_IP, 6000, formats) + more,
+    };
+    let hold = "a=sendonly\r\n";
+    for (n, leg, other, formats, more) in [
+        (1, A, B, "8", hold),
+        (1, B, A, "8", hold),
+        (2, A, B, "8 101", ""),
+    ] {
+        let offer = says(leg, formats, more);
+        assert_eq!(bench.order(take_offer(leg, their(n), &offer)), []);
+        // As long as one of them holds the call, nobody is asked.
+        let asked = bench.order(make(other, our(n), Some(leg)));
+        assert_eq!(asked, no_news(other, our(n)), "{n} {formats}");
+        let answer = bench.ours(leg, their(n), Some(other));
+        assert!(!line(&answer, "m=").ends_with(" 101"), "{answer}");
+    }
+    let offer = says(B, "8 101", "");
+    assert_eq!(bench.order(take_offer(B, their(2), &offer)), []);
+    let asked = bench.ours(A, our(2), Some(B));
+    assert_eq!(line(&asked, "m="), "m=audio 10000 RTP/AVP 8 0 101");
+    let agrees = says(A, "8 101", "");
+    assert_eq!(bench.order(take_answer(A, our(2), &agrees)), []);
+    let answer = bench.ours(B, their(2), Some(A));
+    assert_eq!(line(&answer, "m="), "m=audio 10002 RTP/AVP 8 101");
+    assert_eq!(bench.order(make(A, our(3), Some(B))), no_news(A, our(3)));
+}
+
+/// It has gone on without them, and then the other one has given them up for it. Now it asks for
+/// our offer, so it can only answer what we name.
+#[test]
+fn a_phone_that_asks_for_our_offer_can_have_its_keys_back() {
+    let formats = |sdp: &str| {
+        line(sdp, "m=")
+            .split(' ')
+            .skip(3)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (a, b) = ((A, A_IP, 5004), (B, B_IP, 6000));
+    for ((one, ip, port), (other, other_ip, other_port)) in [(a, b), (b, a)] {
+        for wants_them in [false, true] {
+            let mut bench = Bench::new([10000, 10002]);
+            bench.call("8 101", "8 101");
+            assert_eq!(
+                bench.order(take_offer(one, their(1), &sdp(ip, port, "8"))),
+                []
+            );
+            assert_eq!(formats(&bench.ours(other, our(1), Some(one))), "8 0");
+            let agrees =
+                |n, formats| take_answer(other, our(n), &sdp(other_ip, other_port, formats));
+            assert_eq!(bench.order(agrees(1, "8")), []);
+            bench.ours(one, their(1), Some(other));
+
+            // Each time, as long as it has not said that it does without.
+            for n in 2..4 {
+                assert_eq!(formats(&bench.late_offer(one, their(n), other)), "8 0 101");
+                let answer = if wants_them { "8 101" } else { "8" };
+                let answer = take_answer(one, their(n), &sdp(ip, port, answer));
+                assert_eq!(bench.order(answer), []);
+                if wants_them && n == 2 {
+                    assert_eq!(formats(&bench.ours(other, our(n), Some(one))), "8 0 101");
+                    assert_eq!(bench.order(agrees(n, "8 101")), []);
+                } else {
+                    let asked = bench.order(make(other, our(n), Some(one)));
+                    assert_eq!(asked, no_news(other, our(n)));
+                }
+                assert_eq!(
+                    bench.order(make(one, our(n), Some(other))),
+                    no_news(one, our(n))
+                );
+            }
+            for (port, from) in [(10000, A_AT), (10002, B_AT)] {
+                bench.spoken += 1;
+                let key = rtp(101, bench.spoken, 0, 1, &[5, 0x0a, 0, 160]);
+                assert_eq!(!bench.packet(port, from, &key).is_empty(), wants_them);
+            }
+        }
+    }
+}
+
+/// A has gone on without keys, and is asked only because B wants longer packets.
+#[test]
+fn a_phone_that_we_ask_for_another_reason_is_offered_no_keys() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8 101", "8 101");
+    assert_eq!(
+        bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "8"))),
+        []
+    );
+    bench.ours(B, our(1), Some(A));
+    bench.ours(A, their(1), Some(B));
+    let longer = sdp(B_IP, 6000, "8") + "a=ptime:30\r\n";
+    assert_eq!(bench.order(take_answer(B, our(1), &longer)), []);
+    let offer = bench.ours(A, our(1), Some(B));
+    assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 8 0");
 }
 
 /// B has no keys at first, so our offer to A names none. When B takes them, A hears of it, but only
@@ -485,7 +636,7 @@ fn nobody_gets_a_codec_that_he_has_given_up() {
         assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8 0 101");
         assert_eq!(bench.order(take_offer(B, their(1), &less)), []);
         let asked = bench.ours(A, our(1), Some(B));
-        assert_eq!(line(&asked, "m="), "m=audio 10000 RTP/AVP 0 8 101");
+        assert_eq!(line(&asked, "m="), "m=audio 10000 RTP/AVP 0 8");
         assert_eq!(heard(&mut bench), all);
 
         let agrees = sdp(A_IP, 5004, "0") + "a=sendonly\r\n";
@@ -595,9 +746,13 @@ fn two_phones_agree_on_the_same_in_the_end() {
     let answer = sdp(A_IP, 5004, "8 101");
     assert_eq!(bench.order(take_answer(A, our(1), &answer)), []);
     assert_eq!(bench.order(make(B, our(2), Some(A))), no_news(B, our(2)));
-    // If it agrees to less later, A keeps what it has.
+    // It agrees to less later, and so does A, once.
     answers(&mut bench, 3, "8");
-    assert_eq!(bench.order(make(A, our(2), Some(B))), no_news(A, our(2)));
+    let offer = bench.ours(A, our(2), Some(B));
+    assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 8 0");
+    assert_eq!(bench.order(take_answer(A, our(2), &answer)), []);
+    assert_eq!(bench.order(make(A, our(3), Some(B))), no_news(A, our(3)));
+    assert_eq!(bench.order(make(B, our(4), Some(A))), no_news(B, our(4)));
 
     // B offers all that it can do each time. But A has agreed to one codec, and that is enough.
     let mut bench = Bench::new([10000, 10002]);

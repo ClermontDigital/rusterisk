@@ -12,7 +12,7 @@ use types::{
 use crate::{
     Day, Device, EmergencyRoute, Extension, Group, Hours, NumberFormat, Office, Open,
     OutsideNumber, Prompt, Schedule, ShownIn, Site, SpecialDay, Spending, Target, TimeOfDay, Trunk,
-    TrunkSignIn,
+    TrunkPassword, TrunkSignIn,
 };
 
 /// Two extensions, a trunk and a route for 000, and at least one of everything else. It follows
@@ -117,7 +117,7 @@ pub fn largest() -> Site {
         inside: false,
         sign_in: Some(TrunkSignIn {
             user: user.clone(),
-            password: Secret::parse(&"\u{10ffff}".repeat(128)).unwrap(),
+            password: TrunkPassword::This(Secret::parse(&"\u{10ffff}".repeat(128)).unwrap()),
             register: false,
         }),
         domain: Some(host(n)),

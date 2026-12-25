@@ -14,6 +14,9 @@
 //! If a new file is not used, the one in use stays. Only a front that has just started and finds
 //! nothing that passes takes what it can get: a certificate that has expired still lets a phone
 //! through that does not check, and it may have to call 000.
+//!
+//! The certificate program asks [`check`] before it writes a `current.pem`, and that is the same
+//! check. So it never writes one that a front would refuse.
 
 use std::{
     fmt::{self, Display, Formatter},
@@ -33,7 +36,7 @@ use rustix::{
 use rustls::{
     RootCertStore,
     client::{verify_server_cert_signed_by_trust_anchor, verify_server_name},
-    crypto::CryptoProvider,
+    crypto::{CryptoProvider, aws_lc_rs::default_provider},
     pki_types::{
         CertificateDer, PrivateKeyDer, ServerName, UnixTime,
         pem::{PemObject, SectionKind},
@@ -45,10 +48,10 @@ use zeroize::Zeroize;
 
 use crate::{der, limits, settings::Role, time};
 
-const CURRENT: &str = "current.pem";
-const PREVIOUS: &str = "previous.pem";
+pub const CURRENT: &str = "current.pem";
+pub const PREVIOUS: &str = "previous.pem";
 const ROOTS: &str = "roots.pem";
-const PROOF: &str = "proof.pem";
+pub const PROOF: &str = "proof.pem";
 
 /// Why a file is not used.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +154,7 @@ fn open(path: &Path) -> Result<(File, Stamp), Refused> {
 
 /// What a file held. A file can hold a key, so this is wiped when it goes: as far as it was
 /// filled, because a look at a file shall not cost the memory of the largest one.
-struct Held(Vec<u8>);
+pub struct Held(Vec<u8>);
 
 impl Held {
     fn wipe(&mut self) {
@@ -200,10 +203,17 @@ fn contents(mut file: File) -> Result<Held, Refused> {
     Ok(bytes)
 }
 
+/// The whole of a small file that can hold a key, read as a front reads one.
+pub fn read(path: &Path) -> Result<Held, Refused> {
+    open(path).and_then(|(file, _)| contents(file))
+}
+
 /// A key and the certificates of its chain, as far as the file alone says that they are good.
 pub struct Loaded {
     pub key: Arc<CertifiedKey>,
-    /// The second since 1970 at which the certificate ends.
+    /// The second since 1970 from which the certificate counts.
+    begins: u64,
+    /// The one at which it ends.
     pub ends: u64,
 }
 
@@ -235,7 +245,7 @@ fn load(bytes: &[u8], provider: &CryptoProvider, proof: bool) -> Result<Loaded, 
     let key = key.map_err(|_| Refused::Key)?;
     let first = chain.first().ok_or(Refused::NoCertificate)?;
     let read = der::certificate(first).ok_or(Refused::Certificate)?;
-    let ends = read.ends;
+    let (begins, ends) = (read.begins, read.ends);
     // The public half of the key is the one that the certificate names.
     let fits = match key.public_key() {
         Some(public) => *public == *read.key,
@@ -253,7 +263,7 @@ fn load(bytes: &[u8], provider: &CryptoProvider, proof: bool) -> Result<Loaded, 
         })?;
     }
     let key = Arc::new(key);
-    Ok(Loaded { key, ends })
+    Ok(Loaded { key, begins, ends })
 }
 
 /// Reads the roots that desk phones know. Nothing but certificates may be in that file.
@@ -281,8 +291,6 @@ fn roots(bytes: &[u8]) -> Result<RootCertStore, Refused> {
 #[cfg(feature = "fuzz")]
 pub fn fuzz(bytes: &[u8]) {
     use std::sync::LazyLock;
-
-    use rustls::crypto::aws_lc_rs::default_provider;
 
     static PROVIDER: LazyLock<CryptoProvider> = LazyLock::new(default_provider);
     // A file with a key and its chain. Less is asked of a proof, so what is good as a
@@ -357,6 +365,66 @@ impl Loaded {
     fn same_as(&self, other: &Self) -> bool {
         self.key.cert == other.key.cert
     }
+}
+
+/// Whether a front may show what a file holds, at this second: the name is right and, for desk
+/// phones, the chain leads to one of their roots now. For pages it has not ended.
+fn may_show(
+    role: Role,
+    name: &str,
+    loaded: &Loaded,
+    roots: Result<&RootCertStore, &Refused>,
+    now: u64,
+    provider: &CryptoProvider,
+) -> Result<(), Refused> {
+    if !loaded.is_for(name) {
+        return Err(Refused::OtherName);
+    }
+    if role == Role::Phones {
+        let roots = roots.map_err(|refused| Refused::Roots(Box::new(refused.clone())))?;
+        let led = loaded.leads_to(roots, now, provider);
+        led.map_err(|error| Refused::Chain(chain_word(&error)))?;
+    } else if now > loaded.ends {
+        // So one that has ended does not take the place of one that has not.
+        return Err(Refused::Chain("has expired"));
+    }
+    Ok(())
+}
+
+/// From when to when a certificate counts, in seconds since 1970.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Life {
+    pub begins: u64,
+    pub ends: u64,
+}
+
+/// What a front would say to these bytes as the `current.pem` in its folder, at this second.
+pub fn check(
+    role: Role,
+    name: &str,
+    folder: &Path,
+    file: &[u8],
+    now: u64,
+) -> Result<Life, Refused> {
+    if u64::try_from(file.len()).unwrap_or(u64::MAX) > limits::CERTIFICATE_FILE {
+        return Err(Refused::TooLarge);
+    }
+    let provider = default_provider();
+    let loaded = load(file, &provider, false)?;
+    let known = match role {
+        Role::Phones => read(&folder.join(ROOTS)).and_then(|file| roots(&file)),
+        // Nobody asks for them.
+        Role::Web => Err(Refused::Missing),
+    };
+    may_show(role, name, &loaded, known.as_ref(), now, &provider)?;
+    let Loaded { begins, ends, .. } = loaded;
+    Ok(Life { begins, ends })
+}
+
+/// The same for the `current.pem` that is there.
+pub fn check_current(role: Role, name: &str, folder: &Path, now: u64) -> Result<Life, Refused> {
+    let file = read(&folder.join(CURRENT))?;
+    check(role, name, folder, &file, now)
 }
 
 /// One file, and what was found in it at the last look.
@@ -463,22 +531,11 @@ impl Keeper {
         }
     }
 
-    /// Whether what a file holds may be shown: the name is right and, for desk phones, the chain
-    /// leads to one of their roots now. For pages it has not ended.
+    /// What a file holds, if it may be shown now.
     fn passes(&self, slot: &Slot<Loaded>, now: u64) -> Result<Arc<Loaded>, Refused> {
         let loaded = slot.held.clone()?;
-        if !loaded.is_for(&self.name) {
-            return Err(Refused::OtherName);
-        }
-        if self.role == Role::Phones {
-            let roots = self.roots.held.as_ref();
-            let roots = roots.map_err(|refused| Refused::Roots(Box::new(refused.clone())))?;
-            let led = loaded.leads_to(roots, now, &self.provider);
-            led.map_err(|error| Refused::Chain(chain_word(&error)))?;
-        } else if now > loaded.ends {
-            // So one that has ended does not take the place of one that has not.
-            return Err(Refused::Chain("has expired"));
-        }
+        let roots = self.roots.held.as_deref();
+        may_show(self.role, &self.name, &loaded, roots, now, &self.provider)?;
         Ok(loaded)
     }
 
@@ -631,7 +688,6 @@ impl Keeper {
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
-    use rustls::crypto::aws_lc_rs::default_provider;
     use tempfile::TempDir;
 
     use super::*;
@@ -970,6 +1026,57 @@ mod tests {
         folder.put(ROOTS, &authority.root());
         let look = folder.look();
         assert!(!look.refused && look.shown.is_none());
+    }
+
+    /// The certificate program asks before it writes, so it has to hear what a front would do.
+    #[test]
+    fn whoever_asks_before_writing_hears_what_a_front_would_do() {
+        let authority = Authority::new("ours");
+        let strangers = Authority::new("theirs");
+        let good = authority.issue(NAME, FROM, UNTIL);
+        let large = [good.file().as_str(), "\n".repeat(64 * 1024).as_str()].concat();
+        // What the file holds, and whether each of the two fronts uses it.
+        let cases = [
+            (good.file(), true, true),
+            (good.key_last(), true, true),
+            (strangers.issue(NAME, FROM, UNTIL).file(), false, true),
+            (authority.issue(NAME, FROM, NOW - 1).file(), false, false),
+            (
+                authority.issue("pbx.example", FROM, UNTIL).file(),
+                false,
+                false,
+            ),
+            (
+                [made::key().serialize_pem(), good.certificates.concat()].concat(),
+                false,
+                false,
+            ),
+            (made::proof(NAME).file(), false, false),
+            (large, false, false),
+            (String::new(), false, false),
+        ];
+        for (number, (file, phones, web)) in cases.iter().enumerate() {
+            for (role, is_used) in [(Role::Phones, *phones), (Role::Web, *web)] {
+                let mut folder = Folder::new(role);
+                folder.put(ROOTS, &authority.root());
+                let path = folder.folder.path();
+                let before = check(role, NAME, path, file.as_bytes(), NOW);
+                assert_eq!(before.is_ok(), is_used, "{number} {role:?}: {before:?}");
+                if let Ok(life) = before {
+                    assert_eq!((life.begins, life.ends), (FROM, UNTIL));
+                }
+                folder.put(CURRENT, file);
+                assert_eq!(check_current(role, NAME, folder.folder.path(), NOW), before);
+                assert_eq!(folder.look().refused, !is_used, "{number} {role:?}");
+            }
+        }
+        // Without the roots that they know, nothing is right for desk phones.
+        let folder = TempDir::new().unwrap();
+        let file = good.file();
+        let checked = check(Role::Phones, NAME, folder.path(), file.as_bytes(), NOW);
+        assert_eq!(checked, Err(Refused::Roots(Box::new(Refused::Missing))));
+        let missing = check_current(Role::Web, NAME, folder.path(), NOW);
+        assert_eq!(missing, Err(Refused::Missing));
     }
 
     #[test]

@@ -15,10 +15,19 @@ use types::{
 
 use crate::{
     clip::{self, Playing},
-    leg::{Leg, Packet, Problem, Task},
+    complaints::Complaints,
+    leg::{Leg, Packet, Problem, Stray, Task},
     rtcp,
     sdp::Direction,
+    way::Peer,
 };
+
+/// What there is to say after a step of offer and answer.
+enum Done {
+    Says(Sdp),
+    Agrees,
+    Nothing,
+}
 
 /// How old a leg is when the exchange must know it. A younger one may be newer than its list.
 const KNOWN_AFTER: Duration = Duration::from_secs(5);
@@ -27,13 +36,20 @@ const KNOWN_AFTER: Duration = Duration::from_secs(5);
 pub struct Settings {
     /// The address that desk phones send their sound to.
     pub office: IpAddr,
-    /// Where we are reached from outside, if that is another address. For trunks and apps, which do
-    /// not work yet.
+    /// Where we are reached from outside, if that is another address. For lines, and for apps,
+    /// which do not work yet.
     pub public: Option<IpAddr>,
     /// Where desk phones may be.
     pub local: Vec<Net>,
     /// The even ones. The port after each of them is for its reports (RTCP).
     pub ports: Vec<u16>,
+}
+
+impl Settings {
+    /// Of this machine.
+    fn addresses(&self) -> impl Iterator<Item = IpAddr> {
+        [Some(self.office), self.public].into_iter().flatten()
+    }
 }
 
 /// What came of one call to `Sound`. The caller empties it.
@@ -51,12 +67,18 @@ pub struct Out {
 pub struct Sound {
     settings: Settings,
     local: Arc<[Net]>,
+    /// All addresses of this machine that we have heard of beside those of the settings.
+    others: Vec<IpAddr>,
+    /// All together.
+    ours: Arc<[IpAddr]>,
     random: Box<dyn Random>,
     /// Behind a pointer, because each packet takes two of them out and puts them back.
     legs: HashMap<LegId, Box<Leg>>,
     ports: Ports,
     /// When something is due for which leg. One for each in the table.
     timers: BTreeSet<(Duration, LegId)>,
+    /// About addresses of lines that are not in their networks.
+    strays: Complaints,
 }
 
 impl Sound {
@@ -64,11 +86,14 @@ impl Sound {
         clip::prepare();
         Self {
             local: settings.local.as_slice().into(),
+            others: Vec::new(),
+            ours: settings.addresses().collect(),
             ports: Ports::new(&settings.ports),
             settings,
             random,
             legs: HashMap::new(),
             timers: BTreeSet::new(),
+            strays: Complaints::default(),
         }
     }
 
@@ -80,6 +105,23 @@ impl Sound {
     /// Our address outside is another one now. Legs that are open keep the one that they have named.
     pub fn public(&mut self, address: Option<IpAddr>) {
         self.settings.public = address;
+        self.update_ours();
+    }
+
+    /// Which addresses this machine has now, such as one in a VPN. The two in the settings count in
+    /// any case. No line can be at one of ours, whatever it names and whatever its list says, or our
+    /// sound could come to a port of another call.
+    pub fn machine(&mut self, addresses: impl IntoIterator<Item = IpAddr>) {
+        self.others = addresses.into_iter().collect();
+        self.update_ours();
+    }
+
+    fn update_ours(&mut self) {
+        let others = self.others.iter().copied();
+        self.ours = self.settings.addresses().chain(others).collect();
+        for leg in self.legs.values_mut() {
+            leg.peer.is_not_at(&self.ours);
+        }
     }
 
     /// `port` is ours. The packet is changed in place.
@@ -123,56 +165,62 @@ impl Sound {
         self.carry_out(now, order, out);
         // Both may have agreed with it.
         if let Some(leg) = about {
-            self.step(leg, None, out, |leg, _, out| {
+            let stray = self.step(leg, None, out, |leg, _, out| {
                 leg.begins_to_listen(now.since_start);
+                leg.begins_to_fill(now.since_start);
                 if leg.begins_to_play(now.since_start) {
                     out.events.push(SoundEvent::Ready { leg: leg.id });
                 }
+                leg.stray.take()
             });
+            if let Some(stray) = stray.flatten() {
+                self.tell_of(now.since_start, leg, stray);
+                if stray.is_used {
+                    let address = stray.address;
+                    out.events.push(SoundEvent::Unlisted { leg, address });
+                }
+            }
         }
     }
 
     fn carry_out(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
         match order {
-            SoundOrder::Open {
-                leg,
-                kind: SoundKind::Desk { signed_in_from },
-                wait: false,
-            } => self.open(now, leg, signed_in_from, out),
+            SoundOrder::Open { leg, kind, wait } => match self.peer(kind).filter(|_| !wait) {
+                Some((ours, peer)) => self.open(now, leg, ours, peer, out),
+                None => self.refuse(leg, "this kind does not work yet", out),
+            },
             SoundOrder::MakeOffer { leg, id, like } => {
                 self.round(leg, id, like, out, |leg, like| {
-                    leg.make_offer(id, like).map(Some)
+                    leg.make_offer(id, like).map(Done::Says)
                 });
             }
             SoundOrder::MakeAnswer { leg, id, like } => {
-                self.round(leg, id, like, out, |leg, like| leg.make_answer(id, like));
+                self.round(leg, id, like, out, |leg, like| {
+                    let answer = leg.make_answer(id, like)?;
+                    Ok(answer.map_or(Done::Nothing, Done::Says))
+                });
             }
             SoundOrder::TakeOffer { leg, id, sdp } => {
                 self.round(leg, id, None, out, |leg, _| {
-                    leg.take_offer(id, &sdp).map(|()| None)
+                    leg.take_offer(id, &sdp).map(|()| Done::Nothing)
                 });
             }
             SoundOrder::TakeAnswer { leg, id, sdp } => {
                 self.round(leg, id, None, out, |leg, _| {
-                    leg.take_answer(id, &sdp).map(|()| None)
+                    leg.take_answer(id, &sdp)?;
+                    // The exchange connects a line by this, and a phone when it has answered.
+                    Ok(match leg.is_line() {
+                        true => Done::Agrees,
+                        false => Done::Nothing,
+                    })
                 });
             }
             SoundOrder::Withdraw { leg, id } => self.round(leg, id, None, out, |leg, _| {
                 leg.withdraw(id);
-                Ok(None)
+                Ok(Done::Nothing)
             }),
             SoundOrder::Join { a, b } => self.join(a, b, out),
             SoundOrder::Close { leg } => self.close(now, leg, out),
-            // This comes for each line of each call for help. The exchange says it once for a call.
-            SoundOrder::Open {
-                leg,
-                kind: SoundKind::Trunk { .. },
-                ..
-            } if !self.legs.contains_key(&leg) => {
-                tracing::debug!(?leg, "lines have no sound yet");
-                out.events.push(SoundEvent::Failed { leg });
-            }
-            SoundOrder::Open { leg, .. } => self.refuse(leg, "only desk phones work yet", out),
             // So that a test can see what a panic does. A release does not have it.
             #[cfg(any(test, feature = "faults"))]
             SoundOrder::Play { leg, clips, .. } if clips.is_empty() => {
@@ -193,6 +241,21 @@ impl Sound {
         }
     }
 
+    /// The networks of a line that somebody has forgotten to write down are found by this.
+    fn tell_of(&mut self, now: Duration, leg: LegId, stray: Stray) {
+        let Stray { address, is_used } = stray;
+        if let Some(unsaid) = self.strays.add(now) {
+            tracing::warn!(
+                unsaid,
+                ?leg,
+                %address,
+                is_used,
+                "a line wants its sound at an address that is not in its networks, or that no line \
+                 can have"
+            );
+        }
+    }
+
     pub fn due(&mut self, now: Now, out: &mut Out) {
         while let Some((at, id)) = self.timers.first().copied()
             && at <= now.since_start
@@ -201,6 +264,7 @@ impl Sound {
             match self.legs.get(&id).map(|leg| leg.next_task().1) {
                 Some(Task::Report) => self.report(now, id, out),
                 Some(Task::Play) => self.play_on(now, id, out),
+                Some(Task::Fill) => self.fill(now, id, out),
                 Some(Task::Listen) => self.listen(now, id, out),
                 None => {
                     self.timers.pop_first();
@@ -229,6 +293,12 @@ impl Sound {
         });
     }
 
+    fn fill(&mut self, now: Now, leg: LegId, out: &mut Out) {
+        self.step(leg, None, out, |leg, _, out| {
+            out.packets.extend(leg.fill(now.since_start));
+        });
+    }
+
     fn listen(&mut self, now: Now, leg: LegId, out: &mut Out) {
         self.step(leg, None, out, |leg, _, out| {
             if let Some(since) = leg.listen(now.since_start) {
@@ -242,7 +312,37 @@ impl Sound {
         self.timers.first().map(|(at, _)| *at)
     }
 
-    fn open(&mut self, now: Now, id: LegId, signed_in_from: IpAddr, out: &mut Out) {
+    /// Who that is, and which address of ours it is told. `None` for an app.
+    fn peer(&self, kind: SoundKind) -> Option<(IpAddr, Peer)> {
+        let (office, local) = (self.settings.office, Arc::clone(&self.local));
+        let public = self.settings.public.unwrap_or(office);
+        match kind {
+            SoundKind::Desk { signed_in_from } => {
+                let signed_in_from = signed_in_from.to_canonical();
+                let peer = Peer::Desk {
+                    signed_in_from,
+                    local,
+                };
+                Some((office, peer))
+            }
+            SoundKind::Trunk {
+                networks,
+                emergency,
+                inside,
+            } => {
+                let peer = Peer::Line {
+                    networks,
+                    is_emergency: emergency,
+                    ours: Arc::clone(&self.ours),
+                    local,
+                };
+                Some((if inside { office } else { public }, peer))
+            }
+            SoundKind::App { .. } => None,
+        }
+    }
+
+    fn open(&mut self, now: Now, id: LegId, ours: IpAddr, peer: Peer, out: &mut Out) {
         if self.ports.legs().any(|leg| leg == id) {
             return self.refuse(id, "it is open already", out);
         }
@@ -253,9 +353,7 @@ impl Sound {
         let Some(port) = self.ports.take(id, now.since_start) else {
             return self.fail(id, "no port is free", out);
         };
-        let ours = (self.settings.office, port);
-        let theirs = (signed_in_from, Arc::clone(&self.local));
-        let leg = Leg::new(now.since_start, id, ours, theirs, &mut *self.random);
+        let leg = Leg::new(now.since_start, id, (ours, port), peer, &mut *self.random);
         self.timers.insert((leg.next_task().0, id));
         self.legs.insert(id, Box::new(leg));
     }
@@ -297,7 +395,7 @@ impl Sound {
         id: OfferId,
         like: Option<LegId>,
         out: &mut Out,
-        work: impl FnOnce(&mut Leg, Option<&Leg>) -> Result<Option<Sdp>, Problem>,
+        work: impl FnOnce(&mut Leg, Option<&Leg>) -> Result<Done, Problem>,
     ) {
         let known = self.legs.get(&leg);
         let is_agreed = known.is_some_and(|leg| leg.has_agreed_in(id));
@@ -326,8 +424,9 @@ impl Sound {
             return;
         };
         match done {
-            Ok(Some(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
-            Ok(None) => {}
+            Ok(Done::Says(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
+            Ok(Done::Agrees) => out.events.push(SoundEvent::Agreed { leg, id }),
+            Ok(Done::Nothing) => {}
             Err(Problem::NoNews) => out.events.push(SoundEvent::NoNews { leg, id }),
             Err(Problem::Unusable(why)) => out.events.push(SoundEvent::Unusable { leg, id, why }),
             Err(Problem::OutOfOrder) => {

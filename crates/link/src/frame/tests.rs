@@ -190,6 +190,7 @@ fn entries() -> Vec<Entry> {
             heard: true,
             why: Cause::LimitReached,
             code: None,
+            unlisted: None,
         },
         Entry::LineEnded {
             id,
@@ -199,6 +200,7 @@ fn entries() -> Vec<Entry> {
             heard: false,
             why: Cause::NoTrunk,
             code: Some(403),
+            unlisted: None,
         },
         Entry::LineEnded {
             id,
@@ -208,6 +210,7 @@ fn entries() -> Vec<Entry> {
             heard: false,
             why: Cause::MadeRoom,
             code: None,
+            unlisted: Some("2001:db8::9".parse().unwrap()),
         },
         emergency(Caller::Stranger(WayIn::LocalNetwork), None, None),
         emergency(
@@ -252,6 +255,7 @@ fn events() -> Vec<Event> {
             revision: 7,
             set_aside: Some(8),
             journal: JournalId::generate(&mut Repeatable::new(3)),
+            uses_lines: true,
         },
         Event::Alive,
         Event::Applied {
@@ -341,8 +345,14 @@ fn line(n: usize) -> LineStatus {
         calls: 3,
         minutes: 100,
         seen_at: Some(address),
+        seen_port: Some(u16::MAX),
         unlisted: vec![address; limits::STRANGE_THINGS_TOLD],
         unknown: vec![longest; limits::STRANGE_THINGS_TOLD],
+        // In JSON, no is longer than yes.
+        lacks_password: false,
+        signed_in_elsewhere: false,
+        held_back: false,
+        why_failed: Some("w".repeat(limits::WHY_FAILED_CHARACTERS).into()),
     }
 }
 
@@ -729,6 +739,8 @@ fn no_reason_quotes_a_value() {
         "\"2026-12-25\"",
         "\"NZ\"",
         "\"https://office.example.com\"",
+        "{ \"This\": \"example\" }",
+        "\"This\"",
         "null",
         "true",
     ] {
@@ -740,6 +752,8 @@ fn no_reason_quotes_a_value() {
     for why in [revision, reason(format!(r#"{{"Hello":{secret}}}"#))] {
         assert!(!why.contains("hunter2"), "{why}");
     }
+    let why = apply("\"example\"", "2222222");
+    assert!(!why.contains("2222222"), "{why}");
     // What helps to find the mistake is still there.
     let why = apply("\"zone\"", "\"colour\"");
     assert!(why.starts_with("unknown field `colour`"), "{why}");
@@ -778,6 +792,7 @@ fn an_older_hello_is_understood() {
         revision: 0,
         set_aside: None,
         journal,
+        uses_lines: false,
     };
     assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Ok(expected));
 }

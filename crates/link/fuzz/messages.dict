@@ -49,6 +49,7 @@
 "\"networks\":[\"203.0.113.0/24\"]"
 "\"sign_in\":null"
 "\"sends\":\"National\""
+"\"sends\":\"NationalWithoutZero\""
 "\"emergency\":[{\"trunk\":1,"
 "\"offices\":[{\"id\":1,"
 "\"area_code\":\"07\""

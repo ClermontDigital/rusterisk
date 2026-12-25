@@ -86,7 +86,7 @@ impl Bench {
         bench
     }
 
-    fn call_without_offer(&mut self, leg: LegId) -> Vec<Output> {
+    pub(super) fn call_without_offer(&mut self, leg: LegId) -> Vec<Output> {
         self.signal(SignalEvent::Called {
             leg,
             record: record_of(leg),

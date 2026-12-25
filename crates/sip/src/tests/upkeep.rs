@@ -757,6 +757,7 @@ fn a_fault_before_there_is_a_leg() {
             name: None,
         },
         call: None,
+        may_be_help: false,
         sdp: sdp(OFFER),
     };
     let out = breaks(&mut world, Out::default(), |sip, now, out| {

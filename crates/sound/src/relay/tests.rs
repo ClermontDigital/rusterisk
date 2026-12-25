@@ -10,6 +10,8 @@ mod clips;
 mod emergency;
 mod faults;
 mod kinds;
+mod lines;
+mod log;
 mod quiet;
 mod rounds;
 mod ways;
@@ -763,6 +765,8 @@ fn phones_that_do_not_fit() {
             bench.make_offer(b, a);
             let events = bench.order(take_answer(b, OURS, &sdp(B_IP, 6000, "18 101")));
             assert_eq!(events, no_codec(b, OURS));
+            // The next round can begin at once.
+            bench.ours(b, our(1), Some(a));
 
             bench.open(c, C_IP);
             bench.late_offer(c, THEIRS, a);
@@ -955,7 +959,7 @@ fn orders_that_cannot_be_done_end_the_leg() {
 }
 
 #[test]
-fn only_desk_phones_work_yet() {
+fn apps_and_calls_from_lines_do_not_work_yet() {
     let signed_in_from = ip(A_IP);
     let trunk = SoundKind::Trunk {
         networks: vec!["192.168.0.0/16".parse().unwrap()],
@@ -966,7 +970,7 @@ fn only_desk_phones_work_yet() {
     for (kind, wait) in [
         (SoundKind::App { browser_at: None }, false),
         (SoundKind::App { browser_at }, false),
-        (trunk, false),
+        (trunk, true),
         (SoundKind::Desk { signed_in_from }, true),
     ] {
         let mut bench = Bench::new([10000]);

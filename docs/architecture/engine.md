@@ -29,7 +29,7 @@ flowchart TD
 
 An arrow means "uses", and all but `steady` use `types`. `calls`, `sip` and `sound` do not know each other. They share only the messages in `crates/types`, so each can be read, tested and replaced alone. A check in CI fails if one of them starts to use something new.
 
-`crates/messages`, for voicemail files and prompts, joins them with the voicemail stage. `crates/preface` is one line of text with an address in it, and uses nothing at all. Every connection from the proxy will begin with it. `crates/steady` is the queue of the log and the watchdog. It uses nothing at all either, so that other programs can have both.
+`crates/messages`, for voicemail files and prompts, joins them with the voicemail stage. `crates/names` reads what a name server says about the name of a provider. It uses nothing at all, and the engine has the socket. `crates/preface` is one line of text with an address in it, and uses nothing at all. Every connection from the proxy will begin with it. `crates/steady` is the queue of the log and the watchdog. It uses nothing at all either, so that other programs can have both.
 
 ## Told what happened, answer with what to do
 
