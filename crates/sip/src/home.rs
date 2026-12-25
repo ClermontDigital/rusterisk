@@ -3,11 +3,7 @@
 //!
 //! Nothing else goes by it. A phone rings where it is signed in now.
 
-use std::{
-    collections::BTreeMap,
-    net::{IpAddr, Ipv6Addr},
-    time::Duration,
-};
+use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 use types::{DeviceId, SipDigest, limits};
 
@@ -47,7 +43,7 @@ pub struct Homes(BTreeMap<DeviceId, Known>);
 impl Homes {
     pub fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
         let home = self.0.get(device);
-        home.is_some_and(|home| home.address == network(address))
+        home.is_some_and(|home| home.address == address.to_canonical())
     }
 
     /// This device has signed a `REGISTER` at this address. `is_here`: it is signed in there now.
@@ -60,7 +56,7 @@ impl Homes {
         address: IpAddr,
         is_here: bool,
     ) -> bool {
-        let address = network(address);
+        let address = address.to_canonical();
         let Some(home) = self.0.get_mut(device) else {
             if is_here {
                 self.begin(now, device, Some(digest), address);
@@ -117,13 +113,31 @@ impl Homes {
         self.0.iter().map(to_keep).collect()
     }
 
-    /// What was kept. Whoever has signed in since then has a home already.
+    /// What was kept is the home, however late it comes and wherever the device has signed in since
+    /// the start.
     pub fn restore(&mut self, now: Duration, kept: Home, digest: Option<&SipDigest>) {
-        if !self.0.contains_key(&kept.device) {
-            self.begin(now, &kept.device, digest, network(kept.address));
-            if let Some(home) = self.0.get_mut(&kept.device) {
-                home.missing = kept.missing;
-            }
+        let address = kept.address.to_canonical();
+        let known = self.0.get(&kept.device);
+        if known.is_some_and(|known| known.address == address) {
+            // It has been there since the start, so nothing is missing any more.
+            return;
+        }
+        self.begin(now, &kept.device, digest, address);
+        if let Some(home) = self.0.get_mut(&kept.device) {
+            home.missing = kept.missing;
+        }
+    }
+
+    /// The device was signed in there when we stopped. That is a home for one that has none.
+    pub fn was_signed_in(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        digest: &SipDigest,
+        address: IpAddr,
+    ) {
+        if !self.0.contains_key(device) {
+            self.begin(now, device, Some(digest), address.to_canonical());
         }
     }
 
@@ -145,18 +159,6 @@ impl Homes {
             digest: digest.cloned(),
         };
         self.0.insert(device.clone(), home);
-    }
-}
-
-/// An address without its port. With IPv6 a device changes the second half by itself, often every
-/// day.
-fn network(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
-        IpAddr::V6(address) => {
-            let network = address.to_bits() & (u128::MAX << 64);
-            Ipv6Addr::from_bits(network).into()
-        }
-        address @ IpAddr::V4(_) => address,
     }
 }
 
@@ -307,14 +309,42 @@ mod tests {
         world.now += 1;
         world.signs_in(THERE);
         assert!(world.is_home(THERE));
-        // What was kept is older than a sign-in since then.
+    }
+
+    #[test]
+    fn what_was_kept_is_the_home_however_late_it_comes() {
         let kept = Home {
             device: ben(),
             address: HERE.parse().unwrap(),
-            missing: Duration::ZERO,
+            missing: limits::HOME_MISSING,
         };
-        world.homes.restore(Duration::ZERO, kept, None);
-        assert!(world.is_home(THERE));
+        // Where it has signed in since the start, and whether an hour elsewhere moves its home.
+        for (at, moves) in [(None, true), (Some(THERE), true), (Some(HERE), false)] {
+            let mut world = World::default();
+            if let Some(at) = at {
+                world.signs_in(at);
+            }
+            world.now += 60;
+            let now = Duration::from_secs(world.now);
+            world.homes.restore(now, kept.clone(), None);
+            assert!(world.is_home(HERE) && !world.is_home(THERE), "{at:?}");
+            world.stays(FURTHER, HOUR);
+            assert_eq!(world.is_home(FURTHER), moves, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn where_a_device_was_signed_in_is_a_home_for_one_without() {
+        for (home, expected) in [(None, THERE), (Some(HERE), HERE)] {
+            let mut world = World::default();
+            if let Some(home) = home {
+                world.signs_in(home);
+            }
+            let at = THERE.parse().unwrap();
+            let digest = digest("ben's");
+            world.homes.was_signed_in(Duration::ZERO, &ben(), &digest, at);
+            assert!(world.is_home(expected), "{home:?}");
+        }
     }
 
     #[test]
@@ -342,16 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn a_home_with_ipv6_is_the_first_64_bits() {
-        for (home, at, is_home) in [
-            (HERE, "::ffff:192.168.1.12", true),
-            ("::ffff:192.168.1.12", HERE, true),
-            ("2001:db8::1", "2001:db8::a:b:c:d", true),
-            ("2001:db8::1", "2001:db8:0:1::1", false),
-        ] {
+    fn an_address_is_the_same_as_a_socket_for_both_kinds_says_it() {
+        let mapped = "::ffff:192.168.1.12";
+        for (home, at) in [(HERE, mapped), (mapped, HERE)] {
             let mut world = World::default();
             world.signs_in(home);
-            assert_eq!(world.is_home(at), is_home, "{home} {at}");
+            assert!(world.is_home(at), "{home} {at}");
         }
     }
 

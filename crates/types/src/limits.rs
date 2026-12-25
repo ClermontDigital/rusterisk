@@ -511,7 +511,10 @@ mod tests {
     /// What a protocol says, or what matters to nobody outside the file. Everything else belongs in
     /// this one.
     const OF_THEIR_OWN: [(&str, &[&str]); 4] = [
-        ("calls", &["CHECK_EVERY", "ROUND_TIME", "TRIES"]),
+        (
+            "calls",
+            &["CHECK_EVERY", "COMPLAIN_EVERY", "ROUND_TIME", "TRIES"],
+        ),
         (
             "sip",
             &[

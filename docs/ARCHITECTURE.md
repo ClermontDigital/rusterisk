@@ -675,7 +675,7 @@ Ports, legs and memory for 20 emergency calls are always kept free.
 
 **Planned: there is one exception, while nobody can sign in.** Then whatever has to sign in and has answered a challenge of ours that is still good gets 503, on both ways in, also a `REGISTER` and an ordinary call, and also without `Retry-After`. Only 000 on a local network goes through. The password may be right, and only we cannot check it. After a second 401 a phone may never try it again by itself. For 000 over TLS, see "Two ways in without a sign-in".
 
-**What a device's home is.** The limits for calls to 000 count a device twice: once at its home, and once at all its other addresses together. The home of a desk phone is the address where it has signed in first, or with IPv6 the network of that address (/64). If the phone has not signed in there for 30 days, its home moves to the next address where it stays for an hour. A new password ends the home, and the next sign-in gives a new one. An app or a browser has no home, so it counts once, wherever it is. Nothing else goes by the home: a phone rings where it is signed in.
+**What a device's home is.** The limits for calls to 000 count a device twice: once at its home, and once at all its other addresses together. The home of a desk phone is the address where it has signed in first. If the phone has not signed in there for 30 days, its home moves to the next address where it stays for an hour. A new password ends the home, and the next sign-in gives a new one. An app or a browser has no home, so it counts once, wherever it is. Nothing else goes by the home: a phone rings where it is signed in.
 
 **Planned: who has a place, and who gives way.**
 
