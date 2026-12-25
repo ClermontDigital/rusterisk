@@ -149,6 +149,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'a part of it does not ask where it is' real/run.sh '/^if \[ "\$part" = docker \]; then$/{n;N;N;N;N;d;}'
   broken 'a part of it says where it may run, and goes on' real/run.sh '/^  # And once more for this part alone/,/^  fi$/s/^    exit 2$/    :/'
   broken 'a part of it does not ask who runs it' real/run.sh 's/^\(  if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMENT:-}" != github-hosted \]\) || \[ "\$(id -u)" != 0 \]; then$/\1; then/'
+  broken 'it makes an installation in whatever folder it stands in' real/run.sh '/^  \[ "\$PWD" = \/etc\/rusterisk \] || /d'
+  broken 'it says where it makes an installation, and goes on' real/run.sh 's/^\(  \[ "\$PWD" = \/etc\/rusterisk \] || { echo [^;]*\); exit 2; }$/\1; }/'
   echo "$n breaks, bash $BASH_VERSION"; exit $bad
 fi
 
@@ -322,6 +324,7 @@ want 'the second time it goes on only as root on a runner that GitHub hosts' "$(
 want 'each part of it asks once more, as its first step' "$(grep -c "$ask_part" "$from/real/run.sh") $(grep -A2 '^if \[ "\$part" = [a-z-]* \]; then$' "$from/real/run.sh" | grep -c "$ask_part")" '4 4'
 no='Only as root on a runner that GitHub hosts. '; said=; while read -r g; do said="$said$(where "$g" 4 true github-hosted 0)$(where "$g" 4 '' github-hosted 0)$(where "$g" 4 true self-hosted 0)$(where "$g" 4 true github-hosted 501)"; done < <(grep -n "$ask_part" "$from/real/run.sh" | cut -d : -f 1)
 want 'and a part goes on only as root on a runner that GitHub hosts' "$said" "goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no$no"
+want 'it makes its installation only where it stands in /etc/rusterisk, and asks that before anything else' "$(grep -A1 '^fresh() {' "$from/real/run.sh" | grep -c '^  \[ "\$PWD" = /etc/rusterisk \] || { echo .This makes an installation, and only where it stands in /etc/rusterisk\..; exit 2; }$')" 1
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then

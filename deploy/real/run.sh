@@ -230,6 +230,7 @@ start() {
   }
 }
 fresh() { # an old server that runs, and what an update of last month left behind
+  [ "$PWD" = /etc/rusterisk ] || { echo 'This makes an installation, and only where it stands in /etc/rusterisk.'; exit 2; }
   forget
   env_file > .env
   rm -f .env.new "$W/out"
