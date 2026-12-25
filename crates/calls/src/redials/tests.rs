@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::{collections::BTreeSet, net::IpAddr};
 
 use proptest::prelude::*;
 use types::{DeviceId, GivenName};
@@ -121,7 +121,7 @@ fn whoever_dials_again_waits_for_what_is_left() {
             assert_eq!(phones.dial(one), left, "{one:?} at the same time");
         }
         // They have waited for all of those, also if the last call never went out.
-        for _ in 0..20 {
+        for _ in 0..5 {
             phones.wait(SECOND);
             assert_eq!(phones.dial(one), AT_ONCE, "{one:?}");
         }
@@ -135,18 +135,58 @@ fn whoever_dials_again_waits_for_what_is_left() {
 fn an_answer_sets_it_back_to_nothing() {
     for one in &everybody() {
         let mut phones = Phones::new();
-        for _ in 0..3 {
+        for _ in 0..2 {
             phones.give_up(one, 6);
             assert_eq!(phones.dial(one), TWO_SECONDS, "{one:?}");
             phones.redials.answered(one);
         }
         // Somebody else's changes nothing.
+        phones.wait(MINUTE);
         phones.give_up(one, 6);
         for other in everybody().iter().filter(|other| *other != one) {
             phones.redials.answered(other);
         }
         assert_eq!(phones.dial(one), TWO_SECONDS, "{one:?}");
     }
+}
+
+/// Also if none of these was hung up. An answer in between does not change that.
+#[test]
+fn whoever_dials_more_often_than_twenty_times_in_a_minute_waits_each_time() {
+    for one in &everybody() {
+        let mut phones = Phones::new();
+        let begin = phones.now;
+        for _ in 0..20 {
+            assert_eq!(phones.dial(one), AT_ONCE, "{one:?}");
+            phones.wait(SECOND);
+        }
+        for _ in 0..10 {
+            assert_eq!(phones.dial(one), TWO_SECONDS, "{one:?}");
+            phones.wait(SECOND / 2);
+            assert_eq!(phones.dial(one), TWO_SECONDS - SECOND / 2, "{one:?}");
+            phones.wait(TWO_SECONDS - SECOND / 2);
+            phones.redials.answered(one);
+        }
+        for other in everybody().iter().filter(|other| *other != one) {
+            assert_eq!(phones.dial(other), AT_ONCE, "{one:?} {other:?}");
+        }
+        assert_eq!(phones.redials.0[one].came.len(), 20);
+        phones.now = begin + 100 * SECOND;
+        assert_eq!(phones.dial(one), AT_ONCE, "{one:?}");
+    }
+}
+
+/// Twenty times a second for a minute.
+#[test]
+fn a_phone_that_dials_all_the_time_gets_out_every_two_seconds() {
+    let mut phones = Phones::new();
+    let mut out = BTreeSet::new();
+    for n in 0..1200 {
+        let until = phones.now + phones.dial(&here(1));
+        out.insert((until, if until == phones.now { n } else { 0 }));
+        phones.wait(SECOND / 20);
+    }
+    assert!((45..=50).contains(&out.len()), "{}", out.len());
 }
 
 #[test]
@@ -227,7 +267,8 @@ fn it_keeps_only_what_can_still_count() {
     assert_eq!(kept(&phones), (402, 400 * 6 + 2 * 20));
     phones.wait(MINUTE);
     phones.dial(&here(1));
-    assert_eq!(kept(&phones), (0, 0));
+    assert_eq!(kept(&phones), (1, 0));
+    assert_eq!(phones.redials.0[&here(1)].came.len(), 1);
 }
 
 /// What happened, as somebody would note it on paper.
@@ -239,6 +280,7 @@ struct Note {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum What {
+    Comes,
     WaitsUntil(Duration),
     HangsUp,
     IsAnswered,
@@ -265,20 +307,25 @@ fn expected(notes: &[Note], now: Duration, whose: &Whose) -> Duration {
         notes.map(|note| note.at).collect::<Vec<_>>()
     };
     let own = hung_up(whose);
+    let came = notes.iter().filter(|note| {
+        let is_new = now.as_secs() < note.at.as_secs() + 60;
+        note.whose == *whose && note.what == What::Comes && is_new
+    });
+    let is_often = came.count() >= 20;
     let is_full = match whose {
         Whose::Here(_) | Whose::Elsewhere(_) => own.len() >= 6,
         Whose::Local(None) | Whose::OverTls(None) => own.len() >= 20,
         Whose::Local(_) => own.len() >= 6 || hung_up(&Whose::Local(None)).len() >= 20,
         Whose::OverTls(_) => own.len() >= 6 || hung_up(&Whose::OverTls(None)).len() >= 20,
     };
-    if !is_full {
+    if !is_full && !is_often {
         return AT_ONCE;
     }
     let notes = since_answer(whose);
     let mut waits = notes.iter().rev().filter(|note| note.whose == *whose);
     let until = waits.find_map(|note| match note.what {
         What::WaitsUntil(until) => Some(until),
-        What::HangsUp | What::IsAnswered => None,
+        What::Comes | What::HangsUp | What::IsAnswered => None,
     });
     let Some(until) = until else {
         return TWO_SECONDS;
@@ -286,7 +333,7 @@ fn expected(notes: &[Note], now: Duration, whose: &Whose) -> Duration {
     let began = until - TWO_SECONDS;
     if until > now {
         until - now
-    } else if is_recent(began) && own.iter().all(|at| *at <= began) {
+    } else if !is_often && is_recent(began) && own.iter().all(|at| *at <= began) {
         AT_ONCE
     } else {
         TWO_SECONDS
@@ -302,7 +349,7 @@ enum Action {
 
 fn action() -> impl Strategy<Value = Action> {
     prop_oneof![
-        10 => Just(Action::Dial),
+        20 => Just(Action::Dial),
         20 => Just(Action::HangUp),
         1 => Just(Action::Answer),
     ]
@@ -321,7 +368,8 @@ proptest! {
     /// Whatever happens in whatever order, a call waits when the rule says so, and for as long.
     #[test]
     fn it_goes_by_the_rule(
-        actions in prop::collection::vec((0..7_usize, action(), pause()), 1..200),
+        actions in prop::collection::vec((0..7_usize, action(), pause()), 1..400),
+        hurry in prop::sample::select(vec![1, 20]),
     ) {
         let people = [
             here(1),
@@ -335,12 +383,14 @@ proptest! {
         let mut phones = Phones::new();
         let mut notes = Vec::new();
         for (who, action, pause) in actions {
-            phones.wait(Duration::from_millis(pause));
+            phones.wait(Duration::from_millis(pause / hurry));
             let (at, whose) = (phones.now, people[who].clone());
             let what = match action {
                 Action::Dial => {
                     let time = phones.dial(&whose);
                     prop_assert_eq!(time, expected(&notes, at, &whose), "{:?}", whose);
+                    let (whose, what) = (whose.clone(), What::Comes);
+                    notes.push(Note { at, whose, what });
                     if time == AT_ONCE {
                         continue;
                     }

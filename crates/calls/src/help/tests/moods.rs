@@ -177,6 +177,7 @@ impl World {
         let next = due.min(news);
         // It has not slept through anything.
         self.check(next <= self.next_begins() && next <= self.is_said());
+        self.check(next <= self.first_ends().0);
         if next > LONG {
             return false;
         }
@@ -223,7 +224,7 @@ impl World {
     fn follow(&mut self, steps: &[Step]) {
         let now = self.now();
         self.ask_others();
-        let (begins, said) = (self.next_begins(), self.is_said());
+        let (mut begins, said) = (self.next_begins(), self.is_said());
         for (n, step) in steps.iter().enumerate() {
             self.check(self.end.is_none() || matches!(step, Step::End { .. }));
             match *step {
@@ -239,12 +240,19 @@ impl World {
                             self.check(self.first_to_give_way() == Some(trunk));
                             self.check(matches!(steps.get(n + 1), Some(Step::Try { .. })));
                         }
+                        Why::NeverRings => self.check(self.first_ends() == (now, Some(trunk))),
                         Why::Unusable => self.check(self.mood(trunk) == Mood::IsUnusable),
                         Why::OtherAnswered => self.check(self.end.is_some()),
                         Why::CallerRefused => self.check(self.is_app && said <= now),
                         _ => self.check(false),
                     }
                     self.going.retain(|it| it.trunk != trunk);
+                    if why == Why::NeverRings {
+                        // As if it had refused.
+                        self.at_once = true;
+                        self.ask_others();
+                        begins = self.next_begins();
+                    }
                 }
                 Step::Ring => {
                     self.check(self.rings() == Some(now));
@@ -271,6 +279,7 @@ impl World {
             self.check(self.going.is_empty());
         } else {
             self.check(self.next_begins() > now && self.is_said() > now);
+            self.check(self.first_ends().0 > now);
             self.check(self.says_so == (self.has_said_so && self.rings().is_none()));
         }
     }
@@ -380,6 +389,13 @@ impl World {
             true => given_up(self.going.iter()).min(too_long),
             false => too_long,
         }
+    }
+
+    /// When one that has replied and does not ring ends, also if nobody needs its place, and which.
+    fn first_ends(&self) -> (Duration, Option<TrunkId>) {
+        let quiet = self.going.iter().filter(|it| it.rings.is_none());
+        let ends = quiet.filter_map(|it| Some((it.replied? + seconds(40), Some(it.trunk))));
+        ends.min().unwrap_or((NEVER, None))
     }
 
     fn first_to_give_way(&self) -> Option<TrunkId> {

@@ -6,17 +6,18 @@
 //!
 //! In short: at most two lines at once, and never two calls on one line. While one rings, nothing
 //! new begins, until it has rung for 30 seconds. Every line gets its turn, those of the caller's
-//! office first. If nobody can be reached for now, the caller hears so, and everything is tried
-//! again.
+//! office first. One that has replied and does not ring ends after 40 seconds. If nobody can be
+//! reached for now, the caller hears so, and everything is tried again.
 
 use std::{collections::BTreeSet, fmt, time::Duration};
 
 use types::{
     OfficeId, TrunkId,
     limits::{
-        GIVE_UP_LINE, LINES_AT_ONCE, MORE_ROUNDS, MORE_ROUNDS_EVERY, NEXT_LINE_WHILE_RINGING,
-        NEXT_LINE_WITHOUT_REPLY, NEXT_LINE_WITHOUT_RINGING, NOT_ABOUT_ROOM, OTHER_OFFICES_AFTER,
-        REDIRECTION, ROOM_GUESSES_PER_CALL, ROOM_TRIES, ROOM_TRIES_APART, SENTENCE_AFTER,
+        GIVE_UP_LINE, GIVE_UP_WITHOUT_RINGING, LINES_AT_ONCE, MORE_ROUNDS, MORE_ROUNDS_EVERY,
+        NEXT_LINE_WHILE_RINGING, NEXT_LINE_WITHOUT_REPLY, NEXT_LINE_WITHOUT_RINGING,
+        NOT_ABOUT_ROOM, OTHER_OFFICES_AFTER, REDIRECTION, ROOM_GUESSES_PER_CALL, ROOM_TRIES,
+        ROOM_TRIES_APART, SENTENCE_AFTER,
     },
 };
 
@@ -30,6 +31,8 @@ pub struct Line {
     pub room: Room,
     /// If it refuses although it is free, one of its calls can end for this one all the same.
     pub can_guess: bool,
+    /// One of our calls has ended there a moment ago, and the provider may still count it.
+    pub has_just_ended: bool,
 }
 
 /// By our own count. The provider can see that in another way.
@@ -141,6 +144,8 @@ pub enum Why {
 
     /// Another line needs the place.
     GivesWay,
+    /// It has replied, and nothing more has come for a long time.
+    NeverRings,
     OtherAnswered,
     /// The caller has been told no.
     CallerRefused,
@@ -174,6 +179,7 @@ impl fmt::Display for Why {
             Self::TriesAgain => f.write_str("may have room by now"),
             Self::NewRound => f.write_str("a new round"),
             Self::GivesWay => f.write_str("another line needs the place"),
+            Self::NeverRings => for_seconds(f, "does not ring", GIVE_UP_WITHOUT_RINGING),
             Self::OtherAnswered => f.write_str("another line has answered"),
             Self::CallerRefused => f.write_str("the caller was told no"),
             Self::NoLine => f.write_str("there is no line"),
@@ -198,6 +204,18 @@ struct Attempt {
     again: Option<Duration>,
     /// How often that can still happen.
     tries_left: usize,
+    /// It has been given such tries. A call that has ended a moment ago is no reason for more.
+    had_tries: bool,
+}
+
+/// What a refusal leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    /// The line may have room in a moment.
+    TriesAgain,
+    /// It may have room if one of its calls ends.
+    Guesses,
+    NextLine,
 }
 
 impl Attempt {
@@ -221,6 +239,21 @@ impl Attempt {
         match self.replied {
             None => self.began.saturating_add(GIVE_UP_LINE),
             Some(at) => at.saturating_add(OTHER_OFFICES_AFTER),
+        }
+    }
+
+    /// When it ends although nobody needs its place.
+    fn ends_at(&self) -> Option<Duration> {
+        let replied = self.replied.filter(|_| self.rings.is_none())?;
+        Some(replied.saturating_add(GIVE_UP_WITHOUT_RINGING))
+    }
+
+    /// Until when it can still be expected to ring. Several tries because the line is full are one
+    /// attempt here.
+    fn is_expected_until(&self) -> Duration {
+        match self.replied {
+            None => self.began.saturating_add(GIVE_UP_LINE),
+            Some(at) => at.saturating_add(SENTENCE_AFTER),
         }
     }
 }
@@ -329,30 +362,9 @@ impl Search {
                 steps.push(Step::End { trunk, why });
                 self.at_once = Some(why);
             }
-            // Once it has rung, there was room.
-            News::Refuses(code)
-                if attempt.tries_left > 0 && attempt.rings.is_none() && is_about_room(code) =>
-            {
-                attempt.again = Some(now.saturating_add(ROOM_TRIES_APART));
-            }
-            News::Refuses(code)
-                if attempt.rings.is_none() && self.can_guess(trunk, code, lines) =>
-            {
-                self.guesses_left = self.guesses_left.saturating_sub(1);
-                self.made_room.insert(trunk);
-                let mut going = self.going.iter_mut();
-                if let Some(it) = going.find(|it| it.trunk == trunk) {
-                    it.tries_left = ROOM_TRIES.saturating_sub(1);
-                }
-                steps.push(Step::Try {
-                    trunk,
-                    makes_room: true,
-                    why: Why::Refused(code),
-                });
-            }
             News::Refuses(code) => {
-                self.forget(trunk);
-                self.at_once = Some(Why::Refused(code));
+                let it = *attempt;
+                steps.extend(self.is_refused(it, code, lines, now));
             }
         }
         if was_ringing && !self.rings() && !self.is_over {
@@ -391,6 +403,7 @@ impl Search {
                 (None, Some(_)) => times.push(from(it.began, NEXT_LINE_WITHOUT_RINGING)),
             }
             times.push(it.gives_way_at());
+            times.extend(it.ends_at());
         }
         if !self.rings() && !self.has_said_so {
             let quiet = [OTHER_OFFICES_AFTER, SENTENCE_AFTER];
@@ -398,6 +411,17 @@ impl Search {
         }
         times.extend(self.next_round);
         times.into_iter().filter(|at| *at > self.looked_at).min()
+    }
+
+    /// Until when something can still come of what is tried now.
+    pub fn expects_until(&self) -> Duration {
+        let going = self.going.iter().map(Attempt::is_expected_until);
+        going.max().unwrap_or(Duration::ZERO)
+    }
+
+    /// Whether everything is tried again later.
+    pub fn has_round(&self) -> bool {
+        self.has_place && self.next_round.is_some()
     }
 
     /// The lines that have a call of this search.
@@ -408,6 +432,14 @@ impl Search {
 
     /// Does one thing. `false`: there is nothing to do.
     fn step(&mut self, lines: &[Line], now: Duration, steps: &mut Vec<Step>) -> bool {
+        let is_over = |it: &&Attempt| it.ends_at().is_some_and(|at| at <= now);
+        if let Some(trunk) = self.going.iter().find(is_over).map(|it| it.trunk) {
+            let why = Why::NeverRings;
+            self.forget(trunk);
+            self.at_once = Some(why);
+            steps.push(Step::End { trunk, why });
+            return true;
+        }
         self.look_further(lines, now);
         if let Some(why) = self.is_the_moment(lines, now) {
             self.has_said_so = true;
@@ -500,15 +532,15 @@ impl Search {
         if !is_due || !all_had_theirs || self.rings() {
             return false;
         }
-        // One in which nothing can be tried takes none of them away.
-        if self.has_place && !lines.is_empty() {
+        let trunks = lines.iter().map(|line| line.trunk);
+        let is_free = |trunk: &TrunkId| self.going.iter().all(|it| it.trunk != *trunk);
+        self.waiting = trunks.filter(is_free).collect();
+        // One in which nothing begins takes none of them away.
+        if self.has_place && !self.waiting.is_empty() {
             self.rounds_left = self.rounds_left.saturating_sub(1);
         }
         let next = now.saturating_add(MORE_ROUNDS_EVERY);
         self.next_round = (self.rounds_left > 0).then_some(next);
-        let trunks = lines.iter().map(|line| line.trunk);
-        let is_free = |trunk: &TrunkId| self.going.iter().all(|it| it.trunk != *trunk);
-        self.waiting = trunks.filter(is_free).collect();
         self.at_once = Some(Why::NewRound);
         true
     }
@@ -539,6 +571,7 @@ impl Search {
             } else {
                 0
             },
+            had_tries: makes_room,
         });
         steps.push(Step::Try {
             trunk,
@@ -591,17 +624,70 @@ impl Search {
         true
     }
 
-    /// Whether an ordinary call ends for this one on a line that was free by our count and has
+    fn is_refused(
+        &mut self,
+        mut it: Attempt,
+        code: u16,
+        lines: &[Line],
+        now: Duration,
+    ) -> Option<Step> {
+        let trunk = it.trunk;
+        let after = self.after_refusal(&it, code, lines);
+        if after == After::NextLine {
+            self.forget(trunk);
+            self.at_once = Some(Why::Refused(code));
+            return None;
+        }
+        let makes_room = after == After::Guesses;
+        if makes_room {
+            self.guesses_left = self.guesses_left.saturating_sub(1);
+            self.made_room.insert(trunk);
+        } else {
+            it.again = Some(now.saturating_add(ROOM_TRIES_APART));
+        }
+        // A try that is over was counted when it began.
+        if makes_room || it.tries_left == 0 {
+            it.tries_left = ROOM_TRIES.saturating_sub(1);
+        }
+        it.had_tries = true;
+        let mut going = self.going.iter_mut();
+        if let Some(old) = going.find(|it| it.trunk == trunk) {
+            *old = it;
+        }
+        makes_room.then_some(Step::Try {
+            trunk,
+            makes_room,
+            why: Why::Refused(code),
+        })
+    }
+
+    /// First comes another line with room that is as good, then this one again if that takes only a
+    /// moment, and only then a line on which somebody else's call has to end.
+    fn after_refusal(&self, it: &Attempt, code: u16, lines: &[Line]) -> After {
+        // Once it has rung, there was room.
+        if it.rings.is_some() || !is_about_room(code) {
+            return After::NextLine;
+        }
+        if it.tries_left > 0 {
+            return After::TriesAgain;
+        }
+        let is_as_good = |line: &Line| self.is_own(line) || !it.is_own;
+        let mut left = self.left(lines);
+        if left.any(|line| line.room == Room::Free && is_as_good(line)) {
+            return After::NextLine;
+        }
+        match lines.iter().find(|line| line.trunk == it.trunk) {
+            Some(line) if line.has_just_ended && !it.had_tries => After::TriesAgain,
+            Some(line) if line.can_guess && self.can_guess(it.trunk) => After::Guesses,
+            _ => After::NextLine,
+        }
+    }
+
+    /// Whether an ordinary call can end for this one on a line that was free by our count and has
     /// refused. The provider can count in another way.
-    fn can_guess(&self, trunk: TrunkId, code: u16, lines: &[Line]) -> bool {
+    fn can_guess(&self, trunk: TrunkId) -> bool {
         let is_first_round = self.rounds_left == MORE_ROUNDS;
-        is_first_round
-            && self.guesses_left > 0
-            && is_about_room(code)
-            && !self.made_room.contains(&trunk)
-            && lines
-                .iter()
-                .any(|line| line.trunk == trunk && line.can_guess)
+        is_first_round && self.guesses_left > 0 && !self.made_room.contains(&trunk)
     }
 
     fn forget(&mut self, trunk: TrunkId) {

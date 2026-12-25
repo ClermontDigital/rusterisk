@@ -678,6 +678,7 @@ Ports, legs and memory for 20 emergency calls are always kept free.
 | A line refuses, or rings and then refuses, or answers with sound that we cannot use | The next line of this office at once. In the last case it gets `ACK` and `BYE` |
 | No reply of any kind for 2 seconds, or a reply and no ringing for 5 | The next line of this office as well |
 | No reply of any kind for 4 seconds | The line counts as given up, so others can begin. The attempt goes on, and ends only when another line needs its place |
+| It has replied, and has not rung 40 seconds after that | It ends, also if nobody needs its place, and counts as refused. The provider may first wait 32 seconds for a way of its own that is dead, but not for ever |
 | Each line of the office has refused or counts as given up, or 10 seconds without ringing | The lines of the other offices, by the same rules. An office without a line of its own begins here, and the page warns all the time |
 | A line rings | Nothing new begins. Every number from 101 to 199 counts as ringing, also early sound, because 000 may begin with a recording |
 | It has rung for 30 seconds | The next line begins as well. The one that rings is not touched |
@@ -707,7 +708,7 @@ A line that has said only 100 to a call to 000 gets the same `INVITE` again as w
 | Desk phone | The sentence, again and again: "This phone cannot reach emergency services. Hang up, and use a mobile phone." If that cannot start within 200 ms: 503 |
 | App, browser, and everybody who has dialled 106 | 503, and the attempts end. The app then hands over to the mobile's own dialler. A voice is no use to somebody with a teletypewriter |
 
-- **While it is heard,** the attempts go on, and every 10 seconds, six times at most, there is another round with the lines that the site has then. A new round begins no count again, and on a line whose last attempt still goes on it begins nothing.
+- **While it is heard,** the attempts go on, and every 10 seconds, six times at most, there is another round with the lines that the site has then. A new round begins no count again, and on a line whose last attempt still goes on it begins nothing. One in which nothing begins does not count.
 - **It stops as soon as a line rings.** Then the caller hears a ringing tone, or what the line sends before its answer, because a 180 is no use after we have answered. If that line refuses after all, the sentence begins again at its first word. If it answers, they are connected.
 - **The phone is told to show `NOT CONNECTED`** beside the emergency number, if the site has no line. Otherwise it would show 000 and a clock, and somebody else in the room could believe that help is on its way. That goes out in a 180 and in the 200 straight after it, in `P-Asserted-Identity` and in `Remote-Party-ID`, because phones differ in when they read it and where. At a site with a line the phone is not told to, because we know of no phone whether the words would go away once the line answers.
 - **It ends** 2 minutes after the last attempt has ended, or after the sentence has begun if there was no attempt. These 2 minutes never end a line that rings.
@@ -887,7 +888,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | A new call on a line | 1,300 bytes, and for 000 no limit |
 | Phones that ring for one call | `min(32, free, max(5, free - 40))`, where `free` is how many of the 200 legs are free. The caller gets 503 only if none is |
 | Longest call | 4 hours |
-| Call without sound | **Planned.** After 60 seconds, and in a call to 000 after 10, the engine asks the phone, and again after the same time as long as it is quiet, also while it is on hold. A phone that sends only reports (RTCP) is not quiet. An ordinary call ends only if the phone is gone, and goes on if it is outside or mute, see "Asking phones". A call to 000 that is connected ends by itself only when both ends could not be reached for 10 minutes. "Who has a place, and who gives way" says when it ends for another one |
+| Call without sound | **Planned.** After 60 seconds, and in a call to 000 after 10, the engine asks the phone, and again after the same time as long as it is quiet, also while it is on hold. A phone that sends only reports (RTCP) is not quiet. An ordinary call ends only if the phone is gone, and goes on if it is outside or mute, see "Asking phones". A call to 000 that is connected ends by itself only when both ends could not be reached for 10 minutes, or when neither has sent sound or a report for 4 hours, whatever they reply. An end that is heard is asked nothing. "Who has a place, and who gives way" says when it ends for another one |
 | SIP message | 8 KB over UDP, 32 KB from the app, 100 headers, 16 KB of SDP |
 | Requests of a device | 20 a second. `BYE` and `CANCEL` are not counted |
 | Requests in a call of a line, or of a phone without a sign-in | 20 a second for each call. One more gets 500, and the call goes on. `BYE` and `CANCEL` are not counted |

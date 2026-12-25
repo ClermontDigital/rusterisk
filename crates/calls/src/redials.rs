@@ -5,14 +5,18 @@
 //! hung up makes the next one wait only once, so dialling again never makes the wait longer.
 //!
 //! A call that every line has refused, one that has heard that there is no line, and one that has
-//! broken are nobody's doing, and are never told to this.
+//! broken are nobody's doing, and do not count as hung up. But nobody dials 20 times within a minute
+//! by hand, and a provider that gets so many calls can shut out the line for everybody. So after
+//! that, each further one waits for the same time, whatever became of the others.
 
 use std::{
     collections::{BTreeMap, VecDeque},
     time::Duration,
 };
 
-use types::limits::{HUNG_UP, HUNG_UP_OF_STRANGERS, HUNG_UP_WAIT, HUNG_UP_WITHIN};
+use types::limits::{
+    CALLS_WITHOUT_A_WAIT, HUNG_UP, HUNG_UP_OF_STRANGERS, HUNG_UP_WAIT, HUNG_UP_WITHIN,
+};
 
 use crate::record::Whose;
 
@@ -29,6 +33,8 @@ pub struct Redials(BTreeMap<Whose, Dials>);
 struct Dials {
     /// When a call was hung up, the oldest first.
     hung_up: VecDeque<Duration>,
+    /// When a call has come, the oldest first, in whole seconds. More would need more room.
+    came: VecDeque<u32>,
     /// When one of their calls has begun to wait last.
     waits_since: Option<Duration>,
 }
@@ -38,15 +44,22 @@ impl Redials {
     /// wait is over.
     pub fn goes_out(&mut self, now: Duration, whose: &Whose) -> Duration {
         self.forget(now);
-        if !counts(whose).any(|who| self.is_full(&who)) {
+        let is_full = counts(whose).any(|who| self.is_full(&who));
+        let dials = self.0.entry(whose.clone()).or_default();
+        let is_often = dials.came.len() >= CALLS_WITHOUT_A_WAIT;
+        if is_often {
+            dials.came.pop_front();
+        }
+        dials.came.push_back(seconds(now));
+        if !is_full && !is_often {
             return now;
         }
-        let dials = self.0.entry(whose.clone()).or_default();
         let last = dials.hung_up.back().copied();
         let until = |since: Duration| since.saturating_add(HUNG_UP_WAIT);
         // During a wait, a new call takes over what is left of it. After that, they have waited for
-        // all that they had hung up on before.
-        let is_enough = |since: &Duration| until(*since) > now || last <= Some(*since);
+        // all that they had hung up on before, but not for having dialled so often.
+        let has_waited = |since: Duration| !is_often && last <= Some(since);
+        let is_enough = |since: &Duration| until(*since) > now || has_waited(*since);
         let since = dials.waits_since.filter(is_enough).unwrap_or(now);
         dials.waits_since = Some(since);
         until(since).max(now)
@@ -65,10 +78,14 @@ impl Redials {
         }
     }
 
-    /// Somebody has answered a call of theirs, so nothing before it counts any more.
+    /// Somebody has answered a call of theirs, so whatever they had hung up on before does not count
+    /// any more.
     pub fn answered(&mut self, whose: &Whose) {
         for who in counts(whose) {
-            self.0.remove(&who);
+            if let Some(dials) = self.0.get_mut(&who) {
+                dials.hung_up.clear();
+                dials.waits_since = None;
+            }
         }
     }
 
@@ -79,12 +96,18 @@ impl Redials {
 
     fn forget(&mut self, now: Duration) {
         let is_recent = |at: &Duration| now < at.saturating_add(HUNG_UP_WITHIN);
+        let is_new = |at: &u32| seconds(now) < at.saturating_add(seconds(HUNG_UP_WITHIN));
         self.0.retain(|_, dials| {
             dials.hung_up.retain(is_recent);
+            dials.came.retain(is_new);
             dials.waits_since = dials.waits_since.filter(is_recent);
-            !dials.hung_up.is_empty() || dials.waits_since.is_some()
+            !dials.hung_up.is_empty() || !dials.came.is_empty() || dials.waits_since.is_some()
         });
     }
+}
+
+fn seconds(time: Duration) -> u32 {
+    u32::try_from(time.as_secs()).unwrap_or(u32::MAX)
 }
 
 /// With whom a call counts: with those of the same caller, and that of a stranger also with all who

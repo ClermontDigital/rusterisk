@@ -21,10 +21,6 @@ mod places;
 mod plan;
 mod reach;
 mod record;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no line can take a call for help yet")
-)]
 mod redials;
 mod room;
 mod round;
