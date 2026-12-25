@@ -478,6 +478,10 @@ logs() {
     if [ -f "$scratch/server.log" ]; then cat "$scratch/server.log"; fi
     docker logs "$run-server"
     docker logs "$run-front"
+    # Only one test has it.
+    if docker container inspect "$run-phones-front" >/dev/null 2>&1; then
+      docker logs "$run-phones-front"
+    fi
   fi
 }
 # Tests of the crates that nobody runs yet, so that they are not forgotten.
