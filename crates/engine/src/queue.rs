@@ -610,7 +610,14 @@ mod tests {
         assert!(!Input::Sound(SoundEvent::Ready { leg }).is_ending());
         assert!(!Input::Due.is_ending());
         let sdp = types::Sdp::new("").unwrap();
-        assert!(!SignalOrder::Answer { leg, sdp }.is_ending());
+        assert!(
+            !SignalOrder::Answer {
+                leg,
+                shown: None,
+                sdp
+            }
+            .is_ending()
+        );
         assert!(!SoundOrder::Silence { leg }.is_ending());
     }
 

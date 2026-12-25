@@ -569,7 +569,11 @@ impl Caller {
         let caller = Self::calls(world, number);
         let leg = caller.leg;
         let sdp = sdp(ANSWER);
-        world.order(SignalOrder::Answer { leg, sdp });
+        world.order(SignalOrder::Answer {
+            leg,
+            shown: None,
+            sdp,
+        });
         let ok = world.got_one(ANNA_AT, "200");
         world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
         assert_eq!(world.event(), SignalEvent::Confirmed { leg });
@@ -630,7 +634,11 @@ fn gone(leg: LegId, why: Gone) -> SignalEvent {
 
 fn answer(world: &mut World, leg: LegId) {
     let sdp = sdp(ANSWER);
-    world.order(SignalOrder::Answer { leg, sdp });
+    world.order(SignalOrder::Answer {
+        leg,
+        shown: None,
+        sdp,
+    });
 }
 
 /// How much memory the only leg takes up.

@@ -1391,7 +1391,7 @@ impl Town {
                 assert!(!known.is_told && !known.rings);
                 known.rings = true;
             }
-            SignalOrder::Answer { leg, sdp } => {
+            SignalOrder::Answer { leg, sdp, .. } => {
                 let now = self.bench.now;
                 let known = self.in_signalling(*leg);
                 let is_heard = known.is_joined || known.help.is_some();

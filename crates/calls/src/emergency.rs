@@ -165,7 +165,11 @@ impl Help {
             return;
         };
         let leg = self.caller.leg.id;
-        office.signal(SignalOrder::Answer { leg, sdp });
+        office.signal(SignalOrder::Answer {
+            leg,
+            shown: None,
+            sdp,
+        });
         self.has_answered = true;
         self.begins_by = None;
         if self.has_offered {

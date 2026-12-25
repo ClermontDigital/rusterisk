@@ -811,6 +811,7 @@ mod tests {
             let mut out = vec![
                 Output::Signal(SignalOrder::Answer {
                     leg: answered,
+                    shown: None,
                     sdp: sdp.clone(),
                 }),
                 Output::Signal(SignalOrder::Call {

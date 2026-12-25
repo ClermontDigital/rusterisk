@@ -391,7 +391,7 @@ impl Sip {
             SignalOrder::Progress { leg, early } => {
                 self.step(now, leg, out, |leg, cx| leg.progress(early.as_ref(), cx));
             }
-            SignalOrder::Answer { leg, sdp } => {
+            SignalOrder::Answer { leg, shown: _, sdp } => {
                 self.step(now, leg, out, |leg, cx| leg.answer(&sdp, cx));
             }
             SignalOrder::End { leg, why } => {
