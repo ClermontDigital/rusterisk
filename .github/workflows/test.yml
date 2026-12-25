@@ -561,7 +561,8 @@ jobs:
               fn one(a in 0..3) {
               }
 
-              #[test]
+              #[test] // not like fn four(a)
+              // nor like fn four(a)
               #[ignore]
               fn two(
               ) {}
@@ -590,8 +591,11 @@ jobs:
           refuses "a name that nobody can read" $other "$(block $'#[test] fn one() {}\n    #[test] fn Two() {}')"
           refuses "a second test" $other "$(block "#[test] fn one() {} #[test] fn two() {}")"
           refuses "a second test" $other "$(block $'#[test]\n    #[test] fn one() {}')"
-          # Its first test ends like the block.
-          refuses "further in" $other $'proptest! {\n#[test]\nfn one() {\n}\n#[test]\nfn two() {\n}\n}'
+          # Each of these has a first test that ends like the block.
+          refuses "further in than its block" $other $'proptest! {\n#[test]\nfn one() {\n}\n#[test]\nfn two() {\n}\n}'
+          for rest in "" $'\n' $'// and\n'; do
+            refuses "further in than the block" $other "$(block $'#[test]\n    fn one() {\n}\n'"$rest    fn two() {}")"
+          done
           # Whatever stands here is in no module.
           for root in src/lib.rs src/main.rs src/bin/one.rs tests/whole.rs tests/all/main.rs; do
             refuses "put this into a module" $root "$(block "#[test] fn one() {}")"
