@@ -354,6 +354,14 @@ impl Site {
         }
     }
 
+    /// Whether the engine knows of no phone that may sign in, so that a whole office can call only
+    /// emergency services, and only without a sign-in. So it is until the server has sent a site,
+    /// if no phone counts in what the disk has: what is left of a site there has the revision 0. The
+    /// newest site says which phones there are, also if it has none.
+    pub fn nobody_can_sign_in(&self) -> bool {
+        self.revision == 0 && self.extensions.iter().all(|it| it.devices.is_empty())
+    }
+
     /// The one whose network this address is in.
     pub fn office_at(&self, address: IpAddr) -> Option<OfficeId> {
         let has_it = |office: &&Office| office.networks.iter().any(|net| net.contains(address));
