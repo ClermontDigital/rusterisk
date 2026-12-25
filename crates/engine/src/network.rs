@@ -568,7 +568,8 @@ fn send(socket: &UdpSocket, path: Path, packet: &[u8]) -> io::Result<()> {
 }
 
 /// Not by the runtime either: it knows nothing of what has come since it last looked itself. When
-/// the engine is asked to stop, nothing would be read any more.
+/// the engine is asked to stop, nothing would be read any more. This needs a runtime with one
+/// thread: with several, a packet could come between the two looks and stay unnoticed.
 fn receive(socket: &UdpSocket, bytes: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
     match recvfrom(socket, bytes, RecvFlags::empty()) {
         Ok((length, _, Some(remote))) => Ok((length, remote.try_into()?)),
