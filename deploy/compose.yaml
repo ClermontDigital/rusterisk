@@ -299,39 +299,39 @@ networks:
         - subnet: 198.18.0.32/28
 
 # All in memory, so that a disk that hangs holds up no call, and each belongs to the one that
-# writes there. The folders with data are no volumes of Docker: they lie below /var/lib/rusterisk,
-# a person makes them, and no compose command can remove them.
+# writes there. Nothing in one can be started. The folders with data are no volumes of Docker: they
+# lie below /var/lib/rusterisk, a person makes them, and no compose command can remove them.
 volumes:
   run:
     driver: local
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=64k,mode=755,uid=10002,gid=10002
+      o: size=64k,mode=755,nosuid,nodev,noexec,uid=10002,gid=10002
   phones:
     driver: local
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=64k,mode=755,uid=10002,gid=10002
+      o: size=64k,mode=755,nosuid,nodev,noexec,uid=10002,gid=10002
   web:
     driver: local
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=64k,mode=755,uid=10001,gid=10001
+      o: size=64k,mode=755,nosuid,nodev,noexec,uid=10001,gid=10001
   problem-phones:
     driver: local
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=64k,mode=755,uid=10004,gid=10004
+      o: size=64k,mode=755,nosuid,nodev,noexec,uid=10004,gid=10004
   problem-web:
     driver: local
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=64k,mode=755,uid=10003,gid=10003
+      o: size=64k,mode=755,nosuid,nodev,noexec,uid=10003,gid=10003
 
 # secrets:
 #   apns-key:

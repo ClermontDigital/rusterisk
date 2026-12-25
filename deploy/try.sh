@@ -257,9 +257,10 @@ if [ "${1:-}" = breaks ]; then
   broken 'a container has the socket of Docker' $y 's/^        source: \/run\/rusterisk$/        source: \/var\/run\/docker.sock/'
   broken 'a volume takes over what the image has at that place' $y '/^          nocopy: true$/d'
   broken 'a socket lies on the disk' $y '/^  run:$/,/^  phones:$/{/^    driver_opts:$/d;/^      type: tmpfs$/d;/^      device: tmpfs$/d;/^      o: /d;}'
-  broken 'a volume in memory has no limit' $y 's/o: size=64k,mode=755,uid=10004,gid=10004/o: mode=755,uid=10004,gid=10004/'
-  broken 'the volume of a socket belongs to another user than the one that makes the socket' $y 's/o: size=64k,mode=755,uid=10001,gid=10001/o: size=64k,mode=755,uid=10003,gid=10003/'
-  broken 'everybody can write in a volume' $y 's/mode=755,uid=10002/mode=777,uid=10002/'
+  broken 'a volume in memory has no limit' $y 's/o: size=64k,\(mode=755,nosuid,nodev,noexec,uid=10004\)/o: \1/'
+  broken 'the volume of a socket belongs to another user than the one that makes the socket' $y 's/\(o: size=64k,mode=755,nosuid,nodev,noexec\),uid=10001,gid=10001/\1,uid=10003,gid=10003/'
+  broken 'everybody can write in a volume' $y 's/mode=755,\(nosuid,nodev,noexec,uid=10002\)/mode=777,\1/'
+  broken 'what lies in a volume can be started' $y 's/,nosuid,nodev,noexec//'
   broken 'a health check of its own' $y "${engine}s/^    user: \"10002:10002\"\$/&${nl}    healthcheck:${nl}      disable: true/"
   broken 'a time to end of its own' $y "${engine}s/^    user: \"10002:10002\"\$/&${nl}    stop_grace_period: 1m/"
   broken 'an order between services' $y "${web}s/^    user: \"10003:10003\"\$/&${nl}    depends_on: [server]/"

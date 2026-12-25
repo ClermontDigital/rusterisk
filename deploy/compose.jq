@@ -32,7 +32,7 @@ def folder($name; $target): folder("/var/lib/rusterisk/\($name)"; $target; false
 def own($volume; $target): {($target): {type: "volume", source: $volume}};
 def others($volume; $target): {($target): {type: "volume", source: $volume, read_only: true, volume: {nocopy: true}}};
 def only_read: with_entries(.value.read_only = true);
-def in_memory($user): {driver: "local", driver_opts: {type: "tmpfs", device: "tmpfs", o: "size=64k,mode=755,uid=\($user),gid=\($user)"}};
+def in_memory($user): {driver: "local", driver_opts: {type: "tmpfs", device: "tmpfs", o: "size=64k,mode=755,nosuid,nodev,noexec,uid=\($user),gid=\($user)"}};
 # A bridge with its fixed network, which no phone is on.
 def bridge($net): {driver: "bridge", ipam: {config: [{subnet: $net}]}};
 def of_a_front($net): bridge($net) + {driver_opts: {"com.docker.network.bridge.enable_ip_masquerade": "false"}};
