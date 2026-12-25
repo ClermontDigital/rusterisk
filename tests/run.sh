@@ -309,6 +309,7 @@ carry_out() {
         *) echo "nobody asks for that" && return 1 ;;
       esac
       ;;
+    slow) slow "$2" ;;
     watch) watch ;;
     clients) start_clients "${@:2}" ;;
     passwords) check_passwords ;;
@@ -414,6 +415,16 @@ is_healthy() {
   done
   docker logs "$run-$1"
   return 1
+}
+
+# The smallest machine for an office has two processors, and here half of their time goes to somebody
+# else. What is left is about a quarter of the machine that GitHub gives us, and the front and the
+# server share it. Whatever starts anew has a whole processor again.
+slow() {
+  local all share
+  all=$(docker info --format '{{.NCPU}}') || return 1
+  share=$(awk -v all="$all" 'BEGIN { printf "%.2f", all / 4 / 2 }')
+  docker update --cpus "$share" "$run-$1" >/dev/null && echo "$share of $all processors"
 }
 
 # How much memory the kernel counts against the front and the server. See calltest/memory.py.
