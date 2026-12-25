@@ -23,7 +23,7 @@ use tracing::warn;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use types::{Lane, Net, Private, limits, may_be_named};
 
-use crate::{complaints::Discreet, link::IS_A_REST};
+use crate::{complaints::Discreet, kept::Id, link::IS_A_REST};
 
 const SITE_FILE: &str = "RUSTERISK_SITE_FILE";
 const ADDRESS: &str = "RUSTERISK_ADDRESS";
@@ -32,17 +32,20 @@ const LOCAL_NETS: &str = "RUSTERISK_LOCAL_NETS";
 const EXTERNAL_ADDRESS: &str = "RUSTERISK_EXTERNAL_ADDRESS";
 const PLACE: &str = "RUSTERISK_PLACE";
 const EMERGENCY_WITHOUT_SIGN_IN: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN";
+const MACHINE: &str = "RUSTERISK_MACHINE";
 const LOG: &str = "RUSTERISK_LOG";
 // Only for tests.
 const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
+const LINE_PORTS: &str = "RUSTERISK_TEST_LINE_PORTS";
 const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
 const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
 const DATA: &str = "RUSTERISK_TEST_DATA";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
 const SENTENCE: &str = "RUSTERISK_TEST_SENTENCE";
-const FOR_TESTS: [&str; 7] = [
+const FOR_TESTS: [&str; 8] = [
     PHONE_PORT,
+    LINE_PORTS,
     SOUND_PORTS,
     SOCKET,
     DATA,
@@ -50,6 +53,9 @@ const FOR_TESTS: [&str; 7] = [
     MAX_CALL_SECONDS,
     SENTENCE,
 ];
+
+/// Whether the ports of phone lines are open. Only then a call can go out or come in on one.
+const OPENS_LINES: bool = false;
 
 /// Where the server connects. The folder belongs to the engine, and the server can only read it.
 const SERVER_SOCKET: &str = "/run/engine/engine.sock";
@@ -162,9 +168,14 @@ pub struct Settings {
     /// Where desk phones may be.
     pub local: Vec<Net>,
     pub emergency_without_sign_in: bool,
+    /// Somebody has said that this machine is no copy of another one. It counts only on the machine
+    /// with this ID.
+    pub machine: Option<Id>,
     /// What goes into the log.
     pub log: Targets,
     pub phone_port: u16,
+    /// One for each line that there can be. `None`: they stay shut.
+    pub line_ports: Option<RangeInclusive<u16>>,
     pub sound_ports: RangeInclusive<u16>,
     pub socket: PathBuf,
     pub data: PathBuf,
@@ -204,8 +215,10 @@ impl Settings {
             place: Place::Office,
             local: PRIVATE.map(|(address, bits)| net(address, bits)).into(),
             emergency_without_sign_in: true,
+            machine: None,
             log: Targets::new().with_default(LevelFilter::INFO),
             phone_port: limits::PHONE_PORT,
+            line_ports: OPENS_LINES.then_some(limits::TRUNK_PORTS),
             sound_ports: limits::SOUND_PORTS,
             socket: SERVER_SOCKET.into(),
             data: DATA_FOLDER.into(),
@@ -242,12 +255,20 @@ impl Settings {
                 _ => return Err(wrong(EMERGENCY_WITHOUT_SIGN_IN, "has to be yes or no")),
             };
         }
+        if let Some(value) = get(MACHINE)? {
+            let id = Id::parse(&value);
+            let what = "has to be the ID that is in /run/rusterisk/machine";
+            settings.machine = Some(id.ok_or_else(|| wrong(MACHINE, what))?);
+        }
         if let Some(value) = get(LOG)? {
             settings.log = log_filter(&value)?;
         }
         if let Some(value) = get(PHONE_PORT)? {
             let port: u16 = parse(PHONE_PORT, &value, "a port")?;
             settings.phone_port = port;
+        }
+        if let Some(value) = get(LINE_PORTS)? {
+            settings.line_ports = Some(line_ports(&value)?);
         }
         if let Some(value) = get(SOUND_PORTS)? {
             settings.sound_ports = sound_ports(&value)?;
@@ -415,6 +436,15 @@ fn log_filter(value: &str) -> Result<Targets, StartError> {
     }
 }
 
+fn line_ports(value: &str) -> Result<RangeInclusive<u16>, StartError> {
+    let range = value.split_once('-').and_then(|(first, last)| {
+        let range: RangeInclusive<u16> = first.parse().ok()?..=last.parse().ok()?;
+        (*range.start() > 0 && (1..=limits::TRUNKS).contains(&range.len())).then_some(range)
+    });
+    let what = "at most 20 ports, such as 5062-5081";
+    range.ok_or_else(|| wrong(LINE_PORTS, format_args!("has to be {what}, not {value:?}")))
+}
+
 /// Each leg needs an even port and the one after it.
 fn sound_ports(value: &str) -> Result<RangeInclusive<u16>, StartError> {
     let range = value.split_once('-').and_then(|(first, last)| {
@@ -563,6 +593,8 @@ mod tests {
         assert!(settings.emergency_without_sign_in);
         assert_eq!(settings.phone_port, 5060);
         assert_eq!(settings.sound_ports, 10000..=10519);
+        // Until calls can go out and come in on a line, nobody on the internet can reach one.
+        assert_eq!((settings.line_ports, settings.machine), (None, None));
         assert_eq!(settings.calls, calls::Settings::default());
     }
 
@@ -576,8 +608,10 @@ mod tests {
             (PLACE, "cloud"),
             (LOCAL_NETS, "192.168.1.0/24, 127.0.0.1"),
             (EMERGENCY_WITHOUT_SIGN_IN, "no"),
+            (MACHINE, "4c4c4544-0042"),
             (LOG, "info,sip=debug"),
             (PHONE_PORT, "5070"),
+            (LINE_PORTS, "5072-5091"),
             (SOUND_PORTS, "10000-10039"),
             (SOCKET, "/tmp/engine.sock"),
             (DATA, "/tmp/data"),
@@ -595,8 +629,10 @@ mod tests {
                 .map(|net| net.parse().unwrap())
                 .into(),
             emergency_without_sign_in: false,
+            machine: Id::parse("4c4c4544-0042"),
             log: "info,sip=debug".parse().unwrap(),
             phone_port: 5070,
+            line_ports: Some(5072..=5091),
             sound_ports: 10000..=10039,
             socket: "/tmp/engine.sock".into(),
             data: "/tmp/data".into(),
@@ -752,8 +788,10 @@ mod tests {
             PLACE,
             LOCAL_NETS,
             EMERGENCY_WITHOUT_SIGN_IN,
+            MACHINE,
             LOG,
             PHONE_PORT,
+            LINE_PORTS,
             SOUND_PORTS,
             SOCKET,
             DATA,
@@ -789,9 +827,15 @@ mod tests {
             (LOCAL_NETS, "::ffff:10.9.0.0/112"),
             (LOCAL_NETS, "10.1.0.0/16, ::ffff:203.0.113.7"),
             (EMERGENCY_WITHOUT_SIGN_IN, "true"),
+            (MACHINE, "this one"),
             (LOG, "loud"),
             (LOG, "sip"),
             (PHONE_PORT, "65536"),
+            (LINE_PORTS, "5062"),
+            (LINE_PORTS, "5062-5061"),
+            (LINE_PORTS, "5062-5082"),
+            (LINE_PORTS, "0-19"),
+            (LINE_PORTS, "65530-65536"),
             (SOUND_PORTS, "10000"),
             (SOUND_PORTS, "10001-10040"),
             (SOUND_PORTS, "10000-10040"),

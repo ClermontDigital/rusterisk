@@ -109,6 +109,14 @@ impl Shares {
     }
 }
 
+/// The same for each port of a line. The system gives them what it gives the one for phones, so there
+/// is nothing more to say.
+pub fn make_room_for_lines(sockets: &[std::net::UdpSocket]) {
+    for socket in sockets {
+        let _ = SockRef::from(socket).set_send_buffer_size(SEND_BUFFER);
+    }
+}
+
 /// Asks for a send buffer that is large enough. Calls work with any, so nothing ends if the system
 /// gives less. Then the status has to say so.
 pub fn make_room(socket: &std::net::UdpSocket) -> Option<&'static str> {

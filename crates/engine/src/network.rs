@@ -1,4 +1,4 @@
-//! The thread that speaks SIP with phones.
+//! The thread that speaks SIP with phones and with the providers of lines.
 
 use std::{
     collections::BTreeMap,
@@ -11,32 +11,31 @@ use std::{
 };
 
 use calls::{Earlier, Input};
-use link::{Entry, PhoneStatus, Site};
-use rustix::{
-    io::Errno,
-    net::{RecvFlags, SendFlags, recvfrom, sendto},
-};
-use sip::{Out, Path, Sip};
+use link::{Entry, LineStatus, PhoneStatus, Site};
+use sip::{LineAt, LineLook, Out, Path, Sip};
 use tokio::{
-    io::Interest,
     net::UdpSocket,
-    sync::{Notify, mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot, watch},
     time,
 };
 use tracing::{error, info, warn};
 use types::{
-    Caller, Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, Where,
+    Caller, Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, TrunkId,
+    Where,
     limits::{self, SIP_BYTES_UDP},
 };
 
 use crate::{
+    addresses::Addresses,
     complaints::Complaints,
     disk::{Before, Disk},
     early::Early,
     kept::Places,
     link::{ComesFrom, Seen},
+    lookups::{Named, named_in},
     queue::{Crowd, Full, Message, Receiver, Sender},
     share::Shares,
+    sockets::{self, Sockets, Turns},
     watchdog::{self, Pulse},
     world::Clock,
 };
@@ -48,6 +47,9 @@ const PHONES_EVERY: Duration = Duration::from_secs(5);
 /// How long phones have to hear that their calls have ended, when the engine stops or a part of it
 /// has failed. It is enough for one repeat.
 pub const GOODBYE: Duration = Duration::from_secs(1);
+/// What `Sip` sends to a line only to keep a way through a router open. The next one comes soon, so
+/// it takes no room that something else could need.
+const KEEPS_OPEN: &[u8] = b"\r\n\r\n";
 
 /// What the exchange wants of this thread.
 #[derive(Debug)]
@@ -95,6 +97,18 @@ pub trait Signalling: Send + 'static {
     fn tell_all(&mut self, now: Now, out: &mut Out);
     /// The phones that have signed in.
     fn phones(&self, now: Now) -> Vec<PhoneStatus>;
+    /// The lines that somebody was asked about. What only the exchange knows is missing.
+    fn lines(&self, now: Now) -> Vec<LineStatus>;
+    /// Which addresses this machine has now.
+    fn machine(&mut self, addresses: Addresses);
+    /// The name of the server of a line leads there now.
+    fn line_is_at(&mut self, now: Now, found: &LineAt);
+    /// Whether lines may sign in from this machine.
+    fn may_sign_in(&mut self, now: Now, may: bool);
+    /// From now on, no call comes in on a line.
+    fn sign_lines_out(&mut self, now: Now, out: &mut Out);
+    /// How many lines wait to hear that they are signed out.
+    fn lines_leaving(&self) -> usize;
     /// All that the next engine needs, so that it can call the same phones and knows their homes.
     fn places(&self, now: Now) -> Places;
     /// What an earlier engine has said about its phones.
@@ -156,14 +170,41 @@ impl Signalling for Sip {
         Sip::phones(self, now)
     }
 
+    fn lines(&self, now: Now) -> Vec<LineStatus> {
+        let lines = Sip::lines(self).into_iter();
+        lines.map(|line| status(line, now)).collect()
+    }
+
+    fn machine(&mut self, addresses: Addresses) {
+        Sip::machine(self, addresses);
+    }
+
+    fn line_is_at(&mut self, now: Now, found: &LineAt) {
+        Sip::line_is_at(self, now, found);
+    }
+
+    fn may_sign_in(&mut self, now: Now, may: bool) {
+        Sip::may_sign_in(self, now, may);
+    }
+
+    fn sign_lines_out(&mut self, now: Now, out: &mut Out) {
+        Sip::sign_lines_out(self, now, out);
+    }
+
+    fn lines_leaving(&self) -> usize {
+        Sip::lines_leaving(self)
+    }
+
     fn places(&self, now: Now) -> Places {
         Places {
             phones: self.registrations(now),
             homes: self.homes(now),
+            lines: self.lines_at(),
         }
     }
 
     fn restore(&mut self, now: Now, kept: Places, out: &mut Out) {
+        self.restore_lines(now, &kept.lines);
         self.restore_homes(now, kept.homes);
         Sip::restore(self, now, kept.phones, out);
     }
@@ -205,10 +246,40 @@ impl Signalling for Sip {
     }
 }
 
+fn status(line: LineLook, now: Now) -> LineStatus {
+    let LineLook {
+        line,
+        state,
+        since,
+        seen_at,
+        signed_in_elsewhere,
+        held_back,
+        why_failed,
+        unlisted,
+    } = line;
+    let ago = now.since_start.saturating_sub(since);
+    LineStatus {
+        trunk: line,
+        state,
+        since: now.wall.checked_sub(ago).unwrap_or(now.wall),
+        calls: 0,
+        minutes: 0,
+        seen_at: seen_at.address,
+        seen_port: seen_at.port,
+        unlisted,
+        unknown: Vec::new(),
+        // The site says it.
+        lacks_password: false,
+        signed_in_elsewhere,
+        held_back,
+        why_failed,
+    }
+}
+
 pub struct NetworkThread<S> {
     pub signalling: S,
     pub clock: Clock,
-    pub socket: UdpSocket,
+    pub sockets: Sockets,
     /// Whether somebody that we do not know can have an answer now. `share::half_is_free`, except in
     /// tests.
     pub has_room: fn(&UdpSocket) -> bool,
@@ -226,6 +297,11 @@ pub struct NetworkThread<S> {
     pub early: Vec<Early>,
     /// Whether there is one yet. Without it, nobody knows which phones there are.
     pub has_site: bool,
+    /// Those of this machine.
+    pub addresses: watch::Receiver<Addresses>,
+    /// Which names of the site to look up, and what comes of that.
+    pub names: watch::Sender<Vec<Named>>,
+    pub found: mpsc::Receiver<LineAt>,
     pub disk: Disk,
     pub state: State,
 }
@@ -239,6 +315,8 @@ pub struct State {
     phones: BTreeMap<DeviceId, SignalEvent>,
     /// The same about each place where a phone is, if it is newer than the last sign-in there.
     contacts: BTreeMap<ContactId, SignalEvent>,
+    /// The last word about each line that is not as it was.
+    lines: BTreeMap<TrunkId, SignalEvent>,
     is_busy: bool,
     /// When the disk last heard of the phones, counted from the start.
     told_disk: Duration,
@@ -255,6 +333,8 @@ impl<S: Signalling> NetworkThread<S> {
         let mut end = None;
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
+        // First, because nothing that is known from before may lead back to this machine.
+        self.learn_addresses();
         let before = mem::take(&mut self.before);
         if self.has_site {
             self.take_up(before);
@@ -263,7 +343,7 @@ impl<S: Signalling> NetworkThread<S> {
             self.disk.comes_late(before);
         }
         for (remote, packet) in mem::take(&mut self.early) {
-            self.received(remote, &packet);
+            self.received(0, remote, &packet);
         }
         while !self.orders.is_over() && !self.has_come(end) {
             pulse.beat();
@@ -278,18 +358,24 @@ impl<S: Signalling> NetworkThread<S> {
                     self.step(S::tell_all);
                     // If there is no room for it, the exchange hangs and cannot end calls anyway.
                     let _ = self.to_exchange.send(Input::Stop);
+                    // Only here. After a failure the next engine is back in seconds, and signs in
+                    // again.
+                    self.step(S::sign_lines_out);
                     info!("stopping");
                     end = Some(self.clock.now().since_start.saturating_add(self.goodbye));
                 }
                 () = self.rung.notified() => {}
                 () = time::sleep(watchdog::wait(next)) => {}
-                // What is wrong with the socket shows when it is read.
-                _ = self.socket.readable() => {}
+                Ok(()) = self.addresses.changed() => self.learn_addresses(),
+                Some(found) = self.found.recv() => {
+                    self.learn(|signalling, now| signalling.line_is_at(now, &found));
+                }
+                () = self.sockets.readable() => {}
             }
             while let Some(order) = self.orders.next() {
                 self.carry_out(order);
             }
-            self.tell_of_phones();
+            self.tell_again();
             self.read(&mut bytes);
             // Asked again, because what came in between can have changed it.
             if self.has_come(self.signalling.next_due()) {
@@ -300,10 +386,30 @@ impl<S: Signalling> NetworkThread<S> {
             }
         }
         self.tell_the_disk();
-        self.say_goodbye(end, pulse).await;
+        self.say_goodbye(end, &mut bytes, pulse).await;
     }
 
-    fn take_up(&mut self, Before { places, attempts }: Before) {
+    fn learn_addresses(&mut self) {
+        let addresses = self.addresses.borrow_and_update().clone();
+        self.learn(|signalling, _| signalling.machine(addresses));
+    }
+
+    /// Tells `signalling` something that leads to no packet and no event at once. If that breaks, it
+    /// is as if nobody had said it.
+    fn learn(&mut self, work: impl FnOnce(&mut S, Now)) {
+        let now = self.clock.now();
+        let work = AssertUnwindSafe(|| work(&mut self.signalling, now));
+        // What it said is in the log already.
+        let _ = catch_unwind(work);
+    }
+
+    fn take_up(&mut self, before: Before) {
+        let Before {
+            places,
+            attempts,
+            may_sign_in,
+        } = before;
+        self.learn(|signalling, now| signalling.may_sign_in(now, may_sign_in));
         if places != Places::default() {
             self.step(|signalling, now, out| signalling.restore(now, places, out));
         }
@@ -345,8 +451,9 @@ impl<S: Signalling> NetworkThread<S> {
     }
 
     /// Nobody decides about calls any more. What phones say now is not read: they repeat it, and the
-    /// next engine can work with it.
-    async fn say_goodbye(&mut self, end: Option<Duration>, pulse: &Pulse) {
+    /// next engine can work with it. What the providers of lines say is, because most of them say no
+    /// to a sign-out before they take it.
+    async fn say_goodbye(&mut self, end: Option<Duration>, bytes: &mut [u8], pulse: &Pulse) {
         let now = self.clock.now().since_start;
         let end = end.unwrap_or_else(|| now.saturating_add(self.goodbye));
         // If the exchange has failed or hangs, it has not ended its calls itself. Those that have
@@ -356,10 +463,21 @@ impl<S: Signalling> NetworkThread<S> {
             let end = SignalOrder::End { leg, why };
             self.step(|signalling, now, out| signalling.order(now, end, out));
         }
-        while self.signalling.legs() > 0 && !self.has_come(Some(end)) {
+        let is_open = |it: &S| it.legs() > 0 || it.lines_leaving() > 0;
+        while is_open(&self.signalling) && !self.has_come(Some(end)) {
             pulse.beat();
             let next = self.signalling.next_due().map_or(end, |due| due.min(end));
-            time::sleep(watchdog::wait(Some(self.clock.until(next)))).await;
+            tokio::select! {
+                biased;
+                () = time::sleep(watchdog::wait(Some(self.clock.until(next)))) => {}
+                () = self.sockets.lines_readable() => {}
+            }
+            let mut turns = self.sockets.turns_of_lines();
+            for _ in 0..PACKETS_IN_A_ROW {
+                if !self.read_one(&mut turns, bytes) {
+                    break;
+                }
+            }
             if self.has_come(self.signalling.next_due()) {
                 self.step(S::due);
             }
@@ -372,8 +490,16 @@ impl<S: Signalling> NetworkThread<S> {
                 self.step(|signalling, now, out| signalling.order(now, order, out));
             }
             Order::Site(site, from, use_it) => {
+                let names = self.sockets.has_lines().then(|| named_in(&site));
                 if self.step(|signalling, now, out| signalling.site(now, site, from, out)) {
                     self.has_site = true;
+                    if let Some(names) = names {
+                        self.names.send_if_modified(|known| {
+                            let is_new = *known != names;
+                            *known = names;
+                            is_new
+                        });
+                    }
                     // With a new password a phone has to go, and the next engine must not call it.
                     self.tell_the_disk();
                     // Nobody listens any more if the server has gone in the meantime.
@@ -382,6 +508,7 @@ impl<S: Signalling> NetworkThread<S> {
             }
             Order::Look(mut seen, say) => {
                 seen.phones = self.signalling.phones(self.clock.now());
+                seen.lines = self.signalling.lines(self.clock.now());
                 seen.dropped = self.signalling.dropped();
                 seen.strangers_may_call_anyway = self.signalling.strangers_may_call_anyway();
                 let _ = say.send(seen);
@@ -442,30 +569,41 @@ impl<S: Signalling> NetworkThread<S> {
     }
 
     fn read(&mut self, bytes: &mut [u8]) {
+        let mut turns = self.sockets.turns();
         for _ in 0..PACKETS_IN_A_ROW {
             // Whoever calls now is for the next engine: the phone repeats what nobody has read.
-            if self.to_exchange.is_over() {
+            if self.to_exchange.is_over() || !self.read_one(&mut turns, bytes) {
                 return;
-            }
-            self.look_at_the_crowd();
-            match receive(&self.socket, bytes) {
-                Ok((length, remote)) => {
-                    self.received(remote, bytes.get(..length).unwrap_or_default());
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
-                Err(error) => {
-                    let now = self.clock.now().since_start;
-                    if let Some(unsaid) = self.state.troubles.reading.add(now) {
-                        warn!(unsaid, %error, "a message could not be read");
-                    }
-                    return;
-                }
             }
         }
     }
 
-    fn received(&mut self, remote: SocketAddr, packet: &[u8]) {
-        let path = Path::Udp { socket: 0, remote };
+    /// `false`: nothing waits anywhere.
+    fn read_one(&mut self, turns: &mut Turns, bytes: &mut [u8]) -> bool {
+        self.look_at_the_crowd();
+        let number = turns.next();
+        let Some((number, socket)) = number.and_then(|it| Some((it, self.sockets.get(it)?))) else {
+            return false;
+        };
+        match sockets::receive(socket, bytes) {
+            Ok((length, remote)) => {
+                self.received(number, remote, bytes.get(..length).unwrap_or_default());
+            }
+            Err(error) => {
+                turns.is_empty(number);
+                let is_trouble = error.kind() != io::ErrorKind::WouldBlock;
+                let now = self.clock.now().since_start;
+                let reading = &mut self.state.troubles.reading;
+                if let Some(unsaid) = is_trouble.then(|| reading.add(now)).flatten() {
+                    warn!(unsaid, %error, "a message could not be read");
+                }
+            }
+        }
+        true
+    }
+
+    fn received(&mut self, socket: u16, remote: SocketAddr, packet: &[u8]) {
+        let path = Path::Udp { socket, remote };
         self.step(|signalling, now, out| signalling.received(now, path, packet, out));
     }
 
@@ -500,21 +638,30 @@ impl<S: Signalling> NetworkThread<S> {
             ..
         } = &mut self.state;
         for (path, packet) in out.packets.drain(..) {
-            // A phone or `Sip` repeats what gets lost, so nothing waits here. This step can have
-            // opened a leg or signed a phone in, and then we know that address already.
-            if let Path::Udp { remote, .. } = path
-                && !(is_known(remote.ip()) && shares.takes(now, remote.ip(), &packet))
-                && !(self.has_room)(&self.socket)
+            // Whoever we talk with or `Sip` repeats what gets lost, so nothing waits here. This step
+            // can have opened a leg or signed a phone in, and then we know that address already.
+            let way = match path {
+                Path::Udp { socket, remote } => self.sockets.get(socket).zip(Some(remote)),
+                Path::App { .. } => None,
+            };
+            let may_take = |remote: IpAddr| packet != KEEPS_OPEN && is_known(remote);
+            if let Some((socket, remote)) = way
+                && !(may_take(remote.ip()) && shares.takes(now, remote.ip(), &packet))
+                && !(self.has_room)(socket)
             {
                 if let Some(unsaid) = troubles.room.add(now) {
                     warn!(
                         unsaid,
-                        "half of the send buffer is in use, the rest is for known phones"
+                        "half of a send buffer is in use, the rest is for known phones and for calls"
                     );
                 }
                 continue;
             }
-            if let Err(error) = send(&self.socket, path, &packet)
+            let sent = match way {
+                Some((socket, remote)) => sockets::send(socket, remote, &packet),
+                None => Err(io::Error::other("there is no such way")),
+            };
+            if let Err(error) = sent
                 && let Some(unsaid) = troubles.sending.add(now)
             {
                 warn!(unsaid, %error, "a message could not be sent");
@@ -529,7 +676,10 @@ impl<S: Signalling> NetworkThread<S> {
     /// Gives it back if it got lost.
     fn tell(&mut self, event: SignalEvent) -> Option<SignalEvent> {
         let State {
-            phones, contacts, ..
+            phones,
+            contacts,
+            lines,
+            ..
         } = &mut self.state;
         match &event {
             SignalEvent::Registered {
@@ -549,9 +699,12 @@ impl<S: Signalling> NetworkThread<S> {
                     contacts.pop_first();
                 }
             }
+            SignalEvent::Trunk { trunk, .. } => {
+                lines.insert(*trunk, event);
+            }
             _ => return self.tell_of_a_leg(event),
         }
-        self.tell_of_phones();
+        self.tell_again();
         None
     }
 
@@ -568,7 +721,7 @@ impl<S: Signalling> NetworkThread<S> {
     }
 
     /// First who is where, because the exchange knows no other places.
-    fn tell_of_phones(&mut self) {
+    fn tell_again(&mut self) {
         while let Some((device, event)) = self.state.phones.pop_first() {
             if let Some(event) = self.send_event(event) {
                 self.state.phones.insert(device, event);
@@ -578,6 +731,12 @@ impl<S: Signalling> NetworkThread<S> {
         while let Some((contact, event)) = self.state.contacts.pop_first() {
             if let Some(event) = self.send_event(event) {
                 self.state.contacts.insert(contact, event);
+                return;
+            }
+        }
+        while let Some((line, event)) = self.state.lines.pop_first() {
+            if let Some(event) = self.send_event(event) {
+                self.state.lines.insert(line, event);
                 return;
             }
         }
@@ -598,37 +757,6 @@ impl<S: Signalling> NetworkThread<S> {
     }
 }
 
-/// Asks the system itself. The runtime goes by what it last knew about the socket, and looks at it
-/// again only when this thread waits, which it does not do in a flood.
-///
-/// If the system has no room, the packet is lost, as it can be on its way.
-fn send(socket: &UdpSocket, path: Path, packet: &[u8]) -> io::Result<()> {
-    let remote: SocketAddr = match path {
-        Path::Udp { socket: 0, remote } => remote,
-        Path::Udp { .. } | Path::App { .. } => {
-            return Err(io::Error::other("there is no such way"));
-        }
-    };
-    sendto(socket, packet, SendFlags::empty(), &remote)?;
-    Ok(())
-}
-
-/// Not by the runtime either: it knows nothing of what has come since it last looked itself. When
-/// the engine is asked to stop, nothing would be read any more. This needs a runtime with one
-/// thread: with several, a packet could come between the two looks and stay unnoticed.
-fn receive(socket: &UdpSocket, bytes: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-    match recvfrom(socket, bytes, RecvFlags::empty()) {
-        Ok((length, _, Some(remote))) => Ok((length, remote.try_into()?)),
-        Ok((_, _, None)) => Err(io::Error::other("nobody has sent it")),
-        // The runtime hears of that, or `readable` would never wait again.
-        Err(Errno::AGAIN) => {
-            let is_empty = || Err(Errno::AGAIN.into());
-            socket.try_io(Interest::READABLE, is_empty)
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
 #[derive(Default)]
 struct Troubles {
     queue: Complaints,
@@ -645,8 +773,12 @@ mod tests {
         time::Instant,
     };
 
-    use sip::Home;
-    use types::{ContactState, Dialled, DigestSum, Registration, SipDigest, Timestamp, WayIn};
+    use rustix::net::{RecvFlags, recvfrom};
+    use sip::{Home, SeenAt};
+    use tokio::io::Interest;
+    use types::{
+        ContactState, Dialled, DigestSum, Registration, SipDigest, Timestamp, TrunkState, WayIn,
+    };
 
     use super::*;
     use crate::{
@@ -674,10 +806,24 @@ mod tests {
         Restored(usize, usize),
     }
 
+    /// What it hears about lines.
+    #[derive(Debug, PartialEq, Eq)]
+    enum OfLines {
+        /// How many addresses this machine has.
+        Machine(usize),
+        IsAt(LineAt),
+        MaySignIn(bool),
+        SignOut,
+    }
+
     /// Answers each message with its length and an event, and then breaks if it began with `BROKEN`.
     /// At the first one, it gives itself an order and a timer.
     struct StandIn {
         told: Diary<Told>,
+        of_lines: Diary<OfLines>,
+        /// Each message ends one, once they are asked to go.
+        lines: usize,
+        leaving: usize,
         order_itself: Option<Sender<Order>>,
         due: Option<Duration>,
         /// Each timer ends one.
@@ -721,10 +867,12 @@ mod tests {
     impl Signalling for StandIn {
         fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out) {
             self.told.add(Told::Received(path, bytes.len()));
+            self.leaving = self.leaving.saturating_sub(1);
             if let Some(flood) = &mut self.flood {
                 flood.go_on();
             }
             let answer = match bytes {
+                b"keep open" => String::from_utf8_lossy(KEEPS_OPEN).into(),
                 [b'?', which @ ..] => format!("OPTIONS sip:phone{} SIP/2.0", which.escape_ascii()),
                 _ => bytes.len().to_string(),
             };
@@ -778,10 +926,38 @@ mod tests {
             vec![signed_in(device(1))]
         }
 
+        fn lines(&self, _: Now) -> Vec<LineStatus> {
+            vec![line_status()]
+        }
+
+        fn machine(&mut self, addresses: Addresses) {
+            self.of_lines.add(OfLines::Machine(addresses.len()));
+        }
+
+        /// Breaks if it has no address.
+        fn line_is_at(&mut self, _: Now, found: &LineAt) {
+            self.of_lines.add(OfLines::IsAt(found.clone()));
+            assert!(!found.addresses.is_empty(), "on purpose");
+        }
+
+        fn may_sign_in(&mut self, _: Now, may: bool) {
+            self.of_lines.add(OfLines::MaySignIn(may));
+        }
+
+        fn sign_lines_out(&mut self, _: Now, _: &mut Out) {
+            self.of_lines.add(OfLines::SignOut);
+            self.leaving = mem::take(&mut self.lines);
+        }
+
+        fn lines_leaving(&self) -> usize {
+            self.leaving
+        }
+
         fn places(&self, _: Now) -> Places {
             Places {
                 phones: vec![was_here(1)],
                 homes: vec![home(1)],
+                lines: vec![line_at(1)],
             }
         }
 
@@ -894,6 +1070,37 @@ mod tests {
         }
     }
 
+    fn line_at(n: u32) -> LineAt {
+        LineAt {
+            line: TrunkId(n),
+            server: "sip.example".into(),
+            port: None,
+            addresses: vec![([203, 0, 113, 5], 5060).into()],
+        }
+    }
+
+    /// It is as it is since 20 s after the start, and 30 s have gone by.
+    fn line_status() -> LineStatus {
+        let look = LineLook {
+            line: TrunkId(1),
+            state: TrunkState::SignInFailed,
+            since: Duration::from_secs(20),
+            seen_at: SeenAt {
+                address: Some(HERE.into()),
+                port: Some(5061),
+            },
+            signed_in_elsewhere: true,
+            held_back: true,
+            why_failed: Some("The provider says no.".into()),
+            unlisted: vec![[203, 0, 113, 6].into()],
+        };
+        let now = Now {
+            since_start: Duration::from_secs(30),
+            wall: Timestamp::UNIX_EPOCH + Duration::from_secs(100),
+        };
+        status(look, now)
+    }
+
     /// A call for help, and how the exchange has to hear of it: from a phone at home, from the same
     /// one elsewhere, also if only its way here is another one, and from somebody who has not signed
     /// in.
@@ -935,7 +1142,11 @@ mod tests {
 
     struct Bench {
         told: Diary<Told>,
+        of_lines: Diary<OfLines>,
         address: SocketAddr,
+        machine: watch::Sender<Addresses>,
+        names: watch::Receiver<Vec<Named>>,
+        found: mpsc::Sender<LineAt>,
         events: Receiver<Input>,
         files: MadeUp,
         disk: DiskThread<MadeUp>,
@@ -952,7 +1163,10 @@ mod tests {
         let (to_exchange, events) = queue(&crowd, || {});
         let socket = UdpSocket::bind((HERE, 0)).await.unwrap();
         let address = socket.local_addr().unwrap();
-        let told = Diary::default();
+        let (told, of_lines) = (Diary::default(), Diary::default());
+        let (machine, addresses) = watch::channel(Addresses::from([HERE.into()]));
+        let (say_names, names) = watch::channel(Vec::new());
+        let (say_found, found) = mpsc::channel(limits::TRUNKS);
         let files = MadeUp::default();
         let (disk, disk_thread) = disk(Kept::open_somewhere(files.clone()), Clock::start());
         let (inside, outside) = if gives_itself_orders {
@@ -963,6 +1177,9 @@ mod tests {
         let thread = NetworkThread {
             signalling: StandIn {
                 told: told.clone(),
+                of_lines: of_lines.clone(),
+                lines: 0,
+                leaving: 0,
                 order_itself: inside,
                 due: None,
                 legs: 0,
@@ -977,7 +1194,10 @@ mod tests {
                 gone: Vec::new(),
             },
             clock: Clock::start(),
-            socket,
+            sockets: Sockets {
+                phones: socket,
+                lines: Vec::new(),
+            },
             has_room: |_| true,
             rung,
             orders,
@@ -987,12 +1207,19 @@ mod tests {
             before: Before::default(),
             early: Vec::new(),
             has_site: true,
+            addresses,
+            names: say_names,
+            found,
             disk,
             state: State::default(),
         };
         let bench = Bench {
             told,
+            of_lines,
             address,
+            machine,
+            names,
+            found: say_found,
             events,
             files,
             disk: disk_thread,
@@ -1062,7 +1289,7 @@ mod tests {
         let (mut bench, _orders) = bench(false).await;
         let (phone, _) = phone();
         phone.send_to(b"call", bench.address).unwrap();
-        had_no_room(&bench.thread.socket).await;
+        had_no_room(&bench.thread.sockets.phones).await;
         bench.thread.read(&mut [0; 9]);
         let answer = tokio::task::spawn_blocking(move || hear(&phone).0);
         assert_eq!(answer.await.unwrap(), b"4");
@@ -1076,11 +1303,14 @@ mod tests {
         let path = Path::Udp { socket: 0, remote };
         for _ in 0..2 {
             phone.send_to(b"x", bench.address).unwrap();
-            let comes = time::timeout(LONG, bench.thread.socket.readable());
+            let comes = time::timeout(LONG, bench.thread.sockets.phones.readable());
             comes.await.unwrap().unwrap();
             bench.thread.read(&mut [0; 9]);
             assert_eq!(bench.told.take(), [Told::Received(path, 1)]);
-            let comes = time::timeout(Duration::from_millis(10), bench.thread.socket.readable());
+            let comes = time::timeout(
+                Duration::from_millis(10),
+                bench.thread.sockets.phones.readable(),
+            );
             assert!(comes.await.is_err());
         }
     }
@@ -1101,7 +1331,7 @@ mod tests {
             left: Flood::PACKETS,
             caller: phone.try_clone().unwrap(),
         });
-        had_no_room(&bench.thread.socket).await;
+        had_no_room(&bench.thread.sockets.phones).await;
         let answer = tokio::task::spawn_blocking(move || {
             let answer = hear(&phone).0;
             drop(orders);
@@ -1131,13 +1361,13 @@ mod tests {
                 continue;
             }
             phone.send_to(message, bench.address).unwrap();
-            wait_for_a_packet(&bench.thread.socket);
+            wait_for_a_packet(&bench.thread.sockets.phones);
             bench.thread.read(&mut [0; 9]);
         }
         // Everything has left before this, and comes in order.
         bench.thread.has_room = |_| true;
         phone.send_to(b"the end", bench.address).unwrap();
-        wait_for_a_packet(&bench.thread.socket);
+        wait_for_a_packet(&bench.thread.sockets.phones);
         bench.thread.read(&mut [0; 9]);
         let answers = tokio::task::spawn_blocking(move || {
             let answers = std::iter::from_fn(|| Some(hear(&phone).0));
@@ -1206,7 +1436,7 @@ mod tests {
         let (phone, _) = phone();
         for _ in 0..15 {
             phone.send_to(b"x", bench.address).unwrap();
-            wait_for_a_packet(&bench.thread.socket);
+            wait_for_a_packet(&bench.thread.sockets.phones);
             bench.thread.read(&mut [0; 9]);
         }
         let answers = tokio::task::spawn_blocking(move || (0..15).all(|_| hear(&phone).0 == b"1"));
@@ -1223,6 +1453,7 @@ mod tests {
             bench.thread.before.places = Places {
                 phones: vec![was_here(1); phones],
                 homes: vec![home(1); homes],
+                lines: Vec::new(),
             };
             let orders = orders.unwrap();
             orders.send(order(Lane::Ordinary, 1)).unwrap();
@@ -1275,7 +1506,8 @@ mod tests {
         let pulse = Pulse::default();
         let (bench, orders) = bench(false).await;
         let (phone, remote) = phone();
-        let socket = bench.thread.socket.as_fd().try_clone_to_owned().unwrap();
+        let socket = bench.thread.sockets.phones.as_fd();
+        let socket = socket.try_clone_to_owned().unwrap();
         // As when the thread was busy: the runtime has not looked since this came, and the exchange
         // ends at once.
         let stop = async {
@@ -1299,7 +1531,7 @@ mod tests {
         let (bench, _orders) = bench(false).await;
         let (phone, _) = phone();
         phone.send_to(b"000", bench.address).unwrap();
-        wait_for_a_packet(&bench.thread.socket);
+        wait_for_a_packet(&bench.thread.sockets.phones);
         drop(bench.events);
         let run = bench.thread.run(ready(()), &pulse);
         time::timeout(LONG, run).await.unwrap();
@@ -1311,8 +1543,12 @@ mod tests {
         let found = |files: &MadeUp| {
             let copy = files.power_cut(&mut types::Repeatable::new(1));
             let now = Clock::start().now().wall;
-            let Places { phones, homes } = Kept::open_somewhere(copy).read_phones(now);
-            assert_eq!(phones.len(), homes.len());
+            let Places {
+                phones,
+                homes,
+                lines,
+            } = Kept::open_somewhere(copy).read_phones(now);
+            assert_eq!((homes.len(), lines.len()), (phones.len(), phones.len()));
             phones.len()
         };
         let pulse = Pulse::default();
@@ -1572,7 +1808,7 @@ mod tests {
         let mut thread = NetworkThread {
             signalling: new_sip(Arc::new(crate::test_support::site())),
             clock: old.clock,
-            socket: old.socket,
+            sockets: old.sockets,
             has_room: old.has_room,
             rung: old.rung,
             orders: old.orders,
@@ -1582,6 +1818,9 @@ mod tests {
             before: old.before,
             early: old.early,
             has_site: old.has_site,
+            addresses: old.addresses,
+            names: old.names,
+            found: old.found,
             disk: old.disk,
             state: old.state,
         };
@@ -1703,7 +1942,7 @@ mod tests {
                     false => drop(bench.heard()),
                 }
                 phone.send_to(b"x", bench.address).unwrap();
-                bench.thread.socket.readable().await.unwrap();
+                bench.thread.sockets.phones.readable().await.unwrap();
                 bench.thread.read(&mut [0; 9]);
                 let expected = [Told::Busy(is_busy), Told::Received(path, 1)];
                 assert_eq!(bench.told.take(), expected);
@@ -1741,8 +1980,13 @@ mod tests {
             let places = Places {
                 phones: vec![was_here(1)],
                 homes: vec![home(1); 3],
+                lines: Vec::new(),
             };
-            let before = Before { places, attempts };
+            let before = Before {
+                places,
+                attempts,
+                may_sign_in: true,
+            };
             if is_late {
                 bench.thread.tell_the_disk();
                 assert_eq!((bench.told.take(), bench.events.next()), (vec![], None));
@@ -1780,8 +2024,13 @@ mod tests {
             let places = Places {
                 phones: vec![was_here(1)],
                 homes: vec![home(1)],
+                lines: Vec::new(),
             };
-            let before = Before { places, attempts };
+            let before = Before {
+                places,
+                attempts,
+                may_sign_in: true,
+            };
             if is_late {
                 bench.thread.disk.comes_late(before);
             } else {
@@ -1835,6 +2084,7 @@ mod tests {
                 address: at_home,
                 missing: Duration::from_secs(7),
             }],
+            lines: Vec::new(),
         };
         // The places are of an engine that did not write down with which password, or the phone has
         // another one by now.
@@ -1868,10 +2118,246 @@ mod tests {
             legs: 3,
             emergency_legs: 0,
             phones: vec![signed_in(device(1))],
+            lines: vec![line_status()],
             dropped: vec![(HERE.into(), 5)],
             strangers_may_call_anyway: true,
         };
         assert_eq!(seen.await, Ok(expected));
+    }
+
+    #[test]
+    fn a_line_is_as_it_is_since_a_time_of_day() {
+        let LineStatus { trunk, since, .. } = line_status();
+        assert_eq!(trunk, TrunkId(1));
+        assert_eq!(since, Timestamp::UNIX_EPOCH + Duration::from_secs(90));
+    }
+
+    impl Bench {
+        /// Opens ports for so many lines.
+        async fn with_lines(mut self, count: u16) -> (Self, Vec<SocketAddr>) {
+            let mut addresses = Vec::new();
+            for _ in 0..count {
+                let socket = UdpSocket::bind((HERE, 0)).await.unwrap();
+                addresses.push(socket.local_addr().unwrap());
+                self.thread.sockets.lines.push(socket);
+            }
+            (self, addresses)
+        }
+    }
+
+    /// Half of the buffer of one socket is in use, and that is the one with this time to live.
+    const IS_FULL: u32 = 7;
+
+    fn is_not_full(socket: &UdpSocket) -> bool {
+        socket.ttl().unwrap() != IS_FULL
+    }
+
+    /// Otherwise a flood that comes to one of them would keep all others from being called.
+    #[tokio::test]
+    async fn each_port_answers_for_itself_however_full_another_one_is() {
+        let (bench, _orders) = bench(false).await;
+        let (mut bench, lines) = bench.with_lines(2).await;
+        bench.thread.has_room = is_not_full;
+        let ports = [bench.address, lines[0], lines[1]];
+        for full in 0..3 {
+            for number in 0..3 {
+                let socket = bench.thread.sockets.get(number).unwrap();
+                let ttl = if number == full { IS_FULL } else { 64 };
+                socket.set_ttl(ttl).unwrap();
+            }
+            let (provider, remote) = phone();
+            for port in ports {
+                provider.send_to(b"x", port).unwrap();
+            }
+            for number in 0..3 {
+                wait_for_a_packet(bench.thread.sockets.get(number).unwrap());
+            }
+            bench.thread.read(&mut [0; 9]);
+            let told = [0, 1, 2].map(|socket| Told::Received(Path::Udp { socket, remote }, 1));
+            assert_eq!(bench.told.take(), told);
+            let answers = tokio::task::spawn_blocking(move || [hear(&provider), hear(&provider)]);
+            let expected = ports.into_iter().zip(0..).filter(|port| port.1 != full);
+            let expected: Vec<_> = expected.map(|port| (b"1".to_vec(), port.0)).collect();
+            assert_eq!(answers.await.unwrap(), expected[..]);
+        }
+    }
+
+    /// Nobody else can take what keeps a way open, because it goes to each line every few seconds.
+    #[tokio::test]
+    async fn without_room_no_way_through_a_router_is_kept_open() {
+        let answers = answers_without_room(knows_the_phone, &[b"keep open", b"xx"]).await;
+        assert_eq!(answers, [b"2"]);
+    }
+
+    /// Whoever says something at a port that there is not cannot be answered, and nothing breaks.
+    #[tokio::test]
+    async fn a_packet_for_a_port_that_is_not_there_is_lost() {
+        let (bench, _orders) = bench(false).await;
+        let (mut bench, _) = bench.with_lines(1).await;
+        let (phone, remote) = phone();
+        for socket in [2, 1] {
+            let path = Path::Udp { socket, remote };
+            bench.thread.step(|_, _, out| {
+                let packet = socket.to_string();
+                out.packets.push((path, packet.into()));
+            });
+        }
+        let first = tokio::task::spawn_blocking(move || hear(&phone).0);
+        assert_eq!(first.await.unwrap(), b"1");
+    }
+
+    /// In this order: nothing that is known from before may lead back to this machine.
+    #[tokio::test]
+    async fn at_the_start_lines_hear_of_this_machine_first() {
+        for may in [true, false] {
+            let pulse = Pulse::default();
+            let (mut bench, orders) = bench(false).await;
+            bench.thread.before.may_sign_in = may;
+            bench.thread.before.places.lines = vec![line_at(1)];
+            let (of_lines, told) = (bench.of_lines.clone(), bench.told.clone());
+            let watch = async {
+                while told.0.lock().unwrap().is_empty() {
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                let at_start = of_lines.take();
+                // Such as one in a VPN.
+                let more = Addresses::from([HERE.into(), [10, 8, 0, 1].into()]);
+                bench.machine.send(more).unwrap();
+                while of_lines.0.lock().unwrap().is_empty() {
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                drop(orders);
+                at_start
+            };
+            let run = bench.thread.run(pending(), &pulse);
+            let both = async { tokio::join!(run, watch) };
+            let ((), at_start) = time::timeout(LONG, both).await.unwrap();
+            assert_eq!(at_start, [OfLines::Machine(1), OfLines::MaySignIn(may)]);
+            assert_eq!(bench.of_lines.take(), [OfLines::Machine(2)]);
+            assert_eq!(bench.told.take(), [Told::Restored(0, 0)]);
+        }
+    }
+
+    /// One that breaks `Sip` does not end the thread.
+    #[tokio::test]
+    async fn a_line_hears_where_its_server_is() {
+        let pulse = Pulse::default();
+        let (bench, orders) = bench(false).await;
+        let nowhere = LineAt {
+            addresses: Vec::new(),
+            ..line_at(1)
+        };
+        let all = [nowhere, line_at(1), line_at(2)];
+        for found in &all {
+            bench.found.try_send(found.clone()).unwrap();
+        }
+        let of_lines = bench.of_lines.clone();
+        let watch = async {
+            while of_lines.0.lock().unwrap().len() < 1 + all.len() {
+                time::sleep(Duration::from_millis(1)).await;
+            }
+            drop(orders);
+        };
+        let run = bench.thread.run(pending(), &pulse);
+        let both = async { tokio::join!(run, watch) };
+        time::timeout(LONG, both).await.unwrap();
+        let expected = [OfLines::Machine(1)].into_iter();
+        let expected: Vec<_> = expected.chain(all.map(OfLines::IsAt)).collect();
+        assert_eq!(bench.of_lines.take(), expected);
+    }
+
+    /// Without a port for them, no line can be used, and no name server hears of them.
+    #[tokio::test]
+    async fn names_are_looked_up_for_the_site_that_is_in_use() {
+        for (ports, lines) in [(1, 1), (0, 0)] {
+            let (bench, _orders) = bench(false).await;
+            let (mut bench, _) = bench.with_lines(ports).await;
+            let mut use_site = |revision: u64| {
+                let mut site = crate::test_support::site();
+                site.revision = revision;
+                site.trunks[0].server = "sip.example".into();
+                let (use_it, _in_use) = mpsc::channel(1);
+                let order = Order::Site(Arc::new(site), ComesFrom::Server, use_it);
+                bench.thread.carry_out(order);
+                let is_new = bench.names.has_changed().unwrap();
+                (is_new, bench.names.borrow_and_update().len())
+            };
+            // One that breaks something is not in use.
+            assert_eq!(use_site(BROKEN.into()), (false, 0));
+            assert_eq!(use_site(3), (lines > 0, lines));
+            // Whoever changes a phone does not make anybody look up a name.
+            assert_eq!(use_site(4), (false, lines));
+        }
+    }
+
+    /// Most providers say no to a sign-out before they take it.
+    #[tokio::test]
+    async fn at_the_stop_lines_are_signed_out_and_what_they_say_is_read() {
+        let pulse = Pulse::default();
+        // After a failure the next engine is back at once, and signs in again.
+        for is_asked in [true, false] {
+            let (bench, orders) = bench(false).await;
+            let (mut bench, lines) = bench.with_lines(2).await;
+            bench.thread.signalling.lines = 2;
+            bench.thread.goodbye = LONG;
+            let clock = bench.thread.clock;
+            let ((phone, _), (provider, remote)) = (phone(), phone());
+            let events = bench.events;
+            let run = async {
+                match is_asked {
+                    true => bench.thread.run(ready(()), &pulse).await,
+                    false => bench.thread.run(pending(), &pulse).await,
+                }
+            };
+            let others = async {
+                while is_asked && events.next() != Some(Input::Stop) {
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                drop(orders);
+                // The thread notices that, and from then on no phone is read.
+                time::sleep(Duration::from_millis(50)).await;
+                phone.send_to(b"call", bench.address).unwrap();
+                for line in &lines {
+                    // Whoever serves this port has ended by itself without a line.
+                    let _ = provider.send_to(b"no", line);
+                }
+            };
+            time::timeout(LONG, async { tokio::join!(run, others) })
+                .await
+                .unwrap();
+            assert!(clock.now().since_start < LONG);
+            let answers = [1, 2].map(|socket| Told::Received(Path::Udp { socket, remote }, 2));
+            let answers = answers.into_iter().filter(|_| is_asked);
+            assert_eq!(bench.told.take(), answers.collect::<Vec<_>>());
+            let of_lines = bench.of_lines.take();
+            assert_eq!(of_lines.contains(&OfLines::SignOut), is_asked);
+        }
+    }
+
+    /// `Sip` says it once, and the exchange would go on calling over a line that is gone.
+    #[tokio::test]
+    async fn the_last_word_about_each_line_waits_for_room() {
+        use TrunkState::{NoReply, Ready, SignInFailed};
+        let pulse = Pulse::default();
+        let (mut bench, _orders) = bench(false).await;
+        bench.fill(Lane::Ordinary);
+        let is = |n, state| {
+            let trunk = TrunkId(n);
+            SignalEvent::Trunk { trunk, state }
+        };
+        for (n, state) in [(1, Ready), (2, SignInFailed), (1, NoReply), (2, Ready)] {
+            bench.says(is(n, state));
+        }
+        assert_eq!(bench.heard(), []);
+        let events = bench.events;
+        bench.thread.run(ready(()), &pulse).await;
+        let events: Vec<_> = std::iter::from_fn(|| events.next()).collect();
+        let expected = [
+            Input::Stop,
+            Input::Signal(is(1, NoReply)),
+            Input::Signal(is(2, Ready)),
+        ];
+        assert_eq!(events, expected);
     }
 
     #[tokio::test]

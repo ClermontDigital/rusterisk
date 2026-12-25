@@ -19,6 +19,7 @@ use tracing::{error, info, warn};
 use types::{FileSum, Now, Timestamp, limits};
 
 use self::{
+    machine::{Past, Whose},
     phones::Phones,
     record::{LeavesOut, Named, Record, Trying},
 };
@@ -27,10 +28,14 @@ use crate::{
     files::{self, Files},
 };
 
+mod machine;
 mod phones;
 mod record;
 
-pub use self::phones::Places;
+pub use self::{
+    machine::{Id, Machine},
+    phones::Places,
+};
 
 /// A site is good once the engine has run with it for this long.
 const GOOD_AFTER: Duration = Duration::from_secs(60);
@@ -266,6 +271,7 @@ pub struct Kept<F> {
     /// When a site that was left out gets another try.
     try_at: Option<Duration>,
     can_try: bool,
+    whose: Whose,
     phones: Phones,
     /// While the engine does not know which phones there are, that says nothing about where they
     /// are.
@@ -360,6 +366,7 @@ impl<F: Files> Kept<F> {
             again: None,
             try_at: None,
             can_try: false,
+            whose: Whose::default(),
             phones: Phones::default(),
             has_phones: true,
         }
@@ -384,6 +391,44 @@ impl<F: Files> Kept<F> {
         let in_use = self.in_use.as_ref()?;
         in_use.say_what_is_missing();
         Some(Arc::clone(&in_use.site))
+    }
+
+    /// Whether lines may sign in from this machine, or whether it is a copy of the one that does.
+    /// Comes after `choose`.
+    pub fn may_sign_in(&mut self, machine: &Machine) -> bool {
+        let past = match &self.in_use {
+            Some(in_use) => {
+                let has_none = !in_use.source.is_small() && in_use.site.trunks.is_empty();
+                has_none.then_some(Past::HadNoLine)
+            }
+            None => self.never_had_site().then_some(Past::HadNoLine),
+        };
+        let past = past.unwrap_or(Past::MayHaveLines);
+        let may = self.whose.decide(&self.files, machine, past);
+        let in_use = self.in_use.as_ref();
+        let has_lines = in_use.is_some_and(|it| !it.site.trunks.is_empty());
+        if let Some(warning) = self.whose.warning.filter(|_| has_lines || !may) {
+            warn!("{warning}");
+        }
+        self.catch_up(Duration::ZERO);
+        may
+    }
+
+    /// Also none of the format before.
+    fn never_had_site(&self) -> bool {
+        let formats = [FORMAT, FORMAT - 1];
+        let mut all = formats
+            .iter()
+            .flat_map(|format| Place::ALL.map(|place| place.path_in(*format)))
+            .chain(asides());
+        // If the disk does not say, there may be one.
+        !all.any(|path| self.is_there(&path).unwrap_or(true))
+    }
+
+    /// What is wrong with the ID of this machine, or whether it is a copy. That matters only if
+    /// there are lines.
+    pub fn about_machine(&self) -> Option<&'static str> {
+        self.whose.warning
     }
 
     /// The disk was so slow that the engine has begun without what `choose` has found. Unless the
@@ -904,6 +949,7 @@ impl<F: Files> Kept<F> {
     /// disk never has a site whose phones nobody has compared with it.
     fn catch_up(&mut self, now: Duration) {
         let results = [
+            self.whose.save(&self.files),
             self.trust(),
             self.save_list(),
             self.save_site(),
