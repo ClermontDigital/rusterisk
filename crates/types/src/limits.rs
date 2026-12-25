@@ -90,10 +90,11 @@ pub const ENDED_BYTES: usize = 4 * KB;
 pub const ENDED_TIME: Duration = Duration::from_secs(32);
 pub const ENDED_CALLS: usize = 500;
 
-// Calls to emergency services. Three are counted apart in all that follows: a device at the address
-// where it is signed in, the same device at all its other addresses together, and a stranger. That
-// is an address from which nobody has signed in, or over TLS the name of a phone that was given.
-// "All strangers" are two counts as well: those on local networks, and those over TLS.
+// Calls to emergency services. Three are counted apart in all that follows: a device at its home,
+// the same device at all its other addresses together, and a stranger. That is an address from
+// which nobody has signed in, or over TLS the name of a phone that was given. An app or a browser
+// counts once, wherever it is. "All strangers" are two counts as well: those on local networks, and
+// those over TLS.
 
 /// For a device, twice: see above.
 pub const EMERGENCY_CALLS_PER_DEVICE: usize = 2;

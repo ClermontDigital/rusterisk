@@ -50,12 +50,23 @@ pub enum Input {
     /// A site that has passed `link::check`.
     Site(Arc<Site>),
     ServerHere(bool),
-    /// Calls to emergency services from before a restart, so that calls back find their way.
-    Attempts(Vec<(Timestamp, Entry)>),
+    /// What the disk has of calls to emergency services from before the start, so that the counts go
+    /// on and calls back find their way. It comes once and all in one, the oldest first: a call
+    /// whose entries came apart would count twice.
+    Attempts(Vec<Earlier>),
     Drain(bool),
     /// The program is about to end. Every call ends now, also one to emergency services, because a
     /// phone that knows it can dial again at once. No new call begins.
     Stop,
+}
+
+/// An entry about a call for help from before the start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    pub at: Timestamp,
+    pub entry: Entry,
+    /// Whether signalling says that its device is at home at its address.
+    pub is_at_home: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,7 +276,7 @@ impl Exchange {
                 record,
                 from,
                 address,
-                is_at_home: _,
+                is_at_home,
                 dialled,
                 unknown: _,
                 shown,
@@ -276,6 +287,7 @@ impl Exchange {
                     record,
                     from,
                     address,
+                    is_at_home,
                     dialled,
                     shown,
                     sdp,
@@ -350,14 +362,14 @@ impl Exchange {
                 record,
                 from,
                 address,
-                is_at_home: _,
+                is_at_home,
                 dialled,
                 count,
             } => {
                 if emergency(&from, &dialled).is_ok() {
                     let mut attempt = Attempt::new(now, record, from, address, dialled);
                     attempt.more = count.saturating_sub(1);
-                    self.attempt(now, attempt, out);
+                    self.attempt(now, attempt, is_at_home, out);
                 }
             }
             // For later stages. Until then a phone hears that it cannot have this, and its call
@@ -478,12 +490,18 @@ impl Exchange {
             arrival.address,
             arrival.dialled,
         );
-        self.attempt(now, attempt, out);
+        self.attempt(now, attempt, arrival.is_at_home, out);
     }
 
     /// Each attempt to call for help is written down or counted, also after the end of all other
     /// calls. Nothing else happens here.
-    fn attempt(&mut self, now: Duration, mut attempt: Attempt, out: &mut Vec<Output>) {
+    fn attempt(
+        &mut self,
+        now: Duration,
+        mut attempt: Attempt,
+        is_at_home: bool,
+        out: &mut Vec<Output>,
+    ) {
         #[cfg(any(test, feature = "faults"))]
         let breaks = std::mem::take(&mut self.breaks_an_office);
         // If this breaks, nobody knows the office, and the call goes on all the same.
@@ -493,13 +511,9 @@ impl Exchange {
             office(site, &attempt.by, attempt.address)
         });
         attempt.office = office.flatten();
-        let home = match &attempt.by {
-            Caller::Device(id) => self.places.get(id).map(|place| place.address),
-            Caller::Stranger(_) | Caller::Trunk(_) => None,
-        };
         let whole = attempt.clone();
         let is_counted = self.count(now, out, |crowd| {
-            let whose = crowd.whose(now, &attempt.by, attempt.address, home);
+            let whose = crowd.whose(now, &attempt.by, attempt.address, is_at_home);
             let record = attempt.record;
             let entry = crowd.hear(now, &whose, attempt);
             // No line can take it yet, so nothing more comes.
