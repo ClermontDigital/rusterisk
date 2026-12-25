@@ -43,6 +43,7 @@ Some things need a person, and nobody has looked at them yet. Somebody has to, b
 
 - **The dialog with the password of a new phone, with a screen reader.** Is what it says about the call engine read out when it changes? It points to the notices at the top of the page. They are behind the dialog, and a screen reader does not reach them while it is open.
 - **A notice that comes and goes, with VoiceOver and with NVDA.** Only the new one should be read out, once, and with its button.
+- **The notice about desk phones in two places, with VoiceOver and with NVDA.** Its title should be read out when it comes, and its list should not be read out again when only the addresses change.
 - **A laptop that wakes from sleep.** What was so before has to be gone about 4 seconds after the page runs again, unless the server answers by then. How long does "The Rusterisk server does not answer" stay until the network is back?
 - **The band about emergency services with four notices below it, on a narrow phone.** How much of the page is left? Does the band stand out from the notices, in light and in dark?
 - **Playing a recording,** once the call engine takes messages, from the server itself and not from `npm run dev`, which does not send the policy.
