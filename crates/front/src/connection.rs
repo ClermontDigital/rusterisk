@@ -218,7 +218,7 @@ impl Drop for Visit {
         let front = &self.front;
         front.places.leave(self.place);
         if let Some(left) = self.left.take() {
-            front.leaving.keep(left, Instant::now());
+            front.leaving.keep(left, *self.peer.ip(), Instant::now());
         }
         if front.leaves() || self.own {
             // The front ends, and says once how many connections end with it. And the question
