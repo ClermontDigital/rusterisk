@@ -59,6 +59,13 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+/// What the certificate program shares with the front, so that both say the same of a name and of a
+/// file.
+pub use crate::{
+    certificates::{CURRENT, Life, PREVIOUS, PROOF, Refused, check, check_current, read},
+    settings::{Role, StartError, client_name},
+};
+
 use crate::{
     certificates::{Keeper, Shown},
     connection::{Visit, serve},
@@ -67,7 +74,7 @@ use crate::{
     log::Log,
     places::Places,
     problem::{Problem, Refusal, Writer},
-    settings::{Role, Settings, StartError},
+    settings::Settings,
     tls::{End, Tls},
 };
 
