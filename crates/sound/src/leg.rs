@@ -27,8 +27,9 @@ use crate::{
 /// at once.
 const CATCH_UP: Duration = Duration::from_millis(100);
 
-/// After this long without a packet for it, a line hears silence. On Wi-Fi, packets of a phone can come some hundred milliseconds late and then all at once.
-/// Behind silence they would be heard later than they are, and each time later still.
+/// After this long without a packet for it, a line hears silence. On Wi-Fi, packets of a phone can
+/// come some hundred milliseconds late and then all at once. Behind silence they would be heard later
+/// than they are, and each time later still.
 const GAP: Duration = Duration::from_secs(1);
 
 /// What a leg does by the clock.
