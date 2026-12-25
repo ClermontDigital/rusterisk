@@ -42,6 +42,8 @@ const PHONES_EVERY: Duration = Duration::from_secs(5);
 /// How long phones have to hear that their calls have ended, when the engine stops or a part of it
 /// has failed. It is enough for one repeat.
 pub const GOODBYE: Duration = Duration::from_secs(1);
+/// How long it waits at the start until it can send. That is a moment, and never this long.
+const CAN_SEND_WITHIN: Duration = Duration::from_secs(1);
 
 /// What the exchange wants of this thread.
 #[derive(Debug)]
@@ -226,6 +228,9 @@ impl<S: Signalling> NetworkThread<S> {
         let mut end = None;
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
+        // Until the runtime has looked at a new socket once, nothing can be sent. So whoever has called
+        // before the start would get no answer.
+        let _ = time::timeout(CAN_SEND_WITHIN, self.socket.writable()).await;
         let before = mem::take(&mut self.before);
         if self.has_site {
             self.take_up(before);
@@ -921,16 +926,17 @@ mod tests {
         let pulse = Pulse::default();
         let (mut bench, orders) = bench(false).await;
         bench.thread.before.places.homes = vec![home(1)];
-        let [(_other, there), (phone, remote)] = [phone(), phone()];
+        let [(early, there), (phone, remote)] = [phone(), phone()];
         bench.thread.early = vec![(there, [b'x'; 3].into()), (there, [b'x'; 2].into())];
         phone.send_to(b"x", bench.address).unwrap();
-        let answer = tokio::task::spawn_blocking(move || {
+        let answers = tokio::task::spawn_blocking(move || {
             hear(&phone);
             drop(orders);
+            [hear(&early).0, hear(&early).0]
         });
         let run = bench.thread.run(pending(), &pulse);
         time::timeout(LONG, run).await.unwrap();
-        answer.await.unwrap();
+        assert_eq!(answers.await.unwrap(), [b"3", b"2"]);
         let received = |remote, length| Told::Received(Path::Udp { socket: 0, remote }, length);
         let expected = [
             Told::Restored(0, 1),
