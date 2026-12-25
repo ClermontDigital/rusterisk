@@ -200,7 +200,7 @@ def a_full_front(office, again, *more):
         yield asset
     finally:
         host("clients-go")
-    host("server")
+        host("server")
     office.agree(again)
 
 
@@ -222,8 +222,8 @@ def newcomers_at_once(office, again):
 
 
 def newcomers_on_a_slow_machine(office, again):
-    """The server gives a front one second to say whose connection it is, and ends it otherwise. So
-    whoever is not served in time gets no page, and then b21 fails.
+    """The front gives each of them 5 seconds for the handshake, and the server a second for a place.
+    So whoever is not served in time gets no page, and then b21 fails.
     """
     with a_full_front(office, again, "unasked"):
         share = {who: host("slow", who) for who in ("busy-front", "server")}
@@ -250,6 +250,8 @@ def an_address_for_everybody(office, again):
         for _ in range(BURSTS):  # each time, one of the crowd goes, and comes back
             wait_until_the_crowd_has_every_place()
             took.append(somebody_else("busy-front", asset))
+            # Or this has tried nothing.
+            wait_until_the_crowd_has(lambda has: sum(has) < PLACES, 5, "one place fewer")
     finally:
         host("clients-go")
     office.agree(again)
@@ -348,7 +350,7 @@ def server_is_away(office, again):
             time.sleep(away)
             comes_back("server")
         office.agree(again)
-        told.append(who_waited(list(visits), gone, away > AWAY))
+        told.append(who_waited(list(visits), gone, away))
     return "\n".join(told)
 
 
@@ -368,7 +370,7 @@ def visit(after):
     return came, took, got
 
 
-def who_waited(visits, gone, some_too_long):
+def who_waited(visits, gone, away):
     """Whether each had the page as soon as there was one, or was let go before that."""
     pages = [came + took for came, took, got in visits if got == 200]
     check(pages, f"nobody has had a page: {visits}")
@@ -380,14 +382,16 @@ def who_waited(visits, gone, some_too_long):
             # The front looks for the server ten times in a second.
             right = AWAY - 1 < took < AWAY + 1 and came + took < back + 0.5
         elif came < back:
-            waited.append(took)
             right = took < AWAY + 1
         else:
             right = took < NEWCOMER_WAITS
+        # Before that moment nobody had told the server to come back.
+        if got == 200 and came < gone + away:
+            waited.append(took)
         check(right, f"the first page came {back - gone:.1f} s after the server had gone. Somebody "
                      f"who came after {came - gone:.1f} s got {got}, and that took {took:.1f} s")
-    check(waited, "nobody has waited for the server")
-    if some_too_long:
+    check(waited, "nobody who came while the server was away has had the page")
+    if away > AWAY:
         check(let_go, "nobody was let go, and the server was away for so long")
         check(max(waited) > AWAY - 2, f"nobody has waited for longer than {max(waited):.1f} s")
     others = f", and {len(let_go)} were let go, the first after {min(let_go):.1f} s" if let_go else ""
@@ -403,12 +407,14 @@ def nobody_reads(office):
     browser = Browser("", "front", asset)
     wait_until(browser.ask, 10, "nothing to go any more")
     stuck_at, enough = browser.went_at, browser.sent + MORE
+    heard = []
 
     def is_heard_again():
         """What it says has nobody to go to now, so the front takes it all."""
         with contextlib.suppress(ssl.SSLWantWriteError):
             while browser.sent < enough:
                 browser.send()
+                heard.append(time.monotonic())
         return browser.sent >= enough
 
     def is_let_go():
@@ -421,7 +427,7 @@ def nobody_reads(office):
         return False
 
     wait_until(is_heard_again, SERVER_LETS_GO + 5, "the server to let go of it")
-    alone_at = time.monotonic()
+    alone_at = heard[0]
     wait_until(is_let_go, FRONT_LETS_GO + 5, "the front to let go of it")
     server, front = alone_at - stuck_at, time.monotonic() - alone_at
     browser.connection.close()
