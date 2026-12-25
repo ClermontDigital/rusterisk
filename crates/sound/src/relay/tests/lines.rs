@@ -11,6 +11,8 @@ const GAP: Duration = SECOND;
 
 /// Our address outside.
 const PUBLIC: &str = "198.51.100.10";
+/// One more that this machine has. Nobody has set it.
+const IN_VPN: &str = "10.50.0.2";
 /// Of the provider.
 const NETWORK: &str = "203.0.113.0/24";
 const LINE_IP: &str = "203.0.113.5";
@@ -83,6 +85,7 @@ impl Outside {
     ) -> (Self, String) {
         let mut bench = Bench::new([10000, 10002]);
         bench.sound.public(public.map(ip));
+        bench.sound.machine([ip(IN_VPN)]);
         let local = ["192.168.0.0/16", "198.51.100.64/26"];
         bench.sound.local = local.map(|net| net.parse::<Net>().unwrap()).into();
         bench.open(A, A_IP);
@@ -355,6 +358,41 @@ fn no_list_brings_the_sound_of_a_line_to_this_machine_or_to_nobody() {
             call.answers_in_vain(&sdp(address, 9000, "8"), Unusable::Malformed);
             assert_eq!(call.to(), None, "{address}");
             assert!(!call.is_heard(&there), "{address}");
+        }
+    }
+}
+
+/// One of them can be in the network of the provider, and it can come during a call.
+#[test]
+fn no_line_is_at_any_address_of_this_machine() {
+    let there = |address: &str| format!("{address}:9000");
+    let malformed = Unusable::Malformed;
+    for is_emergency in [false, true] {
+        let begun = |network| Outside::begun_in(network, is_emergency, false, Some(PUBLIC)).0;
+        let mut call = begun("10.50.0.0/24");
+        call.answers_in_vain(&sdp(IN_VPN, 9000, "8"), malformed);
+        let new = "10.50.0.3";
+        call.bench.sound.machine([IN_VPN, new].map(ip));
+        for ours in [IN_VPN, new] {
+            call.answers_in_vain(&sdp(ours, 9000, "8"), malformed);
+            assert!(!call.is_heard(&there(ours)), "{ours}");
+        }
+        let theirs = "10.50.0.7";
+        call.answers(&sdp(theirs, 9000, "8"));
+        call.bench.make_answer(A, B);
+        assert_eq!(call.to(), Some(there(theirs)));
+        assert!(call.is_heard(&there(theirs)));
+
+        // The two that are set count in any case, also when the public one is another one now.
+        for (set, public) in [(OFFICE, PUBLIC), (PUBLIC, PUBLIC), (LINE_IP, LINE_IP)] {
+            let mut call = begun("0.0.0.0/0");
+            call.bench.sound.public(Some(ip(public)));
+            for ours in [set, IN_VPN] {
+                call.answers_in_vain(&sdp(ours, 9000, "8"), malformed);
+            }
+            call.bench.sound.machine([]);
+            call.answers_in_vain(&sdp(set, 9000, "8"), malformed);
+            call.answers(&sdp(IN_VPN, 9000, "8"));
         }
     }
 }
