@@ -2,7 +2,7 @@
 //! it.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
@@ -131,6 +131,11 @@ impl Registrar {
     /// Whether a phone is signed in at this address.
     pub fn knows(&self, address: IpAddr) -> bool {
         self.known.has(address)
+    }
+
+    /// The addresses at which no phone is signed in any more since this was last asked.
+    pub fn gone(&mut self) -> BTreeSet<IpAddr> {
+        self.known.gone()
     }
 
     /// The device has no other place then.
