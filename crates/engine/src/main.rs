@@ -479,6 +479,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             crowd: crowd.clone(),
             goodbye,
             before: self.before,
+            has_site: self.link.site.is_some(),
             disk: self.disk.clone(),
             state: network::State::default(),
         };
