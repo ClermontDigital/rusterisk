@@ -32,6 +32,13 @@ const TEXTS: Record<string, string> = {
   invalid_order:
     "Somebody else has added or removed a line meanwhile. Close this, open it again and choose " +
     "the order anew.",
+  not_proven:
+    "Nothing was saved, because all three have to be right. If one of them is not, ask the " +
+    "provider, and try the line again after that.",
+  no_test_call:
+    "The server knows of no such call on this line. Call a mobile phone from an extension that " +
+    "shows the main number of the line, talk in both directions, hang up, and try this again. A " +
+    "call from before the last change of the line does not count, and none that is older than a day.",
   invalid_secret: "A password has 1 to 128 characters, all in one line.",
   password_needed:
     "Enter the password as well. The saved one counts only for the server that it was entered for, " +

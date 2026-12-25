@@ -1,8 +1,17 @@
 import { Fragment, useState } from "react";
 
-import { api, type LineList, type LineSignIn, type Office, type PhoneLine } from "../api.ts";
+import {
+  api,
+  type LineList,
+  type LineNow,
+  type LineSignIn,
+  type Office,
+  type PhoneLine,
+} from "../api.ts";
+import { apart } from "../extensions.ts";
 import { extensionName, type Places } from "../groups.ts";
 import {
+  ALL_IS_DONE,
   callsTo,
   FIELDS,
   inWords,
@@ -11,19 +20,22 @@ import {
   missingForHelp,
   SOUND_PORTS,
   textForProvider,
+  troubles,
+  useOf,
 } from "../lines.ts";
 import { canBeShown } from "../numbers.ts";
 import { shownNumber } from "../our-numbers.ts";
-import { date } from "../time.ts";
+import { date, shortTime } from "../time.ts";
 import { Button, LoadState } from "../ui/form.tsx";
 import { useLoad } from "../ui/hooks.ts";
 import { ChangeLine, RemoveLine, RenameLine } from "../ui/line-dialogs.tsx";
 import { Link, navigate, PageTitle } from "../ui/navigation.tsx";
 import { ChangeMainNumber } from "../ui/number-dialogs.tsx";
+import { ProveLine, TakeBackProof } from "../ui/proof-dialogs.tsx";
 import { CopyButton } from "../ui/secret.tsx";
-import { NotUsed } from "./lines.tsx";
+import { HowItIs, NotUsed } from "./lines.tsx";
 
-type Open = "rename" | "change" | "remove" | "main-number";
+type Open = "rename" | "change" | "remove" | "main-number" | "prove" | "take-back";
 
 export function LinePage({ id }: { id: number }) {
   const lines = useLoad(api.lines);
@@ -71,6 +83,7 @@ export function LinePage({ id }: { id: number }) {
       <LoadState loaded={lines} />
       <LoadState loaded={offices} />
       <NotUsed list={data} what="Lines" />
+      {line.state !== "not_used_yet" && <Now line={line} list={data} />}
 
       <h2>For the provider and the firewall</h2>
       <Access line={line} list={data} />
@@ -100,7 +113,25 @@ export function LinePage({ id }: { id: number }) {
 
       <h2>Calls to 000</h2>
       <ForHelp line={line} places={places} />
+      {line.state !== "not_used_yet" && (
+        <div className="buttons">
+          {line.proof === null ? (
+            <Button onClick={() => setOpen("prove")}>Try this line</Button>
+          ) : (
+            <Button onClick={() => setOpen("take-back")}>Something was wrong after all</Button>
+          )}
+        </div>
+      )}
 
+      {open === "prove" && (
+        <ProveLine
+          line={line}
+          office={officeOf(line, all ?? [])}
+          onChanged={reload}
+          onClose={close}
+        />
+      )}
+      {open === "take-back" && <TakeBackProof line={line} onChanged={reload} onClose={close} />}
       {open === "rename" && <RenameLine line={line} onChanged={reload} onClose={close} />}
       {open === "change" && all !== null && (
         <ChangeLine line={line} list={data} offices={all} onChanged={reload} onClose={close} />
@@ -126,6 +157,77 @@ export function LinePage({ id }: { id: number }) {
           onClose={close}
         />
       )}
+    </>
+  );
+}
+
+function officeOf({ office }: PhoneLine, offices: Office[]): string {
+  const known = offices.find(({ id }) => id === office);
+  return known === undefined ? "its office" : apart(known.name);
+}
+
+/** What the call engine says of the line. */
+function Now({ line, list }: { line: PhoneLine; list: LineList }) {
+  const { now } = line;
+  const use = useOf(line);
+  return (
+    <>
+      <h2>How it is now</h2>
+      <HowItIs line={line} />
+      {troubles(line).map((text) => (
+        <p key={text}>{text}</p>
+      ))}
+      {now !== null && (
+        <>
+          <p>
+            That has been so since {shortTime(now.since)}. {use}
+          </p>
+          <SeenAt now={now} list={list} />
+          <Unlisted
+            what="The provider also uses these addresses, which are not in its networks here. Calls from there do not get in:"
+            items={now.unlisted}
+          />
+          <Unlisted
+            what="These numbers were called on this line, and are not among your numbers here:"
+            items={now.unknown}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
+/** With another address, calls can be without sound. */
+function SeenAt({ now, list: { our_address: ours } }: { now: LineNow; list: LineList }) {
+  if (now.seen_at === null) return null;
+  return (
+    <p>
+      The provider sees this phone system at <span className="mono">{now.seen_at}</span>
+      {now.seen_port !== null && (
+        <>
+          , port <span className="mono">{now.seen_port}</span>
+        </>
+      )}
+      .
+      {ours !== null &&
+        ours !== now.seen_at &&
+        " That is not the address that is set here, so calls may be without sound. Ask whoever runs the server to look at RUSTERISK_EXTERNAL_ADDRESS."}
+    </p>
+  );
+}
+
+/** Without a button to add them, because nobody should do that only because they stand here. */
+function Unlisted({ what, items }: { what: string; items: string[] }) {
+  if (items.length === 0) return null;
+  return (
+    <>
+      <p>{what}</p>
+      <ul className="listed mono">
+        {items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+      <p>Compare this with your provider's letter.</p>
     </>
   );
 }
@@ -239,6 +341,13 @@ function ForHelp({ line, places }: { line: PhoneLine; places: Places }) {
           rung, and so is the phone that called them.
         </p>
       )}
+      {line.proof !== null && (
+        <p>
+          {line.proof.by === "" ? "Somebody" : apart(line.proof.by)} has tried this line on{" "}
+          {date(line.proof.at)}, and all was right.
+        </p>
+      )}
+      {reasons.length === 0 && <p>{ALL_IS_DONE}</p>}
       {reasons.length > 0 && (
         <>
           <p>Do not rely on this line for calls to 000:</p>

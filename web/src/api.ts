@@ -119,11 +119,13 @@ export interface Status {
     /** Whether apps can connect to it. */
     takes_apps?: boolean;
     /**
-     * How many phones are in ordinary calls, and how many are in calls to emergency services. Each
-     * phone counts in one of the two, so nobody is on the phone only when both are 0.
+     * How many phones are in ordinary calls, and how many are in calls to emergency services. A
+     * call on a phone line counts as one more. Nobody is on the phone only when both are 0.
      */
     legs: number;
     emergency_legs: number;
+    /** How many are signed in. */
+    phones?: number;
     warnings: string[];
   } | null;
   /** What a call to emergency services would find, for each office. Null while nobody knows. */
@@ -182,6 +184,8 @@ export interface OfficeEmergency {
   name?: string | null;
   /** One of its own lines answers, only one of another office does, none does, or none is set. */
   state: "line_answers" | "other_office" | "no_line_answers" | "no_route";
+  /** Whether nothing is missing on the line that a call for help takes first. */
+  ready?: boolean;
 }
 
 export interface SetAside {
@@ -363,6 +367,33 @@ export interface LineSettings {
   main_number: string;
 }
 
+/** What the call engine says of a line. */
+export interface LineNow {
+  /** When its state became this one. */
+  since: string;
+  calls: number;
+  /** In the last 24 hours. */
+  minutes: number;
+  /** Where the provider sees us, if it says so. */
+  seen_at: string | null;
+  seen_port: number | null;
+  signed_in_elsewhere: boolean;
+  /** It does not sign in, because this machine may be a copy. */
+  held_back: boolean;
+  why_failed: string | null;
+  /** Addresses that the provider uses and that are not in its networks. */
+  unlisted: string[];
+  /** Numbers that were called on it and are none of ours. */
+  unknown: string[];
+}
+
+/** What somebody says who has tried a line with a call to a mobile phone. */
+export interface Tried {
+  both_heard: boolean;
+  number_shown: boolean;
+  address_right: boolean;
+}
+
 /** A line to a phone provider. */
 export interface PhoneLine extends Omit<LineSettings, "sign_in"> {
   id: number;
@@ -375,7 +406,12 @@ export interface PhoneLine extends Omit<LineSettings, "sign_in"> {
   target: NumberTarget;
   /** Which extension is rung when emergency services call back, besides the phone that called. */
   callback: string | null;
-  state: "not_used_yet" | null;
+  /** Null while nobody knows. */
+  state: "not_used_yet" | "ready" | "sign_in_failed" | "no_reply" | "no_address" | null;
+  /** Null while nobody knows, and as long as no line is used. */
+  now: LineNow | null;
+  /** Who has tried it as it is. The name is empty if it was nobody with an account. */
+  proof: { at: string; by: string } | null;
   /** Why calls to emergency services over it are not certain. A server may know more reasons. */
   emergency_missing: string[];
 }
@@ -389,6 +425,8 @@ export interface LineList {
   our_address: string | null;
   /** The port that the next line gets. Null: there is no room for one. */
   next_port: number | null;
+  /** By all calls to the outside in the last 24 hours. Null while nobody knows. */
+  minutes_used: number | null;
   items: PhoneLine[];
 }
 
@@ -799,6 +837,10 @@ export const api = {
     asked<LinesApplied>("PUT", `${LINES}/${id}/emergency`, { callback }, confirm, LINES),
   removeCallback: (id: number, without: Without, confirm: Confirmation | null) =>
     asked<LinesApplied>("DELETE", `${LINES}/${id}/emergency`, without, confirm, LINES),
+  proveLine: (id: number, tried: Tried, confirm: Confirmation | null) =>
+    asked<LinesApplied>("PUT", `${LINES}/${id}/proof`, tried, confirm, LINES),
+  takeBackProof: (id: number) =>
+    request<LinesApplied>("DELETE", `${LINES}/${id}/proof`, { shownBy: LINES }),
   orderLines: (lines: number[], confirm: Confirmation | null) =>
     asked<LinesApplied>("PUT", `${LINES}/order`, { lines }, confirm, LINES),
   renameLine: (id: number, name: string) =>

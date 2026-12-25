@@ -19,6 +19,7 @@ use crate::{
     lines::{LINES, first, with_lines},
     people::{self, Authenticator, Browser, Person, SITE, wait_for_the_next_code},
     support::{Message, PATIENCE, Response, TestServer, until},
+    used_lines::{calls_a_mobile, in_trouble, office, once, ready},
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/answers.json");
@@ -105,6 +106,8 @@ async fn answers() -> Value {
     all.extend(about_numbers().await);
     let (routes, no_phone) = about_routes().await;
     all.extend(routes);
+    let (used, untried, tried) = about_a_used_line().await;
+    all.extend(used);
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
     statuses.push(("held", about_a_held_database().await));
@@ -113,6 +116,8 @@ async fn answers() -> Value {
     statuses.push(("second_places", about_second_places().await));
     statuses.push(("line_password", no_password));
     statuses.push(("callback_without_phone", no_phone));
+    statuses.push(("line_untried", untried));
+    statuses.push(("line_tried", tried));
     statuses.extend(about_the_server().await);
     all.push(("GET status", Value::from_iter(statuses)));
     Value::from_iter(all)
@@ -516,6 +521,58 @@ async fn about_routes() -> (Answers, Value) {
         ("audit entries of routes", entries.into()),
     ];
     (all, no_phone)
+}
+
+/// A line that an engine uses, before and after somebody has tried it, and the status both times.
+async fn about_a_used_line() -> (Answers, Value, Value) {
+    let (test, mut alice, id) = office().await;
+    let line = format!("{LINES}/{id}");
+    let proof = format!("{line}/proof");
+    let is_ready = json!("ready");
+    let said =
+        |right: bool| json!({"both_heard": true, "number_shown": true, "address_right": right});
+    test.engine.has_line("Reception", in_trouble());
+    once(&test, &mut alice, &is_ready).await;
+    let trouble = read(&test, &mut alice, "lines").await;
+
+    let untried = read(&test, &mut alice, "status").await;
+    let mut refused = Vec::new();
+    for right in [false, true] {
+        let answer = alice.call(&test, "PUT", &proof, said(right)).await;
+        assert!(matches!(answer.status, 400 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    test.engine.has_line("Reception", ready());
+    calls_a_mobile(&test, &id);
+    until(async || test.engine.unconfirmed() == 0).await;
+    let proven = confirmed(&test, &mut alice, "PUT", &proof, said(true)).await;
+    let mut entries = vec![newest_entry(&test, &mut alice).await];
+    // The engine says it a moment later.
+    let is_new = |lines: &Value| lines["items"][0]["now"]["held_back"] == false;
+    let mut lines = read(&test, &mut alice, "lines").await;
+    let changes = async {
+        while !is_new(&lines) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            lines = read(&test, &mut alice, "lines").await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, changes).await.unwrap();
+    let tried = read(&test, &mut alice, "status").await;
+    let other = json!({"server": "sip.another.example"});
+    let answer = alice.call(&test, "PATCH", &line, other).await;
+    assert_eq!(answer.status, 403, "{answer:?}");
+    refused.push(answer.json());
+    let taken_back = good(alice.call(&test, "DELETE", &proof, Value::Null).await);
+    entries.push(newest_entry(&test, &mut alice).await);
+    let all = vec![
+        ("GET lines, one in trouble", trouble),
+        ("GET lines, one that was tried", lines),
+        ("PUT lines/1/proof", proven),
+        ("DELETE lines/1/proof", taken_back),
+        ("errors about proofs", refused.into()),
+        ("audit entries of proofs", entries.into()),
+    ];
+    (all, untried, tried)
 }
 
 /// Three numbers of one line, what is refused about one, and what is written down about them.

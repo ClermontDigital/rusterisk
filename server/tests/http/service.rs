@@ -317,6 +317,7 @@ async fn the_status_has_what_the_engine_says() {
         "version": "0.1.0",
         "legs": 0,
         "emergency_legs": 0,
+        "phones": 0,
         "memory_kb": 40_000,
         "processor_ms": 1_500,
         "takes_apps": false,

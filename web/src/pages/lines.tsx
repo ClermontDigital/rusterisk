@@ -6,9 +6,11 @@ import type { Places } from "../groups.ts";
 import {
   callsTo,
   count,
+  howItIs,
   LEAST_MINUTES,
   NOBODY_CHOSEN,
   settingFor,
+  usedOf,
   whatCanBeCalled,
   whileNotUsed,
 } from "../lines.ts";
@@ -92,6 +94,9 @@ export function LinesPage() {
                 {whatCanBeCalled(limits.data.allowed)}
               </p>
               {own !== null && <p>{own}</p>}
+              {typeof data?.minutes_used === "number" && (
+                <p>{usedOf(data.minutes_used, limits.data.minutes_a_day)}</p>
+              )}
               <div className="buttons">
                 <Button onClick={() => setOpen("limits")}>Change the limits</Button>
               </div>
@@ -170,6 +175,18 @@ export function SettingsMissing({ missing }: { missing: string[] }) {
   );
 }
 
+/** Without a sign for "good": that the provider answers says nothing about calls. */
+export function HowItIs({ line }: { line: PhoneLine }) {
+  const text = howItIs(line);
+  if (line.state === "ready" || line.state === null) return <p>{text}</p>;
+  return (
+    <p className="error">
+      <WarningIcon />
+      <span>{text}</span>
+    </p>
+  );
+}
+
 interface RowProps {
   line: PhoneLine;
   offices: Office[];
@@ -190,6 +207,7 @@ function LineRow({ line, offices, places }: RowProps) {
           <span className="mono">{line.server}</span>
           {line.state === "not_used_yet" && ", not in use yet"}
         </p>
+        {line.state !== "not_used_yet" && <HowItIs line={line} />}
         {line.callback === null && <p>{NOBODY_CHOSEN}</p>}
       </div>
     </li>

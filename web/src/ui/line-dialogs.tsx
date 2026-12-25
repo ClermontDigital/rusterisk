@@ -33,7 +33,7 @@ import {
   ProviderFields,
 } from "./line-form.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
-import { MeansForHelp, MeansIt, useLastRoute } from "./route-dialogs.tsx";
+import { EndsCalls, MeansForHelp, MeansIt, useLastRoute } from "./route-dialogs.tsx";
 
 interface Props {
   onChanged: () => void;
@@ -175,7 +175,7 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
           ))}
         </dl>
         {changed.sign_in === null && <p>The password of this line is deleted here.</p>}
-        {list.lines === "used" && <p>This can end the calls that are on this line now.</p>}
+        <EndsCalls steps={steps} />
         <MeansForHelp {...{ steps, list }} />
       </ConfirmStep>
     </>
@@ -241,6 +241,7 @@ export function RemoveLine({ line, list, offices, onChanged, onClose }: LineProp
       </Dialog>
       <ConfirmStep steps={steps} title={title} act="Remove line" busy="Removing">
         {what}
+        <EndsCalls steps={steps} />
         <MeansForHelp {...{ steps, list }} />
       </ConfirmStep>
     </>

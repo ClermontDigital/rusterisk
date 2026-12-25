@@ -1,7 +1,7 @@
 // What every page has to say about the state of the phone system.
 
 import type { Extension, Platform, Problem, ServiceState, Status } from "./api.ts";
-import { CANNOT_TELL } from "./emergency.ts";
+import { CANNOT_TELL, officeNames } from "./emergency.ts";
 import {
   APPS,
   GROUP,
@@ -120,6 +120,7 @@ export function notices(
     ...problems(known),
     ...linePasswords(known),
     ...callsBack(known),
+    ...notReady(known),
     ...journal(known),
     ...settings(known),
     ...waking(known, paired),
@@ -139,13 +140,12 @@ const UNREADABLE: Notice = {
 function otherOffice({ emergency }: Status): Notice[] {
   const offices = (emergency ?? []).filter(({ state }) => state === "other_office");
   if (offices.length === 0) return [];
-  const names = sentenceList(offices.map(({ office }) => String(office)));
   return [
     {
       id: "other-office",
       title: "Emergency services may send help to the wrong address",
       text:
-        `No phone line of ${offices.length === 1 ? "office" : "offices"} ${names} answers. Calls ` +
+        `No phone line of ${officeNames(offices)} answers. Calls ` +
         "to emergency services from there go out on a line of another office, and show its " +
         "address. Whoever calls has to say where they are.",
       isAboutHelp: true,
@@ -339,7 +339,7 @@ export function whoIsCalling(status: Status | null): string {
   const { legs: others, emergency_legs: urgent } = said;
   if (urgent === 0) {
     if (others === 0) return "Nobody is on the phone now.";
-    return others === 1 ? "1 phone is in a call now." : `${others} phones are in calls now.`;
+    return `${others} ${others === 1 ? "phone or phone line is in a call" : "phones and phone lines are in calls"} now.`;
   }
   // This comes first, because it decides.
   const forHelp =
@@ -524,6 +524,23 @@ function callsBack({ callback_without_phone }: Status): Notice[] {
       title: "The extension for calls back from emergency services has no phone",
       text: 'Add a phone to it, or choose another one on the page "Calls to 000".',
       items: lines.map(({ name, extension }) => `${apart(name)}: extension ${extension}`),
+    },
+  ];
+}
+
+/** A line answers there, and that alone says little. */
+function notReady({ emergency }: Status): Notice[] {
+  const offices = (emergency ?? []).filter(
+    ({ state, ready }) => state === "line_answers" && ready === false,
+  );
+  if (offices.length === 0) return [];
+  return [
+    {
+      id: "not-ready",
+      title: "Do not count on calls to 000 yet",
+      text:
+        `A phone line of ${officeNames(offices)} answers, but something is still missing there. ` +
+        'The page "Calls to 000" says what it is. Never try it by calling 000.',
     },
   ];
 }

@@ -85,10 +85,72 @@ export function callsTo(number: string, target: NumberTarget, places: Places): s
 
 export const NOBODY_CHOSEN = "Nobody has chosen who is rung when emergency services call back.";
 
+const STATES: Record<string, string> = {
+  ready: "The provider answers.",
+  sign_in_failed: "The provider does not let this line sign in.",
+  no_reply: "The provider does not answer.",
+  no_address: "The name of the provider's server leads nowhere.",
+};
+const NOT_SAID = "The call engine has not said yet how this line is.";
+
+/** How a line is, as a whole sentence. Never that it "works", because nobody here can know that. */
+export function howItIs({ state }: PhoneLine): string {
+  if (state === null) return NOT_SAID;
+  return STATES[state] ?? "This page does not know what the server says about this line.";
+}
+
+/** What is wrong with it and what to do, besides that. */
+export function troubles({ now }: PhoneLine): string[] {
+  if (now === null) return [];
+  const all = [];
+  if (now.why_failed !== null) all.push(now.why_failed);
+  if (now.held_back) {
+    all.push(
+      "This line does not sign in, because this machine may be a copy of the one that does. So no " +
+        "calls come in on it here. Once the other machine is off for good, whoever runs the " +
+        "server has to set RUSTERISK_MACHINE. The guide says how.",
+    );
+  }
+  if (now.signed_in_elsewhere) {
+    all.push(
+      "Somebody else is signed in at the provider with the name of this line. Calls ring there " +
+        "too, or only there. Switch that off, or ask the provider for a new password.",
+    );
+  }
+  return all;
+}
+
+/** How much a line is used. */
+export function useOf({ now, minutes_a_day }: PhoneLine): string | null {
+  if (now === null) return null;
+  const calls =
+    now.calls === 0
+      ? "No call is on it now."
+      : now.calls === 1
+        ? "1 call is on it now."
+        : `${count(now.calls)} calls are on it now.`;
+  return `${calls} ${usedOf(now.minutes, minutes_a_day)}`;
+}
+
+export function usedOf(used: number, most: number): string {
+  return `In the last 24 hours, ${count(used)} of ${count(most)} minutes to the outside were used.`;
+}
+
+export const ALL_IS_DONE = "All is done that can be done before such a call.";
+
 /** Why calls to emergency services over a line are not certain, each as a whole sentence. */
-export function missingForHelp({ emergency_missing, callback }: PhoneLine): string[] {
+export function missingForHelp(line: PhoneLine): string[] {
+  const { emergency_missing, callback } = line;
   return emergency_missing.map((reason) => {
     switch (reason) {
+      case "not_known":
+        return NOT_SAID;
+      case "no_answer":
+        return howItIs(line);
+      case "held_back":
+        return "This line does not sign in here, so they cannot call back.";
+      case "signed_in_elsewhere":
+        return "Somebody else is signed in with its name, so a call back can ring there.";
       case "not_used_yet":
         return "This version of Rusterisk does not use phone lines yet.";
       case "route":
@@ -96,7 +158,7 @@ export function missingForHelp({ emergency_missing, callback }: PhoneLine): stri
       case "callback_has_no_phone":
         return `Extension ${callback ?? "?"} is to be rung when they call back, and has no phone.`;
       case "proof":
-        return "Nobody has seen yet that a call over this line reaches them.";
+        return "Nobody has tried this line as it is now, with a call to a mobile phone.";
       default:
         // A newer server can know more.
         return "The server has another reason, which this page does not know.";

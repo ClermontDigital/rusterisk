@@ -76,22 +76,51 @@ export function whatTheyShow({ name, phones }: Elsewhere): string {
 interface ForHelp {
   offices: NoRoute[];
   lines: string[];
+  /** Those that somebody has tried, and that count as not tried any more. */
+  proofs: string[];
   phones: Elsewhere[];
 }
 
 /** Before somebody confirms a change: what it means for calls to 000. */
 export function meansForHelp({ details }: ApiError): ForHelp {
-  const { offices, lines, phones } = (details.emergency ?? {}) as Record<string, unknown>;
-  const names = Array.isArray(lines) ? lines.map((name) => apart(String(name))) : [];
-  const elsewhere = Array.isArray(phones) ? phones.filter(isElsewhere) : [];
-  return { offices: withoutRoute(offices), lines: names, phones: elsewhere };
+  const said = (details.emergency ?? {}) as Record<string, unknown>;
+  const names = (all: unknown) =>
+    Array.isArray(all) ? all.map((name) => apart(String(name))) : [];
+  return {
+    offices: withoutRoute(said.offices),
+    lines: names(said.lines),
+    proofs: names(said.proofs),
+    phones: Array.isArray(said.phones) ? said.phones.filter(isElsewhere) : [],
+  };
 }
 
-export function tryAgain(lines: string[]): string {
-  return (
-    `This can change where calls to 000 over ${sentenceList(lines)} arrive. What somebody has ` +
-    "tried before does not count any more. Never try it by calling 000."
-  );
+export function tryAgain({ lines, proofs }: ForHelp): string[] {
+  const all = [];
+  if (lines.length > 0) {
+    all.push(
+      `This can change where calls to 000 over ${sentenceList(lines)} arrive. Never try it by ` +
+        "calling 000.",
+    );
+  }
+  if (proofs.length > 0) {
+    all.push(
+      `Somebody has tried ${sentenceList(proofs)}. That does not count any more after this, so ` +
+        "try it again with a call to a mobile phone.",
+    );
+  }
+  return all;
+}
+
+/** Before somebody confirms a change: which calls end with it. Null: none does. */
+export function endsCalls({ details }: ApiError): string | null {
+  const { ends_calls: calls } = details;
+  if (calls === undefined) return null;
+  if (typeof calls !== "number") {
+    return "This ends the calls on this line. How many there are is not known. A call to 000 goes on.";
+  }
+  return calls === 0
+    ? "This ends the calls on this line. There are none now."
+    : `This ends the calls on this line, ${calls} now. A call to 000 goes on.`;
 }
 
 /** What is sent with a change once somebody has said that it is meant so. */

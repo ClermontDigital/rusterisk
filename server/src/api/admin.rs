@@ -84,6 +84,8 @@ struct EngineView {
     /// the two numbers, so there are as many as both together.
     legs: u16,
     emergency_legs: u16,
+    /// How many are signed in.
+    phones: usize,
     memory_kb: u32,
     /// How long processors have worked for it since it started.
     processor_ms: u64,
@@ -210,6 +212,7 @@ impl From<&EngineStatus> for EngineView {
             takes_apps: status.takes_apps,
             legs: status.legs,
             emergency_legs: status.emergency_legs,
+            phones: status.phones.len(),
             memory_kb: status.memory_kb,
             processor_ms: status.processor_ms,
             warnings: status.warnings.iter().map(ToString::to_string).collect(),

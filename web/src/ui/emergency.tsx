@@ -16,7 +16,8 @@ export function EmergencyWarning({ status, isElsewhere = false }: EmergencyProps
     <aside className="no-line" aria-label="Emergency calls">
       <p className="inside">
         <NoPhoneIcon />
-        <strong>{warning}</strong> In an emergency, call from a mobile phone.
+        <strong>{warning}</strong>{" "}
+        {isElsewhere ? "Call from a mobile phone." : "In an emergency, call from a mobile phone."}
       </p>
     </aside>
   );
