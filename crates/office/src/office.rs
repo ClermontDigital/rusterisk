@@ -38,8 +38,9 @@ const GOODBYE: Duration = Duration::from_secs(1);
 /// Longer than anything that a call can leave behind. The last message of a call is repeated for
 /// 32 seconds at most, and what is left of it stays for another 32.
 const EVERYTHING_IS_OVER: Duration = Duration::from_secs(70);
-/// In a storm, a phone can miss that its call is over. It stops ringing after a minute.
-const EVERYTHING_IS_OVER_IN_A_STORM: Duration = Duration::from_secs(140);
+/// In a storm, a phone can miss that its call is over. It stops ringing after a minute. The same can
+/// happen on a line: if all that it says gets lost, nobody may take the call back (RFC 3261, 9.1).
+const EVERYTHING_IS_OVER_AFTER_RINGING: Duration = Duration::from_secs(140);
 
 /// Which phone, counted from 0 in the order of `Setup::extensions`.
 pub type PhoneId = usize;
@@ -435,6 +436,9 @@ impl Office {
         (self.sip, self.exchange, self.sound) = self.engine.start();
         self.started = self.now;
         self.referee.begin_anew();
+        for line in &mut self.lines {
+            line.engine_begins_anew();
+        }
         self.with_sip(|sip, now, out| {
             sip.restore_homes(now, homes);
             sip.restore(now, phones, out);
@@ -673,7 +677,8 @@ impl Office {
     /// Everyone has hung up. Fails if something is left of a call, or if anyone complains.
     pub fn close(mut self) {
         self.run(match self.network.weather() {
-            Weather::Storm => EVERYTHING_IS_OVER_IN_A_STORM,
+            Weather::Storm => EVERYTHING_IS_OVER_AFTER_RINGING,
+            Weather::EveryThird if !self.lines.is_empty() => EVERYTHING_IS_OVER_AFTER_RINGING,
             _ => EVERYTHING_IS_OVER,
         });
         self.look_for_leftovers();

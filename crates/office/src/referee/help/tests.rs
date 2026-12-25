@@ -1,7 +1,7 @@
 use link::Tried;
 use types::{
-    Destination, DeviceId, FullNumber, Lane, Maker, OfferId, Rejection, Repeatable, Sdp, Shown,
-    Side, ToSend, TrunkId,
+    Destination, DeviceId, FullNumber, Lane, Maker, OfferId, Refusal, Rejection, Repeatable, Sdp,
+    Shown, Side, ToSend, TrunkId,
 };
 
 use super::*;
@@ -159,6 +159,11 @@ impl World {
             .calls_order_sound(self.now, &SoundOrder::Close { leg });
     }
 
+    fn is_refused(&mut self, line: u64, code: u16) {
+        let (leg, why) = (on_a_line(line), Refusal::Busy);
+        self.hears(&SignalEvent::Refused { leg, code, why });
+    }
+
     fn is_ready(&mut self, n: u64) {
         let ready = SoundEvent::Ready { leg: leg(n) };
         self.help.calls_hear_sound(self.now, &ready);
@@ -264,7 +269,7 @@ type Case = (&'static str, fn(&mut World));
 /// Nobody is to blame for any of this.
 #[test]
 fn what_may_happen_to_a_call_for_help() {
-    let good: [Case; 16] = [
+    let good: [Case; 17] = [
         (
             "silent lines, and one of them still while the sentence is heard",
             |world| {
@@ -293,6 +298,27 @@ fn what_may_happen_to_a_call_for_help() {
             world.answers(1);
             world.wait(SENTENCE_TIME - 6 * MILLISECOND);
             world.ends(1, Cause::NoTrunk);
+        }),
+        ("a line without room is tried again", |world| {
+            let call = message("INVITE sip:000@192.168.1.2 SIP/2.0", 1);
+            world.help.engine_gets(world.now, &call);
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            for line in 1..=3 {
+                world.tries(1, line);
+                world.calls(1, 1);
+                world.look();
+                world.is_refused(line, 486);
+                world.gives_up(line);
+                world.wait(ROOM_TRIES_APART);
+            }
+            world.is_written_with(1, 1);
+            world.plays(1);
+            world.wait(6 * MILLISECOND);
+            world.is_ready(1);
+            world.answers(1);
+            world.help.engine_sends(&message("SIP/2.0 200 OK", 1));
+            world.wait(SECOND);
+            world.is_gone(1, Gone::HungUp);
         }),
         ("somebody hangs up", |world| {
             world.listens(1, &phone(1));
@@ -422,7 +448,43 @@ fn what_may_happen_to_a_call_for_help() {
 /// Each part of the rule, broken once.
 #[test]
 fn names_whoever_breaks_a_part_of_the_rule() {
-    let bad: [Case; 36] = [
+    let bad: [Case; 39] = [
+        // It could have been tried again, and was not.
+        ("calls: neither the sentence nor a 503", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.tries(1, 1);
+            world.calls(1, 1);
+            world.is_written_with(1, 1);
+            world.is_refused(1, 486);
+            world.gives_up(1);
+            world.wait(TRIED_AGAIN_WITHIN);
+            world.wait(MILLISECOND);
+        }),
+        // Room would not help.
+        ("calls: neither the sentence nor a 503", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.tries(1, 1);
+            world.calls(1, 1);
+            world.is_written_with(1, 1);
+            world.is_refused(1, 404);
+            world.gives_up(1);
+            world.look();
+        }),
+        // Again and again, and nobody hears a thing.
+        ("calls: the sentence waits too long for a line", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.is_written(1, &phone(1), 0);
+            for line in 1.. {
+                world.tries(1, line);
+                world.look();
+                if world.now > SENTENCE_AFTER {
+                    break;
+                }
+                world.is_refused(line, 486);
+                world.gives_up(line);
+                world.wait(ROOM_TRIES_APART);
+            }
+        }),
         ("calls: the sentence waits too long for a line", |world| {
             world.comes(1, &phone(1), "000", Some(sdp()));
             world.tries(1, 1);
