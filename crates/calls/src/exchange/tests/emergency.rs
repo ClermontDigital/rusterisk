@@ -38,7 +38,11 @@ pub(super) fn speaks(leg: LegId) -> [Output; 4] {
 
 fn answered(leg: LegId) -> Output {
     let sdp = sdp("ours");
-    Output::Signal(SignalOrder::Answer { leg, sdp })
+    Output::Signal(SignalOrder::Answer {
+        leg,
+        shown: None,
+        sdp,
+    })
 }
 
 fn caller() -> Caller {
