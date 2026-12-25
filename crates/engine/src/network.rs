@@ -2025,7 +2025,8 @@ mod tests {
             }
             assert_eq!(bench.told.take()[0], Told::Restored(1, 3));
             let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
-            let [Input::UsedUp(heard), Input::Attempts(earlier), rest @ ..] = &events[..] else {
+            // Calls for help are urgent, and the minutes only have to come before what phones say.
+            let [Input::Attempts(earlier), Input::UsedUp(heard), rest @ ..] = &events[..] else {
                 panic!("{events:?}");
             };
             assert_eq!(*earlier, expected);
