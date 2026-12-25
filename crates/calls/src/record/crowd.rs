@@ -494,9 +494,14 @@ impl Count {
         let known = self.take(attempt.record);
         let is_new = known.is_none();
         let mut call = known.unwrap_or_else(|| self.begin(kind, &attempt));
-        // Of one call, only the newest waits.
+        // Of one call, only the newest waits. If somebody had answered, a number says that now.
         if let Some(older) = call.waits.take() {
+            let is_answer = older.connected && !attempt.connected;
             attempt.left_out.add(older.left_out);
+            attempt.left_out.add(LeftOut {
+                connected: u32::from(is_answer),
+                ..LeftOut::default()
+            });
         } else {
             call.since = seconds(Duration::ZERO, now);
         }
