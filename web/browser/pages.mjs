@@ -553,6 +553,16 @@ async function run() {
     assert.equal(await address(), link);
   });
 
+  await step("the page Activity shows only the calls to emergency numbers", async () => {
+    await page.goto(`${SITE}/activity`);
+    await title("Activity");
+    await sees("added extension");
+    // The server has to know what this asks for, and here nobody has called one.
+    await page.getByLabel("Show only calls to emergency numbers").check();
+    await sees("There is no entry about a call to an emergency number.");
+    assert.equal(await page.getByText("added extension").count(), 0);
+  });
+
   await step("four notices on a narrow phone, light and dark", async () => {
     const height = 740;
     await page.setViewportSize({ width: 360, height });
@@ -573,6 +583,8 @@ async function run() {
       await title("Extensions");
       await sees(IPHONES);
       assert.equal((await notices()).length, 4, String(await notices()));
+      // With others, the lines break elsewhere.
+      await page.evaluate(async () => void (await document.fonts.ready));
       const [band, masthead, notice, words] = await page.evaluate(() =>
         ["aside.no-line", ".masthead", ".notice h2", "h1"].map((selector) => {
           const { top, bottom } = document.querySelector(selector).getBoundingClientRect();
@@ -581,9 +593,12 @@ async function run() {
       );
       const places = JSON.stringify({ band, masthead, notice, words });
       assert.ok(band.bottom <= height / 4, `the band takes more than a quarter: ${places}`);
-      // The band and the notices have the same colour, so something else has to be between them.
       assert.ok(masthead.top >= band.bottom && notice.top >= masthead.bottom, places);
-      assert.ok(notice.bottom <= height, `nobody sees that there are notices: ${places}`);
+      assert.ok(words.bottom <= height, `the title of the page is not to be seen: ${places}`);
+      const heights = await page
+        .locator(".notice summary")
+        .evaluateAll((all) => all.map((one) => one.getBoundingClientRect().height));
+      assert.ok(Math.min(...heights) >= 44, `too low for a finger: ${heights}`);
       await page.screenshot({ path: `${PICTURES}notices-at-first-${colorScheme}.png` });
       await fits(`notices-${colorScheme}`);
       console.log(`   In ${colorScheme}, the page itself begins at ${words.top} of ${height}.`);
@@ -591,6 +606,14 @@ async function run() {
       await fits(`notices-wide-${colorScheme}`);
       await page.setViewportSize({ width: 360, height });
     }
+    const states = () =>
+      page.locator(".notice details").evaluateAll((all) => all.map((one) => one.open));
+    // What the engine warns of is the first one, and cannot fold.
+    assert.deepEqual(await states(), [false, false, false]);
+    await page.getByText("Email from the server may not arrive").click();
+    await sees("The server tries an email again for up to 24 hours.");
+    await nextLook();
+    assert.deepEqual(await states(), [false, false, true]);
     await page.unrouteAll({ behavior: "wait" });
   });
 

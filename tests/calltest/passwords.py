@@ -20,14 +20,19 @@ ADDRESSES = [f"{network}.{n}" for network in ("192.0.2", "198.51.100", "203.0.11
              for n in range(1, 255)]
 
 
+def wrong(name, *headers):
+    """The request of somebody who has a wrong password."""
+    body = json.dumps({"name": name, "password": "not the right one", "totp": "000000"})
+    return "\r\n".join(["POST /api/v1/session HTTP/1.1", f"Host: {NAME}",
+                        f"Origin: https://{NAME}", "Content-Type: application/json",
+                        f"Content-Length: {len(body)}", *headers, "", body]).encode()
+
+
 async def check(number, address):
     """Each with a name of its own, for the same reason."""
-    body = json.dumps({"name": f"nobody-{number}", "password": "not the right one",
-                       "totp": "000000"})
     reader, writer = await asyncio.open_unix_connection(SOCKET)
-    writer.write(f"1 {address} 50000 1.3\nPOST /api/v1/session HTTP/1.1\r\nHost: {NAME}\r\n"
-                 f"Origin: https://{NAME}\r\nContent-Type: application/json\r\n"
-                 f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
+    writer.write(f"1 {address} 50000 1.3\n".encode() +
+                 wrong(f"nobody-{number}", "Connection: close"))
     answer = await reader.read()
     writer.close()
     assert b" 403 " in answer[:20] and b"sign_in_failed" in answer, answer

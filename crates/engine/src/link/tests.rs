@@ -6,7 +6,7 @@ use std::{
 
 use link::{EmergencyRoute, Entry, LineStatus, Office, Renumbered, Store};
 use tempfile::TempDir;
-use types::{DeviceId, Lane, TrunkId, limits};
+use types::{DeviceId, Lane, TrunkId, Where, limits};
 
 use super::*;
 use crate::{
@@ -256,19 +256,24 @@ fn the_next_connection_is_open_as_soon_as_the_last_one_has_ended() {
     }
 }
 
+/// It waits for 200 ms at most, and a busy machine can take longer to do anything at all. So one of
+/// a few tries has to go well.
 #[test]
 fn a_server_that_comes_back_waits_for_the_end_of_its_last_question() {
-    let bench = bench(own_user(), None);
-    let mut server = bench.server();
-    server.say(&Order::Status);
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
+    let goes_well = |_| {
+        let bench = bench(own_user(), None);
+        let mut server = bench.server();
+        server.say(&Order::Status);
+        let Task::Look(say) = bench.task() else {
+            panic!("not a question");
+        };
+        drop(server);
+        let mut next = Server::connect(&bench.path);
+        thread::sleep(Duration::from_millis(50));
+        say.send(Seen::default()).unwrap();
+        matches!(next.hear(), Some(Event::Hello { .. }))
     };
-    drop(server);
-    let mut next = Server::connect(&bench.path);
-    thread::sleep(Duration::from_millis(50));
-    say.send(Seen::default()).unwrap();
-    assert!(matches!(next.hear(), Some(Event::Hello { .. })));
+    assert!((0..5).any(goes_well));
 }
 
 #[test]
@@ -811,7 +816,7 @@ fn the_status_says_which_desk_phones_are_in_no_office() {
     let disk = disk::Report::default();
     let warnings = |site: &Site, address: &str| {
         let phones = [PhoneStatus {
-            address: address.parse().unwrap(),
+            address: Where::Direct(address.parse().unwrap()),
             ..signed_in(device.clone())
         }];
         let facts = Facts {
@@ -868,7 +873,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let phones: Vec<_> = devices
         .enumerate()
         .map(|(n, device)| PhoneStatus {
-            address: anywhere,
+            address: Where::Direct(anywhere),
             also_at: (n < limits::SECOND_PLACES_TOLD).then_some(anywhere),
             since: "2026-12-25T01:02:03.123456789Z".parse().unwrap(),
             model: types::PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),

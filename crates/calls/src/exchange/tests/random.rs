@@ -499,7 +499,7 @@ impl Town {
                 let event = SignalEvent::InVain {
                     record: record_of(theirs(self.last_leg)),
                     from: anyone(who),
-                    address: place("101", 1).address,
+                    address: whence(&anyone(who), place("101", 1).address),
                     is_at_home: self.last_leg.is_multiple_of(2),
                     dialled: Dialled::parse(number).unwrap(),
                     count,
@@ -1391,11 +1391,12 @@ impl Town {
                 assert!(!known.is_told && !known.rings);
                 known.rings = true;
             }
-            SignalOrder::Answer { leg, sdp, .. } => {
+            SignalOrder::Answer { leg, shown, sdp } => {
                 let now = self.bench.now;
                 let known = self.in_signalling(*leg);
                 let is_heard = known.is_joined || known.help.is_some();
                 assert!(is_heard, "{leg:?} could speak to nobody");
+                assert!(shown.is_none() || known.help.is_some());
                 assert!(!known.is_told && !known.is_asked);
                 assert_eq!(known.made.get(&T0), Some(sdp));
                 known.is_told = true;

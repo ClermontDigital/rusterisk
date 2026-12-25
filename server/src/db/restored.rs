@@ -160,6 +160,7 @@ mod tests {
                     "called_at",
                     "more",
                     "more_tried",
+                    "more_connected",
                 ],
             ),
         ),
