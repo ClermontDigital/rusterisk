@@ -69,6 +69,17 @@ test("a change says who did what", () => {
   );
 });
 
+test("a change to a group or to where calls go says which one", () => {
+  const group = { extension: null, group: "Orders", group_id: 7 };
+  assert.equal(text({ ...group, action: "add_group" }), "anna added the group Orders");
+  assert.equal(text({ ...group, action: "change_group" }), "anna changed the group Orders");
+  assert.equal(text({ ...group, action: "remove_group" }), "anna removed the group Orders");
+  assert.equal(
+    text({ action: "change_unanswered" }),
+    "anna changed what happens when nobody answers extension 101",
+  );
+});
+
 test("a refused sign-in is not blamed on the account that was tried", () => {
   const who = { kind: "unknown", name: null };
   const refused = { action: "sign_in", refused: true, who, extension: null };
