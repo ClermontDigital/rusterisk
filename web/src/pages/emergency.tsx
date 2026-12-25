@@ -4,7 +4,7 @@ import { api, type LineList, type Office, type PhoneLine } from "../api.ts";
 import { apart } from "../extensions.ts";
 import { extensionName, type Places } from "../groups.ts";
 import { lineElsewhere, linesOf } from "../help.ts";
-import { missingForHelp } from "../lines.ts";
+import { ALL_IS_DONE, missingForHelp } from "../lines.ts";
 import { shownNumber } from "../our-numbers.ts";
 import { linePath } from "../route.ts";
 import { Button, LoadState } from "../ui/form.tsx";
@@ -148,6 +148,7 @@ function LineForHelp({ line, places, onOpen }: LineProps) {
         {reasons.map((reason) => (
           <p key={reason}>{reason}</p>
         ))}
+        {line.emergency_missing.length === 0 && <p>{ALL_IS_DONE}</p>}
       </div>
       {onOpen !== null && (
         <div className="buttons">

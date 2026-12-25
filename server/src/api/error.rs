@@ -35,8 +35,8 @@ use crate::{
 };
 
 /// Every page says this first, also one that is not from `web/`, where `index.html` has it.
-pub const FIRST_WORDS: &str = "The office's desk phones cannot call emergency services. In an \
-                               emergency, call from a mobile phone.";
+pub const FIRST_WORDS: &str = "Do not count on the office's desk phones in an emergency. Call \
+                               from a mobile phone.";
 
 /// Before a client asks again whether the pages are open.
 const SHUT_FOR: Duration = Duration::from_secs(60);

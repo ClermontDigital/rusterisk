@@ -237,6 +237,10 @@ function change(entry: AuditEntry): string {
       return `${by} chose who is rung when emergency services call back on the phone line ${line}`;
     case "remove_emergency_route":
       return `${by} removed who is rung when emergency services call back on the phone line ${line}`;
+    case "prove_line":
+      return `${by} said that the phone line ${line} was tried, and that all was right`;
+    case "take_back_proof":
+      return `${by} took back that the phone line ${line} was tried`;
     case "order_lines":
       return `${by} changed the order of the phone lines`;
     case "add_numbers":
