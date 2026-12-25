@@ -5,7 +5,7 @@ use std::{net::IpAddr, time::Duration};
 use link::{Entry, Party, Tried};
 use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, Timestamp, TrunkId};
 
-pub use crowd::{Crowd, Whose};
+pub use crowd::{Crowd, Whose, Written};
 
 mod crowd;
 
@@ -134,6 +134,19 @@ impl Attempt {
             connected: false,
             more: 0,
             more_tried: 0,
+        }
+    }
+
+    /// Whether this entry says what is new here.
+    pub fn is_in(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Emergency {
+                record,
+                tried,
+                connected,
+                ..
+            } => (*record, tried, *connected) == (self.record, &self.tried, self.connected),
+            _ => false,
         }
     }
 

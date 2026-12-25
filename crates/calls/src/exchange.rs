@@ -19,7 +19,7 @@ use crate::{
     leg::{End, Leg, Office, Place},
     places::{Listener, New, Room, Who},
     plan::{OrdinaryPlan, can_hear, emergency, nobody_can_sign_in, office, owner, plan},
-    record::{Attempt, Crowd, Earlier, Record, Whose},
+    record::{Attempt, Crowd, Earlier, Record, Whose, Written},
     round::Party,
 };
 
@@ -216,6 +216,9 @@ pub struct Exchange {
     /// and then the writing of what waits there.
     #[cfg(test)]
     breaks_the_count: u8,
+    /// After how many more steps something breaks in the middle of that.
+    #[cfg(test)]
+    breaks_in_the_count: Option<u32>,
     #[cfg(test)]
     fuse: Option<u32>,
     /// How many legs each lane can have, if that is fewer than usual. So a test need not fill them.
@@ -248,6 +251,8 @@ impl Exchange {
             #[cfg(test)]
             breaks_the_count: 0,
             #[cfg(test)]
+            breaks_in_the_count: None,
+            #[cfg(test)]
             fuse: None,
             #[cfg(test)]
             most_legs: usize::MAX,
@@ -274,10 +279,7 @@ impl Exchange {
             Input::Site(site) => self.change_site(now, site, out),
             Input::Stop => self.stop(now, out),
             Input::Attempts(entries) => {
-                self.count(now, out, |crowd| {
-                    crowd.remember(now, wall, entries);
-                    (Vec::new(), ())
-                });
+                self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
             // For later stages.
             Input::ServerHere(_) | Input::Drain(_) => {}
@@ -314,7 +316,7 @@ impl Exchange {
             }
         }
         if self.crowd.next_due().is_some_and(|due| due <= now) {
-            self.count(now, out, |crowd| (crowd.due(now), ()));
+            self.count(now, out, |crowd, written| crowd.due(now, written));
         }
         if !self.has_stopped && self.next_check <= now {
             self.next_check = now.saturating_add(CHECK_EVERY);
@@ -358,7 +360,7 @@ impl Exchange {
         while let Some((_, record)) = self.pairs.pop_first() {
             self.end(now, &record, Cause::HungUp, out);
         }
-        self.count(now, out, |crowd| (crowd.flush(now), ()));
+        self.count(now, out, |crowd, written| crowd.flush(now, written));
     }
 
     fn signal(&mut self, now: Duration, event: SignalEvent, out: &mut Vec<Output>) {
@@ -719,7 +721,7 @@ impl Exchange {
         out: &mut Vec<Output>,
     ) {
         if let Some(whose) = &whose {
-            self.count(now, out, |crowd| (Vec::new(), crowd.listens(now, whose)));
+            self.count(now, out, |crowd, _| crowd.listens(now, whose));
         }
         let record = Record::of_help(self.new_call(), arrival.record, now);
         // Who that is stands in the entry for the attempt, and nobody asks for it here.
@@ -739,7 +741,7 @@ impl Exchange {
         let Some(whose) = whose else {
             return true;
         };
-        let has_time = self.count(now, out, |crowd| (Vec::new(), crowd.has_time(now, whose)));
+        let has_time = self.count(now, out, |crowd, _| crowd.has_time(now, whose));
         has_time.unwrap_or(true)
     }
 
@@ -767,49 +769,60 @@ impl Exchange {
             office(&exchange.site, &attempt.by, attempt.address)
         });
         attempt.office = office.flatten();
-        let whole = attempt.clone();
-        let whose = self.count(now, out, |crowd| {
+        let copy = attempt.clone();
+        let before = out.len();
+        let whose = self.count(now, out, |crowd, written| {
             let whose = crowd.whose(now, &attempt.by, attempt.address, is_at_home);
             let record = attempt.record;
-            let entry = crowd.hear(now, &whose, attempt);
+            crowd.hear(now, &whose, attempt, written);
+            #[cfg(test)]
+            crate::leg::burn(&mut written.fuse);
             // No line can take it yet, so nothing more comes.
             crowd.over(&whose, record);
-            (entry.into_iter().collect(), whose)
+            whose
         });
-        if whose.is_none() {
-            write_down(vec![whole.entry(now)], out);
+        // It may have broken after the call was in there.
+        let is_there = |output: &Output| match output {
+            Output::Journal(Store::Emergency, entry) => copy.is_in(entry),
+            _ => false,
+        };
+        if whose.is_none() && !out.iter().skip(before).any(is_there) {
+            write_down(vec![copy], now, out);
         }
         whose
     }
 
-    /// Works on the record of calls for help, writes down the entries that come of it, and gives
-    /// back the rest. `None`: that broke. Then the record begins anew, and what has waited in it is
-    /// written before, if that can still be done.
+    /// Works on the record of calls for help, writes down what comes of that, and gives back the
+    /// rest. `None`: that broke. Then the record begins anew. What was taken out of the old one is
+    /// written all the same, and so is what still waits in there, if that can be done.
     fn count<T>(
         &mut self,
         now: Duration,
         out: &mut Vec<Output>,
-        work: impl FnOnce(&mut Crowd) -> (Vec<Entry>, T),
+        work: impl FnOnce(&mut Crowd, &mut Written) -> T,
     ) -> Option<T> {
         #[cfg(test)]
         let breaks = std::mem::take(&mut self.breaks_the_count);
+        let mut written = Written::default();
+        #[cfg(test)]
+        {
+            written.fuse = self.breaks_in_the_count.take();
+        }
         let work = || {
             #[cfg(test)]
             assert!(breaks == 0, "a fault");
-            work(&mut self.crowd)
+            work(&mut self.crowd, &mut written)
         };
-        let result = catch_unwind(AssertUnwindSafe(work));
-        let result = result.map(|(entries, rest)| (entries, Some(rest)));
-        let (entries, result) = result.unwrap_or_else(|_| {
+        let result = catch_unwind(AssertUnwindSafe(work)).ok();
+        if result.is_none() {
             self.caught += 1;
             let mut broken = std::mem::take(&mut self.crowd);
             let rest = || {
                 #[cfg(test)]
                 assert!(breaks <= 1, "a fault");
-                broken.flush(now)
+                broken.flush(now, &mut written);
             };
-            let rest = catch_unwind(AssertUnwindSafe(rest));
-            let what_waited_is_lost = rest.is_err();
+            let what_waited_is_lost = catch_unwind(AssertUnwindSafe(rest)).is_err();
             if let Some(left_out) = self.faults.record_begins_anew.add(now) {
                 tracing::error!(
                     what_waited_is_lost,
@@ -817,9 +830,12 @@ impl Exchange {
                     "a fault: the record of calls for help begins anew"
                 );
             }
-            (rest.unwrap_or_default(), None)
-        });
-        write_down(entries, out);
+        }
+        #[cfg(test)]
+        {
+            self.breaks_in_the_count = written.fuse;
+        }
+        write_down(written.attempts, now, out);
         result
     }
 
@@ -893,7 +909,9 @@ impl Exchange {
         let lines = site.trunks.iter().map(|trunk| trunk.id).collect();
         devices.retain(|device, now| before.get(device).is_none_or(|old| *old == *now));
         let devices: BTreeSet<_> = devices.into_keys().collect();
-        self.count(now, out, |crowd| (crowd.keep_only(now, &all, &lines), ()));
+        self.count(now, out, |crowd, written| {
+            crowd.keep_only(now, &all, &lines, written);
+        });
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
@@ -1014,9 +1032,7 @@ impl Exchange {
     /// This call is over.
     fn has_listened(&mut self, now: Duration, call: &impl Kept, out: &mut Vec<Output>) {
         if let Some(whose) = call.listens() {
-            self.count(now, out, |crowd| {
-                (Vec::new(), crowd.has_listened(now, whose))
-            });
+            self.count(now, out, |crowd, _| crowd.has_listened(now, whose));
         }
     }
 
@@ -1079,9 +1095,9 @@ impl Exchange {
     }
 }
 
-fn write_down(entries: Vec<Entry>, out: &mut Vec<Output>) {
-    for entry in entries {
-        out.push(Output::Journal(Store::Emergency, entry));
+fn write_down(attempts: Vec<Attempt>, now: Duration, out: &mut Vec<Output>) {
+    for attempt in attempts {
+        out.push(Output::Journal(Store::Emergency, attempt.entry(now)));
     }
 }
 
