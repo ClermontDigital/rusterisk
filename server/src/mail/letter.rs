@@ -717,7 +717,7 @@ mod tests {
 
     #[test]
     fn phones_that_may_refuse_the_certificate() {
-        let numbers = |count| (101..101 + count).map(|it: u32| it.to_string());
+        let numbers = |count: u32| (101..101 + count).map(|it| it.to_string());
         let written = |count| {
             let gone = numbers(count).map(|it| ExtensionNumber::parse(&it).unwrap());
             refused_by_phones(
