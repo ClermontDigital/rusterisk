@@ -275,10 +275,11 @@ pub const OUTSIDE_RINGS: Duration = Duration::from_secs(2 * 60);
 /// What an answered call counts at least, however short it is. A call to a 13 number costs the same
 /// after a second.
 pub const LEAST_MINUTES: u32 = 2;
-/// A request of ours that is larger would arrive in pieces, and some networks lose those. A call to
-/// emergency services goes out all the same. Not measured, the network decides.
+/// Of a call that we begin on a line. A larger one would arrive in pieces, and some networks lose
+/// those. A call to emergency services goes out all the same, and nothing holds our later requests
+/// in a call to this. Not measured, the network decides.
 pub const OWN_REQUEST_BYTES: usize = 1300;
-/// What a request to a line needs for its signature. One without a signature is shorter by this.
+/// What is kept free in it for its signature: the name of the caller goes first.
 pub const SIGNATURE_BYTES: usize = 300;
 /// The longest ordinary call to the outside in a build for trials, which can call one number.
 pub const TRIAL_CALL: Duration = Duration::from_secs(10 * 60);
@@ -339,11 +340,6 @@ pub const LOCAL_NETWORK_BITS: u8 = 8;
 pub const CALLS_PER_TRUNK: u16 = 100;
 /// A line that carries fewer gets a warning.
 pub const CALLS_PER_TRUNK_WITHOUT_WARNING: u16 = 3;
-/// Of a call that we begin on a line. Some networks lose a packet that is much longer. A call for
-/// help goes out however long it is, and nothing holds our later requests in a call to this.
-pub const LINE_REQUEST_BYTES: usize = 1_300;
-/// What is kept free in it for our answer to a challenge of the provider.
-pub const SIGNATURE_BYTES: usize = 300;
 pub const OFFICES: usize = 10;
 pub const NETWORKS_PER_OFFICE: usize = 50;
 /// Of the public network.

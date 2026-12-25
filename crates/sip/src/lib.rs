@@ -1298,12 +1298,12 @@ impl Sip {
             more: words.more,
             sdp,
         };
-        if call.bytes(us) > limits::LINE_REQUEST_BYTES - limits::SIGNATURE_BYTES {
+        if call.bytes(us) > limits::OWN_REQUEST_BYTES - limits::SIGNATURE_BYTES {
             call.from = words.nameless;
         }
         // One for help goes out all the same. Most networks carry it, if need be in two pieces.
         let is_for_help = matches!(number, ToSend::Emergency(_));
-        if !is_for_help && call.bytes(us) > limits::LINE_REQUEST_BYTES {
+        if !is_for_help && call.bytes(us) > limits::OWN_REQUEST_BYTES {
             self.cannot_call(now, trunk, "the message would be too long");
             out.events.push(unavailable(id));
             return;
