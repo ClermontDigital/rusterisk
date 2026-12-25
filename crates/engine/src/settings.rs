@@ -110,6 +110,11 @@ impl StartError {
             _ => false,
         }
     }
+
+    /// Whether somebody else has a port, perhaps only for a moment.
+    pub fn is_taken(&self) -> bool {
+        matches!(self, Self::Port { error, .. } if error.kind() == io::ErrorKind::AddrInUse)
+    }
 }
 
 fn rows(broken: &[Broken]) -> String {
@@ -251,8 +256,7 @@ impl Settings {
         Ok(settings)
     }
 
-    /// For the log and for the status. A call that ends after a minute is hard to explain
-    /// otherwise.
+    /// A call that ends after a minute is hard to explain otherwise.
     pub fn warning(&self) -> Option<Box<str>> {
         let names = self.for_tests.join(", ");
         let text = "Settings are used that are only for tests, and an office must not have them:";
