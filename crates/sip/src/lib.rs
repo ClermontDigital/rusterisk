@@ -857,7 +857,11 @@ impl Sip {
         let is_here = remote.is_some_and(|it| it.ip().to_canonical() == address.to_canonical());
         if self.homes.signed(now, device, digest, address, is_here) {
             let device = short(device.as_str());
-            info!(%device, %address, "a phone has moved, and is at home at its new address now");
+            info!(
+                %device, %address,
+                "a phone has not signed in at its old address for 30 days, so its home is this \
+                 one now"
+            );
         }
     }
 

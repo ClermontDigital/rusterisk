@@ -13,21 +13,25 @@ is always a name with its digest, without a port in the name. Each waits until D
 container healthy, and then asks Docker itself whether it is. So the images of the server, `engine`,
 `phones` and `web` need a health check.
 
-**They are not for use yet,** and each says so in its second line. That line stays until both of
-these are done:
+Only one of the three works at a time. Each takes a lock on the folder `/etc/rusterisk` (`flock`),
+and one that finds it taken says so and ends. A script that waits for a yes holds up no other one:
+it gives the lock back for that time, and looks again after the yes at what it has read before.
 
-- The server looks for the file that says that it is on trial, and has the command `restored`.
-  It has `calls` and `check-database`. "Installation, updates and backups" in
-  [the contract](../docs/ARCHITECTURE.md) says what the scripts need of each.
-- They have run with the real server and the real engine.
+After `./back-server`, links in mails that were sent during the trial never work, and voicemail
+messages of the last 3 days that nobody has heard are mailed again.
+
+**They are not for use yet,** and each says so in its second line. That line stays until they have
+run with the real server and the real engine. "Installation, updates and backups" in
+[the contract](../docs/ARCHITECTURE.md) says what the scripts need of the server: the file that says
+that it is on trial, and the commands `calls`, `check-database` and `restored`.
 
 ## Trying them
 
     deploy/try.sh           every way through the three scripts
     deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
 
-`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `sync`, `ln`, `cp` and `sleep`
-in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
+`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and
+`sleep` in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
 written. It stops each script after every line as a power cut would, lets each command fail, stops
 it by hand at every `sync`, and then goes the way that the script names. A line that begins with
 `WRONG` means that this way did not lead to a good end.
@@ -41,7 +45,11 @@ authors expect of `docker`.
 
 **Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk`,
 `/var/lib/rusterisk` and `/var/lib/rusterisk-told`, takes port 80, removes containers and restarts Docker. So it refuses
-everywhere but on a runner that GitHub hosts, where it runs with every change.
+everywhere but on a runner that GitHub hosts, where it runs with every change. It asks that at
+its top, once more right before its first command that changes the machine, and at the start of
+each part, so that a piece of it refuses as well. One step fills a
+disk: only a file system of its own that holds 1 MiB at most, and with no more than that. `try.sh`
+holds all of this.
 
 There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
 and so is the compose file: three services without a network, `server`, `engine` and `phones`, each
@@ -51,8 +59,11 @@ database, and that answers `calls` and `check-database` as the run tells it. The
 scripts take only a name with its digest.
 
 Each script is ended with KILL after every line, between that line and the next. Each of its
-`docker` commands fails once, and Ctrl-C comes while it waits for Docker. Then the run goes the way
-that the script or the guide names, at once where a person would type at once. The part `docker`
+`docker` commands fails once, and Ctrl-C comes while it waits for Docker. Once for each script, the
+wait of `compose up` ends with 0 at once, for a container that Docker does not call healthy
+(`deploy/real/silent/docker`). Then the run goes the way
+that the script or the guide names, at once where a person would type at once. A second script is
+typed while the first one waits for Docker, and while it waits for a yes. The part `docker`
 looks at what Docker itself does at the places where the scripts count on it, and prints one line
 for each.
 
