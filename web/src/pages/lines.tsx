@@ -17,13 +17,10 @@ import { ADD_LINE, linePath } from "../route.ts";
 import { Button, LoadState } from "../ui/form.tsx";
 import { useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
-import { ChangeAreaCode, ChangeLimits, OrderLines, RenameOffice } from "../ui/line-dialogs.tsx";
+import { ChangeLimits, OrderLines } from "../ui/line-dialogs.tsx";
 import { Link, navigate, PageTitle } from "../ui/navigation.tsx";
 
-type Open =
-  | { dialog: "order" }
-  | { dialog: "limits" }
-  | { dialog: "rename-office" | "area-code"; office: Office };
+type Open = "order" | "limits";
 
 export function LinesPage() {
   const lines = useLoad(api.lines);
@@ -76,7 +73,7 @@ export function LinesPage() {
           </ol>
           {items.length > 1 && (
             <div className="buttons">
-              <Button onClick={() => setOpen({ dialog: "order" })}>Change the order</Button>
+              <Button onClick={() => setOpen("order")}>Change the order</Button>
             </div>
           )}
         </>
@@ -96,7 +93,7 @@ export function LinesPage() {
               </p>
               {own !== null && <p>{own}</p>}
               <div className="buttons">
-                <Button onClick={() => setOpen({ dialog: "limits" })}>Change the limits</Button>
+                <Button onClick={() => setOpen("limits")}>Change the limits</Button>
               </div>
             </>
           )}
@@ -106,40 +103,15 @@ export function LinesPage() {
       <h2>{(offices.data?.length ?? 0) > 1 ? "Offices" : "Office"}</h2>
       <LoadState loaded={offices} />
       {offices.data !== null && (
-        <ul className="rows">
-          {offices.data.map((office) => (
-            <li key={office.id}>
-              <div>
-                <h3 dir="auto">{office.name}</h3>
-                <p>
-                  {office.area_code === null
-                    ? "Nobody has said its area code yet."
-                    : `Its area code is ${office.area_code}.`}
-                </p>
-              </div>
-              <div className="buttons">
-                <Button
-                  aria-label={`Rename the office ${apart(office.name)}`}
-                  onClick={() => setOpen({ dialog: "rename-office", office })}
-                >
-                  Rename
-                </Button>
-                <Button
-                  aria-label={`Change the area code of ${apart(office.name)}`}
-                  onClick={() => setOpen({ dialog: "area-code", office })}
-                >
-                  Area code
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
+        <p>
+          {offices.data.map(inShort).join(" ")} <Link href="/offices">Look at the offices</Link>
+        </p>
       )}
 
-      {open?.dialog === "order" && data !== null && (
+      {open === "order" && data !== null && (
         <OrderLines list={data} onChanged={lines.reload} onClose={close} />
       )}
-      {open?.dialog === "limits" && limits.data !== null && (
+      {open === "limits" && limits.data !== null && (
         <ChangeLimits
           limits={limits.data}
           most={data?.most_minutes_a_day ?? null}
@@ -147,14 +119,13 @@ export function LinesPage() {
           onClose={close}
         />
       )}
-      {open?.dialog === "rename-office" && (
-        <RenameOffice office={open.office} onChanged={offices.reload} onClose={close} />
-      )}
-      {open?.dialog === "area-code" && (
-        <ChangeAreaCode office={open.office} onChanged={offices.reload} onClose={close} />
-      )}
     </>
   );
+}
+
+function inShort({ name, area_code: code }: Office): string {
+  const has = code === null ? "has no area code yet" : `has the area code ${code}`;
+  return `${apart(name)} ${has}.`;
 }
 
 /** Without a word about what is missing, a page with a form would only end in a refusal. */
