@@ -302,7 +302,6 @@ fn somebody_outside_leaves_a_message(kind: Kind) {
     });
 }
 
-/// The sentence that nobody can be reached never comes, and the journal has both entries.
 /// By the one who has called them, or by the one they have called.
 fn somebody_outside_is_passed_on(kind: Kind) {
     with_a_line(kind, |setup| {
@@ -395,6 +394,7 @@ fn two_lines_are_joined() {
     });
 }
 
+/// The sentence that nobody can be reached never comes, and the journal has both entries.
 fn a_line_takes_a_call_for_help(kind: Kind) {
     with_a_line(kind, |setup| {
         let weather = setup.weather;
