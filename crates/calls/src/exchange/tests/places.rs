@@ -288,8 +288,34 @@ fn away_from_home_everybody_has_one_call_before_anybody_has_two() {
     assert_eq!(bench.dial(6, &a), [(2, Cause::MadeRoom)]);
     // And there is a place again when one is over.
     bench.gone(urgent(6), Gone::HungUp);
-    assert_eq!(bench.dial(7, &c), []);
+    assert_eq!(bench.dial(7, &c), [(4, Cause::MadeRoom)]);
     assert!(has_place(&bench, 7));
+}
+
+/// It has no place that somebody could need, only a leg. Whoever dials again has given it up.
+#[test]
+fn an_own_call_without_a_place_ends_when_its_address_dials_again() {
+    let [a, b, c] = [1, 2, 3].map(|address| elsewhere(1, address));
+    let mut bench = Bench::new();
+    for (n, one) in [(1, &a), (2, &b), (3, &c)] {
+        assert_eq!(bench.dial(n, one), []);
+    }
+    for n in 4..100 {
+        assert_eq!(bench.dial(n, &c), [(n - 1, Cause::MadeRoom)]);
+        assert!(!bench.listener(n).unwrap().has_place);
+        assert_eq!(bench.exchange.legs.len(), 3);
+    }
+
+    // Anybody at the same address can give the same name, so there it has to be silent.
+    let (one, other) = (by_name(1, 1), by_name(1, 2));
+    let mut bench = Bench::new();
+    for (n, one) in [(1, &one), (2, &other), (3, &other)] {
+        assert_eq!(bench.dial(n, one), []);
+    }
+    let (leg, since) = (urgent(2), bench.now);
+    bench.sound(SoundEvent::Quiet { leg, since });
+    assert_eq!(bench.dial(4, &other), [(2, Cause::MadeRoom)]);
+    assert!(bench.hears(1) && bench.hears(3));
 }
 
 /// Anybody on the internet can give a name. So whoever gave it first loses the call only if nothing
