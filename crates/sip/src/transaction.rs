@@ -274,8 +274,9 @@ enum Sent {
     /// By 17.1.1.2 we should not repeat the request any more. We do it on purpose, because the
     /// phone cannot tell that from the case that its 100 was lost.
     Trying(Repeat),
-    /// Nothing has come back, and nobody wants the call any more. So the request does not go out
-    /// again. The first one can still arrive late, and then its replies count.
+    /// Nothing has come back, and nobody wants the call any more, or it has waited for long enough.
+    /// So the request does not go out again. One that is on its way can still arrive, and then its
+    /// replies count.
     Stopped,
     /// Something has come back, and the answer is still missing.
     Ringing,
@@ -384,6 +385,8 @@ impl InviteSent {
         match step {
             Step::Wait => {}
             Step::Again => out.packets.push((path, self.request.to_vec())),
+            // Whoever rings after that has to be told to stop.
+            Step::GiveUp if self.until.is_none() => self.stop(),
             Step::GiveUp => self.finish(),
         }
         // That was the last one. The phone may still ring for as long as the exchange lets it.
