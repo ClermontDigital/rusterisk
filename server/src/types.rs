@@ -56,6 +56,25 @@ macro_rules! secret_type {
     };
 }
 
+/// What people leave out when they dial a number nearby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AreaCode(&'static str);
+
+impl AreaCode {
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        let codes = ["02", "03", "07", "08"];
+        let known = codes.into_iter().find(|code| *code == value);
+        known.map(Self).ok_or(Invalid {
+            code: "invalid_area_code",
+            message: "The area code is \"02\", \"03\", \"07\" or \"08\".",
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
 mod accounts;
 mod voicemail;
 

@@ -161,7 +161,7 @@ async fn room_is_made_only_for_what_someone_has_received() {
     assert_eq!(record(&db, 1).await, [entry("mark_voicemail", "system")]);
 
     // Only four can go, so the administrator has to know.
-    let nearly_full = async || db.extensions().await.unwrap().extensions[0].nearly_full;
+    let nearly_full = async || db.stored().await.unwrap().extensions[0].nearly_full;
     assert!(!nearly_full().await);
     look(&db, id_101, new(49)).await;
     assert_eq!(db.tasks().await.unwrap().len(), 4);

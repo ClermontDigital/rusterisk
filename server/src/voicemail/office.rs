@@ -225,7 +225,7 @@ impl Office {
             .create_extension(&by, &number(extension), &name, device)
             .await
             .unwrap();
-        let extensions = self.db.extensions().await.unwrap().extensions;
+        let extensions = self.db.stored().await.unwrap().extensions;
         let mut found = extensions.into_iter();
         let found = found.find(|e| e.number.as_str() == extension).unwrap();
         (found.id, username)
