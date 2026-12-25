@@ -76,6 +76,8 @@ pub fn settings() -> Settings {
         sound_ports: first..=phone_port - 1,
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
+        voicemail: "/nowhere".into(),
+        voicemail_bytes: u64::MAX,
         calls: calls::Settings::default(),
         no_numbers: Vec::new(),
         wants_notes: false,
@@ -205,6 +207,7 @@ impl Office {
                 used: engine.used,
                 lookout: engine.lookout,
                 own: engine.own,
+                voicemail: engine.voicemail,
             };
             let work = engine.start(threads, runtime, GOODBYE)?;
             new_runtime()?.block_on(work.watch(asked, PATIENCE))

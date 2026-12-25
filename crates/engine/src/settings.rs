@@ -35,6 +35,7 @@ const EMERGENCY_WITHOUT_SIGN_IN: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN";
 const MOST_MINUTES: &str = "RUSTERISK_MOST_MINUTES_A_DAY";
 const MOST_OVERSEAS_MINUTES: &str = "RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY";
 const MACHINE: &str = "RUSTERISK_MACHINE";
+const VOICEMAIL_MB: &str = "RUSTERISK_VOICEMAIL_MB";
 const LOG: &str = "RUSTERISK_LOG";
 // Only for tests.
 const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
@@ -42,15 +43,17 @@ const LINE_PORTS: &str = "RUSTERISK_TEST_LINE_PORTS";
 const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
 const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
 const DATA: &str = "RUSTERISK_TEST_DATA";
+const VOICEMAIL: &str = "RUSTERISK_TEST_VOICEMAIL";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
 const SENTENCE: &str = "RUSTERISK_TEST_SENTENCE";
-const FOR_TESTS: [&str; 8] = [
+const FOR_TESTS: [&str; 9] = [
     PHONE_PORT,
     LINE_PORTS,
     SOUND_PORTS,
     SOCKET,
     DATA,
+    VOICEMAIL,
     RING_SECONDS,
     MAX_CALL_SECONDS,
     SENTENCE,
@@ -63,6 +66,10 @@ const OPENS_LINES: bool = false;
 const SERVER_SOCKET: &str = "/run/engine/engine.sock";
 /// What the engine keeps for its next start.
 const DATA_FOLDER: &str = "/var/lib/engine";
+/// Where the messages are that callers leave. The server reads them there.
+const VOICEMAIL_FOLDER: &str = "/voicemail";
+/// The server counts in the same ones.
+const MEGABYTE: u64 = 1_000_000;
 
 /// Where phones may be in an office, unless the settings say something else: all private ranges,
 /// because phones often have a network of their own.
@@ -181,6 +188,9 @@ pub struct Settings {
     pub sound_ports: RangeInclusive<u16>,
     pub socket: PathBuf,
     pub data: PathBuf,
+    pub voicemail: PathBuf,
+    /// So much may all messages take together.
+    pub voicemail_bytes: u64,
     pub calls: calls::Settings,
     /// Which of the limits for minutes are no whole number, so that they count as 0. The engine
     /// runs all the same, because without it nobody can call for help.
@@ -227,6 +237,8 @@ impl Settings {
             sound_ports: limits::SOUND_PORTS,
             socket: SERVER_SOCKET.into(),
             data: DATA_FOLDER.into(),
+            voicemail: VOICEMAIL_FOLDER.into(),
+            voicemail_bytes: limits::VOICEMAIL_BYTES,
             calls: calls::Settings::default(),
             no_numbers: Vec::new(),
             wants_notes: false,
@@ -275,6 +287,11 @@ impl Settings {
                 Ok(Some(None)) | Err(_) => settings.no_numbers.push(name),
             }
         }
+        // Of one that makes no sense, the server says so on its pages, and both use the usual one.
+        let megabytes = get(VOICEMAIL_MB)?.and_then(|value| value.parse::<u32>().ok());
+        if let Some(megabytes) = megabytes {
+            settings.voicemail_bytes = u64::from(megabytes) * MEGABYTE;
+        }
         if let Some(value) = get(MACHINE)? {
             let id = Id::parse(&value);
             let what = "has to be the ID that is in /run/rusterisk/machine";
@@ -298,6 +315,9 @@ impl Settings {
         }
         if let Some(value) = get(DATA)? {
             settings.data = value.into();
+        }
+        if let Some(value) = get(VOICEMAIL)? {
+            settings.voicemail = value.into();
         }
         if let Some(value) = get(RING_SECONDS)? {
             settings.calls.ring = Some(seconds(RING_SECONDS, &value)?);
@@ -597,6 +617,8 @@ mod tests {
         assert_eq!(settings.site_file, None);
         assert_eq!(settings.socket, Path::new("/run/engine/engine.sock"));
         assert_eq!(settings.data, Path::new("/var/lib/engine"));
+        assert_eq!(settings.voicemail, Path::new("/voicemail"));
+        assert_eq!(settings.voicemail_bytes, limits::VOICEMAIL_BYTES);
         assert_eq!((settings.address, settings.listen), (None, None));
         assert_eq!(settings.place, Place::Office);
         let is_local = |address: &str| {
@@ -637,12 +659,14 @@ mod tests {
             (MOST_MINUTES, "3000"),
             (MOST_OVERSEAS_MINUTES, "60"),
             (MACHINE, "4c4c4544-0042"),
+            (VOICEMAIL_MB, "500"),
             (LOG, "info,sip=debug"),
             (PHONE_PORT, "5070"),
             (LINE_PORTS, "5072-5091"),
             (SOUND_PORTS, "10000-10039"),
             (SOCKET, "/tmp/engine.sock"),
             (DATA, "/tmp/data"),
+            (VOICEMAIL, "/tmp/voicemail"),
             (RING_SECONDS, "3"),
             (MAX_CALL_SECONDS, "15"),
             (SENTENCE, "notes"),
@@ -664,6 +688,8 @@ mod tests {
             sound_ports: 10000..=10039,
             socket: "/tmp/engine.sock".into(),
             data: "/tmp/data".into(),
+            voicemail: "/tmp/voicemail".into(),
+            voicemail_bytes: 500_000_000,
             calls: calls::Settings {
                 ring: Some(Duration::from_secs(3)),
                 longest_call: Duration::from_secs(15),

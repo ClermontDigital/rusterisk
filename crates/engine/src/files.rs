@@ -10,8 +10,11 @@ use std::{
 };
 
 use rustix::{
-    fs::{AtFlags, CWD, Dir, Mode, OFlags, fchmod, mkdirat, openat, renameat, unlinkat},
-    io::Errno,
+    fs::{
+        AtFlags, CWD, Dir, FileType, Mode, OFlags, fchmod, fstatvfs, mkdirat, openat, renameat,
+        statat, unlinkat,
+    },
+    io::{Errno, pwrite},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::warn;
@@ -42,6 +45,12 @@ pub trait Files: Clone + Send + 'static {
 
     fn append(&self, path: &str, bytes: &[u8]) -> io::Result<()>;
 
+    /// Puts these in the place of its first bytes.
+    fn write_over(&self, path: &str, bytes: &[u8]) -> io::Result<()>;
+
+    /// How many bytes it has. `None`: there is no such file, or it is something else.
+    fn size(&self, path: &str) -> io::Result<Option<u64>>;
+
     /// From now on, a power cut does not change this file, or which names are in this folder.
     fn save(&self, path: &str) -> io::Result<()>;
 
@@ -53,6 +62,12 @@ pub trait Files: Clone + Send + 'static {
 
     /// Goes well if there is one already.
     fn make_folder(&self, path: &str) -> io::Result<()>;
+
+    /// Goes well if there is no such folder, and fails if there is something in it.
+    fn remove_folder(&self, path: &str) -> io::Result<()>;
+
+    /// How many more bytes the disk has room for, whoever takes them.
+    fn free(&self) -> io::Result<u64>;
 }
 
 /// The folder on the disk. No other engine can use it at the same time.
@@ -60,6 +75,7 @@ pub trait Files: Clone + Send + 'static {
 pub struct Folder {
     /// If there is none, everything that is done with it fails for this reason.
     root: Result<Arc<OwnedFd>, Errno>,
+    rights: Rights,
     /// Locked for as long as it is open. `None`: the system cannot do that here.
     _lock: Option<Arc<File>>,
 }
@@ -77,20 +93,57 @@ const A_FOLDER: OFlags = ANY.union(OFlags::RDONLY).union(OFlags::DIRECTORY);
 const OWNER_ONLY: Mode = Mode::RUSR.union(Mode::WUSR);
 const FOLDER_OF_OWNER: Mode = Mode::RWXU;
 
+/// Who can read what the engine writes.
+#[derive(Debug, Clone, Copy)]
+struct Rights {
+    file: Mode,
+    folder: Mode,
+}
+
+const FOR_THE_ENGINE: Rights = Rights {
+    file: OWNER_ONLY,
+    folder: FOLDER_OF_OWNER,
+};
+/// The group is that of the folder, because Linux hands it down with the bit that says so. A folder
+/// that gets its rights again would lose that bit, so nothing here sets them twice.
+const FOR_THE_GROUP: Rights = Rights {
+    file: OWNER_ONLY.union(Mode::RGRP),
+    folder: FOLDER_OF_OWNER.union(Mode::RGRP).union(Mode::XGRP),
+};
+
 impl Folder {
     /// The engine also has to work without it, so only another engine makes this fail.
     pub fn open(path: &Path) -> Result<Self, InUse> {
         let folder = path.display();
-        let root = openat(CWD, path, A_FOLDER, Mode::empty()).map(Arc::new);
+        let root = open_root(path);
+        let rights = FOR_THE_ENGINE;
         let Ok(opened) = &root else {
-            return Ok(Self { root, _lock: None });
+            return Ok(Self {
+                root,
+                rights,
+                _lock: None,
+            });
         };
         if let Err(error) = fchmod(opened, FOLDER_OF_OWNER) {
             warn!(%folder, %error, "others may be able to read what the engine keeps");
         }
         let lock = keep_others_out(path, lock(opened, Path::new(LOCK)))?;
         let lock = lock.map(Arc::new);
-        Ok(Self { root, _lock: lock })
+        Ok(Self {
+            root,
+            rights,
+            _lock: lock,
+        })
+    }
+
+    /// One that the server reads. Whoever has made it says which group that is. Only the engine that
+    /// has the other folder uses it, so there is no lock.
+    pub fn open_for_group(path: &Path) -> Self {
+        Self {
+            root: open_root(path),
+            rights: FOR_THE_GROUP,
+            _lock: None,
+        }
     }
 
     /// Opens the folder that a file is in, and gives the name that it has there. Looks at each
@@ -107,8 +160,12 @@ impl Folder {
 
     fn open_file(&self, path: &str, how: OFlags) -> Result<File, Errno> {
         let (folder, name) = self.find(path)?;
-        openat(folder, name, how | ANY, OWNER_ONLY).map(File::from)
+        openat(folder, name, how | ANY, self.rights.file).map(File::from)
     }
+}
+
+fn open_root(path: &Path) -> Result<Arc<OwnedFd>, Errno> {
+    openat(CWD, path, A_FOLDER, Mode::empty()).map(Arc::new)
 }
 
 /// Nobody else opens this socket as long as this file is open. A disk can take so long that the
@@ -193,6 +250,27 @@ impl Files for Folder {
         self.open_file(path, how)?.write_all(bytes)
     }
 
+    fn write_over(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        let file = self.open_file(path, OFlags::WRONLY)?;
+        match pwrite(&file, bytes, 0)? {
+            written if written == bytes.len() => Ok(()),
+            _ => Err(io::ErrorKind::WriteZero.into()),
+        }
+    }
+
+    fn size(&self, path: &str) -> io::Result<Option<u64>> {
+        let found = self
+            .find(path)
+            .and_then(|(folder, name)| statat(folder, name, AtFlags::SYMLINK_NOFOLLOW));
+        match found {
+            Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::RegularFile => {
+                Ok(u64::try_from(found.st_size).ok())
+            }
+            Ok(_) | Err(Errno::NOENT) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn save(&self, path: &str) -> io::Result<()> {
         self.open_file(path, OFlags::RDONLY)?.sync_all()
     }
@@ -212,10 +290,24 @@ impl Files for Folder {
 
     fn make_folder(&self, path: &str) -> io::Result<()> {
         let (folder, name) = self.find(path)?;
-        match mkdirat(folder, name, FOLDER_OF_OWNER) {
+        match mkdirat(folder, name, self.rights.folder) {
             Err(Errno::EXIST) => Ok(()),
             made => Ok(made?),
         }
+    }
+
+    fn remove_folder(&self, path: &str) -> io::Result<()> {
+        let (folder, name) = self.find(path)?;
+        match unlinkat(folder, name, AtFlags::REMOVEDIR) {
+            Err(Errno::NOENT) => Ok(()),
+            removed => Ok(removed?),
+        }
+    }
+
+    fn free(&self) -> io::Result<u64> {
+        let root = self.root.as_ref().map_err(|error| *error)?;
+        let disk = fstatvfs(root)?;
+        Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
     }
 }
 

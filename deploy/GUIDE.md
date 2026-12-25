@@ -288,7 +288,7 @@ modes right. Nobody makes one of them by hand.
 
 **Look:**
 
-    (cd /var/lib/rusterisk && stat -c '%a %u %g %n' /etc/rusterisk . trial copies server engine tls tls/phones tls/web certificates certificates-state /etc/rusterisk/*)
+    (cd /var/lib/rusterisk && stat -c '%a %u %g %n' /etc/rusterisk . trial copies server engine voicemail tls tls/phones tls/web certificates certificates-state /etc/rusterisk/*)
 
     700 0 0 /etc/rusterisk
     700 0 0 .
@@ -296,6 +296,7 @@ modes right. Nobody makes one of them by hand.
     700 0 0 copies
     700 10001 10001 server
     700 10002 10002 engine
+    2750 10002 10001 voicemail
     755 0 0 tls
     2750 10005 10004 tls/phones
     2750 10005 10003 tls/web
@@ -736,7 +737,7 @@ The same guide, with these differences:
 | On the machine | Holds |
 |---|---|
 | `/etc/rusterisk` | The compose file, `.env` with what differs between machines, the three scripts for updates, the keys. Only root |
-| `/var/lib/rusterisk` | All data: the database in `server`, what the engine keeps in `engine`, certificates in `tls`. Only root can enter it. One disk, with nothing mounted below it |
+| `/var/lib/rusterisk` | All data: the database in `server`, what the engine keeps in `engine`, what callers leave in `voicemail`, certificates in `tls`. Only root can enter it. One disk, with nothing mounted below it |
 | `/run/rusterisk` | The ID of this machine, written new at every start |
 
 | | Where |

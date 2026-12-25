@@ -291,14 +291,14 @@ test("where the server cannot send mail, the page says who can change that", asy
   await page.sees("This server cannot send email yet. Ask whoever runs the server");
 });
 
-test("where the call engine takes no messages yet, the page says so", async () => {
+test("where the call engine cannot take messages, the page says so", async () => {
   const off = { ...FINE.voicemail, state: "off" };
   const status = { "GET status": () => ({ ...FINE, voicemail: off }) };
   const page = openPage(mailbox({ on: false }, status).answers);
-  await page.sees("The call engine does not take messages yet, so callers cannot leave any.");
+  await page.sees("The call engine cannot take messages now, so callers cannot leave any.");
   await page.click("Switch on taking messages");
-  await page.sees("Callers can leave a message once the call engine takes messages.");
-  await page.sees("Callers can leave a message when nobody answers, once the call engine takes");
+  await page.sees("Callers can leave a message once the call engine can take messages.");
+  await page.sees("Callers can leave a message when nobody answers, once the call engine can");
   assert.ok(!page.says("from now on"));
 });
 

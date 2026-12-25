@@ -41,6 +41,8 @@ RUN find crates -name '*.rs' -exec touch {} + \
  && cargo build --release --locked --package engine
 # A new volume takes over the owner of the folder that it is mounted at.
 RUN install -d -o 10002 -g 10002 -m 0755 /empty
+# What callers leave is for the group of the server as well. What is made in there gets that group.
+RUN install -d -m 0755 /folders && install -d -o 10002 -g 10001 -m 2750 /folders/voicemail
 
 
 # The program has everything it needs in it, also the time zones. So there is nothing else here: no
@@ -49,6 +51,7 @@ FROM scratch
 COPY --from=build /src/target/release/rusterisk-engine /
 COPY --from=build --chown=10002:10002 /empty /run/engine
 COPY --from=build --chown=10002:10002 /empty /var/lib/engine
+COPY --from=build --chown=10002:10001 /folders/ /
 USER 10002:10002
 # In the first minute, for which an update waits, Docker asks once a second until it says yes.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=1s \

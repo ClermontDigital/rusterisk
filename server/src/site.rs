@@ -39,8 +39,6 @@ pub struct Facts {
     pub zone: Box<str>,
     /// Whose phones a push can wake.
     pub reach: Reach,
-    /// Whether the engine takes messages.
-    pub has_voicemail: bool,
     /// Whether the engine can call on every line. One that cannot gets none: it would try them all
     /// for each call to emergency services, and the caller would wait for nothing.
     pub uses_lines: bool,
@@ -146,7 +144,7 @@ pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Describe
         if let Some(most) = facts.most_minutes_a_day {
             keep_to(most, &mut stored, &mut left_out);
         }
-        ring_instead(&mut stored, facts.has_voicemail, &mut left_out);
+        ring_instead(&mut stored, &mut left_out);
     } else {
         // Nothing comes of them yet, so phones do not have to wait for somebody to repair them.
         left_out.extend(broken_lines);
@@ -278,7 +276,6 @@ fn any_site() -> (DatabaseId, Facts) {
     let facts = Facts {
         zone: "UTC".into(),
         reach: Reach::default(),
-        has_voicemail: true,
         // Whatever the engine gets, a line has to follow the rules.
         uses_lines: true,
         most_minutes_a_day: None,
@@ -351,11 +348,11 @@ fn keep_to(most: u32, stored: &mut Stored, left_out: &mut Vec<Broken>) {
     }
 }
 
-/// Where nobody takes messages, a call that was to go straight to them rings the phones. The engine
+/// Where an extension takes no messages, a call that was to go straight to them rings its phones. The engine
 /// would refuse the number otherwise, and whoever calls would hear that it is not in use.
-fn ring_instead(stored: &mut Stored, has_voicemail: bool, left_out: &mut Vec<Broken>) {
+fn ring_instead(stored: &mut Stored, left_out: &mut Vec<Broken>) {
     let extensions = stored.extensions.iter();
-    let takes_them = extensions.filter(|it| has_voicemail && it.takes_messages);
+    let takes_them = extensions.filter(|it| it.takes_messages);
     let takes_them: HashSet<_> = takes_them.map(|it| it.id).collect();
     for number in &mut stored.numbers {
         let closed = number.when_closed.as_mut().map(|closed| &mut closed.target);
@@ -528,7 +525,7 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
         devices: extension.devices.iter().map(device).collect(),
         number: extension.number,
         name: extension.name,
-        takes_messages: extension.takes_messages && facts.has_voicemail,
+        takes_messages: extension.takes_messages,
         shows: extension.shows,
         minutes_a_day: extension.minutes_a_day,
         seconds: extension.seconds.get(),

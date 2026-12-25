@@ -881,6 +881,7 @@ fn short_of_memory(revision: u64) -> Event {
         revision,
         saved: true,
         takes_apps: true,
+        takes_messages: true,
         legs: 2,
         emergency_legs: 0,
         memory_kb: 300_000,
@@ -1067,7 +1068,8 @@ async fn about_the_server() -> Answers {
     })
     .await;
     let unreadable = status(&test, |now| now["voicemail"]["state"] == "unreadable").await;
-    let test = TestServer::with(|config| config.voicemail.is_available = false).await;
+    let test = TestServer::start().await;
+    test.engine.takes_messages(false);
     let no_voicemail = status(&test, |now| now["voicemail"]["state"] == "off").await;
     vec![
         ("failing", failing),

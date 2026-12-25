@@ -1324,7 +1324,6 @@ mod tests {
                 apns: true,
                 fcm: false,
             },
-            has_voicemail: true,
             uses_lines: true,
             most_minutes_a_day: None,
         };
