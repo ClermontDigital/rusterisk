@@ -311,11 +311,12 @@ fn owner(phone: &DeviceId) -> ExtensionId {
 }
 
 fn anyone(who: Index) -> Caller {
-    match who.index(20) {
+    match who.index(21) {
         0 => STRANGER,
         1 => Caller::Trunk(TrunkId(1)),
+        2 => over_tls("102", 1),
         n => {
-            let (extension, n) = PHONES[(n - 2) % PHONES.len()];
+            let (extension, n) = PHONES[(n - 3) % PHONES.len()];
             Caller::Device(device(extension, n))
         }
     }
@@ -834,10 +835,12 @@ impl Town {
             }) => {
                 return match from {
                     Caller::Trunk(_) => Must::Nothing,
-                    Caller::Device(_) | Caller::Stranger(_) => Must::WriteDown {
-                        count: *count,
-                        is_first: self.asks_for_help(from, *is_at_home, *count),
-                    },
+                    Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => {
+                        Must::WriteDown {
+                            count: *count,
+                            is_first: self.asks_for_help(from, *is_at_home, *count),
+                        }
+                    }
                 };
             }
             Input::Signal(event) => match leg_of(event) {
@@ -899,7 +902,9 @@ impl Town {
         self.for_help += count;
         let who = match from {
             Caller::Device(id) => (Some(id.clone()), is_at_home),
-            Caller::Stranger(_) | Caller::Trunk(_) => (None, false),
+            Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => (None, false),
+            // Those are others, however many come in the other way.
+            Caller::Stranger(WayIn::Tls(_)) => (None, true),
         };
         self.have_called.insert(who)
     }
