@@ -633,12 +633,12 @@ fn gone(leg: LegId, why: Gone) -> SignalEvent {
 }
 
 fn answer(world: &mut World, leg: LegId) {
+    answer_with(world, leg, None);
+}
+
+fn answer_with(world: &mut World, leg: LegId, shown: Option<Shown>) {
     let sdp = sdp(ANSWER);
-    world.order(SignalOrder::Answer {
-        leg,
-        shown: None,
-        sdp,
-    });
+    world.order(SignalOrder::Answer { leg, shown, sdp });
 }
 
 /// How much memory the only leg takes up.
