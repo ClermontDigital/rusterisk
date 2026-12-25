@@ -300,7 +300,14 @@ carry_out() {
     caught) says holder caught ;;
     release) docker rm --force "$run-holder" ;;
     says) says "${@:2}" ;;
-    healthcheck) docker exec "$run-$2" "rusterisk-$2" healthcheck ;;
+    # As Docker asks them. In the image of the front there is nothing but its program.
+    healthcheck)
+      case $2 in
+        server) docker exec "$run-server" rusterisk-server healthcheck ;;
+        front) docker exec "$run-front" /rusterisk-front healthcheck ;;
+        *) echo "nobody asks for that" && return 1 ;;
+      esac
+      ;;
     watch) watch ;;
     clients) start_clients "${@:2}" ;;
     passwords) check_passwords ;;
