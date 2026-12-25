@@ -114,7 +114,8 @@ env_file() {
   printf 'RUSTERISK_NAME=pbx.example\nRUSTERISK_PLACE=office\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\n' \
     "$O" "$E" "$H"
   # The compose file of an installation has a fourth service, and the same stand-in does for it.
-  if [ "$part" = compose ]; then echo "WEB_IMAGE=$H"; fi
+  # Its .env names the one compose file that counts, as example.env does.
+  if [ "$part" = compose ]; then printf 'WEB_IMAGE=%s\nCOMPOSE_FILE=compose.yaml\n' "$H"; fi
 }
 
 # The same once more, right before the first command that changes the machine: a copy of this
@@ -1895,7 +1896,9 @@ if [ "$part" = compose ]; then
     RUSTERISK_LOCAL_NETS=10.8.0.0/24 RUSTERISK_WARNING_MAIL=sam@pbx.example RUSTERISK_LOG=debug >> .env
   want 'and so it is with more lines in .env' "$(read_by_compose)" ''
   printf 'services:\n  web:\n    privileged: true\n' > compose.override.yaml
-  want 'a second file that Compose reads with it, and that gives a service one more key, is found' \
+  want 'a second file that lies beside it is not read, because .env names the one that counts' "$(read_by_compose)" ''
+  sed -i '/^COMPOSE_FILE=/d' .env
+  want 'without that line Compose reads it, and the list finds what it adds' \
     "$(read_by_compose)" 'services > web > privileged is true, and the list does not name it'
   rm compose.override.yaml
   fresh
@@ -1971,9 +1974,15 @@ if [ "$part" = compose ]; then
   section 'The three scripts on it'
   fresh
   start web
+  export RUSTERISK_NAME=other.example COMPOSE_FILE=other.yaml
   swap yes web "$I"
-  want 'replace web' $? 0
+  end=$?
+  unset RUSTERISK_NAME COMPOSE_FILE
+  want 'replace web, with another name of the site and another compose file in the shell' $end 0
   want 'the new front runs, and .env names it' "$(of web) $(in_env WEB)" 'yes i i'
+  want 'and it has the name that .env says' \
+    "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $(containers web) | grep '^RUSTERISK_NAME=')" \
+    'RUSTERISK_NAME=pbx.example'
   swap yes engine "$F"
   want 'replace engine' $? 0
   want 'the new engine runs, and .env names it' "$(engine)" 'yes f f'
