@@ -98,7 +98,7 @@ The images of `engine`, `phones`, `web` and `server` have a health check. An upd
 | `certificates`, with the account key | `certificates` | |
 | `certificates-state`, with `state.json`: how the orders go | `certificates` | `server` |
 
-The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory (`tmpfs`), that belong to the program that opens them. If they were on the disk, a disk that hangs would hold up the engine as well. Each accepts only the users that it is for, which the kernel vouches for: `engine.sock` the server, and `web.sock` the front for pages and the server itself, for its own commands. **Planned:** the same holds for `phones.sock`, with the front for desk phones, and the file `problem` of each front is in such a volume too.
+The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory (`tmpfs`), that belong to the program that opens them. If they were on the disk, a disk that hangs would hold up the engine as well. Beside `engine.sock` the engine keeps `engine.sock.lock`, which only its own user can open, so no second engine opens the same socket. Each accepts only the users that it is for, which the kernel vouches for: `engine.sock` the server, and `web.sock` the front for pages and the server itself, for its own commands. **Planned:** the same holds for `phones.sock`, with the front for desk phones, and the file `problem` of each front is in such a volume too.
 
 ## Inside the engine
 
