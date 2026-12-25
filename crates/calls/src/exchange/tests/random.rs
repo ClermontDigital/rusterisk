@@ -55,6 +55,12 @@ enum Action {
         is_urgent: bool,
         can: Option<&'static str>,
     },
+    /// Signalling cannot take so many calls for help.
+    InVain {
+        who: Index,
+        number: Index,
+        count: u32,
+    },
     /// Someone does something with a phone in a call.
     Touch {
         leg: Index,
@@ -170,6 +176,8 @@ fn action() -> impl Strategy<Value = Action> {
         3 => call().prop_map(|(who, number, is_urgent, can)| {
             Action::Talk { who, number, is_urgent, can }
         }),
+        2 => (index(), index(), 1..50_u32)
+            .prop_map(|(who, number, count)| Action::InVain { who, number, count }),
         30 => (index(), does()).prop_map(|(leg, does)| Action::Touch { leg, does }),
         1 => index().prop_map(|leg| Action::SoundFails { leg }),
         2 => (index(), 0..1000_u64)
@@ -302,6 +310,17 @@ fn owner(phone: &DeviceId) -> ExtensionId {
     id_of(whose.unwrap().0)
 }
 
+fn anyone(who: Index) -> Caller {
+    match who.index(20) {
+        0 => Caller::Stranger,
+        1 => Caller::Trunk(TrunkId(1)),
+        n => {
+            let (extension, n) = PHONES[(n - 2) % PHONES.len()];
+            Caller::Device(device(extension, n))
+        }
+    }
+}
+
 /// Those that have to ring if so many can: each time one that replies, as long as there is any, and
 /// of whoever has the fewest so far. `phones` says of each whose it is and whether it is silent.
 fn choose(mut phones: Vec<(usize, bool, DeviceId)>, most: usize) -> BTreeSet<DeviceId> {
@@ -339,6 +358,13 @@ struct Town {
     began: u64,
     /// The number of each call that the journal has ever named.
     numbers: BTreeMap<RecordId, u64>,
+    /// How many calls for help there were, those that have an entry, and how many others the
+    /// entries speak for.
+    for_help: u32,
+    written: BTreeSet<RecordId>,
+    more: u32,
+    /// Who has called for help: a phone where it is signed in or elsewhere, or a stranger.
+    have_called: BTreeSet<(Option<DeviceId>, bool)>,
     has_stopped: bool,
     last_leg: u64,
     sip: Sip,
@@ -402,6 +428,10 @@ impl Town {
             journal: BTreeSet::new(),
             began: 0,
             numbers: BTreeMap::new(),
+            for_help: 0,
+            written: BTreeSet::new(),
+            more: 0,
+            have_called: BTreeSet::new(),
             has_stopped: false,
             last_leg: 0,
             sip: Sip::default(),
@@ -421,16 +451,20 @@ impl Town {
                 is_urgent,
                 can,
             } => {
-                let from = match who.index(20) {
-                    0 => Caller::Stranger,
-                    1 => Caller::Trunk(TrunkId(1)),
-                    n => {
-                        let (extension, n) = PHONES[(n - 2) % PHONES.len()];
-                        Caller::Device(device(extension, n))
-                    }
-                };
                 let number = number.get(self.dialled);
-                self.dial(from, number, is_urgent, can);
+                self.dial(anyone(who), number, is_urgent, can);
+            }
+            Action::InVain { who, number, count } => {
+                self.last_leg += 1;
+                let number = number.get(&EMERGENCY_NUMBERS);
+                let event = SignalEvent::InVain {
+                    record: record_of(theirs(self.last_leg)),
+                    from: anyone(who),
+                    address: place("101", 1).address,
+                    dialled: Dialled::parse(number).unwrap(),
+                    count,
+                };
+                self.sip.says[index(Lane::Emergency)].push_back(event);
             }
             Action::Talk {
                 who,
@@ -552,11 +586,13 @@ impl Town {
     fn due(&mut self) {
         let now = self.bench.now;
         let exchange = &self.bench.exchange;
-        let is_due = exchange.next_due().is_some_and(|due| due <= now);
-        let may_break = exchange.fuse.is_some();
+        let is_past = |due: Option<Duration>| due.is_some_and(|due| due <= now);
+        let is_due = is_past(exchange.next_due());
+        // What has waited to be written can have been counted since.
+        let is_sure = exchange.fuse.is_none() && !is_past(exchange.crowd.next_due());
         let out = self.step(Input::Due);
         assert!(is_due || out.is_empty(), "nothing was due");
-        assert!(!is_due || may_break || !out.is_empty(), "due for nothing");
+        assert!(!is_due || !is_sure || !out.is_empty(), "due for nothing");
         let next = self.bench.exchange.next_due();
         assert!(next.is_none_or(|next| next > now));
     }
@@ -712,8 +748,11 @@ impl Town {
     fn step(&mut self, input: Input) -> Vec<Output> {
         let is_armed = self.bench.exchange.fuse.is_some();
         let must = self.record(&input);
+        let caught = self.bench.exchange.caught();
         let out = self.bench.handle(input.clone());
         let has_broken = is_armed && self.bench.exchange.fuse.is_none();
+        let caught = self.bench.exchange.caught() - caught;
+        assert_eq!(caught, u64::from(has_broken), "{input:?}");
         for output in &out {
             self.follow(output);
         }
@@ -759,6 +798,7 @@ impl Town {
             Input::Signal(SignalEvent::Called {
                 leg,
                 from,
+                address,
                 dialled,
                 sdp,
                 ..
@@ -768,6 +808,9 @@ impl Town {
                     ..Ledger::default()
                 };
                 let first = match (self.expected_of(leg.lane, from, dialled), from) {
+                    (Err(Must::Emergency { .. }), _) => Some(Must::Emergency {
+                        is_first: self.asks_for_help(from, *address, 1),
+                    }),
                     (Ok(target), Caller::Device(device)) => {
                         new.call = self.began + 1;
                         new.device = Some(device.clone());
@@ -781,6 +824,20 @@ impl Town {
                 assert!(self.ledger.insert(*leg, new).is_none());
                 return first
                     .unwrap_or_else(|| Must::End(self.goes_on(*leg).into_iter().collect()));
+            }
+            Input::Signal(SignalEvent::InVain {
+                from,
+                address,
+                count,
+                ..
+            }) => {
+                return match from {
+                    Caller::Trunk(_) => Must::Nothing,
+                    Caller::Device(_) | Caller::Stranger => Must::WriteDown {
+                        count: *count,
+                        is_first: self.asks_for_help(from, *address, *count),
+                    },
+                };
             }
             Input::Signal(event) => match leg_of(event) {
                 Some(leg) => leg,
@@ -836,6 +893,20 @@ impl Town {
         }
     }
 
+    /// So many calls for help. Says whether they are the first ones of whoever that is.
+    fn asks_for_help(&mut self, from: &Caller, address: IpAddr, count: u32) -> bool {
+        self.for_help += count;
+        let who = match from {
+            Caller::Device(id) => {
+                let place = self.bench.exchange.places.get(id);
+                let is_here = place.is_some_and(|place| place.address == address);
+                (Some(id.clone()), is_here)
+            }
+            Caller::Stranger | Caller::Trunk(_) => (None, false),
+        };
+        self.have_called.insert(who)
+    }
+
     fn record_place(&mut self, event: &SignalEvent) {
         match event {
             SignalEvent::Contact {
@@ -866,7 +937,7 @@ impl Town {
     fn expected_of(&self, lane: Lane, from: &Caller, dialled: &Dialled) -> Result<Target, Must> {
         let is_phone = !matches!(from, Caller::Trunk(_));
         if is_phone && EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
-            return Err(Must::Emergency);
+            return Err(Must::Emergency { is_first: false });
         }
         if self.has_stopped {
             return Err(Must::Refuse(Cause::Full));
@@ -1108,7 +1179,10 @@ impl Town {
             Output::Journal(Store::Calls, Entry::Ended { record, .. }) => {
                 assert!(self.journal.remove(&self.numbers[record]));
             }
-            Output::Journal(Store::Emergency, Entry::Emergency { .. }) => {}
+            Output::Journal(Store::Emergency, Entry::Emergency { record, more, .. }) => {
+                assert!(self.written.insert(*record), "it is written twice");
+                self.more += more;
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -1303,17 +1377,16 @@ impl Town {
                     SignalOrder::Reject { .. } | SignalOrder::TransferResult { .. }
                 )
             }
-            Must::Emergency => {
-                let [
-                    Output::Signal(SignalOrder::End { why, .. }),
-                    Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
-                ] = out
-                else {
+            Must::Emergency { is_first } => {
+                let [Output::Signal(SignalOrder::End { why, .. }), rest @ ..] = out else {
                     panic!("{context}");
                 };
-                // Only the office can be missing after a fault.
                 can_break = true;
-                *why == Cause::NoTrunk && office.is_some() != has_broken
+                *why == Cause::NoTrunk && is_written_down(input, rest, has_broken, *is_first, 1)
+            }
+            Must::WriteDown { count, is_first } => {
+                can_break = true;
+                is_written_down(input, out, has_broken, *is_first, *count)
             }
             Must::Refuse(why) => {
                 can_break = true;
@@ -1387,6 +1460,7 @@ impl Town {
             legs,
             timers,
             next_check,
+            crowd,
             ..
         } = &self.bench.exchange;
 
@@ -1417,7 +1491,8 @@ impl Town {
         assert_eq!(*timers, expected);
         let first = expected.iter().map(|(until, _)| *until);
         let check = (!self.has_stopped).then_some(*next_check);
-        assert_eq!(self.bench.exchange.next_due(), first.chain(check).min());
+        let first = first.chain(check).chain(crowd.next_due()).min();
+        assert_eq!(self.bench.exchange.next_due(), first);
         assert!(*next_check <= self.bench.now + CHECK_EVERY);
 
         for (id, leg) in &self.ledger {
@@ -1472,6 +1547,44 @@ impl Town {
         assert!(self.journal.is_empty());
         let mut legs = self.ledger.values();
         assert!(legs.all(|leg| !leg.in_sound && !leg.in_signalling));
+        // Whoever has called for help is written down or counted.
+        assert_eq!(self.bench.exchange.crowd.next_due(), None);
+        let written = u32::try_from(self.written.len()).unwrap();
+        assert_eq!(written + self.more, self.for_help);
+    }
+}
+
+/// Whether this is what the journal has to hear at once about a call for help, or about so many. It
+/// can be nothing, but not for the first one of somebody. After a fault only the office is missing.
+fn is_written_down(
+    input: &Input,
+    entries: &[Output],
+    has_broken: bool,
+    is_first: bool,
+    count: u32,
+) -> bool {
+    let Input::Signal(
+        SignalEvent::Called { record: call, .. } | SignalEvent::InVain { record: call, .. },
+    ) = input
+    else {
+        panic!("{input:?}");
+    };
+    match entries {
+        [] => !is_first,
+        [Output::Journal(Store::Emergency, entry)] => {
+            let Entry::Emergency {
+                record,
+                office,
+                more,
+                waited: 0,
+                ..
+            } = entry
+            else {
+                panic!("{entry:?}");
+            };
+            record == call && office.is_some() != has_broken && *more >= count - 1
+        }
+        _ => false,
     }
 }
 
@@ -1544,7 +1657,15 @@ enum Must {
     Nothing,
     /// The phone hears that it cannot have that.
     Reply,
-    Emergency,
+    /// The first call for help of somebody has its entry at once.
+    Emergency {
+        is_first: bool,
+    },
+    /// So many calls for help that nobody could take.
+    WriteDown {
+        count: u32,
+        is_first: bool,
+    },
     Refuse(Cause),
     /// These calls end, and no other one.
     End(BTreeMap<u64, Cause>),
@@ -1619,6 +1740,12 @@ fn day_in(mut town: Town, actions: Vec<Action>, evening: &Evening) {
         }
         // Only phones without a call can still talk.
         assert!(town.bench.exchange.calls.is_empty());
+        // What has waited to be written is written by now.
+        for _ in 0..2 {
+            town.wait(limits::RECORD_SELDOM);
+            town.settle();
+        }
+        assert_eq!(town.bench.exchange.crowd.next_due(), None);
     }
     if stop.is_none() {
         // Also those who hear only now that they have been called.
@@ -1630,6 +1757,7 @@ fn day_in(mut town: Town, actions: Vec<Action>, evening: &Evening) {
             town.settle();
         }
     }
+    town.stop();
     town.check_empty();
 }
 

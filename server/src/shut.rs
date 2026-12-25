@@ -43,6 +43,16 @@ const LONGEST_FILE: u64 = 1024;
 pub const NO_FOLDER: &str = "The server has no folder /trial, so it cannot know whether an update \
                              is being tried. The compose file lacks the line for it.";
 
+/// For whoever is at the pages, when only somebody at the server can do something about it.
+const ASK: &str = "These pages are shut until somebody has done something on the server itself. \
+                   Ask whoever runs the server. Its log says what.";
+
+/// Nobody knows here whether calls work, only that they do not end because of this.
+const NO_CHANGES: &str = "Until then nobody can change anything here. This does not stop phones or \
+                          calls.";
+const NO_APPS: &str = "Until then nobody can change anything here, and nobody can call with the \
+                       app or in a browser. This does not stop desk phones.";
+
 /// How often to look whether the data still waits.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -293,7 +303,7 @@ impl Gate {
         }
         let trial = Shut::of(marks.trial());
         for shut in [trial, self.0.waits.map(Shut::Data)].into_iter().flatten() {
-            warn!("the web pages and the API are shut. {}", self.text(shut));
+            warn!("the web pages and the API are shut. {}", self.why(shut));
         }
     }
 
@@ -341,26 +351,31 @@ impl Gate {
         }
     }
 
-    /// For whoever opens the pages, and for the log.
-    pub fn text(&self, shut: Shut) -> String {
+    /// What is wrong, for the log and for whoever runs the server.
+    pub fn why(&self, shut: Shut) -> String {
         match shut {
-            Shut::Trial(Trial::NoFolder) => format!(
-                "{NO_FOLDER} Nobody can change anything here until then. Phones and calls carry on."
-            ),
-            Shut::Trial(trial) => {
-                let since = self.since(trial).unwrap_or(self.0.started);
-                let since = local_minute(since, &self.0.zone);
-                format!(
-                    "An update is being tried since {since}. Nobody can change anything here \
-                     until that is over. Phones and calls carry on."
-                )
-            }
-            Shut::Data(waits) => format!(
-                "{} Until then nobody can change anything here, and nobody can call with the app \
-                 or in a browser. Desk phones carry on.",
-                waits.text()
-            ),
+            Shut::Trial(Trial::NoFolder) => format!("{NO_FOLDER} {NO_CHANGES}"),
+            Shut::Trial(trial) => self.on_trial(trial),
+            Shut::Data(waits) => format!("{} {NO_APPS}", waits.text()),
         }
+    }
+
+    /// Whom to ask, for whoever opens a page or uses the API.
+    pub fn notice(&self, shut: Shut) -> String {
+        match shut {
+            Shut::Trial(Trial::NoFolder) => format!("{ASK} {NO_CHANGES}"),
+            Shut::Trial(trial) => self.on_trial(trial),
+            Shut::Data(_) => format!("{ASK} {NO_APPS}"),
+        }
+    }
+
+    fn on_trial(&self, trial: Trial) -> String {
+        let since = self.since(trial).unwrap_or(self.0.started);
+        let since = local_minute(since, &self.0.zone);
+        format!(
+            "An update is being tried since {since}. Nobody can change anything here until that is \
+             over. This does not stop phones or calls."
+        )
     }
 
     /// The engine has named a newer site than this data has ever given. After a new start, the
@@ -560,15 +575,19 @@ mod tests {
         assert!(!written.exists());
     }
 
+    async fn has_an_older_copy(config: &Config) {
+        let database = SqliteConnectOptions::new().filename(config.data_dir.join(db::FILE));
+        let mut database = database.connect().await.unwrap();
+        let older = sqlx::query("UPDATE site SET older_since = 1000");
+        older.execute(&mut database).await.unwrap();
+    }
+
     #[tokio::test]
     async fn the_engine_can_say_that_it_is_an_older_copy() {
         let (_dir, config) = machine();
         let (_, db) = Gate::open(&config).await.unwrap();
         db.close().await;
-        let database = SqliteConnectOptions::new().filename(config.data_dir.join(db::FILE));
-        let mut database = database.connect().await.unwrap();
-        let older = sqlx::query("UPDATE site SET older_since = 1000");
-        older.execute(&mut database).await.unwrap();
+        has_an_older_copy(&config).await;
         let (gate, db) = Gate::open(&config).await.unwrap();
         assert_eq!(gate.waits(), Some(Waits::OlderCopy));
         db.close().await;
@@ -637,10 +656,21 @@ mod tests {
         assert!(!logged.text().contains("the API are shut"));
         fs::write(config.machine_dir.join(MACHINE), "two").unwrap();
         fs::write(config.trial_dir.join(TRIAL), "").unwrap();
+        let (_, db) = Gate::open(&config).await.unwrap();
+        db.close().await;
+        fs::remove_dir_all(&config.trial_dir).unwrap();
+        fs::write(config.machine_dir.join(MACHINE), "").unwrap();
+        let (_, db) = Gate::open(&config).await.unwrap();
+        db.close().await;
+        fs::write(config.machine_dir.join(MACHINE), "none").unwrap();
+        has_an_older_copy(&config).await;
         Gate::open(&config).await.unwrap();
         for says in [
             "An update is being tried since",
             "last used on another machine",
+            "no folder /trial",
+            "The ID of this machine could not be read",
+            "so it is an older copy",
         ] {
             assert!(logged.text().contains(says), "{says}");
         }
