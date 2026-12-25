@@ -138,7 +138,10 @@ fn a_call_says_whether_it_comes_from_home() {
             ben.n = u32::try_from(world.now.as_millis()).unwrap() + 10;
             ben.invite(&mut world, number);
             world.got_one(at, "100");
-            let SignalEvent::Called { leg, is_at_home, .. } = world.event() else {
+            let SignalEvent::Called {
+                leg, is_at_home, ..
+            } = world.event()
+            else {
                 panic!("no call");
             };
             assert_eq!(is_at_home, is_home, "{number} from {at}");

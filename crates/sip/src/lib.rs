@@ -387,7 +387,8 @@ impl Sip {
         let devices = self.auth.set_site(&site);
         let trunks = site.trunks.iter().map(|trunk| &*trunk.networks);
         self.gate.set_trunks(trunks);
-        self.homes.set_site(false, |device| self.auth.desk_phone(device));
+        self.homes
+            .set_site(false, |device| self.auth.desk_phone(device));
         for (device, path) in self.registrar.sign_out(&devices) {
             self.homes.signed_out(&device);
             if let Path::App { connection } = path {
@@ -411,7 +412,8 @@ impl Sip {
     /// a phone.
     pub fn site_from_server(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.site(now, site, out);
-        self.homes.set_site(true, |device| self.auth.desk_phone(device));
+        self.homes
+            .set_site(true, |device| self.auth.desk_phone(device));
     }
 
     /// Whether this device is at home at this address. What it may do at emergency services is
