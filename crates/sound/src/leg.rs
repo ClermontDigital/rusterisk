@@ -728,7 +728,7 @@ impl Leg {
         let from = self.sender(from, packet)?;
         let (header, sound) = Header::read(packet)?;
         // What others send does not use up what this phone may send.
-        if !self.sound.takes(now, from) || self.is_too_much(now) {
+        if !self.sound.takes(now, from, self.is_line()) || self.is_too_much(now) {
             return None;
         }
         // Whatever is in it, the phone is there.
@@ -794,7 +794,7 @@ impl Leg {
     pub fn take_report(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) {
         if let Some(from) = self.sender(from, packet)
             && let Some(clock) = rtcp::read(packet)
-            && self.reports.takes(now, from)
+            && self.reports.takes(now, from, self.is_line())
         {
             self.heard_at = now;
             if let Some(clock) = clock {
