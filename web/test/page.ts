@@ -249,6 +249,7 @@ export class Page {
     init.signal?.throwIfAborted();
     if (body === NO_ANSWER) throw new TypeError("no network");
     if (body instanceof Refused) return refuse(body);
+    if (body instanceof Response) return body;
     if (body instanceof Blob) return new Response(body);
     return body === undefined ? new Response(null, { status: 204 }) : Response.json(body);
   }
