@@ -33,7 +33,7 @@ use std::{
     env,
     io::{self, Write},
     mem,
-    net::{self, SocketAddr},
+    net::{self, IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
@@ -246,20 +246,23 @@ impl Opened {
         let socket = settings::open_port(listen, settings.phone_port)?;
         mark([&socket], Mark::Signalling);
         let ports = Ports::open(listen, settings.sound_ports.clone())?;
-        let local: Vec<String> = settings.local.iter().map(ToString::to_string).collect();
-        info!(
-            address = %office,
-            %listen,
-            place = ?settings.place,
-            ?local,
-            sound_ports = ?settings.sound_ports,
-            "everything is open"
-        );
         Ok(Self {
             office,
             socket,
             ports,
         })
+    }
+
+    fn say(&self, settings: &Settings) {
+        let local: Vec<String> = settings.local.iter().map(ToString::to_string).collect();
+        info!(
+            address = %self.office,
+            listen = %settings.listen.map_or(self.office.ip(), IpAddr::from),
+            place = ?settings.place,
+            ?local,
+            sound_ports = ?settings.sound_ports,
+            "everything is open"
+        );
     }
 }
 
@@ -274,7 +277,9 @@ async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Resu
                     warn!("waiting for the network: {error}");
                 }
             }
-            Err(error) if error.is_taken() && attempts.next().is_some() => {}
+            Err(error) if error.is_taken() && attempts.next().is_some() => {
+                warn!("trying again in a moment: {error}");
+            }
             opened => return opened,
         }
         time::sleep(TRY_AGAIN).await;
@@ -320,6 +325,7 @@ impl Prepared {
             Ok((opened, begin, tokio::spawn(early)))
         };
         let (opened, begin, early) = open_meanwhile(&mut at_start, &settings.data, open).await?;
+        opened.say(settings);
         let from_file = settings.site_file.as_deref().map(settings::read_site);
         let from_file = from_file.transpose()?;
         // Only from here on, it counts as a start.
