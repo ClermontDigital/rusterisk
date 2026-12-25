@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ApiError, api, type Extension, type Group } from "../api.ts";
 import { apart, inOrder, search } from "../extensions.ts";
 import { fromChoice, MOST_MEMBERS, type Places, SECONDS, toChoice } from "../groups.ts";
+import { onlyNew } from "../only-new.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import {
@@ -121,13 +122,6 @@ export function EditGroup({
       </form>
     </Dialog>
   );
-}
-
-/** Somebody else may have changed the rest since this was opened. */
-function onlyNew(now: Omit<Group, "id">, before: Group): Partial<Omit<Group, "id">> {
-  const isNew = ([name, value]: [string, unknown]) =>
-    JSON.stringify(value) !== JSON.stringify(before[name as keyof Group]);
-  return Object.fromEntries(Object.entries(now).filter(isNew));
 }
 
 /** The error when it is about where a call goes that nobody takes. */
