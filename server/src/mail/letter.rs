@@ -347,8 +347,8 @@ impl Caretaker {
                 ),
             ),
         };
-        text += "This mail comes once a day until the server reaches the call engine, and one more \
-                 when it does.\n";
+        text += "This mail comes once a day until that is over, and one more once the server has \
+                 worked with the call engine for ten minutes without a break.\n";
         if let Some(url) = &self.url {
             text += &format!("\nHow it is now: {url}\n");
         }
@@ -691,6 +691,7 @@ mod tests {
             let text = &letter.text;
             assert_eq!(letter.subject, subject, "{kind:?}");
             assert!(text.contains(" on 24 Dec 2026, 09:31."), "{text}");
+            assert!(text.contains("for ten minutes without a break"), "{text}");
             let has_reason = text.starts_with("Look at the log. ");
             assert_eq!(has_reason, subject != gone, "{text}");
             let goes_on = text.contains("does not stop desk phones or calls");
