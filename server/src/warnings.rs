@@ -235,6 +235,10 @@ impl Warnings {
     /// Runs until it is stopped from outside.
     pub async fn run(mut self) {
         let mut past = Past::default();
+        // Nothing about the engine needs the disk from here on, which can hang later.
+        for word in ENGINE.into_iter().chain([LOST]) {
+            self.known(word, &mut past.known).await;
+        }
         loop {
             // First, so that a server which ends again and again does not mail each time.
             sleep(self.rules.look_every).await;
@@ -1041,6 +1045,21 @@ mod tests {
         until(forgotten).await;
         running.abort();
         assert_eq!(site.mails.subjects(), [NO_ENGINE, IS_BACK]);
+    }
+
+    #[tokio::test]
+    async fn the_database_is_not_asked_before_a_mail_about_the_engine() {
+        let site = Site::new().await;
+        let now = SystemTime::now();
+        let known = site.db.set_warned("engine", unix_seconds(now), now);
+        known.await.unwrap();
+        let running = tokio::spawn(site.warnings(None, QUICK).run());
+        a_while().await;
+        site.sql("ALTER TABLE warned RENAME TO away").await;
+        site.engine.has_link(false, MINUTE);
+        a_while().await;
+        running.abort();
+        assert_eq!(site.mails.subjects(), [""; 0], "it knows this one");
     }
 
     /// Then this mail is what somebody needs most.
