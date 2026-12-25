@@ -3,8 +3,8 @@ use std::{fmt::Debug, net::IpAddr};
 use proptest::prelude::*;
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
-    JournalId, KeyHash, OfficeId, PhoneModel, RecordId, Repeatable, RequestId, TrunkId, TrunkState,
-    UseId, WayIn, limits,
+    GivenName, JournalId, KeyHash, OfficeId, PhoneModel, RecordId, Repeatable, RequestId, TrunkId,
+    TrunkState, UseId, WayIn, limits,
 };
 
 use super::*;
@@ -206,7 +206,7 @@ fn entries() -> Vec<Entry> {
         },
         emergency(Caller::Stranger(WayIn::LocalNetwork), None, None),
         emergency(
-            Caller::Stranger(WayIn::Tls(device())),
+            Caller::Stranger(WayIn::Tls(GivenName::new(device()))),
             Some(OfficeId(1)),
             Some(Tried {
                 trunk: TrunkId(1),
