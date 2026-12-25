@@ -73,7 +73,7 @@ impl Bench {
             leg,
             record: record_of(leg),
             from: one.from.clone(),
-            address: one.address.into(),
+            address: whence(&one.from, one.address),
             is_at_home: one.is_at_home,
             dialled: Dialled::parse("000").unwrap(),
             unknown: None,
@@ -175,7 +175,7 @@ fn whoever_has_no_place_has_an_entry() {
         leg,
         record: record_of(leg),
         from: STRANGER,
-        address: [192, 168, 9, 5].into(),
+        address: Where::Direct([192, 168, 9, 5].into()),
         is_at_home: false,
         dialled: Dialled::parse("000").unwrap(),
         unknown: None,
@@ -345,6 +345,32 @@ fn over_tls_only_a_silent_call_of_the_same_name_gives_way() {
     assert_eq!(bench.dial_only(20, &by_name(5, 5)), [(20, Cause::Full)]);
 }
 
+/// Sound says again and again that nothing comes from a phone, and does not say when only something
+/// else than sound comes again. A muted phone would lose its call by that.
+#[test]
+fn a_call_is_silent_only_until_sound_would_say_so_again() {
+    let (one, other) = (by_name(1, 1), by_name(1, 2));
+    let again = limits::EMERGENCY_QUIET_BEFORE_ASKING;
+    let after = |times: u32, time: Duration| {
+        let mut bench = Bench::new();
+        assert_eq!(bench.dial(1, &one), []);
+        let (leg, since) = (urgent(1), bench.now);
+        for _ in 0..times {
+            assert_eq!(bench.pass(again), []);
+            assert_eq!(bench.sound(SoundEvent::Quiet { leg, since }), []);
+        }
+        assert_eq!(bench.pass(time), []);
+        let ends = bench.dial(2, &other);
+        assert_eq!(bench.listener(2).unwrap().has_place, !ends.is_empty());
+        ends
+    };
+    let just_before = again - Duration::from_millis(1);
+    for times in [1, 2] {
+        assert_eq!(after(times, just_before), [(1, Cause::MadeRoom)]);
+        assert_eq!(after(times, again), []);
+    }
+}
+
 /// The table in which strangers are counted has no room for this one.
 #[test]
 fn a_stranger_that_is_not_counted_has_one_call_and_is_protected() {
@@ -356,7 +382,7 @@ fn a_stranger_that_is_not_counted_has_one_call_and_is_protected() {
             leg,
             record: record_of(leg),
             from: STRANGER,
-            address: [10, 0, high, low].into(),
+            address: Where::Direct([10, 0, high, low].into()),
             is_at_home: false,
             // From a text phone, which hears nothing.
             dialled: Dialled::parse("106").unwrap(),

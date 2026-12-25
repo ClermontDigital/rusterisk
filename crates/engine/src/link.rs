@@ -855,8 +855,8 @@ const SET_ASIDE: &str =
 /// Another release has kept it, and had other rules.
 const BREAKS_A_RULE: &str = "The site that the engine has kept breaks a rule:";
 
-const JOURNAL_WAS_FULL: &str =
-    "The server was away for so long that the journal had no room. So many entries are lost:";
+const JOURNAL_WAS_FULL: &str = "The server was away for so long that the journal had no room. At \
+     most so many entries are lost:";
 
 const SERVER_IS_WRONG: &str = "The server says that it has entries of the journal that the engine \
      has never made. So it gets none of them.";

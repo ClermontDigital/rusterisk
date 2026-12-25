@@ -125,7 +125,7 @@ async fn mail_link(db: &Db, message: MessageId, link: &NewLink) {
 
 /// The newest actions in the record, newest first, with who did them.
 pub async fn record(db: &Db, count: usize) -> Vec<(String, String)> {
-    let (entries, _) = db.audit(None, 100).await.unwrap();
+    let (entries, _) = db.audit(None, None, 100).await.unwrap();
     let entries = entries.into_iter().take(count);
     entries.map(|e| (e.action, e.who_kind)).collect()
 }

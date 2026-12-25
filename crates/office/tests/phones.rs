@@ -1218,8 +1218,8 @@ fn they_complain_about_a_wrong_change() {
             Change::Hold,
             "ACK",
             |it| {
-                let address = "192.168.1.1".parse().unwrap();
-                with_body(it, |_| talk::describe(address, 20000, &[8], 2))
+                let to = "192.168.1.1:20000".parse().unwrap();
+                with_body(it, |_| talk::describe(to, &[8, talk::KEYS], 20, 2))
             },
             "a description that nobody has asked for",
         ),

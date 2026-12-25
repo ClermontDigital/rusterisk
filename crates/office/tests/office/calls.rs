@@ -844,13 +844,45 @@ fn habits_of_phones() {
     }
 }
 
-/// The one has only µ-law, and the other one only A-law.
+/// The one has only µ-law, and the other one only A-law. The office exchanges the two, so each of
+/// them keeps its own.
+#[test]
+fn each_phone_has_another_kind_of_g711() {
+    in_all_weathers(|setup| {
+        let (weather, seed) = (setup.weather, setup.seed);
+        let own = [[0, 8], [8, 0]][seed as usize % 2];
+        let mut office = open_with(setup, |office| {
+            office.phones[0].habits.offers_late = seed / 2 % 2 == 1;
+            for (phone, codec) in office.phones.iter_mut().zip(own) {
+                phone.habits.codecs = vec![codec];
+            }
+        });
+        let patience = office.patience();
+        // After a late offer, sound begins only with the ACK.
+        let is_good = connect(&mut office, 0, "102", 1)
+            && office.wait("sound for both", patience, |o| {
+                o.heard(0, 1) > 0 && o.heard(1, 0) > 0
+            });
+        if is_good {
+            check_sound(&mut office, 0, 1, weather);
+            let codecs = [0, 1].map(|phone| {
+                let voice = office.call(phone).unwrap().voice.as_ref();
+                voice.unwrap().codec
+            });
+            assert_eq!(codecs, own);
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// One of them has only a codec that nobody else has.
 #[test]
 fn no_common_codec() {
     in_all_weathers(|setup| {
+        let who = setup.seed as usize % 2;
         let mut office = open(setup);
-        office.phones[0].habits.codecs = vec![0];
-        office.phones[1].habits.codecs = vec![8];
+        office.phones[who].habits.codecs = vec![18];
         office.phones[1].habits.takes_calls = TakesCalls::After(SECOND);
         let patience = SECOND + office.patience();
         office.dial(0, "102");

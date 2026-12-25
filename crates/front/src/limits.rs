@@ -19,6 +19,11 @@ pub const ENDING: Duration = Duration::from_secs(10);
 pub const TAKING: Duration = Duration::from_secs(10);
 /// While one waits, the front asks this often whether the engine still holds the connection.
 pub const ASKING: Duration = Duration::from_secs(1);
+/// After an ordinary end, what the client has not confirmed has this long. Then the front lets
+/// go of the connection, and the kernel keeps nothing of it.
+pub const LEAVING: Duration = Duration::from_secs(2);
+/// So many connections have that at a time, outside the places. One more, and the oldest goes.
+pub const LEAVERS: usize = 64;
 
 /// A new client waits this long for an engine or a server that is away, because some phones wait
 /// half a minute after a try that has failed.
@@ -93,7 +98,7 @@ pub const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// Connections that the kernel keeps until the front takes them.
 pub const BACKLOG: u32 = 256;
 /// Open files that the front asks the system for: two for each place, those that are just being
-/// pushed out, and its own.
+/// pushed out, those that have just ended, and its own.
 pub const OPEN_FILES: u64 = 2048;
 
 /// What differs between the two fronts.
@@ -148,5 +153,7 @@ mod tests {
         // And a piece that waits for a desk phone, with how often the engine is asked.
         assert_eq!((TAKING, ASKING), (seconds(10), seconds(1)));
         assert_eq!((HANDSHAKE, ENDING), (seconds(5), seconds(10)));
+        // And what a client has not confirmed after an ordinary end, for so many at a time.
+        assert_eq!((LEAVING, LEAVERS), (seconds(2), 64));
     }
 }

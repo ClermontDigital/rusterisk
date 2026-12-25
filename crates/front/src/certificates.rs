@@ -19,6 +19,7 @@ use std::{
     fmt::{self, Display, Formatter},
     fs::{File, Metadata},
     io::{self, Read},
+    ops::Deref,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -40,6 +41,7 @@ use rustls::{
     server::ParsedCertificate,
     sign::CertifiedKey,
 };
+use zeroize::Zeroize;
 
 use crate::{der, limits, settings::Role, time};
 
@@ -147,16 +149,54 @@ fn open(path: &Path) -> Result<(File, Stamp), Refused> {
     Ok((file, Stamp::of(&about)))
 }
 
-fn contents(file: File) -> Result<Vec<u8>, Refused> {
-    let mut bytes = Vec::new();
+/// What a file held. A file can hold a key, so this is wiped when it goes: as far as it was
+/// filled, because a look at a file shall not cost the memory of the largest one.
+struct Held(Vec<u8>);
+
+impl Held {
+    fn wipe(&mut self) {
+        self.0.as_mut_slice().zeroize();
+    }
+}
+
+impl Deref for Held {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+/// What a file holds. It is read into one buffer that has its full size from the start, and
+/// that buffer is wiped when it goes. So nothing of the file is left in a smaller buffer that
+/// was outgrown, or in memory that was given back.
+fn contents(mut file: File) -> Result<Held, Refused> {
     // One more than is allowed, to see whether it has grown since.
-    let read = file
-        .take(limits::CERTIFICATE_FILE + 1)
-        .read_to_end(&mut bytes);
-    read.map_err(|error| Refused::Unreadable(error.kind()))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limits::CERTIFICATE_FILE {
+    let most = usize::try_from(limits::CERTIFICATE_FILE).unwrap_or(usize::MAX);
+    let mut bytes = Held(vec![0; most.saturating_add(1)]);
+    let mut have = 0;
+    while have < bytes.0.len() {
+        let Some(room) = bytes.0.get_mut(have..) else {
+            break;
+        };
+        match file.read(room) {
+            Ok(0) => break,
+            Ok(more) => have = have.saturating_add(more),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Refused::Unreadable(error.kind())),
+        }
+    }
+    if have > most {
         return Err(Refused::TooLarge);
     }
+    // Nothing was ever written behind this, and the buffer stays as large as it is.
+    bytes.0.truncate(have);
     Ok(bytes)
 }
 
@@ -653,6 +693,32 @@ mod tests {
         let look = folder.look();
         assert!(look.shown.is_some() && !look.refused && !look.no_certificate);
         (folder, authority, first)
+    }
+
+    /// A file can hold a key. It is read into one buffer that has its full size before the
+    /// first byte comes, so the buffer never grows. What wipes it when it goes leaves nothing
+    /// of the file in it. A file that grows after it was opened is refused all the same.
+    #[test]
+    fn a_file_is_read_into_one_buffer_that_never_grows_and_is_wiped() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("file");
+        let most = usize::try_from(limits::CERTIFICATE_FILE).unwrap();
+        for length in [0, 1, 5000, most] {
+            let content: Vec<u8> = (1..=250).cycle().take(length).collect();
+            fs::write(&path, &content).unwrap();
+            let (file, _) = open(&path).unwrap();
+            let mut held = contents(file).unwrap();
+            assert!(*held == content, "{length}");
+            assert_eq!(held.0.capacity(), most + 1, "{length}");
+            // What happens when it goes.
+            held.wipe();
+            assert_eq!(held.len(), length);
+            assert!(held.iter().all(|byte| *byte == 0), "{length}");
+        }
+        let (file, _) = open(&path).unwrap();
+        let mut more = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        io::Write::write_all(&mut more, b"1").unwrap();
+        assert!(matches!(contents(file), Err(Refused::TooLarge)));
     }
 
     #[test]

@@ -33,7 +33,7 @@ fn a_whole_call() {
         panic!("no call");
     };
     assert_eq!(from, types::Caller::Device(DeviceId::parse(ANNA).unwrap()));
-    assert_eq!(address.to_string(), "192.168.1.11");
+    assert_eq!(address, direct(ANNA_AT));
     // It has not signed in anywhere.
     assert!(!is_at_home);
     assert_eq!(dialled.as_str(), "102");

@@ -11,7 +11,7 @@ use types::{Random, Repeatable};
 
 use crate::{
     message::{COOKIE, Message, Start, address, in_challenge, parameter, tag},
-    talk::{self, ALAW, Ear, ULAW, Voice, Wanted},
+    talk::{self, ALAW, Ear, KEYS, ULAW, Voice, Wanted},
 };
 
 /// The timers of RFC 3261, table 4.
@@ -47,6 +47,11 @@ pub struct Habits {
     /// Calls without an offer, and says what it can do only in the ACK (RFC 3261, 13.2.1).
     pub offers_late: bool,
     pub codecs: Vec<u8>,
+    /// Sends and understands keys as RFC 4733 says. Some phones leave them out of an offer now and
+    /// then, such as the one that holds the call.
+    pub has_keys: bool,
+    /// How many milliseconds of sound it wants in a packet. It sends what the other side wants.
+    pub length: u32,
     /// Names every codec that both have in its answer, and not only one. Then it sends the last of
     /// them, because all of them are agreed (RFC 3264, 6.1 and 7).
     pub answers_all: bool,
@@ -72,6 +77,8 @@ impl Default for Habits {
             takes_changes: TakesChanges::Always,
             offers_late: false,
             codecs: vec![ALAW, ULAW],
+            has_keys: true,
+            length: talk::BLOCK,
             answers_all: false,
             contact: String::new(),
             sends_from: None,
@@ -266,6 +273,14 @@ struct Hears {
     until: Duration,
 }
 
+impl Terms {
+    /// Whether both have agreed on keys.
+    pub fn has_keys(&self) -> bool {
+        let agreed = self.hears.last();
+        agreed.is_some_and(|agreed| agreed.codecs.contains(&KEYS))
+    }
+}
+
 /// What we have offered. Without codecs, we have asked for an offer.
 #[derive(Debug, Clone)]
 struct Offer {
@@ -417,8 +432,8 @@ impl Phone {
         let mut terms = Terms::default();
         let sound_port = self.free_port();
         if !self.habits.offers_late {
-            let codecs = &self.habits.codecs;
-            invite.body = talk::describe(self.says.ip(), sound_port, codecs, 1);
+            let to = SocketAddr::new(self.says.ip(), sound_port);
+            invite.body = talk::describe(to, &self.can(), self.habits.length, 1);
             (terms.ours, terms.number) = (invite.body.clone(), 1);
         }
         if self.habits.dials_oddly {
@@ -524,9 +539,12 @@ impl Phone {
         self.go_on(now, call);
     }
 
-    /// See `Voice::press`.
+    /// See `Voice::press`. If nobody has agreed on keys, nothing happens.
     pub fn press(&mut self, call: usize, key: u8) {
-        if let Some(voice) = self.calls.get_mut(call).and_then(|it| it.voice.as_mut()) {
+        if let Some(it) = self.calls.get_mut(call)
+            && it.terms.has_keys()
+            && let Some(voice) = &mut it.voice
+        {
             voice.press(key);
         }
     }
@@ -617,9 +635,9 @@ impl Phone {
                     let kind = packet.get(1).map(|kind| kind & 0x7f);
                     let codec = codecs.iter().find(|codec| Some(**codec) == kind);
                     let codec = *codec.unwrap_or(agreed);
-                    match kind {
+                    match codec {
                         _ if call.is_for_help => call.ear.recording(now, codec, packet),
-                        Some(talk::KEYS) => call.ear.key(packet),
+                        KEYS => call.ear.key(packet),
                         _ => call.ear.packet(now, codec, packet),
                     }
                 } else {
@@ -996,7 +1014,7 @@ impl Phone {
             Some((wanted, way)) => (self.agree(now, call, &wanted, way), None),
             None => {
                 let way = self.calls.get(call).ok_or("no call")?.terms.wants;
-                let codecs = self.habits.codecs.clone();
+                let codecs = self.can();
                 let body = self.describe(call, &codecs, way);
                 (Some(body), Some(Offer { codecs, way }))
             }
@@ -1609,9 +1627,10 @@ impl Phone {
                 it.there = message.need("To").into();
                 it.target = address(message.need("Contact")).into();
                 let target = it.target.clone();
-                let offered = it.invite.body.clone();
+                // In the INVITE, the offer can be one part of several.
+                let offered = it.terms.ours.clone();
                 // Without an offer in our INVITE this is one, and the ACK has the answer (13.2.1).
-                let is_late = offered.is_empty();
+                let is_late = it.invite.body.is_empty();
                 let late = is_late.then(|| self.take_offer(now, call, &message.body));
                 let answer = match &late {
                     Some(Ok(answer)) => answer.clone(),
@@ -1859,7 +1878,7 @@ impl Phone {
             .push(("Contact".into(), format!("<{}>", self.contact())));
         let wants = self.calls.get(call).map(|it| it.terms.wants);
         let mut offer = Offer {
-            codecs: self.habits.codecs.clone(),
+            codecs: self.can(),
             way: wants.unwrap_or_default(),
         };
         match change {
@@ -1888,16 +1907,23 @@ impl Phone {
         self.send(now, invite, Some(call));
     }
 
+    /// All that it can hear, for an offer.
+    fn can(&self) -> Vec<u8> {
+        let mut codecs = self.habits.codecs.clone();
+        codecs.extend(self.habits.has_keys.then_some(KEYS));
+        codecs
+    }
+
     /// What this phone says about its sound. It has the next number if it is anything new
     /// (RFC 3264, 8).
     fn describe(&mut self, call: usize, codecs: &[u8], way: Direction) -> String {
-        let host = self.says.ip();
+        let (host, length) = (self.says.ip(), self.habits.length);
         let Some(it) = self.calls.get_mut(call) else {
             return String::new();
         };
-        let port = it.moves_to.unwrap_or(it.sound_port);
+        let to = SocketAddr::new(host, it.moves_to.unwrap_or(it.sound_port));
         let write = |number| {
-            let all = talk::describe(host, port, codecs, number);
+            let all = talk::describe(to, codecs, length, number);
             all.replace(Direction::BOTH.line(), way.line())
         };
         let terms = &mut it.terms;
@@ -1986,6 +2012,8 @@ impl Phone {
             codecs.truncate(1);
         }
         let codec = codecs.last().copied()?;
+        let has_keys = self.habits.has_keys && wanted.codecs.contains(&KEYS);
+        codecs.extend(has_keys.then_some(KEYS));
         let terms = &mut self.calls.get_mut(call)?.terms;
         terms.they_want = their_way;
         let way = terms.wants.and(their_way.mirrored());
@@ -2020,7 +2048,9 @@ impl Phone {
         });
         match &mut it.voice {
             // It is still the same sound, only for another place or in another form.
-            Some(voice) => (voice.to, voice.codec) = (wanted.to, codec),
+            Some(voice) => {
+                (voice.to, voice.codec, voice.length) = (wanted.to, codec, wanted.length);
+            }
             none => *none = Some(Voice::new(now, self.who, wanted, codec, random)),
         }
     }

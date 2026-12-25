@@ -1,8 +1,6 @@
 //! How many calls for help there can be at once, and what becomes of one more.
 
-use std::net::IpAddr;
-
-use types::{GivenName, OfferId, Presence, Rejection, Side, TrunkId, WayIn, limits};
+use types::{GivenName, OfferId, Presence, Rejection, Side, TrunkId, limits};
 
 use super::{registering::with_a_trunk, *};
 use crate::{
@@ -54,7 +52,7 @@ fn is_in_vain(world: &mut World, at: &str, is_home: bool) {
     else {
         panic!("{event:?}");
     };
-    assert_eq!(*address, path(at).remote().unwrap().ip());
+    assert_eq!(*address, direct(at));
     assert_eq!((*is_at_home, dialled.as_str()), (is_home, "000"));
 }
 
@@ -153,12 +151,13 @@ fn stranger(over_tls: bool, n: usize, address: usize) -> Whose {
             _ => format!("d{n:016x}"),
         };
         let name = GivenName::new(DeviceId::parse(&name).unwrap());
-        (WayIn::Tls(name), format!("203.0.{n}.{address}"))
+        let address = format!("203.0.{n}.{address}").parse().unwrap();
+        (WayIn::Tls(name), Where::Front(address))
     } else {
         let how = ["", "::ffff:"][address % 2];
-        (WayIn::LocalNetwork, format!("{how}192.168.7.{n}"))
+        let address = format!("{how}192.168.7.{n}").parse().unwrap();
+        (WayIn::LocalNetwork, Where::Direct(address))
     };
-    let address: IpAddr = address.parse().unwrap();
     Whose::new(&types::Caller::Stranger(way_in), address, false).unwrap()
 }
 
@@ -303,7 +302,7 @@ fn a_call_for_help_that_the_exchange_has_not_heard_is_told_a_second_later() {
             ["100", "503"]
         );
         assert!(got[1].all("Retry-After").is_empty());
-        let address = path(&phone.at).remote().unwrap().ip();
+        let address = direct(&phone.at);
         expected.push((address, phone.at == BEN_AT, "000".to_owned(), 1));
     }
     expected.sort();
@@ -339,7 +338,7 @@ fn a_call_for_help_that_the_exchange_has_not_heard_is_told_a_second_later() {
 /// What the exchange would have heard of a call of somebody on this address who has not signed in.
 fn call_of_stranger(world: &mut World, address: &str) -> SignalEvent {
     let from = types::Caller::Stranger(WayIn::LocalNetwork);
-    let address = address.parse().unwrap();
+    let address = Where::Direct(address.parse().unwrap());
     let whose = Whose::new(&from, address, false).unwrap();
     world.sip.dials.take(world.now, &whose);
     SignalEvent::Called {
@@ -368,7 +367,7 @@ fn strangers_whom_the_exchange_has_not_heard_are_told_one_by_one() {
     }
     world.wait(1.0);
     let told = world.events.drain(..).map(|event| match event {
-        SignalEvent::InVain { address, count, .. } => (address.to_string(), count),
+        SignalEvent::InVain { address, count, .. } => (address.ip().to_string(), count),
         other => panic!("{other:?}"),
     });
     let mut told: Vec<_> = told.collect();

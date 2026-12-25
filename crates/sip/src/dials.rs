@@ -264,9 +264,7 @@ impl Count {
 
 #[cfg(test)]
 mod tests {
-    use std::net::IpAddr;
-
-    use types::{Caller, DeviceId, Dialled, GivenName, RecordId, Repeatable, WayIn};
+    use types::{Caller, DeviceId, Dialled, GivenName, RecordId, Repeatable, WayIn, Where};
 
     use super::*;
 
@@ -294,7 +292,7 @@ mod tests {
         SignalEvent::InVain {
             record: RecordId::generate(&mut Repeatable::new(1)),
             from: Caller::Stranger(WayIn::LocalNetwork),
-            address: IpAddr::from([192, 168, 1, 11]),
+            address: Where::Direct([192, 168, 1, 11].into()),
             is_at_home: false,
             dialled: Dialled::parse("000").unwrap(),
             count,

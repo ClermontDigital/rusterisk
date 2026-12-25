@@ -11,7 +11,7 @@ use link::{Device, Entry, Extension, Office, Site, Store};
 use types::{
     Caller, Cause, DatabaseId, DeviceId, DeviceKind, Dialled, DisplayName, ExtensionId,
     ExtensionNumber, Lane, LegId, Maker, Now, OfficeId, RecordId, Repeatable, Sdp, Secret,
-    SignalEvent, SignalOrder, SipDigest, Timestamp,
+    SignalEvent, SignalOrder, SipDigest, Timestamp, Where,
 };
 
 #[test]
@@ -61,7 +61,7 @@ fn numbers_that_break_something_do_not_exist() {
             leg,
             record: RecordId::generate(&mut Repeatable::new(n)),
             from: Caller::Device(id.clone()),
-            address: [192, 168, 1, 1].into(),
+            address: Where::Direct([192, 168, 1, 1].into()),
             is_at_home: true,
             dialled: Dialled::parse(number).unwrap(),
             unknown: None,
