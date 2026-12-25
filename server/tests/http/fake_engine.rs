@@ -120,6 +120,7 @@ struct State {
     fault: Fault,
     protocol: u16,
     formats: Vec<u16>,
+    uses_lines: bool,
     /// Rows that this engine does not take, although they follow the rules of the link. Tests name
     /// an extension by its number.
     dislikes: HashSet<String>,
@@ -171,6 +172,7 @@ impl FakeEngine {
                     fault: Fault::None,
                     protocol: PROTOCOL,
                     formats: vec![FORMAT],
+                    uses_lines: false,
                     dislikes: HashSet::new(),
                     names: BROKEN_ROWS_TOLD,
                     only_phones: None,
@@ -230,6 +232,11 @@ impl FakeEngine {
 
     pub fn reads(&self, formats: &[u16]) {
         lock(&self.shared.state).formats = formats.into();
+    }
+
+    /// Whether it says that it makes and takes calls on lines.
+    pub fn uses_lines(&self, uses_them: bool) {
+        lock(&self.shared.state).uses_lines = uses_them;
     }
 
     pub fn dislikes(&self, rows: &[&str]) {
@@ -478,7 +485,7 @@ impl Shared {
                 revision: state.site.as_ref().map_or(0, |site| site.revision),
                 set_aside: state.set_aside,
                 journal: state.journal.id,
-                uses_lines: false,
+                uses_lines: state.uses_lines,
             }
         };
         say(&mut stream, &hello).await?;

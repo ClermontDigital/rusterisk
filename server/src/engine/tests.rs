@@ -701,7 +701,10 @@ async fn a_server_that_starts_sends_everything() {
 
 #[tokio::test]
 async fn all_phones_go_only_when_someone_removes_them() {
-    let setup = Setup::new().await;
+    let setup = Setup::with(QUICK, false).await;
+    setup.fake.uses_lines(true);
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
     let desk = devices(&setup.fake.site().unwrap())[0].clone();
     // They are all broken, which nobody has asked for.
     setup.sql("UPDATE devices SET digest = 'x'").await;
@@ -715,6 +718,28 @@ async fn all_phones_go_only_when_someone_removes_them() {
     assert!(devices(&setup.fake.site().unwrap()).is_empty());
     let (_, allow) = setup.fake.asked().pop().unwrap();
     assert!(allow.remove_all_phones && !allow.other_database && !allow.remove_emergency);
+}
+
+/// An older release can come back that has kept a site with a route. The lines are left out for it,
+/// and that is no accident.
+#[tokio::test]
+async fn routes_go_only_from_an_engine_that_uses_no_lines() {
+    let setup = Setup::new().await;
+    for uses_lines in [false, true, false] {
+        setup.fake.stop();
+        setup.until_connected(false).await;
+        setup.fake.uses_lines(uses_lines);
+        let asked = setup.fake.asked().len();
+        setup.fake.start_again();
+        setup.until_connected(true).await;
+        assert!(setup.engine.apply().await);
+        let asked = setup.fake.asked().split_off(asked);
+        assert!(!asked.is_empty());
+        for (_, allow) in asked {
+            assert_eq!(allow.remove_emergency, !uses_lines);
+            assert!(!allow.remove_all_phones && !allow.other_database);
+        }
+    }
 }
 
 /// The change is in use, and the engine goes on trying to save it.
@@ -1305,7 +1330,10 @@ async fn a_number_that_nothing_can_follow_is_told() {
 /// server allows has to stay as it was.
 #[tokio::test]
 async fn phones_that_the_engine_refuses_are_not_removed() {
-    let setup = Setup::new().await;
+    let setup = Setup::with(QUICK, false).await;
+    setup.fake.uses_lines(true);
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
     let site = setup.fake.site().unwrap();
     setup.fake.dislikes(&["extension 101"]);
     let asked = setup.fake.asked().len();

@@ -730,6 +730,8 @@ struct Greeting {
     revision: u64,
     set_aside: Option<u64>,
     journal: JournalId,
+    /// Whether it makes and takes calls on lines. Until it says so, no line is in its site.
+    uses_lines: bool,
 }
 
 impl Greeting {
@@ -1053,7 +1055,9 @@ impl Worker {
             // accident.
             remove_all_phones: start_empty || waits || !stored.has_phones,
             other_database: start_empty,
-            remove_emergency: start_empty,
+            // Its site has no lines, so no routes either. It can have kept one with a route from a
+            // release that used them, and would then refuse every change.
+            remove_emergency: start_empty || !to.uses_lines,
         };
         let mut described = describe(database, stored, &facts);
         // The number is for what the engine should have, whatever it does not like of it.
@@ -1350,6 +1354,7 @@ impl Wire {
                 revision,
                 set_aside,
                 journal,
+                uses_lines,
                 ..
             }) => Ok(Greeting {
                 formats,
@@ -1357,6 +1362,7 @@ impl Wire {
                 revision,
                 set_aside,
                 journal,
+                uses_lines,
             }),
             _ => Err(Trouble::Nonsense("it did not begin with Hello".into())),
         }
