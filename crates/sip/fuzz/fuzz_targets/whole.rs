@@ -661,6 +661,7 @@ impl World {
                 name: None,
             },
             call: None,
+            may_be_help: false,
             sdp,
         };
         self.act(|sip, now, out| sip.order(now, order, out));

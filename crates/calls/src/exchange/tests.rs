@@ -484,6 +484,7 @@ fn one_call() {
             to: called,
             shown,
             call: Some(_),
+            may_be_help: false,
             sdp: offer,
         }),
     ] = &out[..]

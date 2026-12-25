@@ -470,6 +470,7 @@ impl Referee {
             SoundEvent::Ours { leg, id, .. } | SoundEvent::NoNews { leg, id } => (leg, Some(id)),
             SoundEvent::Unusable { leg, .. }
             | SoundEvent::Agreed { leg, .. }
+            | SoundEvent::Unlisted { leg, .. }
             | SoundEvent::Failed { leg }
             | SoundEvent::Direction { leg, .. }
             | SoundEvent::FirstSound { leg }
