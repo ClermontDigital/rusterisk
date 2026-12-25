@@ -476,7 +476,7 @@ impl Exchange {
         attempt.office = office.flatten();
         let home = match &attempt.by {
             Caller::Device(id) => self.places.get(id).map(|place| place.address),
-            Caller::Stranger | Caller::Trunk(_) => None,
+            Caller::Stranger(_) | Caller::Trunk(_) => None,
         };
         let whole = attempt.clone();
         let is_counted = self.count(now, out, |crowd| {
@@ -790,7 +790,7 @@ fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
             },
             None => link::Party::Stranger,
         },
-        Caller::Stranger => link::Party::Stranger,
+        Caller::Stranger(_) => link::Party::Stranger,
         Caller::Trunk(trunk) => {
             let shown = arrival.shown.as_ref();
             let number = shown.and_then(|shown| shown.number.as_deref());

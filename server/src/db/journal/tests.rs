@@ -33,6 +33,8 @@ fn entry(store: Store, seq: u64) -> JournalEntry {
     }
 }
 
+const STRANGER: ::types::Caller = ::types::Caller::Stranger(::types::WayIn::LocalNetwork);
+
 fn emergency(seq: u64, by: ::types::Caller, tried: Option<Tried>, connected: bool) -> JournalEntry {
     JournalEntry {
         entry: Ok(Entry::Emergency {
@@ -145,10 +147,7 @@ async fn a_journal_that_was_forgotten_is_not_saved_twice() {
     use Store::{Calls, Emergency};
     let (_dir, mut db) = open().await;
     db.keep.journals_seen = 3;
-    let old = [
-        entry(Calls, 1),
-        emergency(1, ::types::Caller::Stranger, None, false),
-    ];
+    let old = [entry(Calls, 1), emergency(1, STRANGER, None, false)];
     db.save_journal(journal(0), &old).await.unwrap();
     for n in 1..=3 {
         let new = [entry(Calls, 1)];
@@ -222,7 +221,7 @@ async fn an_emergency_call_and_its_line_in_the_audit_record_are_saved_together()
     let fail = "CREATE TRIGGER fail BEFORE INSERT ON audit \
          BEGIN SELECT RAISE(ABORT, 'no room'); END";
     sqlx::query(fail).execute(&db.pool).await.unwrap();
-    let call = [emergency(1, ::types::Caller::Stranger, None, false)];
+    let call = [emergency(1, STRANGER, None, false)];
     assert!(db.save_journal(journal(1), &call).await.is_err());
     assert!(saved(&db, Store::Emergency).await.is_empty());
     assert_eq!(db.journal_seen(journal(1)).await.unwrap(), Seen::default());
@@ -242,6 +241,8 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
     let phone = add(&db, "101").await.unwrap();
     let removed = new_device_id();
     let by = |device: &DeviceId| ::types::Caller::Device(device.clone());
+    let given = ::types::GivenName::new(phone.clone());
+    let over_tls = ::types::Caller::Stranger(::types::WayIn::Tls(given));
     let line = Tried {
         trunk: TrunkId(3),
         shown: FullNumber::parse("+61733334444").unwrap(),
@@ -254,8 +255,10 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
         emergency(1, by(&phone), Some(line.clone()), false),
         emergency(2, by(&phone), Some(line), true),
         emergency(3, by(&removed), None, false),
-        emergency(4, ::types::Caller::Stranger, None, false),
+        emergency(4, STRANGER, None, false),
         unreadable,
+        // It gave the name of 101, and nobody proved it.
+        emergency(6, over_tls, None, false),
     ];
     db.save_journal(journal(1), &calls).await.unwrap();
     db.save_journal(journal(1), &calls).await.unwrap();
@@ -285,6 +288,7 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
         (failed, "device", removed, None, number, address),
         (failed, "unknown", None, None, number, address),
         ("emergency_call_unread", "unknown", None, None, None, None),
+        (failed, "unknown", None, None, number, address),
     ];
     assert_eq!(shown, expected);
 }
