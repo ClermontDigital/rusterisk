@@ -88,6 +88,12 @@ struct Story {
     rang: Duration,
     lines: BTreeMap<LegId, OnLine>,
     joined: Option<LegId>,
+    /// The line that the caller hears although nobody has answered there.
+    heard: Option<LegId>,
+    /// The phone has got what it needs to hear something before our answer.
+    has_early: bool,
+    /// The line that it heard has gone, and nothing has come in its place yet.
+    is_left: bool,
     /// Lines that have been called.
     called: BTreeSet<TrunkId>,
     /// The line on which somebody has answered.
@@ -443,10 +449,16 @@ impl Storm {
                     None => self.line(*leg).unwrap().1.in_signalling = false,
                 }
             }
-            SignalOrder::Progress { leg, .. } => {
+            SignalOrder::Progress { leg, early: None } => {
                 let story = self.story(*leg);
-                assert!(!story.is_told);
+                assert!(!story.is_told && !story.has_early);
                 story.hears = Hears::Ringing;
+            }
+            SignalOrder::Progress { leg, early } => {
+                let story = self.story(*leg);
+                assert!(!story.is_told && story.heard.is_some());
+                assert_eq!(story.made, *early);
+                story.has_early = true;
             }
             SignalOrder::Answer { leg, sdp, .. } => {
                 let story = self.story(*leg);
@@ -501,16 +513,26 @@ impl Storm {
                 } else {
                     let (caller, line) = self.line(*leg).unwrap();
                     assert!(!line.in_signalling);
-                    self.stories.get_mut(&caller).unwrap().lines.remove(leg);
+                    let story = self.stories.get_mut(&caller).unwrap();
+                    story.lines.remove(leg);
+                    if story.heard == Some(*leg) {
+                        (story.heard, story.is_left) = (None, true);
+                    }
                 }
             }
             SoundOrder::Join { a, b } => {
                 let story = self.story(*a);
                 assert_eq!(story.joined, None);
                 let line = &story.lines[b];
-                assert!(line.has_answered && line.is_usable && line.in_signalling);
-                story.answered = line.trunk;
-                story.joined = Some(*b);
+                assert!(line.rings && line.is_usable && line.in_signalling);
+                story.is_left = false;
+                if line.has_answered {
+                    story.answered = line.trunk;
+                    (story.joined, story.heard) = (Some(*b), None);
+                } else {
+                    assert!(story.heard.is_none() && story.hears == Hears::Ringing);
+                    story.heard = Some(*b);
+                }
             }
             SoundOrder::Play {
                 leg,
@@ -518,11 +540,12 @@ impl Storm {
                 repeat: true,
             } => {
                 let story = self.story(*leg);
-                assert_eq!(story.joined, None);
+                assert_eq!((story.joined, story.heard), (None, None));
+                story.is_left = false;
                 story.hears = match clips[..] {
                     [Clip::NoEmergency] => Hears::Sentence,
                     [Clip::Ringing] => {
-                        assert!(story.is_told);
+                        assert!(story.is_told || story.has_early);
                         Hears::Ringing
                     }
                     _ => panic!("{clips:?}"),
@@ -589,6 +612,7 @@ impl Storm {
                 continue;
             }
             assert!(story.lines.len() <= limits::LINES_AT_ONCE);
+            assert!(!story.is_left, "{story:?}");
             let rings = story.lines.values().any(|line| line.rings);
             let until = match story.hears {
                 Hears::Sentence => {
