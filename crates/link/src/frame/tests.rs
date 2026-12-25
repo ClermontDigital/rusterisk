@@ -252,6 +252,7 @@ fn events() -> Vec<Event> {
             revision: 7,
             set_aside: Some(8),
             journal: JournalId::generate(&mut Repeatable::new(3)),
+            uses_lines: true,
         },
         Event::Alive,
         Event::Applied {
@@ -778,6 +779,7 @@ fn an_older_hello_is_understood() {
         revision: 0,
         set_aside: None,
         journal,
+        uses_lines: false,
     };
     assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Ok(expected));
 }
