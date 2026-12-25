@@ -4,7 +4,8 @@
 //! Its SDP names addresses, but anyone can write anything there, so nobody reads them. An address
 //! counts when a question has come from it that is signed with the password of this call. Then we
 //! ask it the same, because the sender of a packet can be forged, and an address that has not
-//! replied gets no more than a few packets.
+//! replied gets no more than a few packets. Our question goes again a few times, because it can
+//! get lost like anything else.
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
