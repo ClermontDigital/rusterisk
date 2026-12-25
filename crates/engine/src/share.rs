@@ -41,6 +41,10 @@ const ASKED: Duration = Duration::from_secs(40);
 /// So many of them are noted. In that time, each phone and each call has two at most.
 const QUESTIONS: usize = 2 * ADDRESSES;
 
+pub const LITTLE_ROOM: &str = "Linux gives the engine little room for what waits to leave for \
+     phones, so a flood of messages could keep answers from them. Set net.core.wmem_max to 1048576 \
+     on this machine.";
+
 #[derive(Debug, Default)]
 pub struct Shares {
     /// When the last packets for each known address have left, the oldest first.
@@ -89,14 +93,21 @@ impl Shares {
 }
 
 /// Asks for a send buffer that is large enough. Calls work with any, so nothing ends if the system
-/// refuses.
-pub fn make_room(socket: &std::net::UdpSocket) {
+/// gives less. Then the status has to say so.
+pub fn make_room(socket: &std::net::UdpSocket) -> Option<&'static str> {
     let socket = SockRef::from(socket);
     let set = socket.set_send_buffer_size(SEND_BUFFER);
-    match set.and_then(|()| socket.send_buffer_size()) {
-        Ok(bytes) => info!(bytes, "this is the room for what waits to leave for phones"),
-        Err(error) => warn!(%error, "the room for what waits to leave for phones stays small"),
-    }
+    let has_enough = match set.and_then(|()| socket.send_buffer_size()) {
+        Ok(bytes) => {
+            info!(bytes, "this is the room for what waits to leave for phones");
+            bytes >= SEND_BUFFER
+        }
+        Err(error) => {
+            warn!(%error, "the room for what waits to leave for phones stays small");
+            false
+        }
+    };
+    (!has_enough).then_some(LITTLE_ROOM)
 }
 
 /// Whether less than half of the send buffer is in use. That is when Linux calls a UDP socket
@@ -124,7 +135,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::{desk_phone_was_here, new_sip, site};
+    use crate::{
+        link::WARNING_CHARACTERS,
+        test_support::{desk_phone_was_here, new_sip, site},
+    };
 
     const THERE: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
     const SECOND: Duration = Duration::from_secs(1);
@@ -312,16 +326,19 @@ mod tests {
         // Without a list of phones there can be more of them, and the usual buffer is too small.
         assert!(!fit(STRANGER_LEGS_WITHOUT_LIST, USUAL));
         assert!(fit(STRANGER_LEGS_WITHOUT_LIST, SEND_BUFFER));
+        assert!(LITTLE_ROOM.contains(&format!(" {SEND_BUFFER} ")));
+        assert!(LITTLE_ROOM.chars().count() <= WARNING_CHARACTERS);
     }
 
     #[tokio::test]
     async fn an_empty_send_buffer_has_room() {
         let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         socket.set_nonblocking(true).unwrap();
-        make_room(&socket);
+        let warning = make_room(&socket);
         let bytes = SockRef::from(&socket).send_buffer_size().unwrap();
         // Linux can give less, but always more than this.
         assert!(bytes >= 200_000, "{bytes}");
+        assert_eq!(warning.is_some(), bytes < SEND_BUFFER);
         assert!(half_is_free(&UdpSocket::from_std(socket).unwrap()));
     }
 }
