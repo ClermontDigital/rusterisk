@@ -23,7 +23,7 @@ use self::{
     record::{LeavesOut, Named, Record, Trying},
 };
 use crate::{
-    complaints::first_names,
+    complaints::{Discreet, first_names},
     files::{self, Files},
 };
 
@@ -528,7 +528,7 @@ impl<F: Files> Kept<F> {
             if let Some(rule) = &breaks {
                 warn!(
                     file = path,
-                    %rule,
+                    rule = %Discreet(rule),
                     "a site on the disk breaks a rule, and is used all the same"
                 );
             }

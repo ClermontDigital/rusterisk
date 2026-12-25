@@ -12,7 +12,7 @@ use crate::{
         Folder,
         made_up::{MadeUp, any},
     },
-    test_support::{LONG, RELEASE, sent, site},
+    test_support::{LONG, RELEASE, log_of, sent, site},
 };
 
 const CURRENT: &str = "sites/1/current.json";
@@ -327,6 +327,24 @@ fn a_disk_that_is_full_for_a_while_gets_everything_afterwards() {
     kept.uses(at(190), new_site(3));
     break_file(&files, CURRENT);
     assert_eq!(found(&files), cut(2));
+}
+
+#[test]
+fn the_log_has_only_the_beginning_of_the_name_of_a_phone_that_breaks_a_rule() {
+    let files = MadeUp::default();
+    let (mut kept, _) = start(&files);
+    let mut broken = site();
+    broken.extensions[0].devices[0].digest = None;
+    kept.uses(at(0), sent(Arc::new(broken)));
+    let mut rule = String::new();
+    let said = log_of(|| {
+        let (kept, _) = start(&copy(&files));
+        rule = kept.breaks().unwrap().into();
+    });
+    // The status says which one it is.
+    assert!(rule.starts_with("device d3f9c2a81b7e4d605: "), "{rule}");
+    assert!(said.contains("rule=device d3f9...: "), "{said}");
+    assert!(!said.contains("d3f9c2a81b7e4d605"), "{said}");
 }
 
 /// Another release has written it. If a new one is stricter, there would be no phones at all until
