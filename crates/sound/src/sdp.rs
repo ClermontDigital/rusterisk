@@ -137,12 +137,16 @@ impl Formats {
 
     /// Both kinds of G.711, first the one that `like` begins with, because nobody has to exchange
     /// that. Everything else only if `like` can do it as well.
-    pub fn to_offer(like: Option<&Self>) -> Self {
+    ///
+    /// A phone keeps the keys that it has `agreed` on, also while `like` leaves them out. Some phones
+    /// do that only as long as they hold the call.
+    pub fn to_offer(like: Option<&Self>, agreed: Option<&Self>) -> Self {
+        let keeps = |codec: Codec| !codec.is_sound() && agreed.is_some_and(|it| it.has(codec));
         let sounds = like.into_iter().flat_map(Self::sounds);
         let mut codecs: Vec<Codec> = sounds.map(|(_, codec)| codec).collect();
         for codec in Codec::ALL {
             let is_wanted = Codec::G711.contains(&codec) || like.is_none_or(|like| like.has(codec));
-            if is_wanted && !codecs.contains(&codec) {
+            if (is_wanted || keeps(codec)) && !codecs.contains(&codec) {
                 codecs.push(codec);
             }
         }
@@ -156,8 +160,8 @@ impl Formats {
     /// `None` if there is no codec for sound among them.
     ///
     /// Phones send the first one. `like` decides about the order, because that phone has probably
-    /// begun with its own first one. `before` is what we have answered already. It stays first if
-    /// it can.
+    /// begun with its own first one. `before` is what this phone has agreed on already. Its sound
+    /// stays first if it can, and its keys stay as in `to_offer`.
     pub fn to_answer(offered: &Self, like: Option<&Self>, before: Option<&Self>) -> Option<Self> {
         let like = like.unwrap_or(offered);
         let sounds = before.into_iter().chain([like]).flat_map(Self::sounds);
@@ -167,7 +171,9 @@ impl Formats {
             let own = offered.sounds().filter(|(_, codec)| like.hears(*codec));
             codecs.extend(own.map(|(_, codec)| codec));
         }
-        codecs.extend(like.codecs());
+        let keys = before.into_iter().flat_map(Self::codecs);
+        let keys = keys.filter(|codec| !codec.is_sound());
+        codecs.extend(like.codecs().chain(keys));
         let mut both = Self::default();
         for codec in codecs {
             if let Some(number) = offered.number_of(codec).filter(|_| !both.has(codec)) {
