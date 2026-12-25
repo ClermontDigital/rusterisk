@@ -717,7 +717,7 @@ mod tests {
                 flood.go_on();
             }
             let answer = match bytes {
-                b"?" => "OPTIONS sip:phone SIP/2.0".into(),
+                [b'?', which @ ..] => format!("OPTIONS sip:phone{} SIP/2.0", which.escape_ascii()),
                 _ => bytes.len().to_string(),
             };
             out.packets.push((path, answer.into()));
@@ -1173,6 +1173,15 @@ mod tests {
         assert_eq!(answers, [&b"OPTIONS sip:phone SIP/2.0"[..], b"2"]);
         let answers = answers_without_room(|_| {}, &[b"?"]).await;
         assert!(answers.is_empty(), "{answers:?}");
+    }
+
+    /// Such as an adapter with eight phones, when one of them calls for help.
+    #[tokio::test]
+    async fn without_room_eight_questions_and_ten_other_packets_leave() {
+        let questions: [&[u8]; 8] = [b"?1", b"?2", b"?3", b"?4", b"?5", b"?6", b"?7", b"?8"];
+        let messages = [&questions[..], &[&b"x"[..]; 10]].concat();
+        let answers = answers_without_room(knows_the_phone, &messages).await;
+        assert_eq!(answers.len(), 18, "{answers:?}");
     }
 
     #[tokio::test]
