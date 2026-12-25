@@ -246,7 +246,7 @@ impl Caretaker {
                  In an emergency, call from a mobile phone.\n\n\
                  Somebody on the machine has to find out why. Its log is the first place to \
                  look. No new mail does not mean that it is over: the engine can be gone by \
-                 now. It is over once an hour goes by without it.\n\n"
+                 now. It is over once the engine has been there for an hour without a break.\n\n"
                     .into(),
             ),
             Warning::Certificate(front, trouble) => return self.certificate(*front, trouble),
@@ -710,7 +710,7 @@ mod tests {
         assert!(text.contains(" began on 24 Dec 2026, 09:31."), "{text}");
         let text = caretaker.warning(&Warning::EngineComesAndGoes).text;
         assert!(
-            text.contains("gone by now. It is over once an hour goes by without it."),
+            text.contains("gone by now. It is over once the engine has been there for an hour"),
             "{text}"
         );
         assert!(
