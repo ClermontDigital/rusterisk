@@ -1,13 +1,15 @@
 """One of several clients that together take every place of a front, and read nothing.
 
-    python3 -m calltest.crowd <front> <path of something large> <my number> <how many we are>
+    python3 -m calltest.crowd <front> <path of something large> <how many never finish their
+        handshake> <my number> <how many we are>
 
 On most of its connections it asks for more than it takes, until nothing more goes either way. The
-others never finish their handshake. When the front lets one go, the next one comes. Several times a
-second, it writes down how many it has. See test b14.
+others never finish their handshake. When the front lets one go, the next one comes, but not while
+newcomers do. Several times a second, it writes down how many it has. See the tests b14 and b16.
 """
 
 import json
+import os
 import socket
 import struct
 import sys
@@ -22,6 +24,7 @@ PLACES, UNFINISHED, HANDSHAKE_BYTES = 256, 100, 16 * 1024
 # There is not nearly as much room for what waits on one connection.
 FAR_TOO_MUCH = 4_000_000
 TOGETHER = 6  # seconds
+BURST = f"{WORK}/burst"  # is there while newcomers come. See newcomers.py
 ESTABLISHED = 1  # as Linux counts, see tcp(7)
 
 
@@ -88,17 +91,18 @@ def fill(them, number, kind, *where):
 
 
 def main():
-    front, path, number, all_of_us = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+    front, path, unfinished, number, all_of_us = *sys.argv[1:3], *map(int, sys.argv[3:])
     browsers, strangers, turn = [], [], None
     with open(f"{WORK}/crowd-{number}", "w", buffering=1) as f:
         while True:
             browsers, strangers = still_open(browsers), still_open(strangers)
             stuck = sum(each.ask() for each in browsers)
             f.write(json.dumps({"at": time.time(), "holds": [stuck, len(strangers)]}) + "\n")
-            fill(browsers, PLACES // all_of_us, Browser, front, path)
+            if not os.path.exists(BURST):
+                fill(browsers, PLACES // all_of_us, Browser, front, path)
             # The front gives them 5 seconds. So all come at once, also those of the others.
             if turn != (turn := time.time() // TOGETHER):
-                fill(strangers, UNFINISHED // all_of_us, Stranger, front)
+                fill(strangers, unfinished // all_of_us, Stranger, front)
             time.sleep(0.1)
 
 

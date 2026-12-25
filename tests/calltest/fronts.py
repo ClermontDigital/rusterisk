@@ -1,19 +1,22 @@
 """What only the containers of the fronts can show: how much memory the kernel counts against each of
-them, and against the server, when every place is taken and nobody reads. And that the front for desk
-phones is well while there is nobody behind it.
+them, and against the server, when every place is taken and nobody reads. That many newcomers at once
+all get an answer then. And that the front for desk phones is well while there is nobody behind it.
 """
 
+import collections
 import json
+import os
 import re
 import socket
 import ssl
+import statistics
 import time
 
 from .certificates import AUTHORITY
-from .crowd import PLACES, UNFINISHED
+from .crowd import BURST, PLACES, UNFINISHED
 from .host import host
 from .memory import SEEN
-from .office import Office
+from .office import NAME, Office
 from .results import WORK, Failed, check, wait_until
 
 # As many clients, each with an address of its own. The front takes as many places from each.
@@ -23,6 +26,7 @@ FULL_FOR = 2  # seconds
 # Of the 128 MB that it may have. Outside a container it was 43, with what the kernel holds for it.
 FRONT_MB = 64
 NEWCOMER_WAITS = 1  # seconds
+BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
 ENGINE_AWAY = 5  # seconds that a front waits for whoever is behind it
 # What the kernel counts for a container, in this order: the memory of its program, files that were
@@ -38,7 +42,7 @@ def every_place_is_taken(office, again):
     asset, size = the_largest(office)
     office.hang_up()  # or it would have one of the places
     host("watch")
-    host("crowd", str(CROWD), asset)
+    host("clients", "crowd", str(CROWD), "front", asset, str(UNFINISHED))
     try:
         wait_until(lambda: taken()[0] >= FULL_FOR, 40, "every place to be taken")
     except Failed as e:
@@ -52,7 +56,7 @@ def every_place_is_taken(office, again):
         check(took < NEWCOMER_WAITS, f"somebody else waits {took:.1f} s for a page")
         host("healthcheck", "server")
     finally:
-        host("crowd-goes")
+        host("clients-go")
     seconds, since, until = taken()
     detail = memory(since, until)
     office.agree(again)
@@ -122,9 +126,78 @@ def in_mb(look):
     return f"{look['now'] / 1e6:.1f} MB ({parts})"
 
 
+def newcomers_at_once(office, again):
+    """There are as many places before the end of a handshake as newcomers. So nobody else may be
+    there: none of the crowd, and not Docker, which asks a front now and then how it is.
+    """
+    host("server", f"RUSTERISK_URL=https://{NAME}")  # or nobody can sign in
+    office.agree(again)
+    asset, _ = the_largest(office)
+    host("front", "web", "busy-front", "web", "--no-healthcheck")
+    host("clients", "crowd", str(CROWD), "busy-front", asset, "0")
+    host("clients", "newcomers", str(CROWD), "busy-front", str(UNFINISHED // CROWD))
+    try:
+        alone = [burst(turn) for turn in range(BURSTS)]
+        host("passwords")
+        first = passwords_checked()
+        beside = [burst(BURSTS + turn) for turn in range(BURSTS)]
+        checked = passwords_checked() - first
+    finally:
+        host("clients-go")
+    check(checked >= BURSTS, f"only {checked} passwords were checked meanwhile")
+    host("server")
+    office.agree(again)
+    return (f"{UNFINISHED} came {BURSTS} times, and the last of them had its page after "
+            f"{median_and_most(alone)}\nwhile {checked} passwords were checked, after "
+            f"{median_and_most(beside)}")
+
+
+def median_and_most(seconds):
+    return f"{statistics.median(seconds) * 1000:.0f} ms, once {max(seconds) * 1000:.0f} ms"
+
+
+def passwords_checked():
+    return int(host("last-word", "passwords").split()[-1])
+
+
+def burst(turn):
+    """All of them come once. Returns the seconds until the last one had its page."""
+    wait_until_the_crowd_has(lambda has: has == [PLACES // CROWD] * CROWD, 30, "every place")
+    with open(f"{BURST}.new", "w") as f:
+        json.dump([turn, time.time() + 0.2], f)
+    os.replace(f"{BURST}.new", BURST)
+    try:
+        wait_until(lambda: len(answers(turn)) == UNFINISHED, 20, "all newcomers to be done")
+        got = answers(turn)
+        bad = collections.Counter(each for each in got if isinstance(each, str))
+        check(not bad, f"in turn {turn}, {bad.total()} of {UNFINISHED} got no page: {bad}")
+        # Somebody had to go for them, or this has tried nothing.
+        wait_until_the_crowd_has(lambda has: sum(has) < PLACES, 5, "fewer places than before")
+    finally:
+        os.remove(BURST)
+    return max(got)
+
+
+def answers(turn):
+    each = [line for n in range(CROWD) for line in lines(f"{WORK}/newcomers-{n + 1}")]
+    return [got for line in each if line["turn"] == turn for got in line["got"]]
+
+
+def wait_until_the_crowd_has(is_right, timeout, what):
+    """Going by what each of them says after this moment."""
+    since = time.time()
+
+    def has():
+        last = [them[-1] for them in crowd() if them]
+        if len(last) < CROWD or min(each["at"] for each in last) < since:
+            return False
+        return is_right([each["holds"][0] for each in last])
+    wait_until(has, timeout, f"the crowd to have {what}")
+
+
 def phones_without_engine():
     """The program is there, and what it passes phones on to is not."""
-    host("phones-front")
+    host("front", "phones", "phones-front", "desks")
     host("healthy", "phones-front")
     browser = ssl.create_default_context(cafile=AUTHORITY)
     browser.maximum_version = ssl.TLSVersion.TLSv1_2  # as an old phone

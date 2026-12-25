@@ -61,8 +61,8 @@ fi
 # shellcheck disable=SC2317,SC2329 # the trap calls it
 clean_up() {
   docker rm --force "$run-engine" "$run-server" "$run-front" "$run-guest" "$run-guest-front" \
-    "$run-phones-front" "$run-holder" "$run-memory" "$run-crowd-"{1..4} "$run-phones" \
-    >/dev/null 2>&1 || true
+    "$run-phones-front" "$run-busy-front" "$run-holder" "$run-memory" "$run-crowd-"{1..4} \
+    "$run-newcomers-"{1..4} "$run-passwords" "$run-phones" >/dev/null 2>&1 || true
   docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" "$run-web" \
     "$run-guest-web" "$run-desks" "$run-tls-web" "$run-tls-phones" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
@@ -153,7 +153,7 @@ make_certificates() {
 }
 
 # A front as it is to be installed: "web" or "phones", for whoever asks for this name, with the
-# volume in which the socket behind it is.
+# volume in which the socket behind it is, and more words for Docker.
 start_front() {
   local image=$web_image user=10003
   if [ "$1" = phones ]; then image=$desks_image user=10004; fi
@@ -161,7 +161,8 @@ start_front() {
     --read-only --cap-drop ALL --security-opt no-new-privileges --memory 128m --memory-swap 128m \
     --cpus 1 --ulimit core=0 --volume "$run-$3:/run/$1:ro,nocopy" \
     --volume "$run-tls-$1:/tls:ro,nocopy" --tmpfs "/problem:uid=$user,gid=$user,mode=755,size=64k" \
-    --env RUSTERISK_NAME="$site_name" --env RUSTERISK_PHONES_NAME="$desks_name" "$image" >/dev/null
+    --env RUSTERISK_NAME="$site_name" --env RUSTERISK_PHONES_NAME="$desks_name" \
+    "${@:4}" "$image" >/dev/null
 }
 
 # With the settings that come as arguments, such as RUSTERISK_START_EMPTY=yes.
@@ -170,7 +171,7 @@ start_server() {
   for setting in "$@"; do settings+=(--env "$setting"); done
   docker run --detach --name "$run-server" --network "$run" \
     --read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m --memory-swap 256m \
-    --pids-limit 64 --ulimit core=0 --restart on-failure \
+    --cpus 1 --pids-limit 64 --ulimit core=0 --restart on-failure \
     --volume "$run-run:/run/engine:ro" --volume "$run-data:/data" \
     --volume "$run-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
     --volume "$scratch/trial:/trial:ro" --volume "$scratch/machine:/run/rusterisk:ro" \
@@ -205,6 +206,7 @@ if [ -n "$has_server" ]; then
   make_disk disk 10002
   make_disk data 10001
   make_web web 10001
+  make_web desks 10002
 fi
 docker volume create "$run-work" >/dev/null
 if [ -n "$has_server" ]; then make_certificates; fi
@@ -299,9 +301,16 @@ carry_out() {
     says) says "${@:2}" ;;
     healthcheck) docker exec "$run-$2" "rusterisk-$2" healthcheck ;;
     watch) watch ;;
-    crowd) invite_crowd "${@:2}" ;;
-    crowd-goes) docker rm --force "$run-memory" "$run-crowd-"{1..4} || true ;;
-    phones-front) make_web desks 10002 && start_front phones phones-front desks ;;
+    clients) start_clients "${@:2}" ;;
+    passwords) check_passwords ;;
+    clients-go)
+      docker logs "$run-busy-front" >>"$scratch/server.log" 2>/dev/null || true
+      docker rm --force "$run-memory" "$run-crowd-"{1..4} "$run-newcomers-"{1..4} \
+        "$run-passwords" "$run-busy-front" || true
+      ;;
+    front) start_front "${@:2}" ;;
+    # The last line of a container that has to be running.
+    last-word) docker exec "$run-$2" true && docker logs --tail 1 "$run-$2" ;;
     healthy) is_healthy "$2" ;;
     *) echo "nobody knows how to do that" && return 1 ;;
   esac
@@ -402,14 +411,23 @@ watch() {
   says memory watches
 }
 
-# So many clients of the front, each with an address of its own. See calltest/crowd.py.
-invite_crowd() {
+# So many clients of a front, each with an address of its own, and what they are told. See
+# calltest/crowd.py and calltest/newcomers.py.
+start_clients() {
   local n
-  for n in $(seq "$1"); do
-    docker run --detach --name "$run-crowd-$n" --network "$run" --read-only --cap-drop ALL \
+  for n in $(seq "$2"); do
+    docker run --detach --name "$run-$1-$n" --network "$run" --read-only --cap-drop ALL \
       --security-opt no-new-privileges --volume "$run-work:/work" "$phones_image" \
-      python3 -m calltest.crowd front "$2" "$n" "$1" >/dev/null || return 1
+      python3 -m "calltest.$1" "${@:3}" "$n" "$2" >/dev/null || return 1
   done
+}
+
+# As the user of the front. See calltest/passwords.py.
+check_passwords() {
+  docker run --detach --name "$run-passwords" --network none --user 10003:10003 --read-only \
+    --cap-drop ALL --security-opt no-new-privileges --volume "$run-web:/run/web:ro,nocopy" \
+    "$phones_image" python3 -m calltest.passwords >/dev/null || return 1
+  says passwords checked
 }
 
 # Carries out what they ask for, and answers on channel 3.

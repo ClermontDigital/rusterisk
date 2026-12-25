@@ -15,7 +15,7 @@ import time
 from contextlib import closing, contextmanager
 
 from .audio import TONE_A, TONE_B
-from .fronts import every_place_is_taken, phones_without_engine
+from .fronts import every_place_is_taken, newcomers_at_once, phones_without_engine
 from .host import host, kill, start, stop
 from .link import Server
 from .office import Changes, Office, is_well
@@ -62,6 +62,7 @@ def everything():
     run("b13", fails_with_a_change, office)
     run("b14", every_place_is_taken, office, AGAIN)
     run("b15", phones_without_engine)
+    run("b16", newcomers_at_once, office, AGAIN)
 
 
 def run_and_put_back(test, function, office, *others):
