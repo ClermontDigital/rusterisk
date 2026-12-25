@@ -19,6 +19,7 @@ use axum::{
 };
 use link::Broken;
 use serde::Serialize;
+use serde_json::{Map, Value};
 use tracing::{error, warn};
 
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
@@ -139,6 +140,17 @@ impl ApiError {
         "confirm_failed",
         "The password or the code is wrong. Each code works once, so wait for the next one before \
          you try again.",
+    );
+    pub const INVALID_FIELDS: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_body",
+        "The body is missing a field, has one that is not known here, or one of the wrong type.",
+    );
+    /// Nothing else is wrong with it.
+    pub const CONFIRM_NEEDED: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "confirm_needed",
+        "This needs your password and a code. Nothing was changed yet.",
     );
     pub const NEEDS_ACCOUNT: Self = Self::new(
         StatusCode::FORBIDDEN,
@@ -285,10 +297,15 @@ impl ApiError {
 
     /// The same with these words.
     pub fn saying(self, message: &str) -> Response {
+        self.answer(message, &Map::new())
+    }
+
+    fn answer(self, message: &str, details: &Map<String, Value>) -> Response {
         let body = Body {
             error: Detail {
                 code: self.code,
                 message,
+                details,
             },
         };
         let mut response = (self.status, Json(body)).into_response();
@@ -405,11 +422,61 @@ struct Body<'a> {
 struct Detail<'a> {
     code: &'static str,
     message: &'a str,
+    #[serde(flatten)]
+    details: &'a Map<String, Value>,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         self.saying(self.message)
+    }
+}
+
+/// An error that says what it is about. Nothing in it comes from the request.
+#[derive(Debug)]
+pub struct Detailed {
+    error: ApiError,
+    details: Map<String, Value>,
+}
+
+impl Detailed {
+    /// What is wrong with this field, as the body calls it.
+    pub fn field(field: &'static str, invalid: Invalid) -> Self {
+        Self::from(ApiError::from(invalid)).with("field", field)
+    }
+
+    fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
+        self.details.insert(name.into(), value.into());
+        self
+    }
+}
+
+impl From<ApiError> for Detailed {
+    fn from(error: ApiError) -> Self {
+        Self {
+            error,
+            details: Map::new(),
+        }
+    }
+}
+
+impl From<DbError> for Detailed {
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::BreaksRule(Broken { row, rule }) => Self::from(ApiError {
+                message: "The call engine would refuse this, so nothing was changed.",
+                ..ApiError::BREAKS_RULE
+            })
+            .with("row", &*row)
+            .with("rule", &*rule),
+            error => ApiError::from(error).into(),
+        }
+    }
+}
+
+impl IntoResponse for Detailed {
+    fn into_response(self) -> Response {
+        self.error.answer(self.error.message, &self.details)
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::{
     fmt,
+    net::IpAddr,
     time::{Duration, SystemTime},
 };
 
@@ -10,7 +11,7 @@ use jiff::tz::TimeZone;
 use crate::{
     certificates::{Front, Refusal, Trouble},
     config::Config,
-    db::{Message, Removed},
+    db::{Changed, Field, Message, Removed},
     engine::{InUse, LinkTrouble, SetAside, Sign},
     shut::{NO_FOLDER, Waits},
     time::{local_date, local_day, local_minute},
@@ -477,6 +478,35 @@ impl Caretaker {
         }
         Letter {
             subject: "Somebody else may know a password".into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// Somebody has confirmed this with their password and a code.
+    pub fn changed(&self, by: &AccountName, address: IpAddr, changed: &Changed) -> Letter {
+        let office = &changed.office.name;
+        let now = local_minute(SystemTime::now(), &self.zone);
+        let one = |value: &Option<String>| value.clone().unwrap_or_else(|| "not set".into());
+        let line = |field: &Field| {
+            let (from, to) = (one(&field.from), one(&field.to));
+            format!("- {}: {to}. Before: {from}\n", field.what.in_words())
+        };
+        let fields: String = changed.fields.iter().map(line).collect();
+        let mut text = format!(
+            "The account {by} has changed the office {office} on {now}, from the address {address}. \
+             This is new:\n\n\
+             {fields}\n\
+             It was confirmed with the password and a code. If you did not expect this, ask the \
+             person with this account. If it was not them, somebody else can sign in as them. Then \
+             somebody on the machine runs the command \"rusterisk-server reset-account {by}\", \
+             which signs them out everywhere.\n"
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: format!("An office was changed: {office}"),
             text,
             recording: None,
         }

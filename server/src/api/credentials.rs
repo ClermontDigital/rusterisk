@@ -10,11 +10,15 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
 use tracing::error;
 
-use super::{AppState, Body, cookie, error::ApiError};
+use super::{
+    AppState, Body, cookie,
+    error::{ApiError, Detailed},
+};
 use crate::{
-    db::{Caller, Proof, Refusal, SecondFactor, Session, StoredAccount},
+    db::{Caller, Change, Proof, Refusal, Saved, SecondFactor, Session, StoredAccount},
     signin::{
         Checks,
         passwords::Place,
@@ -148,6 +152,11 @@ impl Checked<'_> {
                 .record_refusal_for(refusal, self.address, self.account);
         }
     }
+
+    /// For one that was right, when what it was for cannot be done. It costs nothing.
+    fn take_back(self) {
+        self.attempt.take_back();
+    }
 }
 
 /// The body of a confirmed route, once the person has proved again who they are.
@@ -191,11 +200,97 @@ impl<T: Confirmable> FromRequest<AppState> for Confirmed<T> {
         attempt.settle(was_right, Refusal::Confirm);
         if was_right {
             Ok(Self(checked))
-        } else if state.db.count_wrong_confirmation(&session.id).await? {
-            Err(ApiError::UNAUTHORIZED)
         } else {
-            Err(ApiError::CONFIRM_FAILED)
+            Err(wrong_confirmation(state, &session).await)
         }
+    }
+}
+
+async fn wrong_confirmation(state: &AppState, session: &Session) -> ApiError {
+    match state.db.count_wrong_confirmation(&session.id).await {
+        Ok(true) => ApiError::UNAUTHORIZED,
+        Ok(false) => ApiError::CONFIRM_FAILED,
+        Err(error) => error.into(),
+    }
+}
+
+/// The body of a route that tries the change first and says what is wrong with it. Only then it
+/// asks for the confirmation.
+pub struct Asked<F> {
+    /// They have to refuse whatever they do not know.
+    pub fields: F,
+    pub confirmation: Confirmation,
+}
+
+/// Whoever is asking, with what they have sent as a confirmation. Nobody has looked at that yet.
+pub struct Confirmation {
+    session: Session,
+    caller: Caller,
+    headers: HeaderMap,
+    presented: Option<Credentials>,
+}
+
+impl<F: DeserializeOwned> FromRequest<AppState> for Asked<F> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &AppState) -> Result<Self, ApiError> {
+        let session = request.extensions().get::<Session>().cloned();
+        let session = session.ok_or(ApiError::NEEDS_ACCOUNT)?;
+        let caller = request.extensions().get::<Caller>().cloned();
+        let caller = caller.ok_or(ApiError::INTERNAL)?;
+        let headers = request.headers().clone();
+        let Body(mut fields) = Body::<Map<String, Value>>::from_request(request, state).await?;
+        let presented = fields.remove("confirm").unwrap_or_default();
+        let invalid = |_| ApiError::INVALID_FIELDS;
+        Ok(Self {
+            confirmation: Confirmation {
+                session,
+                caller,
+                headers,
+                presented: Deserialize::deserialize(presented).map_err(invalid)?,
+            },
+            fields: F::deserialize(Value::Object(fields)).map_err(invalid)?,
+        })
+    }
+}
+
+impl Confirmation {
+    /// Makes this change, once the person has proved again who they are.
+    pub async fn save(self, state: &AppState, change: &Change) -> Result<(), Detailed> {
+        // First, so that a mistake costs no code, and says nothing about one that is wrong.
+        self.try_out(state, change).await?;
+        let presented = self.presented.as_ref().ok_or(ApiError::CONFIRM_NEEDED)?;
+        let (session, caller) = (&self.session, &self.caller);
+        let (signed_in, name) = (Some(session), Some(&session.name));
+        let (address, headers) = (caller.address, &self.headers);
+        let attempt = check(state, address, headers, signed_in, name, presented).await?;
+        let caretaker = state.caretaker.as_ref();
+        let saved = match &attempt.proof {
+            Some(proof) => state.db.save(caller, change, proof, caretaker).await?,
+            None => Saved::NotConfirmed,
+        };
+        match saved {
+            Saved::Done => {
+                attempt.settle(true, Refusal::Confirm);
+                state.mailer.look_soon();
+                Ok(())
+            }
+            Saved::NotConfirmed => {
+                attempt.settle(false, Refusal::Confirm);
+                Err(wrong_confirmation(state, session).await.into())
+            }
+            Saved::Refused(error) => {
+                attempt.take_back();
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn try_out(&self, state: &AppState, change: &Change) -> Result<(), Detailed> {
+        let trial = state.trials.one_more(self.session.id.to_hex());
+        let _trial = trial.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
+        state.db.try_out(&self.caller, change).await?;
+        Ok(())
     }
 }
 
