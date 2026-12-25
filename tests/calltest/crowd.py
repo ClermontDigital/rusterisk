@@ -5,7 +5,8 @@
 
 On most of its connections it asks for more than it takes, until nothing more goes either way. The
 others never finish their handshake. When one has gone, the next one comes, but not while newcomers
-do. Several times a second, it writes down how many it has. See the tests b14 and b16.
+do. Several times a second, it writes down how many it has. The test can send those who come from then
+on to another front, and then only they count. See the tests b14, b16 and b20.
 """
 
 import json
@@ -26,6 +27,7 @@ PLACES, UNFINISHED, HANDSHAKE_BYTES = 256, 100, 16 * 1024
 ENOUGH = 4_000_000
 TOGETHER = 6  # seconds
 BURST = f"{WORK}/burst"  # is there while newcomers come. See newcomers.py
+NEXT = f"{WORK}/next-front"  # the name of the other front, if there is one
 ESTABLISHED = 1  # as Linux counts, see tcp(7)
 
 
@@ -50,6 +52,7 @@ class Browser:
     """It asks and asks, and takes no answer."""
 
     def __init__(self, front, path):
+        self.front = front
         self.connection = as_a_browser().wrap_socket(connect(front), server_hostname=NAME)
         self.connection.setblocking(False)
         self.requests = f"GET {path} HTTP/1.1\r\nHost: {NAME}\r\n\r\n".encode() * 100
@@ -102,8 +105,11 @@ def main():
     browsers, strangers, turn = [], [], None
     with open(f"{WORK}/crowd-{number}", "w", buffering=1) as f:
         while True:
+            if os.path.exists(NEXT):
+                with open(NEXT) as other:
+                    front = other.read()
             browsers, strangers = still_open(browsers), still_open(strangers)
-            stuck = sum(each.ask() for each in browsers)
+            stuck = sum(each.ask() and each.front == front for each in browsers)
             f.write(json.dumps({"at": time.time(), "holds": [stuck, len(strangers)]}) + "\n")
             if not os.path.exists(BURST):
                 fill(browsers, PLACES // all_of_us, Browser, front, path)
