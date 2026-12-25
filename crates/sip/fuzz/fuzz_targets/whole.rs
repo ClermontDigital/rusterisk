@@ -16,14 +16,14 @@ use libfuzzer_sys::{
     arbitrary::{self, Unstructured},
     fuzz_target,
 };
-use link::{Device, Extension, Site};
+use link::{Device, Extension, NumberFormat, ShownIn, Site, Trunk};
 use md5::{Digest, Md5};
 use sip::{Out, Path, Settings, Sip};
 use types::{
-    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
-    ExtensionId, ExtensionNumber, Lane, LegId, Maker, Net, Now, OfferId, REALM, RecordId,
-    Registration, Rejection, Repeatable, Sdp, Shown, Side, SignalEvent, SignalOrder, SipDigest,
-    Timestamp, Where,
+    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, Dialled, DigestSum,
+    DisplayName, ExtensionId, ExtensionNumber, FullNumber, Lane, LegId, Maker, Net, Now, OfferId,
+    OfficeId, REALM, RecordId, Registration, Rejection, Repeatable, Sdp, Shown, Side, SignalEvent,
+    SignalOrder, SipDigest, Timestamp, ToSend, TrunkId, Where,
 };
 
 #[derive(Clone, Copy)]
@@ -59,6 +59,9 @@ const BEN: Phone = Phone {
 const CONTACTS: [&str; 3] = [BEN.at, ANNA.at, "192.168.1.99"];
 /// Someone in the office who never signs in.
 const STRANGER: &str = "192.168.1.13:5060";
+/// What the site calls at the provider of its line, and another machine there.
+const SERVER: &str = "203.0.113.10:5060";
+const MACHINE: &str = "203.0.113.11:5080";
 /// Of the password that both phones have.
 const DIGEST: &str = "00112233445566778899aabbccddeeff";
 const ANOTHER_DIGEST: &str = "ffeeddccbbaa99887766554433221100";
@@ -80,6 +83,11 @@ fuzz_target!(|bytes: &[u8]| {
 fn at(address: &str) -> Path {
     let remote = address.parse().unwrap();
     Path::Udp { socket: 0, remote }
+}
+
+fn on_the_line(address: &str) -> Path {
+    let remote = address.parse().unwrap();
+    Path::Udp { socket: 1, remote }
 }
 
 /// The reply of a phone, if this only asks whether it is there.
@@ -115,6 +123,15 @@ fn is_in_office(path: Path) -> bool {
     matches!(path, Path::Udp { socket: 0, remote } if local().contains(remote.ip()))
 }
 
+fn provider() -> Net {
+    "203.0.113.0/24".parse().unwrap()
+}
+
+/// Whether the provider can be there, on the port of its line.
+fn is_provider(path: Path) -> bool {
+    matches!(path, Path::Udp { socket: 1, remote } if provider().contains(remote.ip()))
+}
+
 /// Anywhere at all.
 fn place(input: &mut Unstructured<'_>) -> arbitrary::Result<Path> {
     let remote = ANNA.at.parse().unwrap();
@@ -125,6 +142,8 @@ fn place(input: &mut Unstructured<'_>) -> arbitrary::Result<Path> {
         at(STRANGER),
         at("203.0.113.5:5060"),
         Path::Udp { socket: 1, remote },
+        on_the_line(SERVER),
+        on_the_line(MACHINE),
         Path::App { connection: 1 },
     ];
     input.choose(&places).copied()
@@ -148,7 +167,29 @@ fn spoil(message: &mut Vec<u8>, input: &mut Unstructured<'_>) -> arbitrary::Resu
     Ok(())
 }
 
-fn site(bens_digest: &str) -> Arc<Site> {
+fn line() -> Trunk {
+    let (server, _) = SERVER.split_once(':').unwrap();
+    Trunk {
+        id: TrunkId(1),
+        name: DisplayName::parse("Line").unwrap(),
+        office: OfficeId(1),
+        server: server.into(),
+        port: None,
+        networks: vec![provider()],
+        our_port: 5062,
+        inside: false,
+        sign_in: None,
+        domain: None,
+        from_user: None,
+        shown_in: ShownIn::AssertedIdentity,
+        main_number: FullNumber::parse("+61733334444").unwrap(),
+        sends: NumberFormat::National,
+        calls: 10,
+        minutes_a_day: 600,
+    }
+}
+
+fn site(bens_digest: &str, has_line: bool) -> Arc<Site> {
     let mut ids = Repeatable::new(2);
     let mut extension = |number: &str, id: &str, digest: &str| {
         let number = ExtensionNumber::parse(number).unwrap();
@@ -178,6 +219,7 @@ fn site(bens_digest: &str) -> Arc<Site> {
             extension("101", ANNA.id, DIGEST),
             extension("102", BEN.id, bens_digest),
         ],
+        trunks: has_line.then(line).into_iter().collect(),
         ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     })
 }
@@ -185,7 +227,7 @@ fn site(bens_digest: &str) -> Arc<Site> {
 fn new_sip(site: Arc<Site>) -> Sip {
     let settings = Settings {
         office: "192.168.1.2:5060".parse().unwrap(),
-        public: None,
+        public: Some([198, 51, 100, 7].into()),
         local: vec![local()],
         emergency_without_sign_in: false,
     };
@@ -215,7 +257,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let site = site(DIGEST);
+        let site = site(DIGEST, true);
         let mut world = Self {
             sip: new_sip(site.clone()),
             site,
@@ -247,6 +289,16 @@ impl World {
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
         let mut replies = Vec::new();
         for (path, packet) in &out.packets {
+            let names_the_call = String::from_utf8_lossy(packet).contains("\r\nX-Rusterisk-Call: ");
+            if is_provider(*path) {
+                // Each of its machines gets replies. What we begin goes to its server.
+                let is_reply = packet.starts_with(b"SIP/2.0 ");
+                let is_right = is_reply || *path == on_the_line(SERVER);
+                assert!(is_right, "a request for {path:?}");
+                assert!(!names_the_call, "a provider hears how we name a call");
+                self.remember(*path, packet);
+                continue;
+            }
             assert!(is_in_office(*path), "a packet for {path:?}");
             let to = ip(*path);
             let is_known = to.is_some_and(|to| self.known.contains(&to));
@@ -255,8 +307,7 @@ impl World {
                 "nobody at {path:?} has said anything"
             );
             // Only the replies to a request with a signature name the call.
-            let is_signed = String::from_utf8_lossy(packet).contains("\r\nX-Rusterisk-Call: ");
-            self.known.extend(to.filter(|_| is_signed));
+            self.known.extend(to.filter(|_| names_the_call));
             if let Some(reply) = yes(packet).filter(|_| self.phones_say_yes) {
                 replies.push((*path, reply));
                 continue;
@@ -338,7 +389,21 @@ impl World {
     fn receive(&mut self, path: Path, bytes: &[u8]) {
         self.from = ip(path);
         let out = self.act(|sip, now, out| sip.received(now, path, bytes, out));
-        if !is_in_office(path) {
+        if is_provider(path) {
+            let is_of_a_phone = |event: &SignalEvent| {
+                matches!(
+                    event,
+                    SignalEvent::Called { .. }
+                        | SignalEvent::Registered { .. }
+                        | SignalEvent::Unregistered { .. }
+                )
+            };
+            assert!(
+                !out.events.iter().any(is_of_a_phone),
+                "a provider did what only a phone can do"
+            );
+            assert!(out.packets.iter().all(|(to, _)| is_provider(*to)));
+        } else if !is_in_office(path) {
             assert!(out == Out::default(), "someone outside got in");
         }
         if path == at(STRANGER) {
@@ -385,7 +450,7 @@ impl World {
                 let phone = *input.choose(&[ANNA, BEN])?;
                 let via = *input.choose(&phone.vias)?;
                 let contact = *input.choose(&CONTACTS)?;
-                (self.path, self.goes_on(method, via, contact))
+                (self.other_end(input)?, self.goes_on(method, via, contact))
             }
             _ => {
                 let status = *input.choose(&[
@@ -398,7 +463,7 @@ impl World {
                     "491 Request Pending",
                 ])?;
                 let contact = *input.choose(&CONTACTS)?;
-                (self.path, self.replies(status, contact))
+                (self.other_end(input)?, self.replies(status, contact))
             }
         };
         let body = match input.int_in_range(0..=4u8)? {
@@ -407,6 +472,14 @@ impl World {
             _ => "Content-Length: 0\r\n\r\n".to_owned(),
         };
         Ok((path, head + &body))
+    }
+
+    /// Whoever got the last packet, or another machine of the same provider.
+    fn other_end(&self, input: &mut Unstructured<'_>) -> arbitrary::Result<Path> {
+        match is_provider(self.path) && input.ratio(1u8, 4u8)? {
+            true => Ok(on_the_line(MACHINE)),
+            false => Ok(self.path),
+        }
     }
 
     fn begins(&self, phone: Phone, method: &str, uri: &str, via: &str, contacts: usize) -> String {
@@ -507,7 +580,8 @@ impl World {
         let newest = self.legs.last().copied();
         let Some(newest) = newest.filter(|_| what > 0) else {
             let lane = *input.choose(&[Lane::Ordinary, Lane::Emergency])?;
-            self.call(lane, sdp);
+            let is_out = input.ratio(1u8, 2u8)?;
+            self.call(lane, is_out, sdp);
             return Ok(());
         };
         let leg = match input.ratio(3u8, 4u8)? {
@@ -553,20 +627,35 @@ impl World {
         Ok(())
     }
 
-    fn call(&mut self, lane: Lane, sdp: Sdp) {
+    /// `is_out`: on the line. Otherwise it is a call to Ben.
+    fn call(&mut self, lane: Lane, is_out: bool, sdp: Sdp) {
         let leg = LegId {
             maker: Maker::Exchange,
             lane,
             n: self.n.into(),
         };
         self.legs.push(leg);
-        let order = SignalOrder::Call {
-            leg,
-            record: RecordId::generate(&mut Repeatable::new(5)),
-            to: Destination::Contact {
+        let number = match lane {
+            Lane::Emergency => {
+                let help = Dialled::parse("000").and_then(|dialled| dialled.emergency());
+                ToSend::Emergency(help.unwrap())
+            }
+            Lane::Ordinary => ToSend::Number(FullNumber::parse("+61491570156").unwrap()),
+        };
+        let to = match is_out {
+            true => Destination::Trunk {
+                trunk: TrunkId(1),
+                number,
+            },
+            false => Destination::Contact {
                 device: DeviceId::parse(BEN.id).unwrap(),
                 contact: ContactId(1),
             },
+        };
+        let order = SignalOrder::Call {
+            leg,
+            record: RecordId::generate(&mut Repeatable::new(5)),
+            to,
             shown: Shown {
                 number: Some("101".into()),
                 name: None,
@@ -578,12 +667,18 @@ impl World {
     }
 
     fn look_after(&mut self, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
-        match input.int_in_range(0..=5u8)? {
+        match input.int_in_range(0..=6u8)? {
             0 => self.sip.busy(false),
             1 => self.sip.busy(true),
+            6 => {
+                let last = *input.choose(&[None, Some(7u8), Some(8)])?;
+                self.sip
+                    .public(last.map(|last| [198, 51, 100, last].into()));
+            }
             5 => self.phones_say_yes = !self.phones_say_yes,
             2 => {
-                self.site = site(input.choose(&[DIGEST, ANOTHER_DIGEST])?);
+                let digest = *input.choose(&[DIGEST, ANOTHER_DIGEST])?;
+                self.site = site(digest, input.ratio(3u8, 4u8)?);
                 let site = self.site.clone();
                 self.act(|sip, now, out| sip.site(now, site, out));
             }
