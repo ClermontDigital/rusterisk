@@ -733,7 +733,7 @@ The 10 minutes and the 24 hours of this table do not slide. They begin with the 
 
 | What | How it is written |
 |---|---|
-| A call, with a line or without, answered or not, whoever ended it. **Planned:** calls on a line | The first 20 calls of a device in 10 minutes whole, and the first 5 of an address without a sign-in. Then one a minute, and after 200 entries in 24 hours one in 10 minutes. After 60 entries in 10 minutes everything only counts |
+| A call, with a line or without, answered or not, whoever ended it. **Planned:** calls on a line | The first 20 calls of a device in 10 minutes whole, and the first 5 of an address without a sign-in. Then one a minute, and after 200 entries in 24 hours one in 10 minutes. After 60 entries in 10 minutes everything only counts, except what has waited for 10 minutes |
 | **Planned:** one call | One entry for each line, and one more if it answers, however many rounds there are |
 | For whom | A device at its home. All its other addresses together. Each address without a sign-in. All without a sign-in together: 50 in 10 minutes, then the same steps |
 | Left out | `more` counts these calls, and `more_tried` those of them that had reached a line. `more_connected` counts each call that was answered and whose entry about that is left out, also if the call has one for its line |
