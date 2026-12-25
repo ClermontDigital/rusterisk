@@ -27,6 +27,7 @@ import type {
   Status,
   Voicemail,
 } from "../src/api.ts";
+import type { NoRoute } from "../src/help.ts";
 
 /** The same with any text where only some are right, because a file cannot say which those are. */
 type Written<T> = T extends string
@@ -54,6 +55,7 @@ type Statuses =
   | "goes_back"
   | "second_places"
   | "line_password"
+  | "callback_without_phone"
   | "older_copy"
   | "failing"
   | "unreadable"
@@ -71,7 +73,12 @@ interface Details {
   most?: number;
   row?: string;
   rule?: string;
+  offices?: (Lost & { kind: string; why: string })[];
+  emergency?: { lines: string[]; offices: Lost[] };
 }
+
+/** An office without a route for calls to 000. */
+type Lost = Written<NoRoute>;
 
 interface Answers {
   "GET status": Record<Statuses, Written<Status>>;
@@ -111,6 +118,8 @@ interface Answers {
   "GET lines, without the settings": Written<LineList>;
   "GET lines, one signs in": Written<LineList>;
   "GET lines, one with a lost password": Written<LineList>;
+  "GET lines, nobody can be rung": Written<LineList>;
+  "GET lines, one without a route": Written<LineList>;
   "GET limits": Written<Limits>;
   "GET offices, one with a line": Written<Office[]>;
   "audit entry of lines/1": Written<AuditEntry>;
@@ -123,6 +132,10 @@ interface Answers {
   "DELETE numbers": Written<LinesApplied>;
   "audit entries of numbers": Written<AuditEntry[]>;
   "errors about numbers": { error: { code: string; message: string } & Details }[];
+  "PUT lines/1/emergency": Written<LinesApplied>;
+  "DELETE lines/1/emergency": Written<LinesApplied>;
+  "audit entries of routes": Written<AuditEntry[]>;
+  "errors about routes": { error: { code: string; message: string } & Details }[];
   /** The form of every refusal. */
   error: { error: { code: string; message: string } };
   /** `field` is there when one field of the request is wrong. */

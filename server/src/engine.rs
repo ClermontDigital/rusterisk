@@ -1035,7 +1035,12 @@ impl Worker {
                 && let Some(asked) = connection.asked.take()
             {
                 match answer {
-                    Ok(is_saved) => self.applied(asked.target, asked.id, is_saved),
+                    Ok(is_saved) => {
+                        // The next site can go before it says how it is, and must not say once
+                        // more what was meant only for this one.
+                        greeting.revision = asked.id.revision;
+                        self.applied(asked.target, asked.id, is_saved);
+                    }
                     Err(why) => again = self.refused(asked.target, why),
                 }
             }

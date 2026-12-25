@@ -68,6 +68,10 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
     ids: ["line-passwords", "mail"],
     says: ["The password of a phone line has to be entered again", "Reception"],
   },
+  callback_without_phone: {
+    ids: ["calls-back", "mail"],
+    says: ["The extension for calls back from emergency services has no phone", "Reception"],
+  },
   older_copy: {
     ids: ["older-copy"],
     says: ["Phones and accounts that were removed may work again"],

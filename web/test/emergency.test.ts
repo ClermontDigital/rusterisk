@@ -3,9 +3,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Extension, Office, PhoneLine } from "../src/api.ts";
+import type { AuditEntry, Extension, Office, PhoneLine } from "../src/api.ts";
+import { describe } from "../src/audit.ts";
+import { whatThen, withoutRoute } from "../src/help.ts";
+import { REAL } from "./answers.ts";
 import { LINE, list, SALES } from "./line.ts";
-import { open, RECEPTION, Refused, type Server, server, until } from "./page.ts";
+import { open, RECEPTION, Refused, type Server, server, until, words } from "./page.ts";
 
 const KITCHEN: Extension = { ...RECEPTION, number: "102", name: "Kitchen" };
 const CELLAR: Extension = { ...RECEPTION, number: "103", name: "Cellar", devices: [] };
@@ -199,4 +202,50 @@ test("once lines are used, what somebody has tried before does not count any mor
   await page.click("Move Sales up");
   await page.click("Save the order");
   await page.sees("where calls to 000 over Reception and Sales arrive. What somebody has tried");
+});
+
+test("the page says what is missing for a line that a real server knows", async () => {
+  let lines = REAL["GET lines, nobody can be rung"];
+  const page = open(
+    "/emergency",
+    server({
+      "GET extensions": () => REAL["GET extensions"],
+      "GET lines": () => lines,
+      "GET offices": () => REAL["GET offices, one with a line"],
+    }),
+  );
+  await page.sees("has no phone");
+  lines = REAL["GET lines, one without a route"];
+  const other = open(
+    "/emergency",
+    server({ "GET lines": () => lines, "GET offices": () => REAL["GET offices, one with a line"] }),
+  );
+  await other.sees("Nobody has chosen who is rung when emergency services call back.");
+});
+
+test("what a real server says about an office without a route is understood", () => {
+  const errors = REAL["errors about routes"].map(({ error }) => error);
+  const lost = errors.filter(({ code }) => code === "last_route");
+  const inWords = (offices: unknown) =>
+    withoutRoute(offices).map((one) => words({ textContent: whatThen(one) } as Element));
+  const said = lost.map(({ offices }) => inWords(offices));
+  assert.match(said[0]?.[0] ?? "", /^Office then still has a phone line, but nobody is chosen/);
+  assert.match(said[1]?.[0] ?? "", /^Office then has no phone line for calls to 000\./);
+  // What is confirmed after it means the same.
+  const last = errors.slice(-2).map(({ emergency }) => inWords(emergency?.offices));
+  assert.deepEqual(last, said);
+});
+
+test("the record says who was chosen, and which office is without somebody", () => {
+  const said = (REAL["audit entries of routes"] as AuditEntry[]).map((entry) => {
+    const { text, notes } = describe(entry);
+    return words({ textContent: [text, ...notes].join(" ") } as Element);
+  });
+  const rung = "who is rung when emergency services call back on the phone line Reception";
+  const who = "Rung when emergency services call back: 102";
+  assert.deepEqual(said, [
+    `anna chose ${rung} ${who}.`,
+    `anna removed ${rung} ${who}, now nothing. ` +
+      "Offices with somebody who is rung then: Office, now nothing.",
+  ]);
 });
