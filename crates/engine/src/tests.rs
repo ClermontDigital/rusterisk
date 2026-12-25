@@ -584,7 +584,7 @@ fn a_good_disk_hardly_holds_up_a_start() {
 #[test]
 fn a_second_engine_ends_at_once_and_names_the_folder() {
     let folder = PathBuf::from("/folder");
-    let starts = |is_second: bool, ports: fn() -> Result<(), StartError>| {
+    let starts = |is_second: bool, ports: &dyn Fn() -> Result<(), StartError>| {
         let (_disk, opening, mut at_start) = disk::begin(10 * LONG);
         let open = move || match is_second {
             true => Err(InUse),
@@ -600,12 +600,18 @@ fn a_second_engine_ends_at_once_and_names_the_folder() {
         assert_eq!(thread.join().unwrap().is_err(), is_second);
         opened
     };
-    let is_taken = || {
-        let (at, error) = ((HERE, 5060).into(), io::ErrorKind::AddrInUse.into());
+    let fails = |kind: io::ErrorKind| {
+        let (at, error) = ((HERE, 5060).into(), kind.into());
         Err(StartError::Port { at, error })
     };
-    let ways: [fn() -> Result<(), StartError>; 3] =
-        [|| Ok(()), is_taken, || Err(StartError::NoAddress)];
+    let is_taken = || fails(io::ErrorKind::AddrInUse);
+    let ways: [&dyn Fn() -> Result<(), StartError>; 4] = [
+        &|| Ok(()),
+        &is_taken,
+        // It does not try this one again.
+        &|| fails(io::ErrorKind::PermissionDenied),
+        &|| Err(StartError::NoAddress),
+    ];
     for ports in ways {
         let why = starts(true, ports).unwrap_err();
         assert!(
@@ -613,9 +619,9 @@ fn a_second_engine_ends_at_once_and_names_the_folder() {
             "{why}"
         );
     }
-    starts(false, || Ok(())).unwrap();
+    starts(false, &|| Ok(())).unwrap();
     // Another program, or an engine with another folder.
-    let why = starts(false, is_taken).unwrap_err();
+    let why = starts(false, &is_taken).unwrap_err();
     assert!(matches!(why, StartError::Port { .. }), "{why}");
 }
 
