@@ -1,9 +1,9 @@
 // Changing what is there: a line, the order of the lines, and the limits.
 
 import { useState } from "react";
-
-import { api, type Limits, type LineList, type Office, type PhoneLine } from "../api.ts";
+import type { Limits, LineList, Office, PhoneLine } from "../api.ts";
 import { apart } from "../extensions.ts";
+import { lineApi } from "../line-api.ts";
 import {
   count,
   differences,
@@ -92,7 +92,7 @@ export function RenameLine({ line, ...props }: Props & { line: PhoneLine }) {
       {...props}
       title={`Rename the line ${apart(line.name)}`}
       name={line.name}
-      save={(name) => api.renameLine(line.id, name)}
+      save={(name) => lineApi.renameLine(line.id, name)}
     />
   );
 }
@@ -118,7 +118,7 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
       naming(
         "networks",
         changed.networks ?? [],
-        api.changeLine(line.id, { ...changed, ...without }, confirm),
+        lineApi.changeLine(line.id, { ...changed, ...without }, confirm),
       ),
     );
     site.refreshStatus();
@@ -197,7 +197,7 @@ export function RemoveLine({ line, list, offices, onChanged, onClose }: LineProp
   const site = useSite();
   const last = useLastRoute();
   const steps = useTwoSteps(async (confirm) => {
-    const answer = await last.ask((without) => api.removeLine(line.id, without, confirm));
+    const answer = await last.ask((without) => lineApi.removeLine(line.id, without, confirm));
     site.refreshStatus();
     onChanged();
     site.say(...saidOf(`The line ${apart(line.name)} was removed.`, answer));
@@ -253,7 +253,7 @@ export function OrderLines({ list, onChanged, onClose }: Props & { list: LineLis
   const { items } = list;
   const [order, setOrder] = useState(() => items.map(({ id }) => id));
   const steps = useTwoSteps(async (confirm) => {
-    const answer = await api.orderLines(order, confirm);
+    const answer = await lineApi.orderLines(order, confirm);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -337,7 +337,7 @@ export function ChangeLimits({
   const [allowed, setAllowed] = useState(limits.allowed);
   const steps = useTwoSteps(async (confirm) => {
     const now = { minutes_a_day: Number(all), extension_minutes_a_day: Number(one), allowed };
-    const answer = await api.changeLimits(now, confirm);
+    const answer = await lineApi.changeLimits(now, confirm);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);

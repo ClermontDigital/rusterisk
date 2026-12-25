@@ -1,10 +1,10 @@
 import { useState } from "react";
-
 import { type ApiError, api, type Extension, type LineList, type Office } from "../api.ts";
 import { draftOf, forgetDraft, keepDraft } from "../draft.ts";
 import { ifUnanswered } from "../errors.ts";
 import { apart, exactPhoneName, inOrder } from "../extensions.ts";
 import { groupsInOrder, type Places } from "../groups.ts";
+import { lineApi } from "../line-api.ts";
 import {
   count,
   EMPTY_LINE,
@@ -42,8 +42,8 @@ import { canAdd, NotUsed, WhyNoneCanBeAdded } from "./lines.tsx";
 
 /** A page and not a dialog, because it takes long, and needs a letter that somebody has to find. */
 export function AddLinePage() {
-  const lines = useLoad(api.lines);
-  const offices = useLoad(api.offices);
+  const lines = useLoad(lineApi.lines);
+  const offices = useLoad(lineApi.offices);
   const people = useLoad(api.extensions);
   const groups = useLoad(api.groups);
   const isAllThere = offices.data !== null && people.data !== null && groups.data !== null;
@@ -121,7 +121,7 @@ function AddLine({ list, offices, places }: Props) {
   const asksAreaCode = needsAreaCode(form, office);
   const steps = useTwoSteps(async (confirm) => {
     const line = newLine(form, password, isFirst, asksAreaCode);
-    const adding = naming("networks", line.networks, api.addLine(line, confirm));
+    const adding = naming("networks", line.networks, lineApi.addLine(line, confirm));
     const added = await ifUnanswered("line_unanswered", adding);
     forgetDraft();
     site.refreshStatus();

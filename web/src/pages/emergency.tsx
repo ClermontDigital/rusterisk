@@ -1,9 +1,9 @@
 import { useState } from "react";
-
 import { api, type LineList, type Office, type PhoneLine } from "../api.ts";
 import { apart } from "../extensions.ts";
 import { extensionName, type Places } from "../groups.ts";
 import { lineElsewhere, linesOf } from "../help.ts";
+import { lineApi } from "../line-api.ts";
 import { ALL_IS_DONE, missingForHelp } from "../lines.ts";
 import { shownNumber } from "../our-numbers.ts";
 import { linePath } from "../route.ts";
@@ -19,8 +19,8 @@ interface Open {
 }
 
 export function EmergencyPage() {
-  const lines = useLoad(api.lines);
-  const offices = useLoad(api.offices);
+  const lines = useLoad(lineApi.lines);
+  const offices = useLoad(lineApi.offices);
   const people = useLoad(api.extensions);
   const [open, setOpen] = useState<Open | null>(null);
   const { data: list, reload } = lines;

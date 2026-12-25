@@ -1,18 +1,11 @@
 // Adding, changing, naming and removing our numbers in the public network.
 
 import { useState } from "react";
-
-import {
-  api,
-  type Hours,
-  type LineList,
-  type OurNumber,
-  type PhoneLine,
-  type WhenClosed,
-} from "../api.ts";
+import type { Hours, LineList, OurNumber, PhoneLine, WhenClosed } from "../api.ts";
 import { apart, inOrder } from "../extensions.ts";
 import { groupsInOrder, type Places } from "../groups.ts";
 import { hoursInOrder, hoursName } from "../hours.ts";
+import { lineApi } from "../line-api.ts";
 import { errorAt, errorElsewhere, FIELDS, naming, saidOf } from "../lines.ts";
 import {
   AT_ONCE,
@@ -75,7 +68,7 @@ export function AddNumbers({
       line: Number(line),
       numbers: all.map((number) => ({ number, name: null, target, when_closed })),
     };
-    const answer = await naming("numbers.number", all, api.addNumbers(added, confirm));
+    const answer = await naming("numbers.number", all, lineApi.addNumbers(added, confirm));
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -193,7 +186,7 @@ export function ChangeNumbers(props: NumbersProps) {
       ...(target && { target }),
       ...(isOther && { when_closed: whenClosedOf(closed) }),
     };
-    const answer = await naming("numbers", names, api.changeNumbers(names, change, confirm));
+    const answer = await naming("numbers", names, lineApi.changeNumbers(names, change, confirm));
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -273,7 +266,7 @@ export function RemoveNumbers({ numbers, onChanged, onClose }: Props & { numbers
   const names = numbers.map(({ number }) => number);
   const [are, they] = names.length === 1 ? ["was", "it"] : ["were", "them"];
   const steps = useTwoSteps(async (confirm) => {
-    const answer = await naming("numbers", names, api.removeNumbers(names, confirm));
+    const answer = await naming("numbers", names, lineApi.removeNumbers(names, confirm));
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
@@ -322,7 +315,7 @@ export function NameNumber({ number, ...props }: Props & { number: OurNumber }) 
       isOptional
       title={`Name of ${shownNumber(number.number)}`}
       name={number.name ?? ""}
-      save={(name) => api.nameNumber(number.number, name || null)}
+      save={(name) => lineApi.nameNumber(number.number, name || null)}
     />
   );
 }
@@ -339,7 +332,7 @@ export function ChangeMainNumber({
   const [number, setNumber] = useState(line.main_number);
   const steps = useTwoSteps(async (confirm) => {
     if (number === line.main_number) return onClose();
-    const answer = await api.changeLine(line.id, { main_number: number }, confirm);
+    const answer = await lineApi.changeLine(line.id, { main_number: number }, confirm);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);

@@ -1,8 +1,7 @@
 // In which office a new desk phone stands. Only asked where there are several.
 
 import { useState } from "react";
-
-import { api } from "../api.ts";
+import { lineApi } from "../line-api.ts";
 import { NOT_KNOWN } from "../offices.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { FormError, LoadState, Select, Submit } from "./form.tsx";
@@ -14,7 +13,7 @@ interface ChooseProps {
 }
 
 export function ChooseOffice({ onChange }: ChooseProps) {
-  const offices = useLoad(api.offices);
+  const offices = useLoad(lineApi.offices);
   const [choice, setChoice] = useState("");
   const choose = (choice: string) => {
     setChoice(choice);

@@ -1,10 +1,10 @@
 import { Suspense, useCallback, useState } from "react";
-
 import { api, type Device, type Extension, type Office } from "../api.ts";
 import { APPS } from "../engine.ts";
 import { ifUnanswered } from "../errors.ts";
 import { apart, exactPhoneName, phoneName, platformName } from "../extensions.ts";
 import { afterRinging, targetName } from "../groups.ts";
+import { lineApi } from "../line-api.ts";
 import { leadingTo } from "../our-numbers.ts";
 import { useSite } from "../site.ts";
 import { date, dateAndTime } from "../time.ts";
@@ -44,8 +44,8 @@ export function ExtensionPage({ number }: { number: string }) {
   const loaded = useLoad(api.extensions);
   const { data, reload } = loaded;
   const groups = useLoad(api.groups);
-  const numbers = useLoad(api.numbers);
-  const offices = useLoad(api.offices);
+  const numbers = useLoad(lineApi.numbers);
+  const offices = useLoad(lineApi.offices);
   const [office, setOffice] = useState<number>();
   const loadVoicemail = useCallback(
     (background: boolean, signal: AbortSignal) => api.voicemail(number, background, signal),

@@ -1,8 +1,8 @@
 import { useState } from "react";
-
 import { api, type LineList, type Office, type PhoneLine } from "../api.ts";
 import { apart } from "../extensions.ts";
 import type { Places } from "../groups.ts";
+import { lineApi } from "../line-api.ts";
 import {
   callsTo,
   count,
@@ -25,9 +25,9 @@ import { Link, navigate, PageTitle } from "../ui/navigation.tsx";
 type Open = "order" | "limits";
 
 export function LinesPage() {
-  const lines = useLoad(api.lines);
-  const limits = useLoad(api.limits);
-  const offices = useLoad(api.offices);
+  const lines = useLoad(lineApi.lines);
+  const limits = useLoad(lineApi.limits);
+  const offices = useLoad(lineApi.offices);
   const people = useLoad(api.extensions);
   const groups = useLoad(api.groups);
   const [open, setOpen] = useState<Open | null>(null);

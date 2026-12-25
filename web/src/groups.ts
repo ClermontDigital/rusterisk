@@ -2,6 +2,7 @@
 
 import type { ApiError, Extension, Group, Target } from "./api.ts";
 import { apart } from "./extensions.ts";
+import { shownNumber } from "./our-numbers.ts";
 import { sentenceList } from "./sentence.ts";
 
 /** The server's limits. */
@@ -73,8 +74,12 @@ const isUse = (one: unknown): one is Use =>
 export function whatNeedsIt({ details }: ApiError): string {
   const { used_by: all, more } = details;
   const uses = (Array.isArray(all) ? all : []).filter(isUse).map(({ kind, id, name, why }) => {
-    const isNumbered = kind === "extension" || kind === "number";
-    const whose = isNumbered ? `${kind} ${id}` : `the ${kind} ${apart(name)}`;
+    const whose =
+      kind === "number"
+        ? shownNumber(String(id))
+        : kind === "extension"
+          ? `extension ${id}`
+          : `the ${kind} ${apart(name)}`;
     if (why === "member") return `it is in ${whose}`;
     if (why === "next") return `calls that nobody takes at ${whose} go to it`;
     if (why === "target") return `calls to ${whose} go to it`;
