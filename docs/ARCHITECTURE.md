@@ -158,7 +158,7 @@ There is no order to dial, to run something or to read a file.
 
 **The server does not trust the engine,** which reads what strangers send. Before it uses a message, it cuts what is too long: lists to the numbers in "Limits", texts to 200 characters without anything that begins a new line or turns the direction of the text, and entries of the journal to 2,000 bytes.
 
-**Planned: a phone that signs in from two places.** Once a phone has gone back twice within an hour to an address that it had left, `Status` names the other one as well, until a day has passed without that. The page can then say "This phone signs in from two places, X and Y. If you do not know the other one, give it a new password." One `Status` names a second place for at most 20 phones, because with one for each phone it would be too long for a message.
+**Planned: a desk phone that signs in from two places.** Once a phone has gone back twice within an hour to an address that it had left, `Status` names the other one as well, until a day has passed without that or the phone has a new password. A call that it signs counts like a sign-in. The page can then say "This phone signs in from two places, X and Y. If you do not know the other one, give it a new password." If several phones change between the same two addresses, it says so once for all of them: "5 phones change between X and Y. If both belong to your network, because it has two ways to the internet, that is fine. If you do not know one of them, give all these phones new passwords." One `Status` names a second place for at most 20 phones, because with one for each phone it would be too long for a message. If there are more, each pair of addresses has one phone in it before one has a second.
 
 ### The site
 
