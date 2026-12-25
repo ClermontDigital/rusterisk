@@ -84,6 +84,7 @@ pub fn replace(folder: &Path, content: &[u8], is_good: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::{
+        io::Read,
         sync::atomic::{AtomicBool, Ordering},
         thread,
     };
@@ -105,6 +106,13 @@ mod tests {
         fs::read_to_string(folder.join(name)).unwrap()
     }
 
+    /// What somebody reads who has opened a file before.
+    fn rest(mut file: File) -> String {
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
     #[test]
     fn a_file_takes_the_place_of_the_one_before_with_its_own_mode() {
         let folder = TempDir::new().unwrap();
@@ -122,6 +130,10 @@ mod tests {
             assert_eq!(about.permissions().mode() & 0o7777, mode, "{content}");
             assert_eq!(names(folder), ["file"]);
         }
+        // Whoever reads the old one just now reads it to its end.
+        let old = File::open(folder.join("file")).unwrap();
+        put(folder, "file", b"fourth", FOR_EVERYBODY).unwrap();
+        assert_eq!(rest(old), "third");
     }
 
     #[test]
@@ -152,7 +164,9 @@ mod tests {
             (text(folder, PREVIOUS), text(folder, CURRENT)),
             ("one".into(), "two".into())
         );
+        let old = File::open(folder.join(CURRENT)).unwrap();
         replace(folder, b"three", false).unwrap();
+        assert_eq!(rest(old), "two");
         assert_eq!(
             (text(folder, PREVIOUS), text(folder, CURRENT)),
             ("one".into(), "three".into())
