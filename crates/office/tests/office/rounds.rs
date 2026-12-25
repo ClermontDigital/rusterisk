@@ -173,7 +173,7 @@ fn hold_and_resume() {
         (0, Change::Hold, [SENDS, SENDS], [false, false]),
         (1, Change::GoOn, [SENDS, BOTH], [false, true]),
         (1, Change::Pause, [SENDS, NEITHER], [false, false]),
-        (0, Change::GoOn, [BOTH, NEITHER], [false, false]),
+        (0, Change::GoOn, [BOTH, NEITHER], [true, false]),
         (1, Change::GoOn, [BOTH, BOTH], [true, true]),
     ]);
 }
@@ -400,7 +400,7 @@ fn the_other_phone_refuses_and_the_change_is_made_all_the_same() {
             (who, Change::Move, [BOTH, BOTH], [true, true]),
             (who, Change::Hold, ways(SENDS), hears),
             (who, Change::GoOn, [BOTH, BOTH], [true, true]),
-            (who, Change::Pause, ways(NEITHER), [false, false]),
+            (who, Change::Pause, ways(NEITHER), hears),
             (who, Change::GoOn, [BOTH, BOTH], [true, true]),
         ]
     };
