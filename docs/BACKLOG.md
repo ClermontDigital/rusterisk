@@ -80,6 +80,7 @@ Rusterisk is not ready for production. An office also needs these:
 - Add accounts that can look but not change anything.
 - Test the pages in Firefox and Safari on every change, and with a screen reader before the first release.
 - Say to a screen reader what the box "Show only calls to emergency numbers" has changed on the page Activity.
+- On the page Activity, mark each call that the line above the list means, so that nobody has to search for it under that day.
 - When the front for web pages runs, run `web/browser/pages.mjs` through it, at an `https://` address with a name. Add what cannot be seen before: `Strict-Transport-Security`, a change from another address refused, and the limit for one address.
 - Show on the page Account which setup codes are open, each with a button "Cancel". Today a code ends only when it is used, after 24 hours, or when whoever made it changes what they sign in with, and that ends their other sessions as well.
 - Cover the recovery codes at the end of setting up when that session ends, like everything else that is shown once. The page has to ask for the session at once for that, without a change to what is behind the codes, and the focus needs a place to go after "Finish".
