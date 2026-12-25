@@ -88,6 +88,8 @@ struct Known {
     asks: Option<OfferId>,
     /// The round that is open in sound.
     opens: Option<OfferId>,
+    /// It has said where it listens, so whoever it talks to can be heard there.
+    has_agreed: bool,
 }
 
 impl Known {
@@ -101,7 +103,13 @@ impl Known {
             },
             asks: party.asks(),
             opens: party.opens(),
+            has_agreed: party.now().is_some(),
         }
+    }
+
+    /// Whether it can go on without its call.
+    fn is_on_its_own(&self) -> bool {
+        self.leg.id.lane == Lane::Emergency && self.leg.in_signalling && self.has_agreed
     }
 }
 
@@ -1380,12 +1388,13 @@ impl Exchange {
     }
 
     /// A step has panicked, and its call is lost. The legs are still known as they were before it.
+    /// Two that talk in a call for help go on. If they do not hear each other yet, nobody would tell
+    /// them that they never will, so then it ends, and the phone can dial again.
     fn broken(&mut self, now: Duration, record: Record, was_joined: bool, out: &mut Vec<Output>) {
         self.caught += 1;
         let n = record.n;
         let mut legs = self.legs.values().filter(|known| known.call == n);
-        let is_emergency = |leg: &Leg| leg.id.lane == Lane::Emergency && leg.in_signalling;
-        if !was_joined || !legs.all(|known| is_emergency(&known.leg)) {
+        if !was_joined || !legs.all(Known::is_on_its_own) {
             if let Some(left_out) = self.faults.call_ends.add(now) {
                 tracing::error!(call = n, left_out, "a fault: the call ends");
             }
