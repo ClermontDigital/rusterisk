@@ -100,6 +100,7 @@ struct Faults {
     no_answer: Complaints,
     call_ends: Complaints,
     record_begins_anew: Complaints,
+    useless_sound: Complaints,
 }
 
 /// What the exchange has to know of a call to let it take a step.
@@ -497,6 +498,16 @@ impl Exchange {
             // it has been heard whole goes by the time that is left now.
             if matches!(event, SoundEvent::Ready { .. }) {
                 help.listener.is_protected = self.has_time(now, help.whose.as_ref(), out);
+            }
+            if let SoundEvent::Unusable { why, .. } = &event
+                && let Some(left_out) = self.faults.useless_sound.add(now)
+            {
+                tracing::warn!(
+                    record = %help.record.id,
+                    ?why,
+                    left_out,
+                    "what a phone that calls for help says about its sound is of no use"
+                );
             }
             return self.step(now, help, out, |help, office| help.sound(event, office));
         }

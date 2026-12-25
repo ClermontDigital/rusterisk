@@ -1907,6 +1907,28 @@ fn the_exchange_itself_says_nothing_about_calls_for_help() {
     assert_eq!(lines, [""; 0]);
 }
 
+/// The record only says that no line has taken such a call. What is wrong with the phone stands here.
+#[test]
+fn an_offer_that_is_of_no_use_is_in_the_log_and_does_not_fill_it() {
+    let lines = log_of(|| {
+        let mut bench = Bench::new();
+        for n in 1..=101 {
+            let leg = emergency::urgent(n);
+            bench.call_from(leg, Caller::Device(device("101", 1)), "000");
+            let (id, why) = (T0, Unusable::NoCommonCodec);
+            bench.sound(SoundEvent::Unusable { leg, id, why });
+            assert!(bench.is_empty());
+            bench.now += Duration::from_millis(100);
+        }
+    });
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, left_out) in lines.iter().zip(["left_out=0 ", "left_out=99 "]) {
+        assert!(line.contains("why=NoCommonCodec "), "{line}");
+        assert!(line.contains(left_out), "{line}");
+        assert!(!line.contains(device("101", 1).as_str()), "{line}");
+    }
+}
+
 /// Whoever dials can cause the same fault again and again. The log says it at once, and then every
 /// 10 seconds how often it came. No line has the name of a phone.
 #[test]
