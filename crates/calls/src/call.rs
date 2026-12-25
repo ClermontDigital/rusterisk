@@ -736,6 +736,7 @@ impl Call {
                 party.ours(Some(other), id, sdp, office);
             });
         }
+        let may_be_help = self.may_be_help.is_some();
         if leg == self.caller.leg.id && id == THEIRS {
             self.can_reply(sdp, office)?;
         } else if let Some(phone) = self.phone(leg)
@@ -745,7 +746,7 @@ impl Call {
             phone.party.leg.in_signalling = true;
             let (to, shown) = (phone.to.clone(), phone.shown.clone());
             let call = phone.call;
-            let may_be_help = self.may_be_help.is_some() && !phone.is_line();
+            let may_be_help = may_be_help && !phone.is_line();
             let record = self.record.id;
             office.signal(SignalOrder::Call {
                 leg,
