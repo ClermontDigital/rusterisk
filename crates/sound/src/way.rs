@@ -59,7 +59,7 @@ impl Peer {
     /// Whether this can stand in an SDP as its address. A phone can write anything.
     ///
     /// With 0.0.0.0 a line puts the call on hold, so it has to be up. In a call to 000 it can also
-    /// be any other address that does not count, if we know from its sound where it is.
+    /// be any other address that does not count, if we know where the line is all the same.
     pub fn may_say(&self, address: Option<IpAddr>, is_up: bool, is_found: bool) -> bool {
         let Self::Line { is_emergency, .. } = self else {
             return true;

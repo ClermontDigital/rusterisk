@@ -449,9 +449,22 @@ impl Leg {
         wants.is_some_and(|theirs| theirs.direction != Direction::BOTH)
     }
 
+    /// If a line moves to where we may not send its sound, it hears a no, and both go on as before.
+    /// Otherwise it would go on from there, and neither side would hear the other. But whoever is
+    /// connected with 000 must not risk that the line hangs up, so there we say yes and send our
+    /// sound to where the line was.
     pub fn take_offer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
-        let round = self.begin(id, Side::Them)?;
-        round.theirs = Some(sdp::read(sdp.as_str()).map_err(Problem::Unusable)?);
+        self.begin(id, Side::Them)?;
+        let theirs = sdp::read(sdp.as_str()).map_err(Problem::Unusable)?;
+        let is_up = self.before.as_ref().is_some_and(Round::is_agreed);
+        let is_found = is_up || self.sound.found().is_some();
+        if !self.peer.may_say(theirs.address, is_up, is_found) {
+            tell_of(self.id, theirs.address);
+            return Err(Problem::Unusable(Unusable::Malformed));
+        }
+        if let Some(round) = &mut self.round {
+            round.theirs = Some(theirs);
+        }
         Ok(())
     }
 
