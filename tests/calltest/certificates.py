@@ -14,7 +14,8 @@ AUTHORITY = "/work/authority.pem"
 # As the program that will order them. A front only has the group.
 OWNER = 10005
 GROUPS = {"web": 10003, "phones": 10004}
-# As they are ordered: old phones know nothing but RSA.
+# Old phones know nothing but RSA. No test here is one of them, so the key is not as long as that of
+# an office has to be, and the authority above it has none of RSA.
 KEYS = {"web": ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"], "phones": ["rsa:2048"]}
 
 
