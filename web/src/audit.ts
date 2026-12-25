@@ -213,6 +213,10 @@ function change(entry: AuditEntry): string {
       return `${by} renamed the phone line ${line}`;
     case "remove_line":
       return `${by} removed the phone line ${line}`;
+    case "set_emergency_route":
+      return `${by} chose who is rung when emergency services call back on the phone line ${line}`;
+    case "remove_emergency_route":
+      return `${by} removed who is rung when emergency services call back on the phone line ${line}`;
     case "order_lines":
       return `${by} changed the order of the phone lines`;
     case "add_numbers":

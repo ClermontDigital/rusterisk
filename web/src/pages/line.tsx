@@ -108,6 +108,7 @@ export function LinePage({ id }: { id: number }) {
       {open === "main-number" && (
         <ChangeMainNumber
           line={line}
+          list={data}
           numbers={ours}
           onChanged={() => {
             reload();
@@ -235,7 +236,7 @@ function ForHelp({ line, places }: { line: PhoneLine; places: Places }) {
       {line.callback !== null && (
         <p>
           If emergency services call back, {extensionName(line.callback, places.extensions)} is
-          rung.
+          rung, and so is the phone that called them.
         </p>
       )}
       {reasons.length > 0 && (
@@ -252,6 +253,9 @@ function ForHelp({ line, places }: { line: PhoneLine; places: Places }) {
         Never try it by calling 000. Ask the provider which street address belongs to{" "}
         {shownNumber(line.main_number)}, because emergency services see that one. It has to be the
         address of the office where the phones are.
+      </p>
+      <p>
+        <Link href="/emergency">Look at calls to 000</Link>
       </p>
     </>
   );

@@ -8,7 +8,17 @@ test("addresses lead to their pages", () => {
   assert.deepEqual(parseRoute(extensionPath("101")), { page: "extension", number: "101" });
   assert.deepEqual(parseRoute(linePath(1_767_225_600)), { page: "line", id: 1_767_225_600 });
   assert.deepEqual(parseRoute(ADD_LINE), { page: "add-line" });
-  for (const page of ["groups", "lines", "activity", "account", "setup", "pair", "voicemail"]) {
+  for (const page of [
+    "groups",
+    "lines",
+    "numbers",
+    "emergency",
+    "activity",
+    "account",
+    "setup",
+    "pair",
+    "voicemail",
+  ]) {
     assert.deepEqual(parseRoute(`/${page}`), { page });
   }
 });

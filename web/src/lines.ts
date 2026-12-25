@@ -83,6 +83,8 @@ export function callsTo(number: string, target: NumberTarget, places: Places): s
   return `Calls to ${shownNumber(number)} go ${goesTo(target, places)}.`;
 }
 
+export const NOBODY_CHOSEN = "Nobody has chosen who is rung when emergency services call back.";
+
 /** Why calls to emergency services over a line are not certain, each as a whole sentence. */
 export function missingForHelp({ emergency_missing, callback }: PhoneLine): string[] {
   return emergency_missing.map((reason) => {
@@ -90,9 +92,9 @@ export function missingForHelp({ emergency_missing, callback }: PhoneLine): stri
       case "not_used_yet":
         return "This version of Rusterisk does not use phone lines yet.";
       case "route":
-        return "Nobody is rung when emergency services call back.";
+        return NOBODY_CHOSEN;
       case "callback_has_no_phone":
-        return `Extension ${callback ?? "?"} is rung when they call back, and has no phone.`;
+        return `Extension ${callback ?? "?"} is to be rung when they call back, and has no phone.`;
       case "proof":
         return "Nobody has seen yet that a call over this line reaches them.";
       default:
@@ -135,16 +137,17 @@ const NOT_USED = "This version of Rusterisk does not use phone lines yet.";
 export function whileNotUsed(
   state: LinesState,
   isAny: boolean,
-  what: "Lines" | "Numbers",
+  what: "Lines" | "Numbers" | null,
 ): string | null {
   if (state !== "not_used_yet") return null;
+  const now =
+    "This version of Rusterisk makes and takes no calls on phone lines yet, and calls to 000 do " +
+    "not go out.";
+  if (what === null) return now;
   const saved = isAny
     ? `These ${what.toLowerCase()} are saved, but not in use.`
     : `${what} can be saved here, but they are not used yet.`;
-  return (
-    `${saved} This version of Rusterisk makes and takes no calls on phone lines yet, and calls ` +
-    "to 000 do not go out."
-  );
+  return `${saved} ${now}`;
 }
 
 /** What each setting is for that somebody has to make on the machine. */
@@ -370,6 +373,7 @@ export const FIELDS: Record<string, string> = {
   calls: "Calls at once",
   minutes_a_day: "Minutes a day on this line",
   callback: "Rung when emergency services call back",
+  emergency_offices: "Offices with somebody who is rung then",
   line: "Line",
   target: "Where calls to the main number go",
   numbers: "Numbers",

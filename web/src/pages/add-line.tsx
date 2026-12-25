@@ -13,7 +13,6 @@ import {
   KNOWN,
   KNOWS_US,
   type LineForm,
-  NOBODY,
   naming,
   needsAreaCode,
   networksIn,
@@ -37,6 +36,7 @@ import {
   ProviderFields,
 } from "../ui/line-form.tsx";
 import { Link, navigate, PageTitle } from "../ui/navigation.tsx";
+import { CallbackField } from "../ui/route-dialogs.tsx";
 import { CopyButton } from "../ui/secret.tsx";
 import { canAdd, NotUsed, WhyNoneCanBeAdded } from "./lines.tsx";
 
@@ -202,6 +202,7 @@ function AddLine({ list, offices, places }: Props) {
           <legend>Calls to 000</legend>
           <CallbackField
             extensions={places.extensions}
+            isOptional
             value={form.callback}
             onChange={(callback) => change({ callback })}
             error={errorAt(error, "callback")}
@@ -296,26 +297,6 @@ function TargetField({ places, ...field }: FieldProps & { places: Places }) {
           ))}
         </optgroup>
       )}
-    </Select>
-  );
-}
-
-/** Somebody has to decide it. "Nobody" is an answer, and leaving it out is not. */
-function CallbackField({ extensions, ...field }: FieldProps & { extensions: Extension[] }) {
-  return (
-    <Select
-      label="Who is rung when emergency services call back?"
-      hint="They call the main number when a call to 000 was cut off. Choose a phone that somebody can always hear."
-      required
-      {...field}
-    >
-      <option value="">Choose one</option>
-      {inOrder(extensions).map(({ number, name }) => (
-        <option key={number} value={number}>
-          {number} {name}
-        </option>
-      ))}
-      <option value={NOBODY}>Nobody yet</option>
     </Select>
   );
 }

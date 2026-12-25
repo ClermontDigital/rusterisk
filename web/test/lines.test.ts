@@ -408,7 +408,7 @@ test("the list says where calls go, and that no line is in use", async () => {
   assert.deepEqual(names, ["Reception", "Sales"]);
   await page.sees("Calls to 07 5550 1234 go to 101 Reception.");
   assert.ok(page.says("Calls to 0491 570 156 go nowhere, because it is not in use."));
-  assert.ok(page.says("Nobody is rung when emergency services call back."));
+  assert.ok(page.says("Nobody has chosen who is rung when emergency services call back."));
   assert.ok(page.says("not in use yet"));
   await page.sees("In 24 hours, everybody together can call for 1,000 minutes, and one extension");
   assert.ok(page.says("People can call landlines and mobile phones, and no other numbers but"));
@@ -438,7 +438,7 @@ test("a line says what to let in, what is missing for 000, and never to try that
   assert.ok(page.says("Name in our address"));
   assert.ok(!page.says("Domain in our address"), "it has none");
   assert.ok(page.says("Do not rely on this line for calls to 000:"));
-  assert.ok(page.says("Nobody is rung when emergency services call back."));
+  assert.ok(page.says("Nobody has chosen who is rung when emergency services call back."));
   assert.ok(page.says("Nobody has seen yet that a call over this line reaches them."));
   assert.ok(page.says("Never try it by calling 000."));
   page.close();
@@ -642,7 +642,7 @@ test("the pages say what the server really answers about a line", async () => {
   );
   await page.sees("Calls to 07 5550 1234 go to 101 Reception.");
   assert.ok(page.says("Whoever is called over this line sees 07 5550 1234."));
-  assert.ok(page.says("If emergency services call back, 102 Kitchen is rung."));
+  assert.ok(page.says("If emergency services call back, 102 Kitchen is rung, and so is the phone"));
   const { text, notes } = describe(REAL["audit entry of lines/1"] as AuditEntry);
   assert.equal(text, "anna changed the phone line Reception");
   assert.deepEqual(notes, ["Calls at once: 4, now 10."]);
