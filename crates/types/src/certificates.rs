@@ -23,15 +23,14 @@ pub struct CertificateOrders {
     pub web: CertificateOrder,
 }
 
-/// Where the program is with one certificate. After an order that has brought a new one into use,
-/// this is `default()` again.
+/// Where the program is with one certificate.
 ///
 /// The times come from a clock that may have been wrong. So nobody reckons with them but the
 /// methods here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CertificateOrder {
-    /// How many orders were made in a row, with the one that is on its way.
+    /// How many orders in a row have brought nothing, with the one that is on its way.
     pub tries: u32,
     /// When the first of them was made.
     pub trying_since: Option<Timestamp>,
@@ -51,11 +50,25 @@ impl CertificateOrder {
         self.next_at = Some(now.checked_add(self.pause()).unwrap_or(Timestamp::MAX));
     }
 
-    /// How long until the next order may be made. Never longer than the pause that belongs to so
-    /// many tries, whatever the clock said when the last one was made.
+    /// The order has brought a certificate, and it is in use. The next one waits for a day all the
+    /// same, or a program that thinks the new one is due as well uses up in minutes what there is
+    /// for a week. Once the settings have another name than this certificate, the wait does not
+    /// count, or whoever corrects a name waits for a day.
+    pub fn has_worked(&mut self, now: Timestamp) {
+        *self = Self::default();
+        self.next_at = Some(now.checked_add(self.pause()).unwrap_or(Timestamp::MAX));
+    }
+
+    /// How long until the next order may be made. If that is longer than the pause after so many
+    /// tries, the clock was wrong at the last one. Then nobody waits, or each time that somebody
+    /// asks, the pause would begin anew, and the certificate would end.
     pub fn wait(&self, now: Timestamp) -> Duration {
-        let next = self.next_at.unwrap_or(now);
-        between(now, next).min(self.pause())
+        let wait = between(now, self.next_at.unwrap_or(now));
+        if wait <= self.pause() {
+            wait
+        } else {
+            Duration::ZERO
+        }
     }
 
     /// For how long no order has brought a certificate.
@@ -63,13 +76,11 @@ impl CertificateOrder {
         between(self.trying_since.unwrap_or(now), now)
     }
 
-    /// After so many tries.
+    /// After so many tries, and after a success.
     fn pause(&self) -> Duration {
-        let Some(before) = self.tries.checked_sub(1) else {
-            return Duration::ZERO;
-        };
-        let pause = usize::try_from(before).ok();
-        let pause = pause.and_then(|before| CERTIFICATE_PAUSES.get(before));
+        let before = self.tries.checked_sub(1);
+        let before = before.and_then(|before| usize::try_from(before).ok());
+        let pause = before.and_then(|before| CERTIFICATE_PAUSES.get(before));
         pause.copied().unwrap_or(CERTIFICATE_PAUSE)
     }
 }
@@ -177,8 +188,33 @@ mod tests {
         assert_eq!((order.tries, order.wait(now)), (u32::MAX, DAY));
     }
 
+    #[test]
+    fn after_a_success_the_next_order_waits_for_a_day() {
+        let start = at("2026-12-25T01:00:00Z");
+        let mut order = CertificateOrder::default();
+        for _ in 0..3 {
+            order.begin(start);
+        }
+        order.chain_refused = Some(start);
+        let now = start + MINUTE;
+        order.has_worked(now);
+        let expected = CertificateOrder {
+            next_at: Some(now + DAY),
+            ..CertificateOrder::default()
+        };
+        assert_eq!(order, expected);
+        assert_eq!(order.failing_for(now + DAY), Duration::ZERO);
+        assert_eq!(order.wait(now), DAY);
+        assert_eq!(order.wait(now + DAY / 2), DAY / 2);
+        assert_eq!(order.wait(now + DAY), Duration::ZERO);
+        // The pauses begin anew.
+        order.begin(now + DAY);
+        assert_eq!(order.wait(now + DAY), MINUTE);
+    }
+
     /// A certificate that is not renewed ends, and phones that check it cannot call then. So no time
-    /// in the file may hold up an order for longer than its pause, or make the program fail.
+    /// in the file may hold up an order for longer than its pause, however often somebody asks, or
+    /// make the program fail.
     #[test]
     fn a_clock_that_was_wrong_holds_up_nothing() {
         let now = at("2026-12-25T01:00:00Z");
@@ -189,20 +225,28 @@ mod tests {
                 next_at: Some(other),
                 chain_refused: Some(other),
             };
+            for later in [Duration::ZERO, MINUTE, 10 * MINUTE, DAY, 60 * DAY] {
+                assert_eq!(order.wait(now + later), Duration::ZERO, "{other} {later:?}");
+            }
             for clock in [now, Timestamp::MIN, Timestamp::MAX] {
                 assert!(order.wait(clock) <= 10 * MINUTE, "{other} {clock}");
                 order.failing_for(clock);
                 order.clone().begin(clock);
+                order.clone().has_worked(clock);
             }
             order.begin(now);
             assert_eq!(order.trying_since, Some(other.min(now)));
             assert_eq!(order.wait(now), 100 * MINUTE);
         }
-        // Without any try there is nothing to wait for, whatever else the file says.
-        let order = CertificateOrder {
-            next_at: Some(Timestamp::MAX),
-            ..CertificateOrder::default()
-        };
-        assert_eq!(order.wait(now), Duration::ZERO);
+        // The clock was wrong at an order or at a success, and is right again.
+        let mut failed = CertificateOrder::default();
+        failed.begin(at("2099-01-01T00:00:00Z"));
+        let mut worked = failed.clone();
+        worked.has_worked(at("2099-01-01T00:00:09Z"));
+        for order in [failed, worked] {
+            for later in [Duration::ZERO, DAY, 60 * DAY] {
+                assert_eq!(order.wait(now + later), Duration::ZERO, "{order:?}");
+            }
+        }
     }
 }
