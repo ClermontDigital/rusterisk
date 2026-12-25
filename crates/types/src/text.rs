@@ -348,6 +348,38 @@ impl Serialize for FileSum {
 
 read_with_parse!(FileSum);
 
+/// The SHA-256 of a digest, which says whether it is the one that is meant. A password can be
+/// guessed with it, so it does not print.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DigestSum([u8; 32]);
+
+impl DigestSum {
+    pub fn of(digest: &SipDigest) -> Self {
+        Self(Sha256::digest(digest.expose()).into())
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        from_hex(value).map(Self).ok_or(Invalid {
+            code: "invalid_sum",
+            message: "This is not the sum of a digest.",
+        })
+    }
+}
+
+impl fmt::Debug for DigestSum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DigestSum(hidden)")
+    }
+}
+
+impl Serialize for DigestSum {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&Hex(&self.0))
+    }
+}
+
+read_with_parse!(DigestSum);
+
 text_type! {
     /// Where a page is from, as a browser writes it in `Origin`: `https://`, a name, and a port if it
     /// is not 443.
@@ -744,6 +776,8 @@ mod tests {
         let digest = SipDigest::new(&DeviceId::generate(&mut Repeatable::new(1)), &password);
         let printed = format!("{password:?} {digest:?} {:?}", KeyHash::of("a"));
         assert_eq!(printed, "Secret(hidden) SipDigest(hidden) KeyHash(hidden)");
+        let sum = DigestSum::of(&digest);
+        assert_eq!(format!("{sum:?}"), "DigestSum(hidden)");
     }
 
     #[test]
@@ -798,6 +832,10 @@ mod tests {
         round(&SipDigest::parse(digest.trim_matches('"')).unwrap(), digest);
         let hash = KeyHash::of("abc");
         round(&hash, &format!("\"{}\"", hash.to_hex()));
+        // Files on the disks of engines have it.
+        let sum = "\"f9583f90a60a11c1c97e2cea08b9655eeed229a5aa2c5c23defc02a930b816e1\"";
+        let digest = SipDigest::parse(digest.trim_matches('"')).unwrap();
+        round(&DigestSum::of(&digest), sum);
         round(&DeviceKind::App, "\"App\"");
         round(&PhoneModel::of("Snom").unwrap(), "\"Snom\"");
 
@@ -808,5 +846,6 @@ mod tests {
         assert!(serde_json::from_str::<Secret>("\"\"").is_err());
         assert!(serde_json::from_str::<SipDigest>("\"abc\"").is_err());
         assert!(serde_json::from_str::<KeyHash>("\"abc\"").is_err());
+        assert!(serde_json::from_str::<DigestSum>("\"abc\"").is_err());
     }
 }
