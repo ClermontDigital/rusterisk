@@ -849,18 +849,6 @@ async fn put_first_limits(
     rules.allow_minutes(field, limits.extension_minutes_a_day)?;
     put_limits(connection, limits).await?;
     changed.note_limits(None, limits);
-    // Whoever was added until now, with or without a confirmation, can call with these, unless
-    // somebody has said otherwise.
-    let row = sqlx::query(
-        "SELECT count(DISTINCT e.id) AS extensions, count(d.username) AS devices \
-         FROM extensions e LEFT JOIN devices d ON d.extension_id = e.id \
-         WHERE e.minutes_a_day IS NULL OR e.minutes_a_day > 0",
-    )
-    .fetch_one(connection)
-    .await?;
-    if limits.minutes_a_day > 0 && limits.extension_minutes_a_day > 0 {
-        changed.can_call_outside = Some((row.try_get("extensions")?, row.try_get("devices")?));
-    }
     Ok(())
 }
 

@@ -556,10 +556,11 @@ impl Caretaker {
             _ => String::new(),
         };
         let who = changed.can_call_outside.map(|(extensions, phones)| {
-            if changed.action == Action::ChangeOutside {
+            if changed.action != Action::AddLine {
                 return format!(
-                    "Until now, it could call nobody outside but emergency services. It has so many \
-                     phones: {phones}. Look through them, and remove those that you do not know.\n\n"
+                    "So many can call people outside after this who could not before: extensions: \
+                     {extensions}, phones: {phones}. Look through them, and remove those that you \
+                     do not know.\n\n"
                 );
             }
             format!(

@@ -468,7 +468,7 @@ async fn an_extension_calls_outside_as_somebody_has_said() {
         "- Number that people see who are called: the main number of the line. \
          Before: +61755501235\n\
          - Minutes a day for calls to the outside: 150. Before: 0\n",
-        "Until now, it could call nobody outside but emergency services. It has so many phones: 1.",
+        "who could not before: extensions: 1, phones: 1. Look through them,",
     ] {
         assert!(
             mails[3].1.contains(part),
