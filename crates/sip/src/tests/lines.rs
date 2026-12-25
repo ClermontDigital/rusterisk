@@ -9,7 +9,7 @@ use crate::message::ALLOW;
 const OFFICE_HOST: &str = "192.168.1.2";
 const PUBLIC: &str = "198.51.100.7";
 /// The other end of the first line, and of one that is inside.
-const PROVIDER: &str = "1/203.0.113.10:5060";
+pub const PROVIDER: &str = "1/203.0.113.10:5060";
 const ADAPTER: &str = "2/192.168.1.12:5060";
 const NAME: &str = "Anna O'Brien";
 /// As long as a real one.
@@ -27,7 +27,7 @@ const OFFER_TO_A_LINE: &str = "v=0\r\n\
     a=sendrecv\r\n";
 
 /// The line of the small site, but one that needs no sign-in.
-fn line() -> Trunk {
+pub fn line() -> Trunk {
     let line = sample::small().trunks.remove(0);
     Trunk {
         sign_in: None,
@@ -47,7 +47,7 @@ fn adapter() -> Trunk {
 }
 
 /// The site of all these tests, with these lines.
-fn with(lines: Vec<Trunk>) -> Arc<Site> {
+pub fn with(lines: Vec<Trunk>) -> Arc<Site> {
     let mut site = Site::clone(&site(&[(ANNA, "anna's"), (BEN, "ben's")]));
     site.trunks = lines;
     Arc::new(site)
@@ -63,17 +63,17 @@ fn number(number: &str) -> ToSend {
     ToSend::Number(FullNumber::parse(number).unwrap())
 }
 
-fn help(dialled: &str) -> ToSend {
+pub fn help(dialled: &str) -> ToSend {
     let dialled = Dialled::parse(dialled).unwrap();
     ToSend::Emergency(dialled.emergency().unwrap())
 }
 
-fn mobile() -> ToSend {
+pub fn mobile() -> ToSend {
     number("+61491570156")
 }
 
 /// The leg of a call for help.
-fn urgent(n: u64) -> LegId {
+pub fn urgent(n: u64) -> LegId {
     let lane = Lane::Emergency;
     LegId { lane, ..leg(n) }
 }
@@ -93,7 +93,7 @@ fn offered(world: &mut World, leg: LegId, line: u32, number: ToSend, offer: &str
     });
 }
 
-fn call_out(world: &mut World, leg: LegId, line: u32, number: ToSend) {
+pub fn call_out(world: &mut World, leg: LegId, line: u32, number: ToSend) {
     offered(world, leg, line, number, OFFER);
 }
 
@@ -1013,7 +1013,7 @@ fn new_sites() -> [Vec<Trunk>; 3] {
     [Vec::new(), vec![next], vec![changed]]
 }
 
-fn changes(world: &mut World, lines: Vec<Trunk>) {
+pub fn changes(world: &mut World, lines: Vec<Trunk>) {
     let site = with(lines);
     world.act(|sip, now, out| sip.site(now, site, out));
 }
