@@ -1,6 +1,6 @@
 //! Calls out on a phone line.
 
-use link::{NumberFormat, ShownIn, Trunk, check, sample};
+use link::{NumberFormat, ShownIn, Trunk, TrunkSignIn, check, sample};
 use types::{
     CallId, Dialled, FullNumber, OfferId, Presence, Refusal, Side, ToSend, TrunkId, limits,
 };
@@ -115,6 +115,141 @@ fn whole(message: &Got) -> String {
     let text = message.text.replace(branch, "BRANCH");
     let text = text.replace(message.tag("From"), "TAG");
     text.replace(call, "CALL")
+}
+
+/// Why a provider must not read this. `World` asks for every message that goes out on a line.
+///
+/// `Supported` and `Require` are not among the headers. A provider that reads `timer`, `100rel` or
+/// `replaces` there could rely on it, and we have none of them. Whoever adds a header here knows
+/// that all providers will read it.
+pub fn unfit(site: &Site, message: &Got) -> Option<String> {
+    const HEADERS: [&str; 21] = [
+        "Accept",
+        "Allow",
+        "CSeq",
+        "Call-ID",
+        "Contact",
+        "Content-Length",
+        "Content-Type",
+        "From",
+        "Max-Forwards",
+        "P-Asserted-Identity",
+        "Privacy",
+        "Reason",
+        "Record-Route",
+        "Remote-Party-ID",
+        "Retry-After",
+        "Route",
+        "Timestamp",
+        "To",
+        "Unsupported",
+        "User-Agent",
+        "Via",
+    ];
+    const METHODS: [&str; 6] = ["INVITE", "ACK", "CANCEL", "BYE", "OPTIONS", "REGISTER"];
+    let text = &message.text;
+    let (head, _) = text.split_once("\r\n\r\n").unwrap();
+    let mut names = head.split("\r\n").skip(1).map(|line| {
+        let (name, _) = line.split_once(": ").unwrap();
+        name
+    });
+    if let Some(name) = names.find(|name| !HEADERS.contains(name)) {
+        return Some(format!("the header {name}"));
+    }
+    let mut allowed = message
+        .all("Allow")
+        .into_iter()
+        .flat_map(|all| all.split(", "));
+    if let Some(method) = allowed.find(|method| !METHODS.contains(method)) {
+        return Some(format!("that we take {method}"));
+    }
+    // Who calls is said once. After that, these are for phones, which show who has answered.
+    let begins = message.what() == "INVITE" && !message.header("To").contains(";tag=");
+    let shown = ["P-Asserted-Identity", "Remote-Party-ID", "Privacy"];
+    if !begins && shown.iter().any(|name| !message.all(name).is_empty()) {
+        return Some("who is at our end".into());
+    }
+    if text.contains(&record().to_string()) {
+        return Some("the name of the call".into());
+    }
+    let is_told = |line: &&Trunk| {
+        let password = line.sign_in.as_ref().map(|it| it.password.expose());
+        text.contains(line.name.as_str()) || password.is_some_and(|it| text.contains(it))
+    };
+    let line = site.trunks.iter().find(is_told)?;
+    Some(format!("the name or the password of line {}", line.id))
+}
+
+#[test]
+fn what_no_line_may_read() {
+    let mut other = Trunk {
+        name: DisplayName::parse("Old exchange").unwrap(),
+        ..adapter()
+    };
+    other.sign_in = Some(TrunkSignIn {
+        user: "office".into(),
+        password: Secret::parse("a word of ours").unwrap(),
+        register: true,
+    });
+    let site = with(vec![line(), other]);
+    let mut world = world(vec![line()]);
+    call_out(&mut world, leg(1), 1, mobile());
+    let invite = world.got_one(PROVIDER, "INVITE");
+    assert_eq!(unfit(&site, &invite), None);
+    assert!(!invite.header("P-Asserted-Identity").is_empty());
+    let user = "User-Agent: Rusterisk\r\n";
+    for (old, new, why) in [
+        (user, "Supported: timer\r\n", "the header Supported"),
+        (
+            user,
+            "Supported: 100rel, replaces\r\n",
+            "the header Supported",
+        ),
+        (user, "Require: 100rel\r\n", "the header Require"),
+        (
+            user,
+            "Session-Expires: 1800\r\n",
+            "the header Session-Expires",
+        ),
+        (
+            user,
+            "X-Rusterisk-Call: 1\r\n",
+            "the header X-Rusterisk-Call",
+        ),
+        (
+            user,
+            "WWW-Authenticate: a\r\n",
+            "the header WWW-Authenticate",
+        ),
+        ("Allow: ", "Allow: UPDATE, ", "that we take UPDATE"),
+        ("REGISTER\r\n", "PRACK\r\n", "that we take PRACK"),
+        ("INVITE sip", "BYE sip", "who is at our end"),
+        (
+            "INVITE sip:0491570156@203.0.113.10",
+            "SIP/2.0 200",
+            "who is at our end",
+        ),
+        (">\r\nCall-ID", ">;tag=1\r\nCall-ID", "who is at our end"),
+        (
+            user,
+            &*format!("User-Agent: {}\r\n", record()),
+            "the name of the call",
+        ),
+        (
+            user,
+            "User-Agent: Old exchange\r\n",
+            "the name or the password of line 2",
+        ),
+        (
+            user,
+            "User-Agent: a word of ours\r\n",
+            "the name or the password of line 2",
+        ),
+    ] {
+        let text = invite.text.replacen(old, new, 1);
+        assert_ne!(text, invite.text, "{old}");
+        assert_eq!(unfit(&site, &Got { text }).as_deref(), Some(why), "{new}");
+    }
 }
 
 #[test]
