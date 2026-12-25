@@ -14,6 +14,7 @@ import {
   NO_ANSWER,
   open,
   type Page,
+  pass,
   Refused,
   server,
   until,
@@ -40,6 +41,11 @@ async function addExtension(page: Page): Promise<void> {
 const COVERED =
   "This is covered because the person who was shown it may have gone. It is still here because " +
   "the server cannot show it a second time.";
+
+/** Turns and not only time, so that a slow machine draws what an answer changes as well. */
+async function someTurns(): Promise<void> {
+  for (let turns = 0; turns < 10; turns += 1) await new Promise((next) => setTimeout(next, 5));
+}
 
 /** Everything that someone could press by mistake, or that could happen by itself. */
 async function tryToLoseIt(page: Page): Promise<void> {
@@ -144,10 +150,6 @@ test("the end of the session covers it also when the server is silent", async (t
   );
   await addExtension(page);
   await page.sees("the only password");
-  // Turns and not only time, so that a slow machine draws what an answer changes as well.
-  const aLittle = async () => {
-    for (let turns = 0; turns < 10; turns += 1) await new Promise((next) => setTimeout(next, 5));
-  };
 
   // The page asks before the end, and hears that the session goes on.
   pass(100_000);
@@ -155,22 +157,65 @@ test("the end of the session covers it also when the server is silent", async (t
   const before = asked;
   page.comeBack();
   await until("it asks", () => asked > before);
-  await aLittle();
+  await someTurns();
   pass(100_000);
-  await aLittle();
+  await someTurns();
   assert.ok(page.says("the only password"), "that was the end before");
 
   isSilent = true;
   pass(70_000);
-  await aLittle();
+  await someTurns();
   assert.ok(page.says("the only password"), "it has not ended yet");
   pass(20_000);
   await page.sees(COVERED);
   assert.ok(!document.body.innerHTML.includes("the only password"));
   await page.click("Show it again");
   await page.sees("the only password");
-  await aLittle();
+  await someTurns();
   assert.ok(page.says("the only password"), "someone is reading it");
+});
+
+test("it is covered once for each end of a session, and not while someone reads it", async () => {
+  const OUT = { state: "signed_out" };
+  const inMinutes = (minutes: number) => ({
+    ...ANNA,
+    expires_at: new Date(Date.now() + minutes * 60_000).toISOString(),
+  });
+  let session: object = inMinutes(5);
+  let asked = 0;
+  const answers = {
+    "GET session": () => {
+      asked += 1;
+      return session;
+    },
+    "POST extensions": () => NEW_PHONE,
+  };
+  const page = open("/", server(answers));
+  const hears = async (next: object) => {
+    session = next;
+    const before = asked;
+    page.comeBack();
+    await until("it asks", () => asked > before);
+    await someTurns();
+  };
+  const isClear = () => page.says("the only password");
+  await addExtension(page);
+  await page.sees("the only password");
+  await hears(OUT);
+  assert.ok(page.says(COVERED));
+  await page.click("Show it again");
+  await hears(OUT);
+  assert.ok(isClear(), "someone is reading it");
+  await hears(inMinutes(6));
+  assert.ok(isClear(), "the session goes on, or there is a new one");
+  await hears(OUT);
+  assert.ok(page.says(COVERED), "that is another end");
+  // One more end while it is covered.
+  await hears(inMinutes(7));
+  await hears(OUT);
+  await page.click("Show it again");
+  await hears(OUT);
+  assert.ok(isClear(), "someone is reading it");
 });
 
 test("whoever comes next can remove what is covered without seeing it", async () => {
@@ -186,7 +231,14 @@ test("whoever comes next can remove what is covered without seeing it", async ()
   await page.sees(COVERED);
   const isUnseen = () => !document.body.innerHTML.includes("the-setup-code");
   await page.click("Remove it without showing it");
-  await page.sees("it cannot be shown again");
+  await page.sees("nobody can see it again");
+  assert.match(words(page.dialog()), /^Remove this without showing it\?/);
+  // The second half of a double click comes to whatever is there by then.
+  for (const button of page.dialog()?.querySelectorAll("button") ?? []) {
+    button.dispatchEvent(Object.assign(new Event("click", { bubbles: true }), { detail: 2 }));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(page.has("Keep it"), "it still asks");
   assert.ok(isUnseen() && asksFirst(), "nothing is removed yet");
   await page.click("Keep it");
   await page.sees(COVERED);
