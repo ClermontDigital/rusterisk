@@ -1,9 +1,11 @@
 //! One request and its replies, as in section 17 of RFC 3261 and in RFC 6026. UDP loses packets, so
 //! what matters is sent again until the other side has reacted.
+//!
+//! That is so for whoever has a connection as well, although RFC 3261 does not ask for it there. A
+//! connection can end with something on its way, and the app or the page comes back by another one.
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    net::SocketAddr,
     time::Duration,
 };
 
@@ -12,6 +14,7 @@ use types::limits;
 
 use crate::{
     Out, Path,
+    dialog::Us,
     lines::signature::{Asked, Signature, Signed},
     message::{Echo, Method, Request, Response},
 };
@@ -266,7 +269,7 @@ pub struct InviteSent {
     pub cseq: u32,
     /// Our address in it. Whatever is about this request has to name the same one, also if we have
     /// another one by then (RFC 3261, 9.1 and 17.1.1.3).
-    pub us: SocketAddr,
+    pub us: Us,
     request: Box<[u8]>,
     /// Only an offer during a call has to be answered by then. Someone has to come to the phone to
     /// answer a call.
@@ -303,7 +306,7 @@ impl InviteSent {
         now: Duration,
         branch: Box<str>,
         cseq: u32,
-        us: SocketAddr,
+        us: Us,
         path: Path,
         request: Vec<u8>,
         out: &mut Out,

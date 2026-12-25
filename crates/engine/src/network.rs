@@ -672,8 +672,8 @@ impl<S: Signalling> NetworkThread<S> {
                 warn!(unsaid, %error, "a message could not be sent");
             }
         }
-        for connection in out.close.drain(..) {
-            error!(connection, "there is no such connection to close");
+        for (connection, why) in out.close.drain(..) {
+            error!(connection, ?why, "there is no such connection to close");
         }
         lost
     }
