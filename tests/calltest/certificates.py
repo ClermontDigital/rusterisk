@@ -21,12 +21,15 @@ KEYS = {"web": ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"], "phones": ["rsa:20
 
 def make(name, key, certificate, kind, *more):
     """Without a file of settings, or it would add some of its own."""
-    subprocess.run(["openssl", "req", "-x509", "-config", "/dev/stdin", "-nodes", "-days", "90",
-                    "-subj", f"/CN={name}", "-newkey", *kind, "-keyout", key, "-out", certificate,
-                    "-addext", "subjectKeyIdentifier=hash",
-                    "-addext", "authorityKeyIdentifier=keyid", *more],
-                   input="[req]\ndistinguished_name=name\n[name]\n", text=True, check=True,
-                   stderr=subprocess.DEVNULL)
+    made = subprocess.run(["openssl", "req", "-x509", "-config", "/dev/stdin", "-nodes",
+                           "-days", "90", "-subj", f"/CN={name}", "-newkey", *kind,
+                           "-keyout", key, "-out", certificate,
+                           "-addext", "subjectKeyIdentifier=hash",
+                           "-addext", "authorityKeyIdentifier=keyid", *more],
+                          input="[req]\ndistinguished_name=name\n[name]\n", text=True,
+                          capture_output=True)
+    if made.returncode:
+        sys.exit(f"openssl made no certificate for {name}. It says:\n{made.stderr}")
 
 
 def main(scratch="/tmp", folder="/tls", authority=AUTHORITY):
