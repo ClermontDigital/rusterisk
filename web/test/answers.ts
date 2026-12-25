@@ -9,10 +9,12 @@ import type {
   AuditPage,
   Enrolment,
   Extension,
+  Group,
   Invitation,
   LinesApplied,
   LinkedMessage,
   NewExtension,
+  NewGroup,
   NewPhone,
   Office,
   Pairing,
@@ -52,6 +54,17 @@ type Statuses =
   | "unreadable"
   | "no_voicemail";
 
+/** What stands beside the code of an error, where that says more. */
+interface Details {
+  field?: string;
+  /** Which one of several. */
+  at?: number;
+  used_by?: { kind: string; id: string | number; name: string; why: string }[];
+  more?: number;
+  row?: string;
+  rule?: string;
+}
+
 interface Answers {
   "GET status": Record<Statuses, Written<Status>>;
   "GET session": {
@@ -77,10 +90,18 @@ interface Answers {
   "DELETE extensions/101": Applied;
   "POST extensions/101/new-person": Applied;
   "POST engine/try-again": Applied;
+  "GET groups": Written<Group[]>;
+  "GET extensions, one goes to a group": Written<Extension[]>;
+  "POST groups": NewGroup;
+  "PATCH groups/1": Applied;
+  "DELETE groups/1": Applied;
+  "PUT extensions/101/unanswered": Applied;
+  "audit entry of groups/1": Written<AuditEntry>;
   /** The form of every refusal. */
   error: { error: { code: string; message: string } };
   /** `field` is there when one field of the request is wrong. */
   "errors of offices/1": { error: { code: string; message: string; field?: string } }[];
+  "errors about groups": { error: { code: string; message: string } & Details }[];
 }
 
 export const REAL: Answers = real;

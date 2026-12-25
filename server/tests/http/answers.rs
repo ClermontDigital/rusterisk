@@ -49,6 +49,12 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
             }
         }
         Value::Number(_) if name == "free_percent" => *value = 50.into(),
+        // There is one group, and it is named by the time.
+        Value::Number(id) if ["id", "group", "group_id"].contains(&name) => {
+            if id.as_u64().is_some_and(|id| id > 1_000_000_000) {
+                *value = 1.into();
+            }
+        }
         Value::String(text) => match name {
             "username" | "device" => {
                 if !phones.contains(text) {
@@ -88,6 +94,7 @@ async fn answers() -> Value {
     all.extend(about_accounts().await);
     all.push(("GET audit", about_calls_for_help().await));
     all.extend(about_offices().await);
+    all.extend(about_groups().await);
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
     statuses.push(("held", about_a_held_database().await));
@@ -209,6 +216,64 @@ async fn about_offices() -> Answers {
         ("PATCH offices/1", changed),
         ("errors of offices/1", refused.into()),
         ("audit entry of offices/1", record),
+    ]
+}
+
+/// One group, what it is told apart from, and why something about it is refused.
+async fn about_groups() -> Answers {
+    let test = TestServer::start().await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let group = |number: &str, members: &[&str]| {
+        json!({
+            "name": "Orders",
+            "number": number,
+            "members": members,
+            "seconds": 20,
+            "next": {"kind": "extension", "extension": "102"},
+        })
+    };
+    let ask = async |method: &str, path: &str, body: Value| {
+        let path = format!("/api/v1/{path}");
+        test.admin(method, &path, body).await
+    };
+    let added = good(ask("POST", "groups", group("600", &["101", "102"])).await);
+    let path = format!("groups/{}", added["id"]);
+    let next = json!({"kind": "group", "group": added["id"]});
+    let unanswered = "extensions/101/unanswered";
+    let body = json!({"seconds": 25, "next": next});
+    let goes_on = good(ask("PUT", unanswered, body).await);
+    let groups = get(&test, "groups").await;
+    let extensions = get(&test, "extensions").await;
+
+    let mut refused = Vec::new();
+    for (method, path, body) in [
+        ("POST", "groups", group("600", &["101", "102"])),
+        ("PATCH", &path, json!({"members": ["101", "999"]})),
+        ("PATCH", &path, json!({"seconds": 1})),
+        ("PATCH", &path, json!({"next": next})),
+        ("DELETE", &path, Value::Null),
+        ("DELETE", "extensions/102", Value::Null),
+    ] {
+        let answer = ask(method, path, body).await;
+        assert!(matches!(answer.status, 400 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let changed = good(ask("PATCH", &path, json!({"number": null})).await);
+    let ends = json!({"seconds": 30, "next": null});
+    good(ask("PUT", unanswered, ends).await);
+    let removed = good(ask("DELETE", &path, Value::Null).await);
+    let record = get(&test, "audit").await["entries"][0].clone();
+    vec![
+        ("POST groups", added),
+        ("PUT extensions/101/unanswered", goes_on),
+        ("GET groups", groups),
+        ("GET extensions, one goes to a group", extensions),
+        ("errors about groups", refused.into()),
+        ("PATCH groups/1", changed),
+        ("DELETE groups/1", removed),
+        ("audit entry of groups/1", record),
     ]
 }
 
