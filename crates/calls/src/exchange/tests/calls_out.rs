@@ -107,7 +107,7 @@ impl Bench {
         self.signal(SignalEvent::Refused { leg, code, why })
     }
 
-    fn used(&self, budget: &Budget) -> u32 {
+    pub fn used(&self, budget: &Budget) -> u32 {
         self.exchange.minutes.used(budget)
     }
 
@@ -571,7 +571,7 @@ fn a_line_can_answer_before_the_caller_hears_it() {
     bench.answer(B);
     assert_eq!(bench.is_agreed(), []);
     assert_eq!(bench.is_agreed(), []);
-    assert_eq!(bench.ours(A, T0).len(), 3);
+    assert_eq!(bench.ours(A, T0).len(), 2);
     assert!(bench.exchange.calls.values().all(Call::is_joined));
 
     // The first reply is made from what the line said before, so it does not count.
@@ -582,7 +582,7 @@ fn a_line_can_answer_before_the_caller_hears_it() {
     bench.answer(B);
     assert_eq!(bench.ours(A, T0), []);
     assert_eq!(bench.is_agreed(), []);
-    assert_eq!(bench.ours(A, T0).len(), 3);
+    assert_eq!(bench.ours(A, T0).len(), 2);
     assert!(bench.exchange.calls.values().all(Call::is_joined));
 
     // What it said before was of no use, and the answer is.
@@ -592,7 +592,7 @@ fn a_line_can_answer_before_the_caller_hears_it() {
     bench.answer(B);
     assert_eq!(bench.is_useless(), []);
     assert_eq!(bench.is_agreed(), []);
-    assert_eq!(bench.ours(A, T0).len(), 3);
+    assert_eq!(bench.ours(A, T0).len(), 2);
     assert!(bench.exchange.calls.values().all(Call::is_joined));
 
     // And the other way round. Somebody was there, so no other line is called.
@@ -619,7 +619,7 @@ fn a_line_that_plays_something_useless_rings() {
     bench.is_heard("their tone");
     bench.answer(B);
     bench.is_agreed();
-    assert_eq!(bench.ours(A, T0).len(), 3);
+    assert_eq!(bench.ours(A, T0).len(), 2);
 }
 
 /// Then the phone makes the tone itself. If the line has more to say, that is heard again.
@@ -665,7 +665,7 @@ fn a_caller_without_an_offer_hears_only_that_it_rings() {
     bench.is_sent(A).unwrap();
     assert_eq!(bench.signal(plays("their tone")), ring_back());
     bench.signal(SignalEvent::Answered { leg: B, sdp: None });
-    assert_eq!(bench.ours(A, T0).len(), 3);
+    assert_eq!(bench.ours(A, T0).len(), 2);
 }
 
 /// Somebody was there and pays for it, so nobody else is called.

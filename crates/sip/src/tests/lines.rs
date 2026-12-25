@@ -632,6 +632,7 @@ fn only_so_many_sounds_are_told_before_the_answer() {
             world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
             assert_eq!(world.event(), SignalEvent::Rings { leg, early: None });
         }
+        let mut plays = false;
         for n in 0..1000 {
             let body = if n % 2 == 0 { OFFER } else { ANSWER };
             world.send(PROVIDER, &invite.reply("183 Progress", "p", body));
@@ -641,11 +642,13 @@ fn only_so_many_sounds_are_told_before_the_answer() {
             };
             let is_told = n < limits::SOUNDS_BEFORE_ANSWER;
             world.events(&Vec::from_iter(is_told.then_some(rings)));
+            plays |= is_told;
             // With one that only rings in between, they do not begin anew.
             if n % 3 == 0 {
                 world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
                 let rings = SignalEvent::Rings { leg, early: None };
-                world.events(&Vec::from_iter(is_told.then_some(rings)));
+                world.events(&Vec::from_iter(plays.then_some(rings)));
+                plays = false;
             }
         }
         world.send(PROVIDER, &invite.reply("200 OK", "p", OFFER));
