@@ -171,7 +171,9 @@ def burst(turn):
         got = answers(turn)
         bad = collections.Counter(each for each in got if isinstance(each, str))
         check(not bad, f"in turn {turn}, {bad.total()} of {UNFINISHED} got no page: {bad}")
-        # Somebody had to go for them, or this has tried nothing.
+        # Or this has tried nothing. It does not show that somebody had to go for each of them: the
+        # server ends a connection on which nothing was read for 30 seconds, and the front 10 later.
+        # So those of the crowd that came together go together, and may leave places free just then.
         wait_until_the_crowd_has(lambda has: sum(has) < PLACES, 5, "fewer places than before")
     finally:
         os.remove(BURST)
