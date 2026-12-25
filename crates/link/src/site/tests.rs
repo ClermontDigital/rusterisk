@@ -183,6 +183,7 @@ fn phone(device: &DeviceId, address: &str) -> PhoneStatus {
     PhoneStatus {
         device: device.clone(),
         address: address.parse().unwrap(),
+        also_at: None,
         since: types::Timestamp::UNIX_EPOCH,
         encrypted: false,
         model: None,

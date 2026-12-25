@@ -236,6 +236,7 @@ impl Registrar {
                 device: device.clone(),
                 // A connection does not say yet from where it comes.
                 address: contact.path.remote()?.ip().to_canonical(),
+                also_at: None,
                 since: Timestamp::from_second(since.as_second()).unwrap_or(since),
                 encrypted: false,
                 model: contact.model.clone(),
