@@ -204,7 +204,8 @@ def library_is_held(site, number, other):
 
 
 def libraries_change_codecs(site, number, other):
-    """t9. Each of the two wants another codec, and the other one goes on with its own."""
+    """t9. Each of the two wants another codec, and the other one goes on with its own. Then each
+    wants longer packets, and the engine has to ask the other one."""
     with Rsip(site, number) as caller, Rsip(site, other) as callee:
         got = caller.tell(f"call {other}", "talking", "refused")
         check(got == "talking", f"{number} calls {other} and is {got}")
@@ -219,6 +220,11 @@ def libraries_change_codecs(site, number, other):
             is_up(caller, f"after the change to codec {codec}")
             told = [line for line in second.lines if line.startswith("other side")]
             check(not told, f"{second.number} was told: {', '.join(told)}")
+        for first, second in ((caller, callee), (callee, caller)):
+            change(first, "packets 40")
+            second.wait("other side sendrecv")
+            time.sleep(0.5)  # for what was on its way
+            is_up(caller, f"after {first.number} wanted longer packets")
         caller.tell("hang up", "ended")
         callee.wait("ended", timeout=AT_ONCE)
 
