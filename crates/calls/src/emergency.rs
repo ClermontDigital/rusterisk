@@ -320,8 +320,11 @@ impl Help {
             self.caller.next_due(line),
             line.and_then(|line| line.next_due(Some(&self.caller))),
         ];
-        // Without a line and without a place, there is nothing to look for.
-        let can_look = !self.tried.is_empty() || (self.site_has_lines && self.listener.has_place);
+        // Without a line and without a place, there is nothing to look for. But that is for the
+        // search to say, until the caller hears it.
+        let can_look = !self.hears_sentence()
+            || !self.tried.is_empty()
+            || (self.site_has_lines && self.listener.has_place);
         let search = self.search.as_ref().filter(|_| can_look);
         let search = search.filter(|_| !self.is_joined());
         let answered = self.tried.iter().filter_map(|line| line.answered);
