@@ -498,7 +498,8 @@ impl Engine {
         self.apply_with(&rows).await
     }
 
-    async fn apply_with(&self, rows: &[String]) -> bool {
+    /// The same for these rows, as `site` names them.
+    pub async fn apply_with(&self, rows: &[String]) -> bool {
         let mut mine = 0;
         self.progress.send_modify(|progress| mine = progress.want());
         let mut progress = self.progress.subscribe();

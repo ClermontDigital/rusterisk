@@ -9,7 +9,12 @@ use axum::{
 use link::{EmergencyState, EngineStatus};
 use serde::{Deserialize, Serialize};
 
-use super::{AppState, Body, NewCredentials, Outcome, error::ApiError, to_the_end};
+use super::{
+    AppState, Body, NewCredentials, Outcome,
+    error::{ApiError, Detailed},
+    groups::{Numbers, TargetView},
+    to_the_end,
+};
 use crate::{
     db::{Caller, Db, DbError, Device, Extension, Office, Removed},
     time::rfc3339,
@@ -321,6 +326,10 @@ pub struct ExtensionView {
     name: String,
     devices: Vec<DeviceView>,
     nearly_full: bool,
+    /// How long the phones ring.
+    seconds: u8,
+    /// Where a call goes that nobody has taken by then. Null: it ends.
+    then: Option<TargetView>,
 }
 
 /// Leaves the digest out: it is as good as the password.
@@ -333,13 +342,15 @@ struct DeviceView {
     created_at: String,
 }
 
-impl From<Extension> for ExtensionView {
-    fn from(extension: Extension) -> Self {
+impl ExtensionView {
+    fn of(extension: Extension, numbers: &Numbers) -> Self {
         Self {
             number: extension.number.to_string(),
             name: extension.name.to_string(),
             devices: extension.devices.iter().map(DeviceView::from).collect(),
             nearly_full: extension.nearly_full,
+            seconds: extension.seconds.get(),
+            then: extension.then.and_then(|then| numbers.target(then)),
         }
     }
 }
@@ -358,9 +369,10 @@ impl From<&Device> for DeviceView {
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ExtensionView>>, ApiError> {
     let stored = state.db.stored().await?;
-    Ok(Json(
-        stored.extensions.into_iter().map(Into::into).collect(),
-    ))
+    let numbers = Numbers::of(&stored.extensions);
+    let extensions = stored.extensions.into_iter();
+    let extensions = extensions.map(|extension| ExtensionView::of(extension, &numbers));
+    Ok(Json(extensions.collect()))
 }
 
 #[derive(Deserialize)]
@@ -432,7 +444,7 @@ pub async fn delete(
     State(state): State<AppState>,
     caller: Caller,
     Path(number): Path<String>,
-) -> Result<Json<Outcome>, ApiError> {
+) -> Result<Json<Outcome>, Detailed> {
     let number = existing_number(&number)?;
     to_the_end(async move {
         state.db.delete_extension(&caller, &number).await?;

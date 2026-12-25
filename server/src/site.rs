@@ -4,22 +4,19 @@
 //! left out here, and the pages say which. Otherwise a mistake in one row would also block the
 //! removal of a stolen phone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ::types::{GroupId, OfficeId};
 use link::{Broken, FORMAT, Site, Target, check};
 
 use crate::{
-    db::{Device, Extension, Office, Stored},
+    db::{Device, Extension, Group, Office, Stored, Then},
     push::Reach,
     types::{AreaCode, DatabaseId, DisplayName, ExtensionId, ExtensionNumber, SecretHash},
 };
 
 /// The formats of a site that this server can write, the newest first.
 const FORMATS: [u16; 1] = [FORMAT];
-
-/// How long a phone rings before the caller hears that nobody answers. Nobody can choose it yet.
-const RING_SECONDS: u8 = 30;
 
 /// Of an office where nobody has said it yet. It makes no difference until a number outside can be
 /// dialled.
@@ -47,20 +44,23 @@ pub struct Described {
     pub names: Names,
 }
 
-/// How people know what a site has. In there and in what breaks its rules, extensions and offices
-/// have IDs that nobody has ever seen.
+/// How people know what a site has. In there and in what breaks its rules, extensions, groups and
+/// offices have IDs that nobody has ever seen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Names {
     extensions: HashMap<ExtensionId, ExtensionNumber>,
+    groups: HashMap<GroupId, DisplayName>,
     offices: HashMap<OfficeId, DisplayName>,
 }
 
 impl Names {
     fn of(site: &Site) -> Self {
         let extensions = site.extensions.iter();
+        let groups = site.groups.iter();
         let offices = site.offices.iter();
         Self {
             extensions: extensions.map(|it| (it.id, it.number.clone())).collect(),
+            groups: groups.map(|it| (it.id, it.name.clone())).collect(),
             offices: offices.map(|it| (it.id, it.name.clone())).collect(),
         }
     }
@@ -71,6 +71,9 @@ impl Names {
         let named = broken.row.rsplit_once(' ').and_then(|(what, id)| {
             let name = match what {
                 "office" => self.offices.get(&OfficeId(id.parse().ok()?))?.to_string(),
+                "group" | "then of group" => {
+                    self.groups.get(&GroupId(id.parse().ok()?))?.to_string()
+                }
                 _ => self
                     .extensions
                     .get(&ExtensionId::parse(id).ok()?)?
@@ -94,13 +97,15 @@ pub fn format_for(engine_reads: &[u16]) -> Option<u16> {
 /// The revision is still 0.
 pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Described {
     let mut left_out = stored.problems;
-    let mut site = whole_site(database, stored.offices, stored.extensions, facts);
+    let unusable = stored.unusable;
+    let rows = (stored.offices, stored.extensions, stored.groups);
+    let mut site = whole_site(database, rows, facts);
     shorten(&mut site, &mut left_out);
     let names = Names::of(&site);
     let mut described = Described {
         site,
         left_out,
-        unusable: stored.unusable,
+        unusable,
         names,
     };
     described.leave_out_broken();
@@ -132,7 +137,7 @@ impl Described {
         }
     }
 
-    /// Once is enough today. A row can need another one, and is then broken in the next round.
+    /// A row can need another one, and is then broken in the next round.
     fn leave_out_broken(&mut self) {
         while let Err(broken) = check(&self.site) {
             let before = self.left_out.len();
@@ -169,20 +174,17 @@ fn any_site() -> (DatabaseId, Facts) {
     (database, facts)
 }
 
-/// Every rule that this would break, with the rows as people know them. Nothing is left
-/// out.
-pub fn broken(stored: Stored) -> Vec<Broken> {
+/// Every rule that this would break, and how people know the rows. Nothing is left out.
+pub fn broken(stored: Stored) -> (Vec<Broken>, Names) {
     let (database, facts) = any_site();
-    let site = whole_site(database, stored.offices, stored.extensions, &facts);
-    let names = Names::of(&site);
-    let broken = check(&site).err().unwrap_or_default().into_iter();
-    broken.map(|row| names.name(row)).collect()
+    let rows = (stored.offices, stored.extensions, stored.groups);
+    let site = whole_site(database, rows, &facts);
+    (check(&site).err().unwrap_or_default(), Names::of(&site))
 }
 
 fn whole_site(
     database: DatabaseId,
-    offices: Vec<Office>,
-    extensions: Vec<Extension>,
+    (offices, extensions, groups): (Vec<Office>, Vec<Extension>, Vec<Group>),
     facts: &Facts,
 ) -> Site {
     Site {
@@ -192,6 +194,7 @@ fn whole_site(
             .into_iter()
             .map(|extension| for_engine(extension, facts))
             .collect(),
+        groups: groups.into_iter().map(group_for_engine).collect(),
         ..Site::empty(database)
     }
 }
@@ -203,6 +206,24 @@ fn office_for_engine(office: Office) -> link::Office {
         name: office.name,
         networks: Vec::new(),
         area_code: area_code.into(),
+    }
+}
+
+fn group_for_engine(group: Group) -> link::Group {
+    link::Group {
+        id: group.id,
+        number: group.number,
+        name: group.name,
+        members: group.members,
+        seconds: group.seconds.get(),
+        then: group.then.map(target),
+    }
+}
+
+fn target(then: Then) -> Target {
+    match then {
+        Then::Extension(id) => Target::Extension(id),
+        Then::Group(id) => Target::Group(id),
     }
 }
 
@@ -225,8 +246,8 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
         takes_messages: extension.takes_messages && facts.has_voicemail,
         shows: None,
         minutes_a_day: None,
-        seconds: RING_SECONDS,
-        then: None,
+        seconds: extension.seconds.get(),
+        then: extension.then.map(target),
         away: false,
     }
 }
@@ -234,7 +255,7 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
 /// Leaves out what is too much. The database takes no more than this, unless a release allowed
 /// more.
 fn shorten(site: &mut Site, left_out: &mut Vec<Broken>) {
-    use ::types::limits::{DEVICES, EXTENSIONS};
+    use ::types::limits::{DEVICES, EXTENSIONS, GROUPS, MEMBERS_PER_GROUP};
     let mut leave_out = |row: String, most: usize, what: &str| {
         left_out.push(Broken {
             row: row.into(),
@@ -254,6 +275,16 @@ fn shorten(site: &mut Site, left_out: &mut Vec<Broken>) {
             leave_out(format!("device {}", device.id), DEVICES, "devices");
         }
         room -= extension.devices.len();
+    }
+    for group in site.groups.drain(GROUPS.min(site.groups.len())..) {
+        leave_out(format!("group {}", group.name), GROUPS, "groups");
+    }
+    for group in &mut site.groups {
+        if group.members.len() > MEMBERS_PER_GROUP {
+            group.members.truncate(MEMBERS_PER_GROUP);
+            let row = format!("group {}", group.name);
+            leave_out(row, MEMBERS_PER_GROUP, "members");
+        }
     }
 }
 
@@ -279,9 +310,30 @@ fn remove(site: &mut Site, row: &str) -> bool {
             let place = extension.devices.iter().rposition(is_it);
             place.map(|place| extension.devices.remove(place)).is_some()
         }),
+        "group" => name
+            .parse()
+            .is_ok_and(|id| remove_from_groups(site, GroupId(id))),
         // An office is never left out, and neither is a route to emergency services.
         _ => false,
     }
+}
+
+/// Takes the members out of this group that are not there any more. If that is not what is wrong
+/// with it, or if nobody is left, the group goes. Says if there was one.
+fn remove_from_groups(site: &mut Site, id: GroupId) -> bool {
+    let Some(place) = site.groups.iter().rposition(|group| group.id == id) else {
+        return false;
+    };
+    let extensions: HashSet<_> = site.extensions.iter().map(|it| it.id).collect();
+    let has_someone = site.groups.get_mut(place).is_some_and(|group| {
+        let before = group.members.len();
+        group.members.retain(|member| extensions.contains(member));
+        !group.members.is_empty() && group.members.len() < before
+    });
+    if !has_someone {
+        site.groups.remove(place);
+    }
+    true
 }
 
 /// Where calls go that nobody takes in this row, which is `extension <id>` or `group <id>`.

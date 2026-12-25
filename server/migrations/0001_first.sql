@@ -281,6 +281,9 @@ CREATE TABLE audit (
     -- Its name as it was then. Names change without a confirmation, so the ID says which one it is.
     office    TEXT,
     office_id INTEGER,
+    -- The same for a group.
+    group_name TEXT,
+    group_id   INTEGER,
     -- What a confirmed change has changed, as JSON: a list of what, from and to.
     changes   TEXT,
     -- The emergency number that was called.

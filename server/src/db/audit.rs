@@ -8,6 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use ::types::GroupId;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -116,6 +117,11 @@ pub(super) enum Action {
     /// Whatever lets somebody in was taken out of an older copy.
     Restored,
     ChangeOffice,
+    AddGroup,
+    ChangeGroup,
+    RemoveGroup,
+    /// How long an extension rings, and where a call goes then.
+    ChangeUnanswered,
 }
 
 impl Action {
@@ -147,6 +153,10 @@ impl Action {
             Self::TrySiteAgain => "try_site_again",
             Self::Restored => "restored",
             Self::ChangeOffice => "change_office",
+            Self::AddGroup => "add_group",
+            Self::ChangeGroup => "change_group",
+            Self::RemoveGroup => "remove_group",
+            Self::ChangeUnanswered => "change_unanswered",
         }
     }
 
@@ -313,6 +323,8 @@ struct Entry<'a> {
     extension: Option<&'a str>,
     device: Option<&'a str>,
     account: Option<&'a str>,
+    /// Its ID, and its name before this change.
+    group: Option<(GroupId, &'a str)>,
     changed: Option<&'a Changed>,
     number: Option<&'a str>,
     counted: Option<Counted>,
@@ -351,6 +363,8 @@ pub struct AuditEntry {
     pub account: Option<String>,
     pub office: Option<String>,
     pub office_id: Option<i64>,
+    pub group: Option<String>,
+    pub group_id: Option<i64>,
     /// Only for confirmed changes.
     pub changes: Option<Value>,
     pub number: Option<String>,
@@ -393,6 +407,26 @@ impl Db {
             action: action.as_str(),
             who: by.who.kind_and_name(),
             address: Some(by.address),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for a group.
+    pub(super) async fn record_group(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        id: GroupId,
+        name: &str,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            group: Some((id, name)),
             ..Entry::default()
         };
         self.write(connection, &entry).await
@@ -601,6 +635,8 @@ impl Db {
                 account: row.try_get("account")?,
                 office: row.try_get("office")?,
                 office_id: row.try_get("office_id")?,
+                group: row.try_get("group_name")?,
+                group_id: row.try_get("group_id")?,
                 changes: changes(row)?,
                 number: row.try_get("number")?,
                 counted: counted(row)?,
@@ -624,9 +660,9 @@ impl Db {
         let changes = entry.changed.map(Changed::to_json);
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
-                                device, account, office, office_id, changes, number, called_at, \
-                                more, more_tried, more_connected) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                device, account, office, office_id, group_name, group_id, \
+                                changes, number, called_at, more, more_tried, more_connected) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
@@ -639,6 +675,8 @@ impl Db {
         .bind(entry.account)
         .bind(office.map(|office| office.name.as_str()))
         .bind(office.map(|office| office.id.0))
+        .bind(entry.group.map(|(_, name)| name))
+        .bind(entry.group.map(|(id, _)| id.0))
         .bind(changes)
         .bind(entry.number)
         .bind(entry.counted.and_then(|call| call.at).map(unix_seconds))

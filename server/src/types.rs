@@ -12,6 +12,8 @@ pub use ::types::{
     KeyHash, MessageId, REALM, Secret, SipDigest,
 };
 
+use ::types::limits::RING_SECONDS;
+
 use crate::random;
 
 /// A checked piece of text.
@@ -72,6 +74,31 @@ impl AreaCode {
 
     pub fn as_str(self) -> &'static str {
         self.0
+    }
+}
+
+/// How long phones ring before a call ends, or goes somewhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingSeconds(u8);
+
+impl RingSeconds {
+    pub fn parse(value: i64) -> Result<Self, Invalid> {
+        let seconds = u8::try_from(value).ok();
+        let valid = seconds.filter(|seconds| RING_SECONDS.contains(seconds));
+        valid.map(Self).ok_or(Invalid {
+            code: "invalid_seconds",
+            message: "Phones ring for 5 to 120 seconds.",
+        })
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for RingSeconds {
+    fn default() -> Self {
+        Self(30)
     }
 }
 

@@ -67,6 +67,8 @@ async fn the_password_is_shown_once_and_kept_nowhere() {
                 {"username": phone, "kind": "mobile", "name": "Sam’s iPhone", "platform": "ios"},
             ],
             "nearly_full": false,
+            "seconds": 30,
+            "then": null,
         }])
     );
 

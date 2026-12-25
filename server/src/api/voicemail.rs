@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use super::{
@@ -18,7 +18,7 @@ use super::{
     admin::existing_number,
     audio,
     error::ApiError,
-    to_the_end,
+    even_null, to_the_end,
 };
 use crate::{
     db::{
@@ -110,10 +110,6 @@ pub struct ChangeMailbox {
     mail_to: Option<Option<String>>,
     mail_recording: Option<bool>,
     mail_link: Option<bool>,
-}
-
-fn even_null<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::deserialize(from).map(Some)
 }
 
 pub async fn change(
