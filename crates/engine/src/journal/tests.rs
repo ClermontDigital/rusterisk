@@ -7,7 +7,7 @@ use std::{
 };
 
 use calls::{Earlier, Exchange, Input, Output};
-use types::{Caller, Cause, Dialled, Gone, Lane, Now, Repeatable, Sdp, SignalEvent, WayIn};
+use types::{Caller, Cause, Dialled, Gone, Lane, Now, Repeatable, Sdp, SignalEvent, WayIn, Where};
 
 use super::{shelf::Shelf, *};
 use crate::{
@@ -80,13 +80,16 @@ fn the_exchange_soon_knows_as_many_calls_for_help_as_there_can_be() {
                 true => Caller::Stranger(WayIn::LocalNetwork),
                 false => Caller::Device(device(n)),
             },
-            address: Ipv4Addr::from_bits(Ipv4Addr::new(10, 0, 0, 0).to_bits() + n).into(),
+            address: Where::Direct(
+                Ipv4Addr::from_bits(Ipv4Addr::new(10, 0, 0, 0).to_bits() + n).into(),
+            ),
             dialled: Dialled::parse("000").unwrap(),
             office: None,
             tried: None,
             connected: false,
             more: 0,
             more_tried: 0,
+            more_connected: 0,
             waited: 0,
         },
         is_at_home: n.is_multiple_of(2),
@@ -137,7 +140,7 @@ fn the_next_engine_goes_on_counting_calls_for_help() {
             leg,
             record: types::RecordId::generate(&mut Repeatable::new(n)),
             from: Caller::Device(phone.clone()),
-            address: [192, 168, 1, 5].into(),
+            address: Where::Direct([192, 168, 1, 5].into()),
             is_at_home: true,
             dialled: Dialled::parse("000").unwrap(),
             unknown: None,

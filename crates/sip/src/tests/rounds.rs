@@ -427,7 +427,11 @@ fn a_late_call() -> (World, Talker) {
         panic!("no call");
     };
     let sdp = sdp(OFFER);
-    world.order(SignalOrder::Answer { leg, sdp });
+    world.order(SignalOrder::Answer {
+        leg,
+        shown: None,
+        sdp,
+    });
     let ok = world.got_one(ANNA_AT, "200");
     assert_eq!(ok.body(), OFFER);
     (world, Talker::who_called(leg, &ok))

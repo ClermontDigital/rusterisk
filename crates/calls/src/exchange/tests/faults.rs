@@ -159,7 +159,7 @@ fn a_plan_that_breaks_ends_one_call() {
     let known = party("101", 1);
     // Before anything was found in the site, after all of it, and in the middle.
     for (place, number, who) in [
-        (Some(0), "103", &link::Party::Stranger),
+        (Some(0), "103", &link::Party::Stranger(WayIn::LocalNetwork)),
         (Some(1), "103", &known),
         (None, "*994", &known),
     ] {
@@ -209,7 +209,7 @@ fn a_call_for_help_goes_on_when_nobody_finds_its_office() {
     for fault in faults {
         let mut bench = Bench::talking();
         fault(&mut bench);
-        let address = [192, 168, 1, 1];
+        let address = Where::Direct([192, 168, 1, 1].into());
         assert_eq!(office_of_help(&mut bench, caller(), address), None);
         let office = office_of_help(&mut bench, caller(), address);
         assert_eq!(office, Some(OfficeId(1)));

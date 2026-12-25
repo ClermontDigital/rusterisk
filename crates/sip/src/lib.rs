@@ -37,7 +37,7 @@ use tracing::{debug, error, field::display, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
     Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent,
-    SignalOrder, ToSend, TrunkId, WayIn, limits,
+    SignalOrder, ToSend, TrunkId, WayIn, Where, limits,
 };
 
 use crate::{
@@ -86,6 +86,15 @@ impl Path {
     fn remote(&self) -> Option<SocketAddr> {
         match self {
             Self::Udp { remote, .. } => Some(*remote),
+            Self::App { .. } => None,
+        }
+    }
+
+    /// From where it came. Whatever looks for an office or a home asks here, so nothing else has to
+    /// know which way in proves an address. `None` for a connection, which does not say it yet.
+    fn address(&self) -> Option<Where> {
+        match self {
+            Self::Udp { remote, .. } => Some(Where::Direct(remote.ip().to_canonical())),
             Self::App { .. } => None,
         }
     }
@@ -392,8 +401,10 @@ impl Sip {
             SignalOrder::Progress { leg, early } => {
                 self.step(now, leg, out, |leg, cx| leg.progress(early.as_ref(), cx));
             }
-            SignalOrder::Answer { leg, sdp } => {
-                self.step(now, leg, out, |leg, cx| leg.answer(&sdp, cx));
+            SignalOrder::Answer { leg, shown, sdp } => {
+                self.step(now, leg, out, |leg, cx| {
+                    leg.answer(shown.as_ref(), &sdp, cx);
+                });
             }
             SignalOrder::End { leg, why } => {
                 self.remember_end(leg);
@@ -510,7 +521,7 @@ impl Sip {
     /// Whether this device is at home at this address. What it may do at emergency services is
     /// counted once for its home and once for all other addresses together. An app or a browser has
     /// no address that stays, so everything counts together for it.
-    pub fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+    pub fn is_at_home(&self, device: &DeviceId, address: Where) -> bool {
         self.auth.is_app(device) || self.homes.is_at_home(device, address)
     }
 
@@ -608,6 +619,7 @@ impl Sip {
             let is_ours = fits && self.gate.is_local(address);
             let (now, random) = (now.since_start, &mut *self.random);
             if let Some(digest) = self.auth.desk_phone(&device).filter(|_| is_ours) {
+                let address = Where::Direct(address);
                 self.homes.was_signed_in(now, &device, digest, address);
             }
             let contact = match is_ours {
@@ -893,8 +905,8 @@ impl Sip {
         request: &Request,
         is_emergency: bool,
         out: &mut Out,
-    ) -> Option<(DeviceId, SocketAddr)> {
-        let remote = path.remote()?;
+    ) -> Option<(DeviceId, Where)> {
+        let (remote, address) = (path.remote()?, path.address()?);
         let echo = &request.echo;
         // A call for help is worth a try, whatever else the phone wants from it.
         let refusal = self.wants_too_much(request).filter(|_| !is_emergency);
@@ -908,7 +920,7 @@ impl Sip {
             None => match self.auth.check(now, remote.ip(), request, is_emergency) {
                 Ok(device) => {
                     self.registrar.heard(now, &device, path, out);
-                    return Some((device, remote));
+                    return Some((device, address));
                 }
                 Err(NotSignedIn::TooOften) => return None,
                 Err(NotSignedIn::NoList) => {
@@ -941,7 +953,7 @@ impl Sip {
                         && let Some(device) = registrar::named(request)
                     {
                         let (call_id, cseq) = (&request.call_id, request.cseq);
-                        self.homes.asked(&device, remote.ip(), call_id, cseq);
+                        self.homes.asked(&device, address, call_id, cseq);
                     }
                     let draft = echo.reply(401, &self.auth.tag(echo));
                     draft.header("WWW-Authenticate", challenge)
@@ -958,18 +970,18 @@ impl Sip {
             out.packets.push((path, reply.to_vec()));
             return;
         }
-        let Some((device, remote)) = self.sign_in(now, path, request, false, out) else {
+        let Some((device, address)) = self.sign_in(now, path, request, false, out) else {
             return;
         };
         if !self.auth.may_ask(now, &device, Wish::Ordinary) {
             // Its signature still says that it is there.
-            self.look_for_home(now, &device, remote.ip(), request);
+            self.look_for_home(now, &device, address, request);
             self.reply(500, path, request, out);
             return;
         }
         let random = &mut *self.random;
         let change = self.registrar.register(now, &device, path, request, random);
-        self.look_for_home(now, &device, remote.ip(), request);
+        self.look_for_home(now, &device, address, request);
         let code = change.as_ref().map_or_else(|(code, _)| *code, |_| 200);
         let contact = self.registrar.find(&device);
         let mut draft = request.echo.reply(code, &self.auth.tag(&request.echo));
@@ -984,7 +996,7 @@ impl Sip {
         match (change, contact.map(|contact| contact.id)) {
             (Ok(Change::Here { was_at, anew }), Some(contact)) => {
                 self.legs.phone_is_at(&device, path, was_at, anew);
-                let address = remote.ip();
+                let address = address.ip();
                 out.events.push(SignalEvent::Registered {
                     device,
                     contact,
@@ -995,7 +1007,7 @@ impl Sip {
             (Ok(_), _) => {}
             (Err((code, why)), _) => {
                 if let Some(unsaid) = self.cannot_register.add(now) {
-                    let (device, address) = (short(device.as_str()), display(remote.ip()));
+                    let (device, address) = (short(device.as_str()), display(address.ip()));
                     info!(unsaid, %device, address, code, "a phone could not register: {why}");
                 }
             }
@@ -1009,19 +1021,18 @@ impl Sip {
         &mut self,
         now: Duration,
         device: &DeviceId,
-        address: IpAddr,
+        address: Where,
         request: &Request,
     ) {
         let Some(digest) = self.auth.desk_phone(device) else {
             return;
         };
         let contact = self.registrar.find(device);
-        let remote = contact.and_then(|contact| contact.path.remote());
-        let is_here = remote.is_some_and(|it| it.ip().to_canonical() == address.to_canonical());
+        let is_here = contact.and_then(|contact| contact.path.address()) == Some(address);
         if self.homes.signed(now, device, digest, address, is_here) {
             let device = short(device.as_str());
             info!(
-                %device, %address,
+                %device, address = %address.ip(),
                 "a phone has not signed in at its old address for 30 days, so its home is this \
                  one now"
             );
@@ -1060,14 +1071,13 @@ impl Sip {
         let no = leg::code_for(Cause::Broken, lane);
         self.reply(no, path, request, &mut instead);
         self.begin_with(None, instead, out);
-        let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
+        let Some((device, address)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
         // That a phone is back is said only once, so it is said also if its call breaks.
         if let Some(begun) = &mut self.begun {
             begun.events = out.events.len();
         }
-        let address = remote.ip();
         self.homes.saw(now, &device, address, None);
         // Far more than a person can dial.
         if !is_emergency && !self.auth.may_ask(now, &device, Wish::Ordinary) {
@@ -1178,7 +1188,7 @@ impl Sip {
             };
             let (device, gave_name) = (device.map(display), gave_name.map(display));
             let address = match event {
-                SignalEvent::InVain { address, .. } => Some(display(address)),
+                SignalEvent::InVain { address, .. } => Some(display(address.ip())),
                 _ => None,
             };
             error!(

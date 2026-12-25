@@ -541,7 +541,7 @@ fn foul(is_kept: bool, who: &str, what: &str, message: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use types::{Cause, Dialled, Gone, WayIn};
+    use types::{Cause, Dialled, Gone, WayIn, Where};
 
     use super::*;
 
@@ -555,7 +555,7 @@ mod tests {
             leg,
             record: RecordId::generate(&mut types::Repeatable::new(leg.n)),
             from: Caller::Stranger(WayIn::LocalNetwork),
-            address: [192, 168, 1, 7].into(),
+            address: Where::Direct([192, 168, 1, 7].into()),
             is_at_home: false,
             dialled: Dialled::parse(number).unwrap(),
             unknown: None,

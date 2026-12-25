@@ -338,7 +338,7 @@ impl Message for SoundEvent {
 
 #[cfg(test)]
 mod tests {
-    use types::{Caller, Dialled, Gone, OfferId, Side, WayIn};
+    use types::{Caller, Dialled, Gone, OfferId, Side, WayIn, Where};
 
     use super::*;
     use crate::{
@@ -427,7 +427,7 @@ mod tests {
             sender.send(Input::Signal(SignalEvent::InVain {
                 record: record(),
                 from: Caller::Stranger(WayIn::LocalNetwork),
-                address: HERE.into(),
+                address: Where::Direct(HERE.into()),
                 is_at_home: false,
                 dialled: Dialled::parse("000").unwrap(),
                 count: 1,
@@ -610,7 +610,14 @@ mod tests {
         assert!(!Input::Sound(SoundEvent::Ready { leg }).is_ending());
         assert!(!Input::Due.is_ending());
         let sdp = types::Sdp::new("").unwrap();
-        assert!(!SignalOrder::Answer { leg, sdp }.is_ending());
+        assert!(
+            !SignalOrder::Answer {
+                leg,
+                shown: None,
+                sdp
+            }
+            .is_ending()
+        );
         assert!(!SoundOrder::Silence { leg }.is_ending());
     }
 
