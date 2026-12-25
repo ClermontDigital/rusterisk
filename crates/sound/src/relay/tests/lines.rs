@@ -20,10 +20,12 @@ const ELSEWHERE_IP: &str = "192.0.2.7";
 const ELSEWHERE_AT: &str = "192.0.2.7:9000";
 /// Where we never send anything only because a line says so: this machine, the office, and what is
 /// not on the internet.
-const NEVER: [&str; 18] = [
+const NEVER: [&str; 19] = [
     OFFICE,
     PUBLIC,
     B_IP,
+    // An office can have phones with addresses on the internet.
+    "198.51.100.70",
     "10.1.2.3",
     "172.16.1.2",
     "127.0.0.1",
@@ -53,6 +55,8 @@ impl Outside {
     fn begun(is_emergency: bool, inside: bool, public: Option<&str>) -> (Self, String) {
         let mut bench = Bench::new([10000, 10002]);
         bench.sound.public(public.map(ip));
+        let local = ["192.168.0.0/16", "198.51.100.64/26"];
+        bench.sound.local = local.map(|net| net.parse::<Net>().unwrap()).into();
         bench.open(A, A_IP);
         bench.take_offer(A, &sdp(A_IP, 5004, "8 101"));
         let kind = SoundKind::Trunk {
@@ -424,6 +428,19 @@ fn a_line_hears_silence_until_the_phone_says_something() {
             let is_silent = call.bench.listen(SECOND).is_empty();
             assert_eq!(is_silent, !is_emergency);
         }
+    }
+}
+
+/// Whoever presses a key is there.
+#[test]
+fn a_key_stops_the_silence_as_well() {
+    for is_emergency in [false, true] {
+        let mut call = Outside::new(is_emergency, LINE_IP);
+        assert!(!call.bench.listen(SECOND).is_empty());
+        let key = rtp(101, 1000, 0, 1, &[5, 0x0a, 0, 160]);
+        assert_eq!(call.bench.heard(10000, A_AT, &key).number, 101);
+        assert_eq!(call.bench.listen(GAP), []);
+        assert_eq!(call.bench.listen(GAP).is_empty(), !is_emergency);
     }
 }
 
