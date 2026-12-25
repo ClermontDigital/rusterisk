@@ -992,10 +992,7 @@ fn what_belongs_to_no_call_gets_only_so_many_replies_on_a_line() {
     world.send(PROVIDER, &says(&ack, 2, "INVITE", OFFER));
     world.got_one(PROVIDER, "100");
     assert!(matches!(world.event(), SignalEvent::Offered { .. }));
-    // Some leave the tag out here. The branch says as well which one it is about.
-    let cancel = says(&ack, 2, "CANCEL", "").replace("z9hG4bKCANCEL", "z9hG4bKINVITE");
-    let cancel = cancel.replace(&format!(";tag={}", ack.tag("From")), "");
-    world.send(PROVIDER, &cancel);
+    world.send(PROVIDER, &cancel_without_a_tag(&ack, 2));
     world.got_all(PROVIDER, &["200", "487"]);
     assert!(matches!(world.event(), SignalEvent::Rejected { .. }));
     world.send(PROVIDER, &says(&ack, 2, "ACK", ""));
@@ -1099,6 +1096,13 @@ fn says(ack: &Got, n: u32, method: &str, body: &str) -> String {
          From: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: {n} {method}\r\n{}",
         with_body(body)
     )
+}
+
+/// Takes back the offer with this number. Some leave our tag out here. The branch says as well which
+/// one it is about.
+fn cancel_without_a_tag(ack: &Got, n: u32) -> String {
+    let cancel = says(ack, n, "CANCEL", "").replace("z9hG4bKCANCEL", "z9hG4bKINVITE");
+    cancel.replace(&format!(";tag={}", ack.tag("From")), "")
 }
 
 /// Calls somebody on the first line, who answers.
@@ -1409,29 +1413,37 @@ fn a_call_for_help_goes_on_when_its_line_is_gone() {
         let us = format!("<sip:rusterisk@{PUBLIC}:5062>");
         assert_eq!(ok.header("Contact"), us);
         world.send(PROVIDER, &says(&ack, 1, "ACK", ""));
+        // And one that it takes back.
+        world.send(PROVIDER, &says(&ack, 2, "INVITE", OFFER));
+        world.got_one(PROVIDER, "100");
+        assert!(matches!(world.event(), SignalEvent::Offered { .. }));
+        world.send(PROVIDER, &cancel_without_a_tag(&ack, 2));
+        world.got_all(PROVIDER, &["200", "487"]);
+        assert!(matches!(world.event(), SignalEvent::Rejected { .. }));
+        world.send(PROVIDER, &says(&ack, 2, "ACK", ""));
 
         // Nothing else is heard there: not what begins something, not what names another call, not
         // what nobody can read, and nothing from anybody else.
-        let other = says(&ack, 2, "BYE", "").replace(ack.header("Call-ID"), "another");
-        let unreadable = says(&ack, 2, "BYE", "").replace("SIP/2.0\r\n", "SIP/3.0\r\n");
+        let other = says(&ack, 3, "BYE", "").replace(ack.header("Call-ID"), "another");
+        let unreadable = says(&ack, 3, "BYE", "").replace("SIP/2.0\r\n", "SIP/3.0\r\n");
         for message in beginnings().iter().chain([&other, &unreadable]) {
             world.send(PROVIDER, message);
             world.nothing_went_out();
         }
         let stranger = "1/192.168.1.11:5060";
-        world.send(stranger, &says(&ack, 2, "BYE", ""));
+        world.send(stranger, &says(&ack, 3, "BYE", ""));
         world.nothing_went_out();
         assert_eq!(dropped(&world, stranger), 1);
         world.no_event();
 
-        world.send(PROVIDER, &says(&ack, 2, "BYE", ""));
+        world.send(PROVIDER, &says(&ack, 3, "BYE", ""));
         world.got_one(PROVIDER, "200");
         assert_eq!(world.event(), gone(leg, Gone::HungUp));
         // Once nothing is left of the call, the port is closed.
         world.wait(100.0);
         world.no_leg_is_left();
         assert_eq!(dropped(&world, PROVIDER), 0);
-        world.send(PROVIDER, &says(&ack, 2, "BYE", ""));
+        world.send(PROVIDER, &says(&ack, 3, "BYE", ""));
         world.nothing_went_out();
         assert_eq!(dropped(&world, PROVIDER), 1);
     }
