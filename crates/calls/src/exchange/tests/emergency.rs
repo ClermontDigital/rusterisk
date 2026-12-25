@@ -91,7 +91,7 @@ impl Bench {
             leg,
             record: record_of(leg),
             from: caller(),
-            address: place("101", 1).address,
+            address: Where::Direct(place("101", 1).address),
             is_at_home: true,
             dialled: Dialled::parse("000").unwrap(),
             unknown: None,
@@ -462,9 +462,14 @@ fn a_call_for_help_that_breaks_is_over() {
             assert_eq!(bench.exchange.legs(Lane::Emergency), is_up);
             assert_eq!(bench.exchange.timers.len(), 1 + is_up);
             assert_eq!(bench.exchange.legs(Lane::Ordinary), 2);
-            // And the next call hears the sentence.
+            // And the next call hears the sentence. Whoever dials again gives up the one before.
+            let mut expected = Vec::new();
+            if is_up == 1 {
+                expected.extend([end(HELP, Cause::MadeRoom), close(HELP)]);
+            }
+            expected.extend(speaks(urgent(2)));
             let out = bench.call_from(urgent(2), caller(), "000");
-            assert_eq!(orders(out), speaks(urgent(2)));
+            assert_eq!(orders(out), expected);
         }
         assert!(breaks >= 2, "step {n}: {breaks}");
     }

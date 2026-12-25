@@ -3,7 +3,9 @@
 
 use std::{cell::RefCell, fs, time::Duration};
 
-use ::types::{Caller, DeviceId, Dialled, FullNumber, OfficeId, RecordId, TrunkId, WayIn};
+use ::types::{
+    Caller, DeviceId, Dialled, FullNumber, OfficeId, RecordId, Timestamp, TrunkId, WayIn, Where,
+};
 use link::{EmergencyState, EngineStatus, Entry, Event, OfficeStatus, Store, Tried};
 use rusterisk_server::{
     config::Config,
@@ -183,7 +185,8 @@ async fn about_accounts() -> Answers {
     ]
 }
 
-/// Every way in which a call to emergency services can end, and one that this server cannot read.
+/// Every way in which a call to emergency services can end, one from a time that is still to come,
+/// and one that this server cannot read.
 async fn about_calls_for_help() -> Value {
     let test = TestServer::start().await;
     let phone = username(&test.create("101").await);
@@ -191,25 +194,30 @@ async fn about_calls_for_help() -> Value {
         trunk: TrunkId(1),
         shown: FullNumber::parse("+61733334444").unwrap(),
     };
-    for (by, tried, connected, more) in [
-        (Caller::Device(phone.clone()), Some(line.clone()), false, 3),
-        (Caller::Device(phone), Some(line), true, 0),
-        (Caller::Stranger(WayIn::LocalNetwork), None, false, 0),
+    let phone = || Caller::Device(phone.clone());
+    let stranger = || Caller::Stranger(WayIn::LocalNetwork);
+    let before = Timestamp::UNIX_EPOCH;
+    let ahead = "2100-01-01T00:00:00Z".parse().unwrap();
+    for (at, by, tried, connected, (more, more_tried, more_connected)) in [
+        (before, phone(), Some(line.clone()), false, (3, 1, 0)),
+        (before, phone(), Some(line), true, (0, 0, 1)),
+        (before, stranger(), None, false, (0, 0, 0)),
+        (ahead, stranger(), None, false, (0, 0, 0)),
     ] {
         let call = Entry::Emergency {
             record: RecordId::parse(&"a".repeat(32)).unwrap(),
             by,
-            address: [192, 0, 2, 7].into(),
+            address: Where::Direct([192, 0, 2, 7].into()),
             dialled: Dialled::parse("000").unwrap(),
             office: Some(OfficeId(1)),
             tried,
             connected,
             more,
-            more_tried: more / 2,
-            more_connected: 0,
+            more_tried,
+            more_connected,
             waited: 0,
         };
-        test.engine.writes(Store::Emergency, call);
+        test.engine.writes_at(at, Store::Emergency, call);
     }
     test.engine
         .writes_something_new(Store::Emergency, r#"{"New":{}}"#);
@@ -395,7 +403,7 @@ async fn about_second_places() -> Value {
         ("103", "192.0.2.20", "2001:db8::7"),
     ] {
         let mut phone = fake_engine::phone(&username(&test.create(number).await));
-        phone.address = address.parse().unwrap();
+        phone.address = Where::Direct(address.parse().unwrap());
         phone.also_at = also_at.parse().ok();
         phones.push(phone);
     }
