@@ -408,7 +408,7 @@ impl Referee {
     }
 
     pub fn calls_order_sound(&mut self, order: &SoundOrder) {
-        self.help.calls_order_sound(order);
+        self.help.calls_order_sound(self.now, order);
         let text = format!("{order:?}");
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "calls", what, &text));
         let legs = match order {
