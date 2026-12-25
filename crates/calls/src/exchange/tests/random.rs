@@ -311,11 +311,12 @@ fn owner(phone: &DeviceId) -> ExtensionId {
 }
 
 fn anyone(who: Index) -> Caller {
-    match who.index(20) {
+    match who.index(21) {
         0 => STRANGER,
         1 => Caller::Trunk(TrunkId(1)),
+        2 => over_tls("102", 1),
         n => {
-            let (extension, n) = PHONES[(n - 2) % PHONES.len()];
+            let (extension, n) = PHONES[(n - 3) % PHONES.len()];
             Caller::Device(device(extension, n))
         }
     }
@@ -363,7 +364,7 @@ struct Town {
     for_help: u32,
     written: BTreeSet<RecordId>,
     more: u32,
-    /// Who has called for help: a phone where it is signed in or elsewhere, or a stranger.
+    /// Who has called for help: a phone at its home or elsewhere, or a stranger.
     have_called: BTreeSet<(Option<DeviceId>, bool)>,
     has_stopped: bool,
     last_leg: u64,
@@ -461,6 +462,7 @@ impl Town {
                     record: record_of(theirs(self.last_leg)),
                     from: anyone(who),
                     address: place("101", 1).address,
+                    is_at_home: self.last_leg.is_multiple_of(2),
                     dialled: Dialled::parse(number).unwrap(),
                     count,
                 };
@@ -798,7 +800,7 @@ impl Town {
             Input::Signal(SignalEvent::Called {
                 leg,
                 from,
-                address,
+                is_at_home,
                 dialled,
                 sdp,
                 ..
@@ -809,7 +811,7 @@ impl Town {
                 };
                 let first = match (self.expected_of(leg.lane, from, dialled), from) {
                     (Err(Must::Emergency { .. }), _) => Some(Must::Emergency {
-                        is_first: self.asks_for_help(from, *address, 1),
+                        is_first: self.asks_for_help(from, *is_at_home, 1),
                     }),
                     (Ok(target), Caller::Device(device)) => {
                         new.call = self.began + 1;
@@ -827,16 +829,18 @@ impl Town {
             }
             Input::Signal(SignalEvent::InVain {
                 from,
-                address,
+                is_at_home,
                 count,
                 ..
             }) => {
                 return match from {
                     Caller::Trunk(_) => Must::Nothing,
-                    Caller::Device(_) | Caller::Stranger(_) => Must::WriteDown {
-                        count: *count,
-                        is_first: self.asks_for_help(from, *address, *count),
-                    },
+                    Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => {
+                        Must::WriteDown {
+                            count: *count,
+                            is_first: self.asks_for_help(from, *is_at_home, *count),
+                        }
+                    }
                 };
             }
             Input::Signal(event) => match leg_of(event) {
@@ -894,15 +898,13 @@ impl Town {
     }
 
     /// So many calls for help. Says whether they are the first ones of whoever that is.
-    fn asks_for_help(&mut self, from: &Caller, address: IpAddr, count: u32) -> bool {
+    fn asks_for_help(&mut self, from: &Caller, is_at_home: bool, count: u32) -> bool {
         self.for_help += count;
         let who = match from {
-            Caller::Device(id) => {
-                let place = self.bench.exchange.places.get(id);
-                let is_here = place.is_some_and(|place| place.address == address);
-                (Some(id.clone()), is_here)
-            }
-            Caller::Stranger(_) | Caller::Trunk(_) => (None, false),
+            Caller::Device(id) => (Some(id.clone()), is_at_home),
+            Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => (None, false),
+            // Those are others, however many come in the other way.
+            Caller::Stranger(WayIn::Tls(_)) => (None, true),
         };
         self.have_called.insert(who)
     }
@@ -956,10 +958,23 @@ impl Town {
             None if dialled.as_str() == "600" => Target::Group(GroupId(1)),
             None => return Err(Must::Refuse(Cause::NotFound)),
         };
-        match self.free(lane) {
-            0 => Err(Must::Refuse(Cause::Full)),
-            _ => Ok(target),
+        let is_theirs = |leg: &LegId, known: &Ledger| {
+            let is_caller = known.in_sound && known.caller.is_none();
+            leg.lane == Lane::Ordinary && is_caller && known.device.as_ref() == Some(id)
+        };
+        let calls = self
+            .ledger
+            .iter()
+            .filter(|(leg, known)| is_theirs(leg, known));
+        let has_enough =
+            lane == Lane::Ordinary && calls.count() == limits::CALLS_STARTED_PER_DEVICE;
+        if has_enough {
+            return Err(Must::Refuse(Cause::DeviceFull));
         }
+        if self.free(lane) == 0 {
+            return Err(Must::Refuse(Cause::Full));
+        }
+        Ok(target)
     }
 
     /// Finds the next phones that have to ring for this caller, or the end of its call.

@@ -90,10 +90,11 @@ pub const ENDED_BYTES: usize = 4 * KB;
 pub const ENDED_TIME: Duration = Duration::from_secs(32);
 pub const ENDED_CALLS: usize = 500;
 
-// Calls to emergency services. Three are counted apart in all that follows: a device at the address
-// where it is signed in, the same device at all its other addresses together, and a stranger. That
-// is an address from which nobody has signed in, or over TLS the name of a phone that was given.
-// "All strangers" are two counts as well: those on local networks, and those over TLS.
+// Calls to emergency services. Three are counted apart in all that follows: a device at its home,
+// the same device at all its other addresses together, and a stranger. That is an address from
+// which nobody has signed in, or over TLS the name of a phone that was given. An app or a browser
+// counts once, wherever it is. "All strangers" are two counts as well: those on local networks, and
+// those over TLS.
 
 /// For a device, twice: see above.
 pub const EMERGENCY_CALLS_PER_DEVICE: usize = 2;
@@ -134,9 +135,9 @@ pub const STRANGERS_COUNTED: usize = DEVICES;
 pub const IN_VAIN_EVERY: Duration = Duration::from_secs(1);
 /// How often the log has a line about calls that could not be taken or read.
 pub const EMERGENCY_LOG_EVERY: Duration = MINUTE;
-/// How many addresses on local networks a line can name, all its networks together. Those are no
-/// phones, unless one has signed in from there. If there are more, they are most likely an office.
-pub const LOCAL_ADDRESSES_PER_TRUNK: usize = 16;
+/// How many addresses on local networks a line can name, all its networks together. If there are
+/// more, they are most likely an office. This is only about calls for help without a sign-in.
+pub const LOCAL_ADDRESSES_PER_TRUNK: usize = 4;
 
 // Which line gets such a call, and when.
 
@@ -318,6 +319,11 @@ pub const DEVICES_PER_EXTENSION: usize = 10;
 /// How many phones the exchange knows as signed in. Twice, for those of the old site and of the new
 /// one, which may still be on its way.
 pub const PHONES_SIGNED_IN: usize = 2 * DEVICES;
+/// A desk phone's home can move after so long without a sign-in from there. Only the time counts in
+/// which we run.
+pub const HOME_MISSING: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// It moves to the first address where the phone stays for so long.
+pub const HOME_STAYS: Duration = Duration::from_secs(60 * 60);
 /// Of what a phone says about itself.
 pub const MODEL_CHARACTERS: usize = 60;
 /// Two for each office.
@@ -372,6 +378,13 @@ pub const LINK_FAILURES_WITHIN: Duration = Duration::from_secs(10 * 60);
 pub const BROKEN_ROWS_TOLD: usize = 100;
 /// How many senders the status names that were dropped.
 pub const DROPPED_SENDERS_TOLD: usize = 10;
+/// Of how many phones the status names a second place where they sign in.
+pub const SECOND_PLACES_TOLD: usize = 20;
+/// A phone has a second place if it comes back twice within this time to an address that it had
+/// left, with the `Call-ID` that it had there.
+pub const SECOND_PLACE_WITHIN: Duration = DAY;
+/// The status names it until so long after the last time.
+pub const SECOND_PLACE_TOLD_FOR: Duration = DAY;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
 pub const STRANGE_THINGS_TOLD: usize = 10;
 /// The server leaves out what is more than that.

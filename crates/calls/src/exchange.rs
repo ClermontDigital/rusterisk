@@ -8,7 +8,7 @@ use std::{
 use link::{Entry, Event, Site, Store};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random,
-    RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp,
+    RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, WayIn,
     limits,
 };
 
@@ -17,7 +17,7 @@ use crate::{
     complaints::Complaints,
     leg::{End, Leg, Office, Place},
     plan::{OrdinaryPlan, emergency, office, owner, plan},
-    record::{Attempt, Crowd, Record},
+    record::{Attempt, Crowd, Earlier, Record},
     round::Party,
 };
 
@@ -50,8 +50,10 @@ pub enum Input {
     /// A site that has passed `link::check`.
     Site(Arc<Site>),
     ServerHere(bool),
-    /// Calls to emergency services from before a restart, so that calls back find their way.
-    Attempts(Vec<(Timestamp, Entry)>),
+    /// What the disk has of calls to emergency services from before the start, so that the counts go
+    /// on and calls back find their way. It comes once and all in one, the oldest first: a call
+    /// whose entries came apart would count twice.
+    Attempts(Vec<Earlier>),
     Drain(bool),
     /// The program is about to end. Every call ends now, also one to emergency services, because a
     /// phone that knows it can dial again at once. No new call begins.
@@ -88,9 +90,11 @@ impl Known {
     }
 }
 
-/// One phone can cause each of these again and again, and the log has to have room for the rest.
+/// Each of these can come again and again, and the log has to have room for the rest.
 #[derive(Default)]
 struct Faults {
+    same_leg: Complaints,
+    too_many_phones: Complaints,
     no_answer: Complaints,
     call_ends: Complaints,
     record_begins_anew: Complaints,
@@ -265,6 +269,7 @@ impl Exchange {
                 record,
                 from,
                 address,
+                is_at_home,
                 dialled,
                 unknown: _,
                 shown,
@@ -275,6 +280,7 @@ impl Exchange {
                     record,
                     from,
                     address,
+                    is_at_home,
                     dialled,
                     shown,
                     sdp,
@@ -308,7 +314,7 @@ impl Exchange {
                     address,
                     seems_gone: false,
                 };
-                self.registered(device, place);
+                self.registered(now, device, place);
             }
             SignalEvent::Unregistered { device } => {
                 self.places.remove(&device);
@@ -349,13 +355,14 @@ impl Exchange {
                 record,
                 from,
                 address,
+                is_at_home,
                 dialled,
                 count,
             } => {
                 if emergency(&from, &dialled).is_ok() {
                     let mut attempt = Attempt::new(now, record, from, address, dialled);
                     attempt.more = count.saturating_sub(1);
-                    self.attempt(now, attempt, out);
+                    self.attempt(now, attempt, is_at_home, out);
                 }
             }
             // For later stages. Until then a phone hears that it cannot have this, and its call
@@ -404,7 +411,9 @@ impl Exchange {
     fn called(&mut self, now: Duration, arrival: Arrival, out: &mut Vec<Output>) {
         let leg = arrival.leg;
         if self.legs.contains_key(&leg) {
-            tracing::error!(?leg, "a call came in with the ID of another one");
+            if let Some(left_out) = self.faults.same_leg.add(now) {
+                tracing::error!(?leg, left_out, "a call came in with the ID of another one");
+            }
             return;
         }
         // First and alone, so that nothing that breaks in the rest can end a call for help.
@@ -423,10 +432,31 @@ impl Exchange {
         });
         match plan.unwrap_or(Err(Cause::Broken)) {
             _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
-            Ok(plan) if self.room(leg.lane) > 0 => self.begin(now, arrival, from, plan, out),
-            Ok(_) => self.refuse(now, arrival, from, Cause::Full, out),
+            // This comes before the question whether the engine is full, because the phone itself
+            // can do something about it.
+            Ok(_) if !self.can_start(&arrival) => {
+                self.refuse(now, arrival, from, Cause::DeviceFull, out);
+            }
+            Ok(_) if self.room(leg.lane) == 0 => {
+                self.refuse(now, arrival, from, Cause::Full, out);
+            }
+            Ok(plan) => self.begin(now, arrival, from, plan, out),
             Err(why) => self.refuse(now, arrival, from, why, out),
         }
+    }
+
+    /// Whether whoever calls has started so few calls that there can be one more. Those that a phone
+    /// receives do not count, and neither does anything in the lane for emergency calls.
+    fn can_start(&self, arrival: &Arrival) -> bool {
+        let device = match &arrival.from {
+            Caller::Device(device) => device,
+            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
+                return true;
+            }
+        };
+        let calls = self.calls.values();
+        let calls = calls.filter(|call| call.lane() == Lane::Ordinary && call.is_caller(device));
+        arrival.leg.lane == Lane::Emergency || calls.count() < limits::CALLS_STARTED_PER_DEVICE
     }
 
     /// Asks the site `what` about a call. `None`: that broke. Then only this call has to do without
@@ -476,12 +506,18 @@ impl Exchange {
             arrival.address,
             arrival.dialled,
         );
-        self.attempt(now, attempt, out);
+        self.attempt(now, attempt, arrival.is_at_home, out);
     }
 
     /// Each attempt to call for help is written down or counted, also after the end of all other
     /// calls. Nothing else happens here.
-    fn attempt(&mut self, now: Duration, mut attempt: Attempt, out: &mut Vec<Output>) {
+    fn attempt(
+        &mut self,
+        now: Duration,
+        mut attempt: Attempt,
+        is_at_home: bool,
+        out: &mut Vec<Output>,
+    ) {
         #[cfg(any(test, feature = "faults"))]
         let breaks = std::mem::take(&mut self.breaks_an_office);
         // If this breaks, nobody knows the office, and the call goes on all the same.
@@ -491,13 +527,9 @@ impl Exchange {
             office(site, &attempt.by, attempt.address)
         });
         attempt.office = office.flatten();
-        let home = match &attempt.by {
-            Caller::Device(id) => self.places.get(id).map(|place| place.address),
-            Caller::Stranger(_) | Caller::Trunk(_) => None,
-        };
         let whole = attempt.clone();
         let is_counted = self.count(now, out, |crowd| {
-            let whose = crowd.whose(now, &attempt.by, attempt.address, home);
+            let whose = crowd.whose(now, &attempt.by, attempt.address, is_at_home);
             let record = attempt.record;
             let entry = crowd.hear(now, &whose, attempt);
             // No line can take it yet, so nothing more comes.
@@ -598,12 +630,12 @@ impl Exchange {
         self.last_call
     }
 
-    fn registered(&mut self, device: DeviceId, place: Place) {
+    fn registered(&mut self, now: Duration, device: DeviceId, place: Place) {
         // The site that this phone belongs to may still be on its way, so do not look it up.
         if self.places.len() < limits::PHONES_SIGNED_IN || self.places.contains_key(&device) {
             self.places.insert(device, place);
-        } else {
-            tracing::error!("more phones have signed in than there can be");
+        } else if let Some(left_out) = self.faults.too_many_phones.add(now) {
+            tracing::error!(left_out, "more phones have signed in than there can be");
         }
     }
 
@@ -812,7 +844,7 @@ fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
             },
             None => link::Party::Stranger,
         },
-        Caller::Stranger(_) => link::Party::Stranger,
+        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => link::Party::Stranger,
         Caller::Trunk(trunk) => {
             let shown = arrival.shown.as_ref();
             let number = shown.and_then(|shown| shown.number.as_deref());

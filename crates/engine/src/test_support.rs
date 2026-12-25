@@ -14,7 +14,12 @@ use std::{
 };
 
 use link::{Entry, Event, Order, PhoneStatus, Reader, Site, Store};
-use types::{DeviceId, JournalId, Lane, LegId, Maker, RecordId, Repeatable, Timestamp};
+use sip::Sip;
+use tracing::Level;
+use types::{
+    DeviceId, DigestSum, JournalId, Lane, LegId, Maker, RecordId, Registration, Repeatable,
+    SipDigest, Timestamp,
+};
 
 use crate::{
     disk::Disk,
@@ -57,6 +62,11 @@ impl<T> Diary<T> {
 
 /// What this says in the log, on this thread.
 pub fn log_of(run: impl FnOnce()) -> String {
+    log_with(Level::INFO, run)
+}
+
+/// What is said on this level and on those above it.
+pub fn log_with(level: Level, run: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
 
@@ -71,7 +81,11 @@ pub fn log_of(run: impl FnOnce()) -> String {
         }
     }
 
-    let log = || tracing_subscriber::fmt().with_ansi(false);
+    let log = || {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(level)
+    };
     // While there is only one log, `tracing` asks the thread that comes to a line first whether
     // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
     let nobody = log().with_writer(io::sink).finish();
@@ -97,6 +111,7 @@ pub fn signed_in(device: DeviceId) -> PhoneStatus {
     PhoneStatus {
         device,
         address: HERE.into(),
+        also_at: None,
         since: Timestamp::UNIX_EPOCH,
         encrypted: false,
         model: None,
@@ -114,6 +129,29 @@ pub fn journal(disk: &Disk) -> Journal {
 /// Two phones, a trunk and a route for 000.
 pub fn site() -> Site {
     serde_json::from_str(include_str!("../../link/testdata/site.json")).unwrap()
+}
+
+/// Where the desk phone of that site was, signed in with its password.
+pub fn desk_phone_was_here() -> Registration {
+    let digest = SipDigest::parse("4448482b460c0d39e4aeb9cf9c69898a").unwrap();
+    Registration {
+        device: DeviceId::parse("d3f9c2a81b7e4d605").unwrap(),
+        contact: "sip:phone@192.168.1.5".into(),
+        address: ([192, 168, 1, 5], 5060).into(),
+        seconds_left: 60,
+        signed_with: Some(DigestSum::of(&digest)),
+    }
+}
+
+/// The real signalling, with 192.168.1.0/24 as the local network.
+pub fn new_sip(site: Arc<Site>) -> Sip {
+    let settings = sip::Settings {
+        office: SocketAddr::from((HERE, 5060)),
+        public: None,
+        local: vec!["192.168.1.0/24".parse().unwrap()],
+        emergency_without_sign_in: true,
+    };
+    Sip::new(settings, site, Box::new(Repeatable::new(1)))
 }
 
 /// As it is when it has just come from the server.

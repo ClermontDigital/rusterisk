@@ -674,6 +674,7 @@ fn late(number: &str) -> Bench {
         record: record_of(A),
         from: Caller::Device(device("101", 1)),
         address: place("101", 1).address,
+        is_at_home: true,
         dialled: Dialled::parse(number).unwrap(),
         unknown: None,
         shown: None,

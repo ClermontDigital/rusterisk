@@ -108,7 +108,7 @@ short() { # the name that the test knows an image by
   esac
 }
 env_file() {
-  printf 'RUSTERISK_NAME=pbx.example\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\n' \
+  printf 'RUSTERISK_NAME=pbx.example\nRUSTERISK_PLACE=office\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\n' \
     "$O" "$E" "$H"
 }
 
@@ -230,6 +230,7 @@ start() {
   }
 }
 fresh() { # an old server that runs, and what an update of last month left behind
+  [ "$PWD" = /etc/rusterisk ] || { echo 'This makes an installation, and only where it stands in /etc/rusterisk.'; exit 2; }
   forget
   env_file > .env
   rm -f .env.new "$W/out"
@@ -366,7 +367,7 @@ beside() {
   wait "$pid"
   first=$?
 }
-wait_for='Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says.'
+wait_for='Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine, or a docker command that one of them has started. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says. If that window is gone, its docker command is over within 3 minutes as a rule: then type this again.'
 # SIGNAL WHEN COMMAND...: runs the command in a session of its own, as a terminal gives it, and
 # sends the signal to all of it once WHEN is so, as Ctrl-C and a lost connection do. It leaves
 # behind whether WHEN came, how the command ended, and after how many tenths of a second.
@@ -557,6 +558,7 @@ if [ "$part" = update-server ]; then
   want 'a journal that is not empty' $? 1
   has 'it says that the server did not end cleanly' "$W/out" \
     'The server did not end cleanly: its database has a journal that is not empty.'
+  want 'and its last line names the log, if this comes again' "$(tail -n 1 "$W/out" | grep -c '   Then begin again\.   If this comes again: docker compose logs server$')" 1
   forget
   by_word
   want 'then what it says' "$(state)" "$OLD"
@@ -621,6 +623,15 @@ if [ "$part" = update-server ]; then
   umount "$top/trial"
   by_word
   want 'then what it says' "$(state)" "$OLD"
+  fresh
+  sed -i '/^RUSTERISK_PLACE=/d' .env
+  before=$(all)
+  update
+  end=$?
+  want 'a line that compose.yaml needs is missing in .env: update-server stops before it stops the server, and nothing has happened' \
+    "$([ "$end" != 0 ] && echo stopped) $([ "$(all)" = "$before" ] && echo same)" 'stopped same'
+  has 'it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'
+  want 'and Docker names the line above that' "$(grep -c RUSTERISK_PLACE "$W/out" | sed 's/^[1-9][0-9]*$/named/')" named
 
   section 'A full disk'
   fresh
@@ -800,6 +811,15 @@ if [ "$part" = back-server ]; then
     want "back-server $x" $? 1
     want 'and nothing has happened' "$(all)" "$before"
   done
+  fresh
+  update
+  sed -i '/^RUSTERISK_PLACE=/d' .env
+  before=$(all)
+  back
+  end=$?
+  want 'a line that compose.yaml needs is missing in .env while a trial is on: back-server stops before it removes the new server, and nothing has happened' \
+    "$([ "$end" != 0 ] && echo stopped) $([ "$(all)" = "$before" ] && echo same)" 'stopped same'
+  has 'it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'
   fresh
   before=$(all)
   back
@@ -1048,6 +1068,16 @@ if [ "$part" = replace ]; then
   want 'without yes' $? 1
   has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"
   want 'and nothing has happened' "$(all)" "$before"
+  sed -i '/^RUSTERISK_PLACE=/d' .env
+  before=$(all)
+  swap yes engine "$F"
+  end=$?
+  want 'a line that compose.yaml needs is missing in .env: replace stops before it asks about calls or for a yes, and nothing has happened' \
+    "$([ "$end" != 0 ] && echo stopped) $([ "$(all)" = "$before" ] && echo same)" 'stopped same'
+  has 'it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'
+  want 'Docker names the line above that, and the script says nothing of a way back or of an engine that may be down' \
+    "$(grep -c RUSTERISK_PLACE "$W/out" | sed 's/^[1-9][0-9]*$/named/') $(grep -c 'For going back\|may be down\|Nobody knows' "$W/out")" 'named 0'
+  fresh
 
   section 'A new engine, and back'
   swap yes engine "$F"
@@ -1137,7 +1167,7 @@ if [ "$part" = replace ]; then
   want 'nobody can say whether a call to 000 is up on the new engine: it stays, and .env names the old one' \
     "$? $(engine)" '1 yes f e'
   has 'it says what .env names, where to look, how to keep it and how to go back' "$W/out" \
-    "Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $F   It runs already, so that ends no call. To go back: ./replace engine $E"
+    "Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $F   It runs already, so that ends no call, whatever its question says. To go back: ./replace engine $E"
   want 'and it does not say that the old one comes back' "$(grep -c 'The old one' "$W/out")" 0
   swap yes engine "$E"
   want 'then the way back that it names' "$? $(engine)" '0 yes e e'
@@ -1171,7 +1201,7 @@ if [ "$part" = replace ]; then
   calls 0 0 10
   swap yes engine "$F"
   want 'a call to 000 on a new engine without a site is not ended' "$? $(engine)" '1 yes f e'
-  has 'it names the way back' "$W/out" "When that call is over, type: ./replace engine $E"
+  has 'it says so, and names the way back' "$W/out" "A call to 000 is up, so engine stays as it is now. When that call is over, type: ./replace engine $E"
   forget
   swap yes engine "$E"
   want 'then what it says' "$? $(engine)" '0 yes e e'
@@ -1217,6 +1247,14 @@ if [ "$part" = replace ]; then
   swap yes phones "$I"
   want 'a call to 000 comes during the question: the new phones run' "$? $(phones)" '0 yes i i'
   has 'one sentence says what that cuts' "$W/out" 'Nothing of phones runs, so starting it cuts no call.'
+  for x in '0 1' '1 0' '11 0'; do
+    fresh
+    docker compose stop phones > /dev/null 2>&1
+    # shellcheck disable=SC2086
+    calls $x
+    swap yes phones "$I"
+    want "calls says ${x% *}, and ${x#* } after the question: the new phones run" "$? $(phones)" '0 yes i i'
+  done
   fresh
   docker compose stop phones > /dev/null 2>&1
   during 'docker compose start phones' phones "$I"
@@ -1229,6 +1267,52 @@ if [ "$part" = replace ]; then
   want 'an engine that does not run is replaced' "$? $(engine)" '0 yes f f'
   has 'one sentence says what that cuts' "$W/out" 'Nothing of engine runs, so starting it cuts no call.'
   want 'and not that it ends every call' "$(grep -c 'This ends every call' "$W/out")" 0
+
+  section 'An engine that is started when nothing of the engine runs'
+  for x in 0 1 11; do
+    fresh
+    docker compose stop engine > /dev/null 2>&1
+    calls 1 1 "$x"
+    swap yes engine "$F"
+    end=$?
+    if [ "$x" = 0 ]; then
+      want 'calls says 0 about the new engine: it is kept, and .env names it' "$end $(engine)" '0 yes f f'
+      continue
+    fi
+    want "calls says $x about the new engine: it stays, and .env names the old one" "$end $(engine)" '1 yes f e'
+    has 'it says so, where to look, how to keep it and when to go back' "$W/out" \
+      "The new engine runs. Nothing of the engine ran before it, so it stays, and the old one does not come back by itself. .env still names the old one. What calls says stands above. Look again: docker compose exec server rusterisk-server calls   To keep the new one, once that ends with 0: ./replace engine $F   It runs already, so that ends no call, whatever its question says. To go back, only if the old one is not what had failed, and not while a call to 000 is up: ./replace engine $E"
+    want 'and it does not say that the old one comes back' "$(grep -c 'The old one' "$W/out")" 0
+    before=$(started engine)
+    calls 0
+    swap yes engine "$F"
+    want 'then the command that it names for keeping it, once calls says 0: .env names it, and it was not started again' \
+      "$? $(engine) $(started engine)" "0 yes f f $before"
+  done
+  for x in 0 1; do
+    fresh
+    docker compose stop engine > /dev/null 2>&1
+    calls 1 1 "$x"
+    swap yes engine "$E"
+    end=$?
+    if [ "$x" = 0 ]; then
+      want 'the engine that .env names is started, and calls says 0 about it: it ends well' "$end $(engine)" '0 yes e e'
+      has 'its last line names the log in place of the same command' "$W/out" \
+        'Let two phones call each other. If they do not hear each other: docker compose logs engine'
+      continue
+    fi
+    want "the engine that .env names is started, and calls says $x about it: it runs, and the script ends with 1" \
+      "$end $(engine)" '1 yes e e'
+    has 'it says so' "$W/out" \
+      'The engine runs, and it is the one that .env names, so there is no other to go back to. It is not started again.'
+    want 'and its last line names no way back' "$(tail -n 1 "$W/out" | grep -c './replace')" 0
+  done
+  fresh
+  docker compose stop engine > /dev/null 2>&1
+  swap yes engine "$G"
+  want 'a new engine that ends after 2 s: the old one gets one try, and runs' "$? $(engine)" '1 yes e e'
+  want 'and the last line says that nobody has asked about it after that start, and where to look' "$(tail -n 1 "$W/out")" \
+    'After this start nobody has asked whether the engine has the site of this server. Look: docker compose exec server rusterisk-server calls'
 
   section 'A compose file that names an image of its own'
   fresh
@@ -1324,7 +1408,7 @@ if [ "$part" = replace ]; then
       "$? $(of "$service") $(in_env "$(echo "$service" | tr '[:lower:]' '[:upper:]')")" \
       "0 yes $(short "$old") $(short "$old")"
     has "$who: and the script says what it did" "$W/out" 'It does not run yet. It is started once more.'
-    has "$who: and its last line names the test" "$W/out" "call each other. If they do not hear each other: ./replace $service $old"
+    has "$who: and its last line names the test, and the log in place of the same command" "$W/out" "call each other. If they do not hear each other: docker compose logs $service"
     sleep 9
     want "$who: and it still runs 9 s later" "$(of "$service")" "yes $(short "$old")"
   done
@@ -1382,14 +1466,15 @@ if [ "$part" = replace ]; then
   fresh
   failing 'compose up' swap yes engine "$F"
   want 'replace when nothing starts' $? 1
-  has 'the way back is named' "$W/out" "Type now: ./replace engine $E"
+  has 'the log is named, and then the way back' "$W/out" \
+    "The reason is in the lines above or in: docker compose logs engine   Put it right, then: ./replace engine $E"
   swap yes engine "$E"
   want 'then what it says' "$? $(engine)" '0 yes e e'
   for f in 'compose ps --quiet' 'inspect --format'; do
     fresh
     failing "$f" swap yes engine "$F"
     want "replace when '$f' fails: what Docker does not say does not count as good" "$? $(in_env ENGINE)" '1 e'
-    has 'the way back is named' "$W/out" "Type now: ./replace engine $E"
+    has 'the way back is named' "$W/out" "Put it right, then: ./replace engine $E"
     swap yes engine "$E"
     want 'then what it says' "$? $(engine)" '0 yes e e'
   done
@@ -1414,7 +1499,9 @@ if [ "$part" = replace ]; then
   silent swap yes engine "$F"
   want 'an old engine that is not healthy either: the script does not say that it runs' \
     "$? $(grep -c 'The old one runs again' "$W/out")" '1 0'
-  has 'the way back is named' "$W/out" "Type now: ./replace engine $E"
+  want 'its last line says so, what that means for a call to 000, where the reason is, and then the command' "$(tail -n 1 "$W/out")" \
+    "The old one does not work either. While no engine runs, no phone of this system can call 000: use a mobile. The reason is in the lines above or in: docker compose logs engine   Put it right, then: ./replace engine $E"
+  want 'and nothing says to type that command now' "$(grep -c 'Type now' "$W/out")" 0
   forget
   swap yes engine "$E"
   want 'then what it says' "$? $(engine)" '0 yes e e'
@@ -1687,7 +1774,8 @@ if [ "$part" = docker ]; then
   }
   set -- "$(named checked)" "$(named turns)" "$(named plain)"
   echo "Docker: \"compose ps --status running --quiet\" names ${3% *} for a service that runs. For one that \"compose stop\" has stopped it names ${1% *} and ends with ${1#* }, and for one that has no container ${2% *} and ${2#* }."
-  want 'compose ps --status running names what runs, and nothing that was stopped' "$1, $3" '0 0, 1 0'
+  want 'compose ps --status running names what runs, nothing that was stopped, and nothing for a service that has no container' \
+    "$1, $2, $3" '0 0, 0 0, 1 0'
   before=$(how '{{.State.StartedAt}}' plain)
   restart_docker
   sleep 3

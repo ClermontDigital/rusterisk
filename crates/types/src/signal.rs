@@ -8,8 +8,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CallId, ContactId, DeviceId, Dialled, FullNumber, Lane, LegId, OfferId, RecordId, Sdp, ToSend,
-    TrunkId,
+    CallId, ContactId, DeviceId, Dialled, DigestSum, FullNumber, Lane, LegId, OfferId, RecordId,
+    Sdp, ToSend, TrunkId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -127,6 +127,9 @@ pub enum SignalEvent {
         record: RecordId,
         from: Caller,
         address: IpAddr,
+        /// Whether a device calls from its home, for whatever counts by that. `false` for a stranger
+        /// and for a trunk.
+        is_at_home: bool,
         /// From a trunk, the number of ours that was called.
         dialled: Dialled,
         /// What the trunk has named, if that is no number of the site. Then `dialled` is the main
@@ -216,6 +219,8 @@ pub enum SignalEvent {
         record: RecordId,
         from: Caller,
         address: IpAddr,
+        /// As in `Called`.
+        is_at_home: bool,
         dialled: Dialled,
         /// How many such calls this stands for, with the one that it describes.
         count: u32,
@@ -356,7 +361,11 @@ pub enum Cause {
     Busy,
     NoAnswer,
     Offline,
+    /// The engine has no place for one more, or is about to stop.
     Full,
+    /// The phone that dials has as many calls as it may have. For the phone it is the same as
+    /// `Full`, and only the record tells them apart.
+    DeviceFull,
     NotAllowed,
     NoCodec,
     AnsweredElsewhere,
@@ -378,6 +387,9 @@ pub struct Registration {
     pub contact: Box<str>,
     pub address: SocketAddr,
     pub seconds_left: u32,
+    /// The digest that the phone has signed in with. `None`: nobody has written it down, so this
+    /// place does not count.
+    pub signed_with: Option<DigestSum>,
 }
 
 #[cfg(test)]
