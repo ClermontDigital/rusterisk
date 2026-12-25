@@ -1,4 +1,4 @@
-//! What a phone hears that calls for help while no line can take the call.
+//! What a phone hears that calls for help at a site without a line.
 
 use types::Clip;
 
@@ -195,8 +195,15 @@ fn with_a_line_or_without_a_site_a_phone_shows_what_it_wants() {
     ] {
         let mut bench = Bench::new();
         bench.handle(Input::Site(Arc::new(site)));
-        let out = bench.answer_to(caller(), "000");
-        assert_eq!(out, [answered_with(HELP, None)]);
+        bench.call_from(HELP, caller(), "000");
+        // Nobody can talk on the only line, if there is one.
+        let leg = LegId {
+            maker: Maker::Exchange,
+            ..HELP
+        };
+        bench.sound(SoundEvent::Failed { leg });
+        assert_eq!(bench.ours(HELP, T0), []);
+        assert_eq!(bench.ready(HELP), [answered_with(HELP, None)]);
     }
 }
 
