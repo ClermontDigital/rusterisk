@@ -271,6 +271,9 @@ pub enum SignalOrder {
         to: Destination,
         shown: Shown,
         call: Option<CallId>,
+        /// Whether emergency services may be calling back. Then a phone that has gone silent is rung
+        /// as well. It is an ordinary call all the same, and goes in the lane of those.
+        may_be_help: bool,
         sdp: Sdp,
     },
     Progress {

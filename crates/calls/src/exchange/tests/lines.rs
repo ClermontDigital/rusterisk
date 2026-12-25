@@ -262,6 +262,7 @@ fn somebody_answers_on_a_line() {
             name: None,
         },
         call: None,
+        may_be_help: false,
         sdp: sdp("ours"),
     });
     let out = bench.ours(ONE, U0);

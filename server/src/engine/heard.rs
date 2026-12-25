@@ -27,6 +27,7 @@ pub(super) fn limited(message: Result<Event, Unreadable>) -> Result<Event, Unrea
             revision,
             set_aside,
             journal,
+            uses_lines,
         }) => {
             formats.truncate(FORMATS);
             Ok(Event::Hello {
@@ -36,6 +37,7 @@ pub(super) fn limited(message: Result<Event, Unreadable>) -> Result<Event, Unrea
                 revision,
                 set_aside,
                 journal,
+                uses_lines,
             })
         }
         Ok(Event::Rejected { revision, mut why }) => {
@@ -177,6 +179,7 @@ mod tests {
             seen_at: None,
             unlisted: vec![address; 1_000],
             unknown: vec![Dialled::parse("101").unwrap(); 1_000],
+            lacks_password: false,
         };
         let office = OfficeStatus {
             office: OfficeId(1),
@@ -251,11 +254,17 @@ mod tests {
             revision: 0,
             set_aside: None,
             journal: JournalId::parse(&"a".repeat(32)).unwrap(),
+            uses_lines: true,
         };
-        let Ok(Event::Hello { formats, .. }) = limited(Ok(hello)) else {
+        let Ok(Event::Hello {
+            formats,
+            uses_lines,
+            ..
+        }) = limited(Ok(hello))
+        else {
             panic!("it is still a greeting");
         };
-        assert_eq!(formats.len(), FORMATS);
+        assert_eq!((formats.len(), uses_lines), (FORMATS, true));
         for unreadable in [
             Unreadable::Other { why: text() },
             Unreadable::Site {

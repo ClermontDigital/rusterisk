@@ -868,6 +868,7 @@ mod tests {
                         name: None,
                     },
                     call: None,
+                    may_be_help: false,
                     sdp,
                 }),
                 Output::Sound(SoundOrder::Silence { leg: silenced }),

@@ -130,6 +130,7 @@ impl SoundEvent {
             | Self::NoNews { leg, .. }
             | Self::Unusable { leg, .. }
             | Self::Agreed { leg, .. }
+            | Self::Unlisted { leg, .. }
             | Self::Failed { leg }
             | Self::Direction { leg, .. }
             | Self::FirstSound { leg }
@@ -239,6 +240,7 @@ mod tests {
                     name: None,
                 },
                 call: None,
+                may_be_help: true,
                 sdp: sdp.clone(),
             },
             SignalOrder::Progress { leg, early: None },
@@ -300,7 +302,7 @@ mod tests {
         ]
     }
 
-    fn sound_events(leg: LegId) -> [SoundEvent; 11] {
+    fn sound_events(leg: LegId) -> [SoundEvent; 12] {
         let (sdp, id) = (sdp(), ID);
         [
             SoundEvent::Ours { leg, id, sdp },
@@ -311,6 +313,7 @@ mod tests {
                 why: Unusable::Malformed,
             },
             SoundEvent::Agreed { leg, id },
+            SoundEvent::Unlisted { leg, address: HERE },
             SoundEvent::Failed { leg },
             SoundEvent::Direction {
                 leg,

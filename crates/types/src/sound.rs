@@ -116,6 +116,14 @@ pub enum SoundEvent {
         leg: LegId,
         id: OfferId,
     },
+    /// A line wants its sound at an address that is not in its `networks`, and the address counts
+    /// all the same, because this is a call to emergency services. Nothing of the call hangs on
+    /// this. It is there so that somebody hears that the list is not complete. See
+    /// `Unusable::Unlisted` for every other call.
+    Unlisted {
+        leg: LegId,
+        address: IpAddr,
+    },
     Failed {
         leg: LegId,
     },
@@ -151,6 +159,9 @@ pub enum Unusable {
     NoCommonCodec,
     NotEncrypted,
     Malformed,
+    /// A line wants its sound at this address, which is not in its `networks`, and nothing else is
+    /// wrong. 0.0.0.0 is no address, so that is `Malformed`.
+    Unlisted(IpAddr),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
