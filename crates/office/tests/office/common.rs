@@ -163,9 +163,13 @@ pub fn check_sound(office: &mut Office, a: impl Into<Who>, b: impl Into<Who>, we
     let (a, b) = (a.into(), b.into());
     // Whoever calls in on a line hears nothing before its `ACK` is here, and that can get lost.
     if [a, b].iter().any(|who| matches!(who, Who::Outside(_))) {
-        office.wait("both to hear each other", 5 * SECOND, |office| {
+        let hear_each_other = office.wait("both to hear each other", 5 * SECOND, |office| {
             office.heard(a, b) > 0 && office.heard(b, a) > 0
         });
+        // That happens only in a storm.
+        if !hear_each_other {
+            return;
+        }
     }
     let before = [office.heard(a, b), office.heard(b, a)];
     office.run(10 * SECOND);

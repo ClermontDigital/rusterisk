@@ -1,7 +1,8 @@
 //! What holds for each call to emergency services.
 //!
 //! While a line is tried, whoever calls waits for that, and then the sentence has to come. If no
-//! line rings, it comes after `SENTENCE_AFTER` at the latest. Nobody hears it while a line rings or
+//! line rings, it comes after `SENTENCE_AFTER` at the latest. A line that has no room can be tried
+//! again after a moment, and that counts as the same try. Nobody hears it while a line rings or
 //! somebody talks there.
 //!
 //! As long as no line takes the call, whoever calls hears the sentence or gets a 503, in time. That
@@ -26,9 +27,9 @@ use types::{
     Caller, Cause, Clip, Destination, Dialled, Gone, LegId, RecordId, SignalEvent, SignalOrder,
     SoundEvent, SoundOrder, TrunkId, WayIn, Where,
     limits::{
-        CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, SENTENCE_AFTER,
-        SENTENCE_HEARD_AFTER, SENTENCE_PROTECTED, SENTENCE_PROTECTED_WITHIN, SENTENCE_READY_WITHIN,
-        SENTENCE_TIME, STRANGER_CALLS,
+        CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, NOT_ABOUT_ROOM,
+        REDIRECTION, ROOM_TRIES_APART, SENTENCE_AFTER, SENTENCE_HEARD_AFTER, SENTENCE_PROTECTED,
+        SENTENCE_PROTECTED_WITHIN, SENTENCE_READY_WITHIN, SENTENCE_TIME, STRANGER_CALLS,
     },
 };
 
@@ -38,6 +39,8 @@ use crate::message::{Message, Start, tag};
 /// So long an `INVITE` can wait for its answer. The two messages that carry the call to the exchange
 /// and the answer back take up to 3 ms each.
 const ANSWER_WITHIN: Duration = SENTENCE_READY_WITHIN.saturating_add(Duration::from_millis(6));
+/// A line that has no room is tried again by then, or something else happens.
+const TRIED_AGAIN_WITHIN: Duration = ROOM_TRIES_APART.saturating_add(Duration::from_millis(6));
 
 /// A device at its home, the same device anywhere else, or somebody at this address who has not
 /// signed in. These share places.
@@ -68,6 +71,10 @@ struct Plea {
     since: Duration,
     /// The legs on lines that are tried for it, or that have it.
     tries: BTreeSet<LegId>,
+    /// Those on which there was no room, as it seems.
+    full: BTreeSet<LegId>,
+    /// One of these can be tried again until then.
+    tries_again_by: Option<Duration>,
     /// Those that ring or have answered, and those that have answered.
     ringing: BTreeSet<LegId>,
     answered: BTreeSet<LegId>,
@@ -116,6 +123,11 @@ impl Plea {
             None => self.since + SENTENCE_PROTECTED <= now,
         };
         is_heard || self.is_again
+    }
+
+    /// A line is tried, or will be in a moment.
+    fn is_tried(&self, now: Duration) -> bool {
+        !self.tries.is_empty() || self.tries_again_by.is_some_and(|by| now <= by)
     }
 
     /// It waits for a line until now, and nothing else could happen before.
@@ -250,6 +262,8 @@ impl Help {
                     address: *address,
                     since: now,
                     tries: BTreeSet::new(),
+                    full: BTreeSet::new(),
+                    tries_again_by: None,
                     ringing: BTreeSet::new(),
                     answered: BTreeSet::new(),
                     quiet_since: now,
@@ -305,6 +319,17 @@ impl Help {
                 if matches!(event, SignalEvent::Answered { .. }) {
                     plea.answered.insert(*leg);
                     self.reached.insert(plea.record);
+                }
+            }
+            SignalEvent::Refused { leg, code, .. } => {
+                let mut pleas = self.pleas.values_mut();
+                let is_about_room =
+                    *code != 0 && !NOT_ABOUT_ROOM.contains(code) && !REDIRECTION.contains(code);
+                if let Some(plea) = pleas.find(|plea| plea.tries.contains(leg))
+                    && !plea.ringing.contains(leg)
+                    && is_about_room
+                {
+                    plea.full.insert(*leg);
                 }
             }
             SignalEvent::Gone { leg, why } => {
@@ -490,7 +515,7 @@ impl Help {
                     plea.plays = false;
                     return;
                 }
-                if !plea.plays && !plea.tries.is_empty() {
+                if !plea.plays && plea.is_tried(now) {
                     plea.waits_for_line(now);
                     self.can_be_answered(*leg, now);
                 }
@@ -530,6 +555,9 @@ impl Help {
         };
         let leg = *leg;
         plea.tries.remove(&line);
+        if plea.full.remove(&line) {
+            plea.tries_again_by = Some(now + TRIED_AGAIN_WITHIN);
+        }
         if plea.ringing.remove(&line) {
             plea.quiet_since = now;
         }
@@ -603,7 +631,7 @@ impl Help {
     pub fn look(&mut self, now: Duration) -> Vec<String> {
         let mut wrong = Vec::new();
         for (leg, plea) in &self.pleas {
-            let is_tried = !plea.tries.is_empty();
+            let is_tried = plea.is_tried(now);
             if !plea.ringing.is_empty() || plea.is_left {
                 if plea.plays {
                     wrong.push((
@@ -647,7 +675,7 @@ impl Help {
 
         let waits_for_line = |leg: &LegId| {
             let plea = self.pleas.get(leg);
-            plea.is_some_and(|plea| !plea.plays && !plea.tries.is_empty())
+            plea.is_some_and(|plea| !plea.plays && plea.is_tried(now))
         };
         let is_late = |it: &Unanswered| {
             it.since + ANSWER_WITHIN < now && !it.leg.as_ref().is_some_and(waits_for_line)
@@ -661,7 +689,7 @@ impl Help {
         }
 
         // One that waits for a line gets its entry with the first one that is called, or without any.
-        let waits = self.pleas.values().filter(|plea| !plea.tries.is_empty());
+        let waits = self.pleas.values().filter(|plea| plea.is_tried(now));
         let waits: BTreeSet<_> = waits.map(|plea| plea.record).collect();
         let late: Vec<_> = self.first.difference(&waits).copied().collect();
         for record in late {
