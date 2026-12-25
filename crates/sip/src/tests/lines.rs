@@ -766,10 +766,16 @@ fn whole_call(world: &mut World, at: &str, leg: LegId, call: impl FnOnce(&mut Wo
     world.send(at, &says(2, "ACK", "a", ""));
     world.send(at, &says(3, "OPTIONS", "a", ""));
     take(world, &["200"]);
-    // Only phones can transfer a call.
-    for (n, method) in [(4, "INFO"), (5, "REFER"), (6, "NOTIFY")] {
+    // Only phones can transfer a call, and they have to sign that.
+    let is_line = [PROVIDER, ADAPTER].contains(&at);
+    let refer = if is_line { "405" } else { "401" };
+    for (n, method, reply) in [
+        (4, "INFO", "405"),
+        (5, "REFER", refer),
+        (6, "NOTIFY", "405"),
+    ] {
         world.send(at, &says(n, method, "a", ""));
-        take(world, &["405"]);
+        take(world, &[reply]);
     }
     world.end(leg, Cause::HungUp);
     let bye = take(world, &["BYE"]).remove(0);

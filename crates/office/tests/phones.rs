@@ -440,7 +440,7 @@ fn they_complain_about_what_is_wrong() {
             "ACK",
             "ACK sip:phone1@",
             "ACK sip:101@",
-            "an ACK that is not to our contact",
+            "an ACK that is not to sip:phone1@",
         ),
         (
             "BYE",
@@ -1042,7 +1042,7 @@ fn a_contact_that_moves() {
         line.change = Box::new(|_, text| Some(text));
         // The ACK for that answer goes there already.
         let complaints = line.complaints();
-        let has_ack = complaints.contains("an ACK that is not to our contact");
+        let has_ack = complaints.contains("an ACK that is not to sip:phone1@");
         assert_eq!(has_ack, start != "INVITE", "{complaints}");
         assert_eq!(complaints.is_empty(), !has_ack, "{complaints}");
         line.hang_up(who);

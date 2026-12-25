@@ -1444,13 +1444,14 @@ fn a_leg_is_called_once() {
 }
 
 #[test]
-fn an_order_from_a_later_stage_ends_the_leg() {
+fn a_result_that_no_phone_waits_for_changes_nothing() {
     let mut world = World::new();
     let (leg, _) = talk_to_ben(&mut world, 1);
-    let result = Ok(());
-    world.order(SignalOrder::TransferResult { leg, result });
-    assert_eq!(world.event(), gone(leg, Gone::Broken));
-    world.got_one(BEN_AT, "BYE");
+    for result in [Ok(()), Err(Cause::NotAllowed)] {
+        world.order(SignalOrder::TransferResult { leg, result });
+    }
+    world.nothing_went_out();
+    world.no_event();
 }
 
 // Limits.

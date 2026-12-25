@@ -184,8 +184,7 @@ impl Call {
     pub(super) fn machine_due(&mut self, office: &mut Office) -> Option<Outcome> {
         let machine = self.machine.as_ref()?;
         if machine.until > office.now {
-            self.caller.due(office);
-            return Some(self.agree(office));
+            return Some(Ok(()));
         }
         Some(match machine.stage {
             Stage::Asks => {

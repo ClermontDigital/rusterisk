@@ -145,10 +145,11 @@ impl Referee {
         }
     }
 
-    /// Whoever offers something in the call has the 200 as well, also if its `ACK` got lost.
+    /// Whoever wants something in the call has the 200 as well, also if its `ACK` got lost.
     pub fn engine_gets(&mut self, message: &Message) {
         self.help.engine_gets(self.now, message);
-        let is_in_call = message.method() == "INVITE" && tag(message.need("To")).is_some();
+        let wants_something = matches!(message.method(), "INVITE" | "REFER");
+        let is_in_call = wants_something && tag(message.need("To")).is_some();
         if (is_in_call || message.method() == "ACK")
             && let Some(since) = self.answered.get_mut(message.need("Call-ID"))
         {

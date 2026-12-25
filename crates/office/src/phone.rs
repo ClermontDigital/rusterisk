@@ -701,6 +701,14 @@ impl Phone {
         }
     }
 
+    /// The engine sends something of its own from this port. That can get lost on the way.
+    pub fn is_played_to(&mut self, port: u16) {
+        for call in &mut self.calls {
+            let mut hears = call.terms.hears.iter();
+            call.ear.is_played_to |= hears.any(|it| it.from.port() == port);
+        }
+    }
+
     // --- Time ---
 
     pub fn next_due(&self) -> Option<Duration> {

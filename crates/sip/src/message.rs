@@ -9,7 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-use types::{Dialled, Sdp, limits};
+use types::{Dialled, Sdp, limits, without_percent};
 
 /// How many values `Via` and `Record-Route` can have. Each one is a machine on the way, and in an
 /// office there is hardly ever one.
@@ -336,6 +336,10 @@ impl Request {
         if value.len() > LONGEST_REFER {
             return Err(Bad);
         }
+        let all = split(value, ',').ok_or(Bad)?;
+        let [value] = *all.as_slice() else {
+            return Err(Bad);
+        };
         // Without brackets, some phones write all the same what belongs in between.
         let address = match value.contains('<') {
             true => Address::read(value).ok_or(Bad)?.uri,
@@ -416,20 +420,6 @@ impl Replaces {
             from_tag: tag("from-tag")?.into(),
         })
     }
-}
-
-/// `None` if a percent sign has no two digits behind it, or if that is not text.
-fn without_percent(text: &str) -> Option<String> {
-    let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut rest = text.bytes();
-    while let Some(byte) = rest.next() {
-        bytes.push(match byte {
-            b'%' => u8::try_from(digit(rest.next())? << 4 | digit(rest.next())?).ok()?,
-            byte => byte,
-        });
-    }
-    String::from_utf8(bytes).ok()
 }
 
 fn read_contact(value: &str) -> Result<&str, &'static str> {

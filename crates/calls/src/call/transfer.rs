@@ -223,10 +223,14 @@ impl Call {
 
     /// This phone has answered, and is out of `ringing`. Before the two are joined, sound has to say
     /// whether it can use the answer, or the one who waits could be cut off by a phone that nobody
-    /// can hear. It says so when it is asked what the phone has to be told.
+    /// can hear. Of a line it says so in any case, and of a phone when it is asked what that has to
+    /// be told. A line cannot be asked before, because its first round is open as long as nobody can
+    /// use what it says.
     pub(super) fn looks_at(&mut self, mut phone: Called, office: &mut Office) {
         phone.party.has_agreed(OURS, None);
-        phone.party.asks_about(&self.caller, office);
+        if !phone.is_line() {
+            phone.party.asks_about(&self.caller, office);
+        }
         self.first = Some(phone);
     }
 
