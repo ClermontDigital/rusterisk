@@ -312,8 +312,11 @@ impl Opened {
 
     fn say(&self, settings: &Settings) {
         let local: Vec<String> = settings.local.iter().map(ToString::to_string).collect();
+        let external = settings.external.map(|address| address.to_string());
         info!(
             address = %self.office,
+            // Lines outside are told this one.
+            external_address = external.as_deref().unwrap_or("not set"),
             listen = %settings.listen.map_or(self.office.ip(), IpAddr::from),
             place = ?settings.place,
             ?local,
