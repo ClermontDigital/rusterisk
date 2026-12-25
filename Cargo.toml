@@ -6,6 +6,7 @@ exclude = [
     "crates/calls/fuzz",
     "crates/front/fuzz",
     "crates/link/fuzz",
+    "crates/names/fuzz",
     "crates/preface/fuzz",
     "crates/sip/fuzz",
     "crates/sound/fuzz",
@@ -23,6 +24,7 @@ publish = false
 [workspace.dependencies]
 calls = { path = "crates/calls" }
 link = { path = "crates/link" }
+names = { path = "crates/names" }
 sip = { path = "crates/sip" }
 sound = { path = "crates/sound" }
 steady = { path = "crates/steady" }

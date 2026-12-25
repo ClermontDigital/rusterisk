@@ -83,6 +83,8 @@ pub const RINGS_WITHIN: Duration = Duration::from_secs(15);
 pub const PHONE_RINGS_AT_MOST: Duration =
     Duration::from_secs(RINGS_WITHIN.as_secs() + *RING_SECONDS.end() as u64 + 5);
 pub const CALLS_STARTED_PER_DEVICE: usize = 4;
+/// A call to emergency services can be longer as long as sound or reports (RTCP) come from one of its
+/// ends.
 pub const LONGEST_CALL: Duration = Duration::from_secs(4 * 60 * 60);
 /// After this long without sound and without a report (RTCP), the engine asks the phone whether it
 /// is still there, and again each time that it has been quiet for as long. Not measured, the phone
@@ -115,7 +117,7 @@ pub const EMERGENCY_QUIET_BEFORE_ASKING: Duration = Duration::from_secs(10);
 /// After this long, a question in such a call counts as one without a reply. Not measured, the
 /// phone decides.
 pub const EMERGENCY_REPLY_WITHIN: Duration = Duration::from_secs(4);
-/// How often the other end of a connected call is asked whether it is there.
+/// How often an end of such a call from which nothing comes is asked whether it is there.
 pub const EMERGENCY_ASKED_EVERY: Duration = Duration::from_secs(30);
 
 // What signalling lets through. It is a little more than there are places, so that the exchange can
@@ -140,7 +142,7 @@ pub const STRANGER_IS_NEW_AFTER: Duration = Duration::from_secs(30);
 /// only together with all others, and nobody loses a call. Estimated, not measured: about 0.7 KB
 /// for each in the exchange, and 0.5 in signalling. That is 2.5 MB when all these tables are full. If
 /// all strangers and all devices have hung up on a call within a minute, `Redials` in the exchange
-/// takes up to 1.4 MB more.
+/// takes up to 2 MB more.
 pub const STRANGERS_COUNTED: usize = DEVICES;
 /// How often the exchange hears of calls that could not be taken: for a device, twice, for each
 /// stranger with a place in the table, and once for all strangers together.
@@ -166,6 +168,10 @@ pub const OTHER_OFFICES_AFTER: Duration = Duration::from_secs(10);
 /// A line that has rung for this long goes on, and the next one begins as well. Not measured, the
 /// emergency service decides.
 pub const NEXT_LINE_WHILE_RINGING: Duration = Duration::from_secs(30);
+/// A line that has replied and has not rung this long after its first reply gets no more time, also
+/// if no other one needs the place. Its provider may first wait for 32 seconds for a way that is
+/// dead. Not measured, a provider decides.
+pub const GIVE_UP_WITHOUT_RINGING: Duration = Duration::from_secs(40);
 /// These replies count as ringing, because the service can begin with a recording. Not measured, a
 /// provider decides.
 pub const RINGING_CODES: RangeInclusive<u16> = 101..=199;
@@ -179,6 +185,10 @@ pub const EMERGENCY_REPEATED_EVERY: Duration = Duration::from_secs(4);
 /// call counts as over.
 pub const ROOM_TRIES: usize = 3;
 pub const ROOM_TRIES_APART: Duration = Duration::from_millis(500);
+/// If one of our calls has ended there within this time, the provider may still count it. So a line
+/// that refuses then is tried as often as that, and nobody's call ends. Not measured, a provider
+/// decides.
+pub const ROOM_AFTER_LAST_CALL: Duration = Duration::from_secs(2);
 /// If a line refuses although it has room by our count, room is made all the same, but only once in
 /// this time for each line, and on this many lines for each call.
 pub const ROOM_GUESSED_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -225,7 +235,8 @@ pub const SENTENCE_PROTECTED: Duration = SENTENCE_HEARD_AFTER.saturating_mul(2);
 /// From the first such call on. When that is over, it begins again with the next one. Estimated,
 /// not measured.
 pub const SENTENCE_PROTECTED_WITHIN: Duration = Duration::from_secs(10 * 60);
-/// While it is heard, all lines are tried again: how often, and how far apart.
+/// While it is heard, all lines are tried again: how often, and how far apart. A round in which no
+/// line can be tried does not count.
 pub const MORE_ROUNDS: usize = 6;
 pub const MORE_ROUNDS_EVERY: Duration = Duration::from_secs(10);
 /// It ends this long after the last attempt has ended, or after its beginning if there was no
@@ -260,6 +271,9 @@ pub const EMERGENCY_SAVED_WITHIN: Duration = Duration::from_secs(1);
 pub const HUNG_UP: usize = 6;
 /// The same for all strangers.
 pub const HUNG_UP_OF_STRANGERS: usize = 20;
+/// After this many calls of one caller within `HUNG_UP_WITHIN`, whatever became of them, the next
+/// one waits as well. No person dials that often.
+pub const CALLS_WITHOUT_A_WAIT: usize = 20;
 pub const HUNG_UP_WITHIN: Duration = MINUTE;
 pub const HUNG_UP_WAIT: Duration = Duration::from_secs(2);
 /// If a line has rung for `NEXT_LINE_WHILE_RINGING` without an answer and the same phone dials
@@ -400,6 +414,9 @@ pub const SECOND_PLACES_TOLD: usize = 20;
 pub const SECOND_PLACE_WITHIN: Duration = DAY;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
 pub const STRANGE_THINGS_TOLD: usize = 10;
+/// Of what the engine says about a sign-in at a provider that does not work. With more, the longest
+/// status would not fit into a message.
+pub const WHY_FAILED_CHARACTERS: usize = 60;
 /// The server leaves out what is more than that, and says nothing about it. Each program has the
 /// number that it was built with, so the server gets a larger one before an engine needs it.
 pub const WARNINGS_TOLD: usize = 32;
@@ -487,6 +504,7 @@ mod tests {
             OTHER_OFFICES_AFTER,
             SENTENCE_AFTER,
             NEXT_LINE_WHILE_RINGING,
+            GIVE_UP_WITHOUT_RINGING,
         ];
         assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
         assert!(MORE_ROUNDS_EVERY * MORE_ROUNDS as u32 <= SENTENCE_TIME);
@@ -572,6 +590,7 @@ mod tests {
                 "AWAY_FROM_TIME",
                 "CATCH_UP",
                 "CLOCK",
+                "COMPLAIN_EVERY",
                 "DESCRIPTION",
                 "EVERY",
                 "GAP",

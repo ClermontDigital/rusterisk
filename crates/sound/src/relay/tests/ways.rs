@@ -82,7 +82,7 @@ impl Pair {
 }
 
 /// A report of a phone that has heard nothing.
-fn any_report() -> Vec<u8> {
+pub fn any_report() -> Vec<u8> {
     let mut report = vec![0x80, 200, 0, 6];
     report.resize(28, 0);
     report

@@ -8,20 +8,24 @@ use std::{
 use link::{Entry, Event, Site, Store};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, Gone,
-    Lane, LegId, Now, OfferId, Random, RecordId, Rejection, SignalEvent, SignalOrder, SipDigest,
-    SoundEvent, SoundOrder, TrunkId, WayIn, Where, limits,
+    Lane, LegId, Now, OfferId, Random, RecordId, Rejection, ScheduleId, SignalEvent, SignalOrder,
+    SipDigest, SoundEvent, SoundOrder, TrunkId, WayIn, Where, limits,
 };
 
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     complaints::{Complaints, Reports},
-    emergency::{About, Help, Try},
+    emergency::{About, Dial, Help, Try},
     help,
     leg::{End, Leg, Office, Place},
     places::{Listener, New, Room, Stage, Who},
-    plan::{OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner, plan},
+    plan::{
+        ForHelp, OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner,
+        plan,
+    },
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
+    redials::Redials,
     room::Rooms,
     round::Party,
 };
@@ -54,6 +58,10 @@ pub enum Input {
     Sound(SoundEvent),
     /// A site that has passed `link::check`.
     Site(Arc<Site>),
+    /// The schedules that are closed now. It takes the place of the list before it, and one that is
+    /// not in it is open. Whoever says this looks at the clock after each new site and at each full
+    /// minute, because there is no clock of the world in here.
+    Closed(Vec<ScheduleId>),
     ServerHere(bool),
     /// What the disk has of calls to emergency services from before the start, so that the counts go
     /// on and calls back find their way. It comes once and all in one, the oldest first: a call
@@ -84,6 +92,8 @@ struct Known {
     asks: Option<OfferId>,
     /// The round that is open in sound.
     opens: Option<OfferId>,
+    /// It has said where it listens, so whoever it talks to can be heard there.
+    has_agreed: bool,
 }
 
 impl Known {
@@ -97,7 +107,13 @@ impl Known {
             },
             asks: party.asks(),
             opens: party.opens(),
+            has_agreed: party.now().is_some(),
         }
+    }
+
+    /// Whether it can go on without its call.
+    fn is_on_its_own(&self) -> bool {
+        self.leg.id.lane == Lane::Emergency && self.leg.in_signalling && self.has_agreed
     }
 }
 
@@ -111,6 +127,8 @@ struct Faults {
     record_begins_anew: Complaints,
     useless_sound: Complaints,
     help: Reports,
+    /// Somebody talks to emergency services. However many call in vain, that is not left out.
+    help_that_came: Reports,
 }
 
 /// Two ends of a call for help that has broken.
@@ -225,6 +243,8 @@ pub struct Exchange {
     next_check: Duration,
     /// Who has called for help.
     crowd: Crowd,
+    /// And how often in the last minute.
+    redials: Redials,
     /// What was made for them on full lines.
     rooms: Rooms,
     has_stopped: bool,
@@ -265,6 +285,7 @@ impl Exchange {
             timers: BTreeSet::new(),
             next_check: CHECK_EVERY,
             crowd: Crowd::default(),
+            redials: Redials::default(),
             rooms: Rooms::default(),
             has_stopped: false,
             caught: 0,
@@ -306,8 +327,8 @@ impl Exchange {
             Input::Attempts(entries) => {
                 self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
-            // For later stages.
-            Input::ServerHere(_) | Input::Drain(_) => {}
+            // For later stages. No call goes by the hours yet, so nobody asks which are closed.
+            Input::Closed(_) | Input::ServerHere(_) | Input::Drain(_) => {}
         }
     }
 
@@ -347,7 +368,7 @@ impl Exchange {
             self.next_check = now.saturating_add(CHECK_EVERY);
             self.check(out);
             let asked = self.pairs.values_mut();
-            let asked = asked.flat_map(|pair| pair.reach.asks(now));
+            let asked = asked.flat_map(|pair| pair.reach.asks(true, now));
             out.extend(asked.map(|leg| Output::Signal(SignalOrder::Ask { leg })));
         }
     }
@@ -528,7 +549,8 @@ impl Exchange {
             // The sentence begins, perhaps not for the first time. Whether the place is kept until
             // it has been heard whole goes by the time that is left now.
             if matches!(event, SoundEvent::Ready { .. }) && help.hears_sentence() {
-                help.listener.is_protected = self.has_time(now, help.whose(), out);
+                let has_time = self.has_time(now, help.whose(), out);
+                help.listener.is_protected = has_time && !help.listener.has_had_its_time(now);
             }
             if let SoundEvent::Unusable { leg, why, .. } = &event
                 && let Some(left_out) = self.faults.useless_sound.add(now)
@@ -564,6 +586,7 @@ impl Exchange {
             }
             // For later stages.
             SoundEvent::Agreed { .. }
+            | SoundEvent::Unlisted { .. }
             | SoundEvent::Direction { .. }
             | SoundEvent::FirstSound { .. }
             | SoundEvent::Quiet { .. }
@@ -686,8 +709,18 @@ impl Exchange {
         match self.find_place(now, can_hear, &arrival, whose.as_ref(), &mut entries) {
             Ok((listener, over)) => {
                 for n in over {
+                    if let Some(help) = self.help.get_mut(&n)
+                        && help.listener.who == listener.who
+                    {
+                        help.hangs_up();
+                    }
                     self.end_help(now, n, Cause::MadeRoom, out);
                 }
+                // Whoever gets no line has nothing to wait for.
+                let is_tried = listener.has_place && !self.site.trunks.is_empty();
+                let goes_out = whose.as_ref().filter(|_| is_tried).and_then(|whose| {
+                    self.dial_again(now, arrival.record, |redials| redials.goes_out(now, whose))
+                });
                 let shown = self.ask(now, arrival.record, "what its phone shows", |exchange| {
                     not_connected(&exchange.site, number)
                 });
@@ -696,6 +729,7 @@ impl Exchange {
                     can_hear,
                     shown: shown.flatten(),
                     whose,
+                    goes_out: goes_out.unwrap_or(now),
                     entry,
                 };
                 self.begin_help(now, arrival, kind, listener, about, out);
@@ -734,6 +768,7 @@ impl Exchange {
             who: Who::new(from, arrival.address, arrival.is_at_home),
             address: arrival.address,
             has_time: self.has_time(now, whose, out),
+            without_time: self.without_time(now, out),
             now,
         };
         let found = self.ask(now, record, "who has a place", |exchange| {
@@ -764,6 +799,9 @@ impl Exchange {
             since: now,
             heard_since: None,
             is_protected: new.has_time,
+            heard: Duration::ZERO,
+            expects_until: Duration::ZERO,
+            has_round: false,
             quiet_until: Duration::ZERO,
         };
         Ok((listener, over))
@@ -817,11 +855,10 @@ impl Exchange {
             self.no_answer(now, record, "which line is next");
         }
         let whose = whose.as_ref();
-        if let Some(whose) = whose.filter(|_| report.hears_sentence != has_listened) {
-            let listens = report.hears_sentence;
-            self.count(now, out, |crowd, _| match listens {
-                true => crowd.listens(now, whose),
-                false => crowd.has_listened(now, whose),
+        if let (Some(whose), Some(dial)) = (whose, report.dial) {
+            self.dial_again(now, record, |redials| match dial {
+                Dial::HungUp => redials.hung_up(now, whose),
+                Dial::Answered => redials.answered(whose),
             });
         }
         let is_over = after != After::GoesOn;
@@ -845,9 +882,22 @@ impl Exchange {
             is_over,
         };
         self.write(now, heard, out);
+        // Whoever calls for the first time is known only now.
+        if let Some(whose) = whose.filter(|_| report.hears_sentence != has_listened) {
+            let listens = report.hears_sentence;
+            self.count(now, out, |crowd, _| match listens {
+                true => crowd.listens(now, whose),
+                false => crowd.has_listened(now, whose),
+            });
+        }
+        let has_come = |step: &help::Step| matches!(step, help::Step::Connect(_));
+        let reports = match report.steps.iter().any(has_come) {
+            true => &mut self.faults.help_that_came,
+            false => &mut self.faults.help,
+        };
         if !report.steps.is_empty()
             && !self.site.trunks.is_empty()
-            && let Some(left_out) = self.faults.help.add(now)
+            && let Some(left_out) = reports.add(now)
         {
             let steps: Vec<_> = report.steps.iter().map(ToString::to_string).collect();
             let steps = steps.join("; ");
@@ -878,7 +928,11 @@ impl Exchange {
                     (true, true) => help::Room::CanBeMade,
                     (true, false) => help::Room::Full,
                 };
-                (room, can_make)
+                ForHelp {
+                    room,
+                    can_guess: can_make,
+                    has_just_ended: exchange.rooms.has_just_ended(now, trunk.id),
+                }
             })
         });
         // If that breaks, the next step asks again.
@@ -967,6 +1021,48 @@ impl Exchange {
         };
         let has_time = self.count(now, out, |crowd, _| crowd.has_time(now, whose));
         has_time.unwrap_or(true)
+    }
+
+    /// Of the calls that wait for a round, those whose callers have no time left.
+    fn without_time(&mut self, now: Duration, out: &mut Vec<Output>) -> BTreeSet<u64> {
+        let calls = self.help.iter();
+        let calls = calls.filter(|(_, help)| help.listener.waits_for_a_round());
+        let calls = calls.filter_map(|(n, help)| Some((*n, help.whose()?.clone())));
+        let calls: Vec<_> = calls.collect();
+        if calls.is_empty() {
+            return BTreeSet::new();
+        }
+        let found = self.count(now, out, |crowd, _| {
+            let calls = calls
+                .iter()
+                .filter(|(_, whose)| !crowd.has_time(now, whose));
+            calls.map(|(n, _)| *n).collect()
+        });
+        found.unwrap_or_default()
+    }
+
+    /// Works on the record of those who dial again. `None`: that broke, and it begins anew. Then
+    /// nobody waits.
+    fn dial_again<T>(
+        &mut self,
+        now: Duration,
+        record: RecordId,
+        work: impl FnOnce(&mut Redials) -> T,
+    ) -> Option<T> {
+        let work = || {
+            #[cfg(test)]
+            crate::leg::burn(&mut self.fuse);
+            let result = work(&mut self.redials);
+            #[cfg(test)]
+            crate::leg::burn(&mut self.fuse);
+            result
+        };
+        let result = catch_unwind(AssertUnwindSafe(work)).ok();
+        if result.is_none() {
+            self.redials = Redials::default();
+            self.no_answer(now, record, "how often its phone has dialled");
+        }
+        result
     }
 
     fn end_help(&mut self, now: Duration, n: u64, why: Cause, out: &mut Vec<Output>) {
@@ -1287,9 +1383,9 @@ impl Exchange {
         };
         #[cfg(test)]
         let left = office.room;
-        self.legs.retain(|_, known| known.call != n);
+        let before = self.take_legs(n);
         out.append(&mut done);
-        match outcome {
+        let after = match outcome {
             Ok(()) => {
                 self.know(&call);
                 #[cfg(test)]
@@ -1306,16 +1402,35 @@ impl Exchange {
                 out.extend(entry.map(|entry| Output::Journal(Store::Calls, entry)));
                 After::Over
             }
+        };
+        for (leg, known) in &before {
+            if !self.legs.contains_key(leg) {
+                self.has_ended(now, known);
+            }
+        }
+        after
+    }
+
+    fn take_legs(&mut self, n: u64) -> Vec<(LegId, Known)> {
+        let legs = self.legs.extract_if(.., |_, known| known.call == n);
+        legs.collect()
+    }
+
+    /// This leg is over. If it was on a line that has not said so itself, that hears of it now.
+    fn has_ended(&mut self, now: Duration, known: &Known) {
+        if let Some(trunk) = known.line.filter(|_| known.leg.in_signalling) {
+            self.rooms.has_ended(now, trunk);
         }
     }
 
     /// A step has panicked, and its call is lost. The legs are still known as they were before it.
+    /// Two that talk in a call for help go on. If they do not hear each other yet, nobody would tell
+    /// them that they never will, so then it ends, and the phone can dial again.
     fn broken(&mut self, now: Duration, record: Record, was_joined: bool, out: &mut Vec<Output>) {
         self.caught += 1;
         let n = record.n;
         let mut legs = self.legs.values().filter(|known| known.call == n);
-        let is_emergency = |leg: &Leg| leg.id.lane == Lane::Emergency && leg.in_signalling;
-        if !was_joined || !legs.all(|known| is_emergency(&known.leg)) {
+        if !was_joined || !legs.all(Known::is_on_its_own) {
             if let Some(left_out) = self.faults.call_ends.add(now) {
                 tracing::error!(call = n, left_out, "a fault: the call ends");
             }
@@ -1331,7 +1446,7 @@ impl Exchange {
                 let why = Rejection::NotAcceptable;
                 out.push(Output::Signal(SignalOrder::Reject { leg, id, why }));
             }
-            if let Some(id) = known.opens {
+            if let Some(id) = known.opens.take() {
                 out.push(Output::Sound(SoundOrder::Withdraw { leg, id }));
             }
         }
@@ -1369,7 +1484,8 @@ impl Exchange {
             tracing::warn!(
                 %record,
                 left_out,
-                "a call for help ends, because nobody in it could be reached for a long time"
+                "a call for help ends, because nobody in it could be reached or was heard for a \
+                 long time"
             );
         }
     }
@@ -1396,8 +1512,8 @@ impl Exchange {
 
     /// Ends all the legs of a call that is not in any table.
     fn end(&mut self, now: Duration, record: &Record, why: Cause, out: &mut Vec<Output>) {
-        let legs = self.legs.extract_if(.., |_, known| known.call == record.n);
-        for (_, known) in legs {
+        for (_, known) in self.take_legs(record.n) {
+            self.has_ended(now, &known);
             known.leg.end(why, out);
         }
         let entry = record.ended(now, why);

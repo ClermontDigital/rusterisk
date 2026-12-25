@@ -15,7 +15,8 @@ use types::{
 
 use crate::{
     clip::{self, Playing},
-    leg::{Leg, Packet, Problem, Task},
+    complaints::Complaints,
+    leg::{Leg, Packet, Problem, Stray, Task},
     rtcp,
     sdp::Direction,
     way::Peer,
@@ -44,6 +45,13 @@ pub struct Settings {
     pub ports: Vec<u16>,
 }
 
+impl Settings {
+    /// Of this machine.
+    fn addresses(&self) -> impl Iterator<Item = IpAddr> {
+        [Some(self.office), self.public].into_iter().flatten()
+    }
+}
+
 /// What came of one call to `Sound`. The caller empties it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Out {
@@ -59,12 +67,18 @@ pub struct Out {
 pub struct Sound {
     settings: Settings,
     local: Arc<[Net]>,
+    /// All addresses of this machine that we have heard of beside those of the settings.
+    others: Vec<IpAddr>,
+    /// All together.
+    ours: Arc<[IpAddr]>,
     random: Box<dyn Random>,
     /// Behind a pointer, because each packet takes two of them out and puts them back.
     legs: HashMap<LegId, Box<Leg>>,
     ports: Ports,
     /// When something is due for which leg. One for each in the table.
     timers: BTreeSet<(Duration, LegId)>,
+    /// About addresses of lines that are not in their networks.
+    strays: Complaints,
 }
 
 impl Sound {
@@ -72,11 +86,14 @@ impl Sound {
         clip::prepare();
         Self {
             local: settings.local.as_slice().into(),
+            others: Vec::new(),
+            ours: settings.addresses().collect(),
             ports: Ports::new(&settings.ports),
             settings,
             random,
             legs: HashMap::new(),
             timers: BTreeSet::new(),
+            strays: Complaints::default(),
         }
     }
 
@@ -88,6 +105,23 @@ impl Sound {
     /// Our address outside is another one now. Legs that are open keep the one that they have named.
     pub fn public(&mut self, address: Option<IpAddr>) {
         self.settings.public = address;
+        self.update_ours();
+    }
+
+    /// Which addresses this machine has now, such as one in a VPN. The two in the settings count in
+    /// any case. No line can be at one of ours, whatever it names and whatever its list says, or our
+    /// sound could come to a port of another call.
+    pub fn machine(&mut self, addresses: impl IntoIterator<Item = IpAddr>) {
+        self.others = addresses.into_iter().collect();
+        self.update_ours();
+    }
+
+    fn update_ours(&mut self) {
+        let others = self.others.iter().copied();
+        self.ours = self.settings.addresses().chain(others).collect();
+        for leg in self.legs.values_mut() {
+            leg.peer.is_not_at(&self.ours);
+        }
     }
 
     /// `port` is ours. The packet is changed in place.
@@ -131,13 +165,21 @@ impl Sound {
         self.carry_out(now, order, out);
         // Both may have agreed with it.
         if let Some(leg) = about {
-            self.step(leg, None, out, |leg, _, out| {
+            let stray = self.step(leg, None, out, |leg, _, out| {
                 leg.begins_to_listen(now.since_start);
                 leg.begins_to_fill(now.since_start);
                 if leg.begins_to_play(now.since_start) {
                     out.events.push(SoundEvent::Ready { leg: leg.id });
                 }
+                leg.stray.take()
             });
+            if let Some(stray) = stray.flatten() {
+                self.tell_of(now.since_start, leg, stray);
+                if stray.is_used {
+                    let address = stray.address;
+                    out.events.push(SoundEvent::Unlisted { leg, address });
+                }
+            }
         }
     }
 
@@ -196,6 +238,21 @@ impl Sound {
             }
             SoundOrder::Apart { leg } | SoundOrder::Start { leg } => self.not_yet(leg, out),
             SoundOrder::Check { lane, legs } => self.check(now, lane, &legs, out),
+        }
+    }
+
+    /// The networks of a line that somebody has forgotten to write down are found by this.
+    fn tell_of(&mut self, now: Duration, leg: LegId, stray: Stray) {
+        let Stray { address, is_used } = stray;
+        if let Some(unsaid) = self.strays.add(now) {
+            tracing::warn!(
+                unsaid,
+                ?leg,
+                %address,
+                is_used,
+                "a line wants its sound at an address that is not in its networks, or that no line \
+                 can have"
+            );
         }
     }
 
@@ -276,7 +333,7 @@ impl Sound {
                 let peer = Peer::Line {
                     networks,
                     is_emergency: emergency,
-                    ours: [office, public],
+                    ours: Arc::clone(&self.ours),
                     local,
                 };
                 Some((if inside { office } else { public }, peer))

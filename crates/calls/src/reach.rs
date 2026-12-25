@@ -4,13 +4,22 @@
 //! Somebody who cannot speak may be there all the same, and so may somebody whose phone replies to
 //! no question. So an end counts as gone only as long as nothing comes of either, and one end that
 //! is there is enough for both.
+//!
+//! But a machine can say for ever that it is there. So a call from which nothing was heard for as
+//! long as the longest of all others may last is over as well, whatever is replied.
 
 use std::time::Duration;
 
 use types::{
     LegId, Presence, SignalEvent, SoundEvent,
-    limits::{EMERGENCY_ASKED_EVERY, EMERGENCY_UNREACHABLE},
+    limits::{
+        EMERGENCY_ASKED_EVERY, EMERGENCY_QUIET_BEFORE_ASKING, EMERGENCY_UNREACHABLE, LONGEST_CALL,
+    },
 };
+
+/// Sound says again after `EMERGENCY_QUIET_BEFORE_ASKING` that nothing comes. It can be a moment
+/// late.
+const SILENT_FOR: Duration = EMERGENCY_QUIET_BEFORE_ASKING.saturating_add(Duration::from_secs(2));
 
 /// The first end is the one that has called.
 #[derive(Debug)]
@@ -26,6 +35,8 @@ struct End {
     leg: LegId,
     /// When something came from it for the last time.
     seen: Duration,
+    /// The same, but only sound or a report about it.
+    heard: Duration,
     /// Until then, it has sent no sound since.
     silent_until: Duration,
     /// Until then, no question to it had a reply that counts.
@@ -44,8 +55,9 @@ impl Reach {
         self.ends.push(End {
             leg,
             seen: now,
-            silent_until: now,
-            mute_until: now,
+            heard: now,
+            silent_until: Duration::ZERO,
+            mute_until: Duration::ZERO,
         });
     }
 
@@ -58,13 +70,20 @@ impl Reach {
         self.asks_at
     }
 
-    /// Which ends are asked now whether they are there. That is all of them or none.
-    pub fn asks(&mut self, now: Duration) -> Vec<LegId> {
+    /// Which ends are asked now whether they are there. Of one that is heard the reply would say
+    /// nothing new, and a line should get nothing that the call does not need. `hears_caller` is as
+    /// in `is_lost`.
+    pub fn asks(&mut self, hears_caller: bool, now: Duration) -> Vec<LegId> {
         if now < self.asks_at {
             return Vec::new();
         }
         self.begins_to_ask(now);
-        self.ends.iter().map(|end| end.leg).collect()
+        let ends = self.ends.iter().enumerate();
+        let silent = ends.filter(|(n, end)| {
+            let is_silent = now < end.silent_until.saturating_add(SILENT_FOR);
+            is_silent || !is_heard(*n, hears_caller)
+        });
+        silent.map(|(_, end)| end.leg).collect()
     }
 
     pub fn signal(&mut self, event: &SignalEvent, now: Duration) {
@@ -90,9 +109,14 @@ impl Reach {
             return;
         };
         match event {
-            SoundEvent::FirstSound { .. } => end.seen = now,
+            SoundEvent::FirstSound { .. } => {
+                end.seen = now;
+                end.heard = now;
+                end.silent_until = Duration::ZERO;
+            }
             SoundEvent::Quiet { since, .. } => {
                 end.seen = end.seen.max(*since);
+                end.heard = end.heard.max(*since);
                 end.silent_until = now;
             }
             _ => {}
@@ -107,14 +131,26 @@ impl Reach {
     /// Nobody was there for so long that nobody will come back. `hears_caller`: sound listens to
     /// whoever has called. Until it does, nothing can come from there, and nobody says so.
     pub fn is_lost(&self, hears_caller: bool, now: Duration) -> bool {
-        let Some(seen) = self.ends.iter().map(|end| end.seen).max() else {
-            return false;
+        let ends = || {
+            self.ends.iter().enumerate().map(|(n, end)| {
+                let is_heard = is_heard(n, hears_caller);
+                (end, if is_heard { end.silent_until } else { now })
+            })
         };
-        let over = seen.saturating_add(EMERGENCY_UNREACHABLE);
-        self.ends.iter().enumerate().all(|(n, end)| {
-            let is_heard = n > 0 || hears_caller;
-            let silent_until = if is_heard { end.silent_until } else { now };
-            silent_until.min(end.mute_until) >= over
-        })
+        // The last time that somebody was there, and until when it is known that nobody is.
+        let seen = ends().map(|(end, _)| end.seen).max();
+        let unreachable = ends().map(|(end, silent)| silent.min(end.mute_until)).min();
+        let heard = ends().map(|(end, _)| end.heard).max();
+        let silent = ends().map(|(_, silent)| silent).min();
+        let is_over = |last: Option<Duration>, until: Option<Duration>, longest| {
+            let over = last.map(|last| last.saturating_add(longest));
+            over.is_some() && until >= over
+        };
+        is_over(seen, unreachable, EMERGENCY_UNREACHABLE) || is_over(heard, silent, LONGEST_CALL)
     }
+}
+
+/// Whether sound listens to this end.
+fn is_heard(n: usize, hears_caller: bool) -> bool {
+    n > 0 || hears_caller
 }

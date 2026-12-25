@@ -5,6 +5,7 @@ use types::{Clip, ToSend};
 
 use super::{
     emergency::{HELP, play, urgent},
+    places::{One, stranger},
     *,
 };
 
@@ -138,7 +139,7 @@ pub fn called(out: &[Output]) -> Vec<u32> {
 }
 
 impl Bench {
-    fn with_lines(count: u32) -> Self {
+    pub fn with_lines(count: u32) -> Self {
         Self::at(site_with_lines(count))
     }
 
@@ -185,7 +186,7 @@ impl Bench {
         bench
     }
 
-    fn agreed(&mut self, leg: LegId) -> Vec<Output> {
+    pub fn agreed(&mut self, leg: LegId) -> Vec<Output> {
         self.sound(SoundEvent::Agreed { leg, id: U0 })
     }
 
@@ -261,6 +262,7 @@ fn somebody_answers_on_a_line() {
             name: None,
         },
         call: None,
+        may_be_help: false,
         sdp: sdp("ours"),
     });
     let out = bench.ours(ONE, U0);
@@ -467,6 +469,36 @@ fn a_line_whose_sound_is_of_no_use_leaves_its_place_to_the_next_one() {
     let out = bench.fails(TWO);
     assert_eq!(orders(out.clone())[1..], [makes_answer(None), play(HELP)]);
     assert_eq!(entries(&out), [(None, false)]);
+}
+
+/// It can say something of no use while it rings, and then the answer counts.
+#[test]
+fn a_line_is_judged_by_its_answer_and_not_by_what_it_has_said_before() {
+    let begun = || {
+        let mut bench = Bench::one_tried(2);
+        let (leg, early) = (ONE, Some(sdp("useless")));
+        bench.signal(SignalEvent::Rings { leg, early });
+        assert_eq!(bench.unusable(ONE, U0), []);
+        assert_eq!(bench.wait(20), []);
+        bench
+    };
+    let mut bench = begun();
+    bench.answer(ONE);
+    assert_eq!(bench.agreed(ONE), [makes_answer(Some(ONE))]);
+    assert_eq!(bench.ours(HELP, T0)[..2], [joins(ONE), answers()]);
+    bench.ends_with(ONE);
+
+    let over = [end(ONE, Cause::NoCodec), close(ONE)];
+    let next = [over, tries(TWO, HELP)].concat();
+    let mut bench = begun();
+    bench.answer(ONE);
+    assert_eq!(bench.unusable(ONE, U0), next);
+    // With the same words again, or without any, there is nothing left to look at.
+    for again in [None, Some(sdp("useless"))] {
+        let mut bench = begun();
+        let (leg, sdp) = (ONE, again);
+        assert_eq!(bench.signal(SignalEvent::Answered { leg, sdp }), next);
+    }
 }
 
 /// Somebody has answered, and hangs up before the caller could be told. The other line goes on all
@@ -685,6 +717,63 @@ fn whoever_waits_is_called_for_again_and_each_line_has_one_entry() {
     assert_eq!(seconds, (rounds + limits::SENTENCE_TIME).as_secs());
 }
 
+/// Two minutes after the last attempt has ended. That can be one without any reply, or one that
+/// never comes further than its first.
+#[test]
+fn a_call_has_an_end_however_long_each_attempt_takes() {
+    let cases = [
+        (false, [0, 34, 74, 114, 154, 194, 234], 386),
+        (true, [0, 45, 95, 145, 195, 245, 295], 456),
+    ];
+    for (replies, expected, over) in cases {
+        let mut bench = Bench::with_lines(1);
+        let mut out = bench.help();
+        let (mut calls, mut seconds) = (Vec::new(), 0);
+        while !bench.is_empty() {
+            let next = line(calls.len() as u64 + 1);
+            if out.contains(&opens(next)) {
+                assert_eq!(called(&bench.ours(next, U0)), [1]);
+                calls.push(seconds);
+            }
+            let (leg, began) = (line(calls.len() as u64), calls[calls.len() - 1]);
+            if replies && seconds == began + 1 {
+                assert_eq!(bench.signal(SignalEvent::Trying { leg }), []);
+            } else if !replies && seconds == began + 32 {
+                assert_eq!(bench.refuses(leg, 0), [close(leg)]);
+            }
+            if out.contains(&play(HELP)) {
+                assert_eq!(bench.hears_sentence(), [answers()]);
+            }
+            seconds += 1;
+            out = bench.wait(1);
+        }
+        assert_eq!(calls, expected);
+        assert_eq!(seconds, over);
+    }
+
+    // One that rings at last is what the caller hears, for as long as it rings.
+    let mut bench = Bench::one_tried(1);
+    bench.signal(SignalEvent::Trying { leg: ONE });
+    assert!(bench.wait(15).contains(&play(HELP)));
+    bench.hears_sentence();
+    for second in 16..=45 {
+        let out = bench.wait(1);
+        match second {
+            40 => assert_eq!(out, [end(ONE, Cause::NoAnswer), close(ONE)]),
+            45 => assert_eq!(out, tries(TWO, HELP)),
+            _ => assert_eq!(out, []),
+        }
+    }
+    bench.ours(TWO, U0);
+    bench.signal(SignalEvent::Trying { leg: TWO });
+    bench.wait(39);
+    assert_eq!(bench.signal(rings(TWO)), [rings_for_caller()]);
+    assert_eq!(bench.wait(3600), []);
+    bench.answer(TWO);
+    bench.agreed(TWO);
+    bench.ends_with(TWO);
+}
+
 /// A line that rings is not ended by the time after which the sentence ends.
 #[test]
 fn a_line_can_ring_for_ever() {
@@ -755,6 +844,34 @@ fn nothing_ends_a_call_in_which_somebody_has_answered() {
     let expected = [end(HELP, Cause::HungUp), close(HELP), close(ONE)];
     assert_eq!(bench.gone(ONE, Gone::HungUp), expected);
     assert!(bench.is_empty());
+}
+
+/// Such a phone says where it listens only when it has our answer. If something breaks before that,
+/// the two would never hear each other, and nobody would say so.
+#[test]
+fn two_that_do_not_hear_each_other_yet_do_not_go_on_after_a_fault() {
+    for has_replied in [false, true] {
+        let mut bench = Bench::with_lines(1);
+        bench.call_without_offer(HELP);
+        bench.ours(ONE, U0);
+        assert_eq!(entries(&bench.takes(ONE)), [(Some(1), true)]);
+        assert!(bench.is_connected_with(ONE));
+        if has_replied {
+            let (leg, id, sdp) = (HELP, T0, sdp("their answer"));
+            bench.signal(SignalEvent::Accepted { leg, id, sdp });
+        }
+        bench.exchange.fuse = Some(0);
+        let out = bench.signal(rings(ONE));
+        assert_eq!(bench.exchange.caught(), 1);
+        if has_replied {
+            assert_eq!(bench.exchange.pairs.len(), 1);
+            continue;
+        }
+        let why = Cause::NoTrunk;
+        let expected = [end(HELP, why), close(HELP), end(ONE, why), close(ONE)];
+        assert_eq!(out, expected);
+        assert!(bench.is_empty());
+    }
 }
 
 /// To hold the call, or to use another codec, as with any other phone.
@@ -867,10 +984,10 @@ fn only_whoever_hears_the_sentence_gives_way_to_others() {
     bench.refuses(line(3), 486);
     bench.ours(urgent(3), T0);
     bench.ready(urgent(3));
-    assert_eq!(bench.wait(9), []);
+    // The line is tried again later, and this caller has some time left for that.
+    bench.wait(limits::SENTENCE_PROTECTED.as_secs() - 1);
     assert_eq!(bench.help_from(6, STRANGER)[0], end(urgent(6), Cause::Full));
-    // It has heard the sentence whole.
-    bench.wait(2);
+    bench.wait(1);
     let out = bench.help_from(7, STRANGER);
     assert_eq!(out[0], end(urgent(3), Cause::MadeRoom));
 }
@@ -996,6 +1113,135 @@ fn whatever_breaks_nobody_waits_in_silence() {
     assert!(told_no > 0 && connected > 0 && listening > 0);
 }
 
+/// Somebody dials this number at this site, and what looks for a line breaks at once. That can be
+/// before it has begun or after that. With what comes out.
+fn broken_at_the_beginning(site: &Site, number: &str) -> [(Bench, Vec<Output>); 2] {
+    let mut all = Vec::new();
+    for fuse in 0.. {
+        let mut bench = Bench::at(site.clone());
+        bench.exchange.fuse = Some(fuse);
+        let out = bench.call_from(HELP, caller(), number);
+        if bench.exchange.fuse.take().is_some() {
+            break;
+        }
+        // Otherwise the second one begins later.
+        if out.contains(&opens(TWO)) {
+            all.push((bench, orders(out)));
+        }
+    }
+    all.try_into().ok().expect("two places where it breaks")
+}
+
+/// Nobody can say then which line is next. So the caller hears the sentence, and two lines can still
+/// take the call.
+#[test]
+fn if_the_search_breaks_at_the_beginning_two_lines_are_called() {
+    let site = site_with_lines(3);
+    for (mut bench, out) in broken_at_the_beginning(&site, "000") {
+        let both = [tries(ONE, HELP), tries(TWO, HELP)].concat();
+        let sentence = [makes_answer(None), play(HELP)];
+        assert_eq!(out[2..], [both, sentence.to_vec()].concat());
+        assert_eq!(called(&bench.ours(ONE, U0)), [1]);
+        assert_eq!(called(&bench.ours(TWO, U0)), [2]);
+        assert_eq!(bench.hears_sentence(), [answers()]);
+        assert_eq!(bench.signal(rings(TWO)), [rings_for_caller()]);
+        assert_eq!(bench.refuses(ONE, 486), [close(ONE)]);
+        bench.answer(TWO);
+        assert_eq!(bench.agreed(TWO)[0], joins(TWO));
+        bench.ends_with(TWO);
+    }
+
+    // Of the office of the caller, and with room. If there is none, it can have some all the same.
+    let mut site = site_with_lines(4);
+    site.trunks[0].office = OfficeId(2);
+    site.trunks[2].calls = 0;
+    site.emergency.retain(|route| route.trunk != TrunkId(2));
+    let mut full = site_with_lines(2);
+    full.trunks.iter_mut().for_each(|trunk| trunk.calls = 0);
+    for (site, expected) in [(site, [4, 2]), (full, [1, 2])] {
+        for (mut bench, _) in broken_at_the_beginning(&site, "000") {
+            let lines = [ONE, TWO].map(|leg| called(&bench.ours(leg, U0))[0]);
+            assert_eq!(lines, expected);
+        }
+    }
+}
+
+/// From then on nobody ends what is tried, so the call must have an end. A line that rings is never
+/// cut off by that.
+#[test]
+fn a_call_whose_search_has_broken_does_not_go_on_for_ever() {
+    let says_100 = |bench: &mut Bench| {
+        for leg in [ONE, TWO] {
+            bench.ours(leg, U0);
+            assert_eq!(bench.signal(SignalEvent::Trying { leg }), []);
+        }
+    };
+    let is_over = |out: &[Output], cause| {
+        assert_eq!(out[..2], [end(HELP, cause), close(HELP)], "{out:?}");
+    };
+    let site = site_with_lines(2);
+    let sentence = limits::SENTENCE_TIME.as_secs();
+    for (mut bench, _) in broken_at_the_beginning(&site, "000") {
+        says_100(&mut bench);
+        bench.hears_sentence();
+        assert_eq!(bench.wait(sentence - 1), []);
+        is_over(&bench.wait(1), Cause::NoTrunk);
+        assert!(bench.is_empty());
+    }
+    for (mut bench, _) in broken_at_the_beginning(&site, "000") {
+        says_100(&mut bench);
+        bench.hears_sentence();
+        bench.wait(100);
+        bench.signal(rings(ONE));
+        assert_eq!(bench.wait(3600), []);
+        assert_eq!(bench.refuses(ONE, 480), [close(ONE), play(HELP)]);
+        assert_eq!(bench.wait(sentence - 1), []);
+        is_over(&bench.wait(1), Cause::NoTrunk);
+    }
+
+    // The same if there is no sentence for the caller, only sooner.
+    let silent = limits::SENTENCE_AFTER.as_secs();
+    for (mut bench, out) in broken_at_the_beginning(&site, "106") {
+        assert!(!out.contains(&play(HELP)));
+        says_100(&mut bench);
+        assert_eq!(bench.wait(silent - 1), []);
+        is_over(&bench.wait(1), Cause::NoTrunk);
+        assert!(bench.is_empty());
+    }
+    for (mut bench, _) in broken_at_the_beginning(&site, "106") {
+        says_100(&mut bench);
+        bench.refuses(ONE, 486);
+        assert_eq!(bench.signal(rings(TWO)), [progress()]);
+        assert_eq!(bench.wait(300), []);
+        bench.takes(TWO);
+        bench.ends_with(TWO);
+    }
+    for (mut bench, _) in broken_at_the_beginning(&site, "106") {
+        says_100(&mut bench);
+        assert_eq!(bench.refuses(ONE, 486), [close(ONE)]);
+        is_over(&bench.refuses(TWO, 486)[1..], Cause::NoTrunk);
+    }
+
+    // It can also break later.
+    let mut count = 0;
+    for fuse in 0.. {
+        let mut bench = Bench::one_tried(1);
+        bench.wait(1);
+        bench.exchange.fuse = Some(fuse);
+        let out = bench.signal(SignalEvent::Trying { leg: ONE });
+        if bench.exchange.fuse.take().is_some() {
+            break;
+        }
+        if out.contains(&play(HELP)) {
+            count += 1;
+            bench.hears_sentence();
+            assert_eq!(bench.wait(sentence - 1), []);
+            is_over(&bench.wait(1), Cause::NoTrunk);
+        }
+    }
+    assert_eq!(count, 2);
+}
+
 /// An operator can see why which line was tried, once for each call and not for each round. Nothing
 /// there says who has called.
 #[test]
@@ -1046,17 +1292,40 @@ fn the_log_says_once_for_each_call_which_lines_were_tried() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[1].contains("the caller talks on line 1"), "{lines:?}");
 
+    // However many call in vain, whoever is helped is not left out.
+    let lines = log_of(|| {
+        let mut bench = Bench::with_lines(1);
+        for n in 100..200_u8 {
+            bench.dial_only(n.into(), &stranger(n));
+            bench.gone(urgent(n.into()), Gone::Cancelled);
+        }
+        bench.help();
+        let last = line(101);
+        bench.ours(last, U0);
+        bench.takes(last);
+        bench.ends_with(last);
+    });
+    assert_eq!(lines.len(), limits::EMERGENCY_CALLS + 1, "{lines:?}");
+    let last = lines.last().unwrap();
+    assert!(last.contains("the caller talks on line 1"), "{last}");
+
     // Many at once do not push out what else is in the log.
     let lines = log_of(|| {
         let mut bench = Bench::with_lines(1);
-        for n in 1..=1000 {
-            bench.call_from(urgent(n), caller(), "000");
-            bench.gone(urgent(n), Gone::Cancelled);
+        // Each of them at an address of its own.
+        for n in 1..=1001_u16 {
+            if n == 1001 {
+                bench.now += Duration::from_secs(10);
+            }
+            let [high, low] = n.to_be_bytes();
+            let one = One {
+                address: [10, 0, high, low],
+                ..stranger(1)
+            };
+            bench.dial_only(n.into(), &one);
+            bench.gone(urgent(n.into()), Gone::Cancelled);
             bench.now += Duration::from_millis(10);
         }
-        bench.now += Duration::from_secs(10);
-        bench.call_from(urgent(1001), caller(), "000");
-        bench.gone(urgent(1001), Gone::Cancelled);
     });
     let most = limits::EMERGENCY_CALLS;
     assert_eq!(lines.len(), most + 1, "{lines:?}");
