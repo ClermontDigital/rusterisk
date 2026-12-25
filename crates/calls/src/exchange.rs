@@ -99,9 +99,11 @@ impl Known {
     }
 }
 
-/// One phone can cause each of these again and again, and the log has to have room for the rest.
+/// Each of these can come again and again, and the log has to have room for the rest.
 #[derive(Default)]
 struct Faults {
+    same_leg: Complaints,
+    too_many_phones: Complaints,
     no_answer: Complaints,
     call_ends: Complaints,
     record_begins_anew: Complaints,
@@ -321,7 +323,7 @@ impl Exchange {
                     address,
                     seems_gone: false,
                 };
-                self.registered(device, place);
+                self.registered(now, device, place);
             }
             SignalEvent::Unregistered { device } => {
                 self.places.remove(&device);
@@ -418,7 +420,9 @@ impl Exchange {
     fn called(&mut self, now: Duration, arrival: Arrival, out: &mut Vec<Output>) {
         let leg = arrival.leg;
         if self.legs.contains_key(&leg) {
-            tracing::error!(?leg, "a call came in with the ID of another one");
+            if let Some(left_out) = self.faults.same_leg.add(now) {
+                tracing::error!(?leg, left_out, "a call came in with the ID of another one");
+            }
             return;
         }
         // First and alone, so that nothing that breaks in the rest can end a call for help.
@@ -614,12 +618,12 @@ impl Exchange {
         self.last_call
     }
 
-    fn registered(&mut self, device: DeviceId, place: Place) {
+    fn registered(&mut self, now: Duration, device: DeviceId, place: Place) {
         // The site that this phone belongs to may still be on its way, so do not look it up.
         if self.places.len() < limits::PHONES_SIGNED_IN || self.places.contains_key(&device) {
             self.places.insert(device, place);
-        } else {
-            tracing::error!("more phones have signed in than there can be");
+        } else if let Some(left_out) = self.faults.too_many_phones.add(now) {
+            tracing::error!(left_out, "more phones have signed in than there can be");
         }
     }
 
