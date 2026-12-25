@@ -91,6 +91,7 @@ fn offered(world: &mut World, leg: LegId, line: u32, number: ToSend, offer: &str
             name: Some(NAME.into()),
         },
         call: Some(CallId::generate(&mut Repeatable::new(3))),
+        may_be_help: false,
         sdp: sdp(offer),
     });
 }
@@ -246,6 +247,7 @@ fn a_hidden_caller_is_hidden_from_a_line_but_not_from_help() {
                 name: name.map(Into::into),
             },
             call: None,
+            may_be_help: false,
             sdp: sdp(OFFER),
         });
         let invite = world.got_one(PROVIDER, "INVITE");

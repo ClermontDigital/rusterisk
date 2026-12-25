@@ -750,6 +750,7 @@ fn call(world: &mut World, leg: LegId, contact: ContactId) {
             name: Some("Anna \"A\" O'Brien".into()),
         },
         call: None,
+        may_be_help: false,
         sdp: sdp(OFFER),
     });
 }

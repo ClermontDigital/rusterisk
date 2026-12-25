@@ -887,6 +887,7 @@ fn a_page_that_is_removed_loses_its_connection_and_its_call() {
             name: None,
         },
         call: None,
+        may_be_help: false,
         sdp: sdp(OFFER),
     });
     let invite = page_got(&mut world, "INVITE");
