@@ -2,15 +2,11 @@
 //! before it signs in again, and some of them take an hour. Also where each desk phone is at home,
 //! because another start changes nothing about that.
 
-use std::{
-    io,
-    net::{IpAddr, SocketAddr},
-    time::Duration,
-};
+use std::{io, net::SocketAddr, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sip::Home;
-use types::{DeviceId, DigestSum, Now, Registration, Timestamp};
+use types::{DeviceId, DigestSum, Now, Registration, Timestamp, Where};
 
 use crate::files::{self, Files};
 
@@ -34,6 +30,18 @@ pub struct Places {
     pub homes: Vec<Home>,
 }
 
+impl Places {
+    /// The time that each phone has left went on for so long while nobody looked. For how long one
+    /// was missing at its home did not.
+    pub fn go_on(&mut self, time: Duration) {
+        let seconds = u32::try_from(time.as_secs()).unwrap_or(u32::MAX);
+        self.phones.retain_mut(|phone| {
+            phone.seconds_left = phone.seconds_left.saturating_sub(seconds);
+            phone.seconds_left > 0
+        });
+    }
+}
+
 /// A newer engine can say more in it.
 #[derive(Debug, Serialize, Deserialize)]
 struct Content<P> {
@@ -47,7 +55,9 @@ struct Content<P> {
 #[derive(Debug, Serialize, Deserialize)]
 struct HomeInFile {
     device: DeviceId,
-    address: IpAddr,
+    /// An engine that did not know of TLS has written only `address`.
+    #[serde(flatten)]
+    address: Where,
     missing_seconds: u64,
 }
 
@@ -84,8 +94,7 @@ pub struct Phones {
 }
 
 impl Phones {
-    /// Where the last engine has seen phones, with the time that each of them has left. That time
-    /// went on while the engine was gone. For how long a phone was missing at its home did not.
+    /// Where the last engine has seen phones, with the time that each of them has left.
     pub fn read(files: &impl Files, now: Timestamp) -> io::Result<Places> {
         let content: Option<Content<Vec<Registration>>> =
             files::read_json(files, FILE, FILE_BYTES)?;
@@ -104,17 +113,10 @@ impl Phones {
         };
         // Below nothing, the clock is wrong, as on a machine that forgets the time without power.
         // Then the phones keep the time they had, which is an hour at most.
-        let gone_for = now.duration_since(written_at).as_secs().max(0);
-        let gone_for = u32::try_from(gone_for).unwrap_or(u32::MAX);
-        let phones = phones.into_iter().filter_map(|phone| {
-            let seconds_left = phone.seconds_left.checked_sub(gone_for)?;
-            (seconds_left > 0).then_some(Registration {
-                seconds_left,
-                ..phone
-            })
-        });
-        let phones = phones.collect();
-        Ok(Places { phones, homes })
+        let gone_for = Duration::try_from(now.duration_since(written_at)).unwrap_or_default();
+        let mut places = Places { phones, homes };
+        places.go_on(gone_for);
+        Ok(places)
     }
 
     /// The engine has failed with them again and again.
@@ -180,14 +182,15 @@ fn place(phone: &Registration) -> (&DeviceId, &str, SocketAddr, Option<DigestSum
     (device, contact, phone.address, phone.signed_with)
 }
 
-fn address(home: &Home) -> (&DeviceId, IpAddr) {
+fn address(home: &Home) -> (&DeviceId, Where) {
     (&home.device, home.address)
 }
 
 fn was_at_home(phone: &Registration) -> Home {
     Home {
         device: phone.device.clone(),
-        address: phone.address.ip(),
+        // Whoever came over TLS is not in the file.
+        address: Where::Direct(phone.address.ip()),
         missing: Duration::ZERO,
     }
 }
@@ -219,7 +222,7 @@ mod tests {
     fn home(n: u8, missing: u64) -> Home {
         Home {
             device: phone(n, 0).device,
-            address: ([192, 168, 1, 100 + n]).into(),
+            address: Where::Direct([192, 168, 1, 100 + n].into()),
             missing: Duration::from_secs(missing),
         }
     }
@@ -301,6 +304,37 @@ mod tests {
             };
             assert_eq!(found.homes, expected);
         }
+    }
+
+    #[test]
+    fn a_home_over_tls_is_still_one_after_a_start_and_the_older_form_is_none() {
+        let direct = home(1, 7);
+        let front = Home {
+            address: Where::Front(direct.address.ip()),
+            ..home(2, 7)
+        };
+        let files = MadeUp::default();
+        let mut phones = Phones::default();
+        let homes = vec![direct, front];
+        let places = Places {
+            homes: homes.clone(),
+            ..Places::default()
+        };
+        phones.set(at(5, 1000), places, false);
+        phones.save(&files).unwrap();
+        let read = |files: &MadeUp| Phones::read(files, at(0, 1000).wall).unwrap().homes;
+        assert_eq!(read(&files), homes);
+        let content: Option<serde_json::Value> =
+            files::read_json(&files, FILE, FILE_BYTES).unwrap();
+        let mut content = content.unwrap();
+        for home in content["homes"].as_array_mut().unwrap() {
+            let removed = home.as_object_mut().unwrap().remove("encrypted");
+            assert!(removed.is_some());
+        }
+        files::replace_json(&files, FILE, &content).unwrap();
+        let older = read(&files);
+        assert_eq!(older[0], homes[0]);
+        assert_eq!(older[1].address, homes[0].address);
     }
 
     /// Then no place counts, and nothing else is lost.
@@ -395,6 +429,12 @@ mod tests {
             ..home(2, 5)
         };
         assert!(has_home(215, moved.clone()));
+        // Or at the same address by another way.
+        let moved = Home {
+            address: Where::Front(moved.address.ip()),
+            ..moved
+        };
+        assert!(has_home(217, moved.clone()));
         let back = Home {
             missing: Duration::ZERO,
             ..moved

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 
-import type { Platform, ServiceState, Status } from "./api.ts";
+import type { Platform, SecondPlace, ServiceState, Status } from "./api.ts";
 import { emergencyWarning } from "./emergency.ts";
 import {
   APPS,
@@ -116,6 +116,10 @@ test("what the server does not say, or says in new words, is never taken for goo
     { removed_phones: [{ extension: "101" }] },
     { removed_phones: [{ username: "d1" }] },
     { removed_phones: [{ username: "d1", extension: 101 }] },
+    { second_places: "new" },
+    { second_places: [null] },
+    { second_places: [{ username: "d1", extension: "101", address: "192.0.2.7" }] },
+    { second_places: [{ username: "d1", address: "192.0.2.7", also_at: "192.0.2.9" }] },
     { engine_trouble: { kind: "silent" } },
     { engine_trouble: { reason: "No." } },
     { pending: { reason: "", state: "not_applied" } },
@@ -347,18 +351,20 @@ test("nobody is told that calls work when the server does not answer", () => {
   assert.match(server?.text ?? "", /check that it is running and to look at its log\.$/);
   // What is known to have been wrong before is still said, because it may still be so.
   const [again, ...before] = notices(ASIDE, false, [], NONE);
-  assert.deepEqual(again, server);
+  assert.equal(
+    again?.text,
+    `${server?.text} What stands below was so when the server last answered, and may have changed.`,
+  );
   assert.deepEqual(
     before.map(({ id }) => id),
     ["set-aside"],
   );
-  assert.match(before[0]?.text ?? "", /^This was so when the server last answered, and may have/);
   assert.equal(before[0]?.canTryAgain, false, "nobody would hear it");
 });
 
 test("a waiting change says since when, and warns about removed phones", () => {
   const [pending] = notices(WAITING, true, [], NONE, "UTC");
-  assert.match(pending?.title ?? "", /since .*9:30/);
+  assert.match(pending?.title ?? "", /^Changes since .*9:30.* do not work yet$/);
   assert.match(pending?.text ?? "", /The call engine is being told now\./);
   assert.match(pending?.text ?? "", /a phone that was removed may still be able to sign in/);
 });
@@ -776,4 +782,83 @@ test("what several settings have in common is said once", () => {
   const ignored_settings = ["RUSTERISK_SMTP_SERVER", "RUSTERISK_SMTP_USER"];
   const [settings] = notices({ ...FINE, ignored_settings }, true, [], NONE);
   assert.equal(settings?.text.match(/the server sends no email/g)?.length, 1);
+});
+
+const OFFICE = "192.0.2.7";
+const ELSEWHERE = "198.51.100.4";
+const inTwo = (username: string, extension: string, address = OFFICE, also_at = ELSEWHERE) => ({
+  username,
+  extension,
+  address,
+  also_at,
+});
+const hint = (...second_places: SecondPlace[]) =>
+  notices({ ...FINE, second_places }, true, [], NONE);
+
+test("a desk phone that signs in from two places is named, with what the office can do", () => {
+  const [notice, ...others] = hint(inTwo("d1", "101"));
+  assert.deepEqual(others, []);
+  assert.deepEqual(notice, {
+    id: "second-places",
+    title: "A desk phone signs in from two places. Are both yours?",
+    text:
+      "A password in two phones lets only one of them ring at a time. If both are yours, add a " +
+      "desk phone for one of them, and enter the new username and password in it. This notice " +
+      "then goes away after a day. If you do not know the other phone, somebody else can make " +
+      "and take calls with your extension. Add a desk phone to it, enter the new username and " +
+      "password in your phone, and then remove the one with the username that is named here.",
+    items: [`The phone d1 of extension 101, from the network addresses ${OFFICE} and ${ELSEWHERE}`],
+    areRestless: true,
+  });
+});
+
+test("phones between the same two addresses are named together, whichever comes first", () => {
+  const third = "2001:db8::5";
+  const now = [inTwo("d9", "1002"), inTwo("d2", "102", third), inTwo("d1", "101")];
+  const [notice] = hint(...now);
+  assert.equal(notice?.title, "3 desk phones sign in from two places. Are they all yours?");
+  assert.deepEqual(notice?.items, [
+    `2 phones, all from the network addresses ${OFFICE} and ${ELSEWHERE}: d1 of extension 101 ` +
+      "and d9 of extension 1002",
+    `The phone d2 of extension 102, from the network addresses ${ELSEWHERE} and ${third}`,
+  ]);
+  // Each of them has moved to its other address, and nothing is new for whoever hears it.
+  const later = now.map((phone) => ({
+    ...phone,
+    address: phone.also_at,
+    also_at: phone.address,
+  }));
+  assert.deepEqual(hint(...later.reverse()), [notice]);
+  const two = hint(inTwo("d2", "101"), inTwo("d1", "101"));
+  assert.deepEqual(two, hint(inTwo("d1", "101"), inTwo("d2", "101")));
+});
+
+test("there can be more phones in two places than the engine names", () => {
+  const phones = Array.from({ length: 20 }, (_, at) =>
+    inTwo(`d${at}`, `${101 + at}`, `192.0.2.${at}`),
+  );
+  const [all] = hint(...phones);
+  const TWO = "desk phones sign in from two places. Are they all yours?";
+  assert.equal(all?.title, `At least 20 ${TWO}`);
+  assert.equal(all?.items?.length, 20, "nowhere else can anybody see the others");
+  assert.equal(hint(...phones.slice(1))[0]?.title, `19 ${TWO}`);
+  const more = Array.from({ length: 5 }, (_, at) => inTwo(`e${at}`, "999", `192.0.2.${100 + at}`));
+  const [tooMany] = hint(...more, ...phones);
+  assert.equal(tooMany?.title, `At least 25 ${TWO}`);
+  assert.equal(tooMany?.items?.length, 21);
+  assert.deepEqual(tooMany?.items?.slice(0, 20), all?.items);
+  assert.equal(tooMany?.items?.at(-1), "5 more");
+  // The number is a limit of the engine.
+  const limits = readFileSync(new URL("../../crates/types/src/limits.rs", import.meta.url), "utf8");
+  assert.match(limits, /SECOND_PLACES_TOLD: usize = 20;/);
+});
+
+test("two places are a hint, after all that is wrong, and only while that is known", () => {
+  const second_places = [inTwo("d1", "101")];
+  const status: Status = { ...FINE, journal: "failing", mail: "failing", second_places };
+  assert.deepEqual(ids(status, true, [], NONE), ["journal", "mail", "second-places"]);
+  assert.deepEqual(ids({ ...FINE, second_places }, false, [], NONE), ["server"]);
+  for (const second_places of [null, []]) {
+    assert.deepEqual(ids({ ...FINE, second_places }, true, [], NONE), []);
+  }
 });

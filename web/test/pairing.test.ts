@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 import type { Device, Platform, ServiceState, Status } from "../src/api.ts";
+import { learnServerTime } from "../src/clock.ts";
 import { APPS } from "../src/engine.ts";
 import {
   FINE,
@@ -15,6 +16,7 @@ import {
   RECEPTION,
   Refused,
   server,
+  sleep,
   until,
   words,
 } from "./page.ts";
@@ -304,6 +306,77 @@ test("the dialog says that a code was not used once it has looked after its end"
   await until("the page has looked again and again", () => list.looks > before + 5);
   assert.ok(!page.says(NOTHING));
   list.now = answers["GET extensions"];
+  await page.sees(NOTHING);
+  await page.click(CANCEL);
+  await until("it is closed", () => !page.dialog());
+});
+
+test("a code is not said to be unused while it may still be good for the server", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const NOTHING = "Nothing was paired with it.";
+  const { answers } = site();
+  let looks = 0;
+  const page = open("/extensions/101", {
+    ...answers,
+    "GET extensions": (...asked) => {
+      looks += 1;
+      return answers["GET extensions"]?.(...asked);
+    },
+    "POST extensions/101/pairing": () => ({
+      ...PAIRING,
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    }),
+  });
+  await showCode(page);
+  // The clock of this page can be wrong by more than this.
+  pass(603_000);
+  await page.sees("This code is too old.");
+  const before = looks;
+  await until("the page has looked again and again", () => looks > before + 5);
+  assert.ok(!page.says(NOTHING));
+  pass(4_000);
+  await page.sees(NOTHING);
+  await page.click(CANCEL);
+  await until("it is closed", () => !page.dialog());
+});
+
+test("a clock that is set ahead does not make a good code an unused one", async (t) => {
+  const AHEAD = 1_200_000;
+  t.after(() => {
+    mock.restoreAll();
+    learnServerTime(new Date(Date.now()).toUTCString(), Date.now(), Date.now());
+  });
+  await nextLook();
+  const NOTHING = "Nothing was paired with it.";
+  const { answers } = site();
+  const next = held(() => null);
+  let isAhead = false;
+  let looks = 0;
+  const page = open("/extensions/101", {
+    ...answers,
+    "GET extensions": async () => {
+      if (isAhead) looks += 1;
+      if (looks > 1) await next.answer({}, {});
+      const time = new Date(Date.now() - (isAhead ? AHEAD : 0));
+      return Response.json([RECEPTION], { headers: { Date: time.toUTCString() } });
+    },
+    "POST extensions/101/pairing": () => ({
+      ...PAIRING,
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    }),
+  });
+  await showCode(page);
+  isAhead = true;
+  // Only the clock on the wall jumps.
+  sleep(AHEAD);
+  await until("a look with the wrong time is over", () => looks === 2);
+  // Now it is too old, by a little. No other look can have put anything right.
+  pass(602_000);
+  await page.sees("This code is too old.");
+  assert.ok(!page.says(NOTHING));
+  next.release();
+  pass(5_000);
   await page.sees(NOTHING);
   await page.click(CANCEL);
   await until("it is closed", () => !page.dialog());
