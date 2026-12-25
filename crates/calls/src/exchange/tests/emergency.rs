@@ -403,6 +403,30 @@ fn nothing_else_ends_it() {
     assert_eq!(orders(bench.wait(1)), over());
 }
 
+/// Nor does the line give it to anybody else. It hears that, whatever breaks on the way.
+#[test]
+fn a_line_cannot_give_a_call_for_help_away() {
+    let line = LegId {
+        maker: Maker::Exchange,
+        ..HELP
+    };
+    for (fuse, leg) in [None, Some(0), Some(1), Some(2), Some(3)]
+        .into_iter()
+        .flat_map(|fuse| [(fuse, line), (fuse, HELP)])
+    {
+        let mut bench = Bench::with_lines(1);
+        bench.call_from(HELP, caller(), "000");
+        assert!(bench.exchange.legs.contains_key(&line));
+        bench.exchange.fuse = fuse;
+        let (to, joining) = (Dialled::parse("102").unwrap(), None);
+        let out = bench.signal(SignalEvent::Transfer { leg, to, joining });
+        let result = Err(Cause::NotAllowed);
+        let refused = Output::Signal(SignalOrder::TransferResult { leg, result });
+        let said = out.iter().filter(|it| **it == refused).count();
+        assert_eq!(said, 1, "{fuse:?} {leg:?} {out:?}");
+    }
+}
+
 #[test]
 fn at_the_end_of_the_program_it_is_over() {
     let mut bench = Bench::listening();
