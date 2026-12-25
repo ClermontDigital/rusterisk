@@ -17,7 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .certificates import AUTHORITY
-from .crowd import BURST, NEXT, PLACES, UNFINISHED, Browser
+from .crowd import BURST, NEXT, PLACES, UNFINISHED, Browser, is_open
 from .host import host, kill, start, stop
 from .memory import SEEN
 from .office import NAME, Office
@@ -44,9 +44,9 @@ BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
 AWAY = 5  # seconds that a front waits for whoever is behind it
 A_VISITOR_EACH = 0.25  # seconds
-# Seconds without a byte that somebody has taken, until the server ends the connection. Then the front
-# still sends what waits, for so long.
-SERVER_LETS_GO, FRONT_LETS_GO = 30, 10
+# Seconds that a client has to take more of an answer, and those after which the front ends every
+# connection on which no byte has passed.
+A_PAUSE, A_MINUTE = 30, 60
 MORE = 100_000  # bytes. There is not so much room on the way to the server
 # From the end of a full front until the next one is full: one until the server has its places back,
 # one until somebody counts as stuck, and the rest to come. Those are 64 from each address at once.
@@ -400,40 +400,39 @@ def who_waited(visits, gone, away):
 
 
 def nobody_reads(office):
-    """One of the crowd, all alone. It has a place at the front and one at the server, and goes on
-    asking until it has neither.
+    """One of the crowd, all alone. It has a place at each of them for a minute at most, and nobody
+    waits because of it. That the server has its place back at once when the front lets go, the next
+    test shows for a whole crowd.
+
+    After 30 seconds the server asks the kernel whether there is room for more. The kernel has some if
+    the front has emptied one of its pieces since. Then the server waits for as long again, and the
+    front may be the first to let go.
     """
     asset, _ = the_largest(office)
     browser = Browser("", "front", asset)
     wait_until(browser.ask, 10, "nothing to go any more")
     stuck_at, enough = browser.went_at, browser.sent + MORE
-    heard = []
-
-    def is_heard_again():
-        """What it says has nobody to go to now, so the front takes it all."""
-        with contextlib.suppress(ssl.SSLWantWriteError):
-            while browser.sent < enough:
-                browser.send()
-                heard.append(time.monotonic())
-        return browser.sent >= enough
+    others, heard = [], []
 
     def is_let_go():
-        try:
-            browser.send()
-        except ssl.SSLWantWriteError:
-            pass
-        except OSError:
-            return True
-        return False
+        others.append(somebody_else("front", asset))
+        time.sleep(A_VISITOR_EACH)
+        # Once the server has let go, what it says has nobody to go to, and the front takes it all.
+        with contextlib.suppress(OSError):
+            while browser.sent < enough:
+                browser.send()
+                heard.append(browser.went_at)
+        return not is_open(browser.connection)
 
-    wait_until(is_heard_again, SERVER_LETS_GO + 5, "the server to let go of it")
-    alone_at = heard[0]
-    wait_until(is_let_go, FRONT_LETS_GO + 5, "the front to let go of it")
-    server, front = alone_at - stuck_at, time.monotonic() - alone_at
+    wait_until(is_let_go, A_MINUTE + 5, "the front to let go of it")
+    took = time.monotonic() - stuck_at
     browser.connection.close()
-    check(abs(server - SERVER_LETS_GO) < 3, f"the server let go of it after {server:.1f} s")
-    check(abs(front - FRONT_LETS_GO) < 2, f"the front let go of it after {front:.1f} s more")
-    return f"the server let go of it after {server:.1f} s, and the front {front:.1f} s later"
+    check(took >= A_PAUSE, f"it was let go after {took:.1f} s, and has {A_PAUSE} to go on reading")
+    check(took < A_MINUTE + 2, f"the front let go of it only after {took:.1f} s")
+    alone = browser.sent >= enough
+    return ((f"the server let go of it after {heard[0] - stuck_at:.1f} s, and " if alone else "") +
+            f"the front let go of it after {took:.1f} s\nmeanwhile, somebody else had a page "
+            f"{len(others)} times, after {median_and_most(others)}")
 
 
 def full_front_is_killed(office, again):
