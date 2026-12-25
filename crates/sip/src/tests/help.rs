@@ -280,3 +280,13 @@ fn an_answer_among_other_parts() {
         SignalEvent::Accepted { leg, id, sdp },
     ]);
 }
+
+/// Some phones show what stands behind the code.
+#[test]
+fn whoever_calls_for_help_can_read_that_nobody_is_there() {
+    let more = format!("{CONTACT}{}", with_body(OFFER));
+    let (mut world, caller, _) = calls(NUMBER, &more);
+    world.end(caller.leg, Cause::NoTrunk);
+    let no = world.got_one(ANNA_AT, "503");
+    assert_eq!(no.start(), "SIP/2.0 503 Not Connected");
+}

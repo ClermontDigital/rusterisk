@@ -275,10 +275,11 @@ pub const OUTSIDE_RINGS: Duration = Duration::from_secs(2 * 60);
 /// What an answered call counts at least, however short it is. A call to a 13 number costs the same
 /// after a second.
 pub const LEAST_MINUTES: u32 = 2;
-/// A request of ours that is larger would arrive in pieces, and some networks lose those. A call to
-/// emergency services goes out all the same. Not measured, the network decides.
+/// Of a call that we begin on a line. A larger one would arrive in pieces, and some networks lose
+/// those. A call to emergency services goes out all the same, and nothing holds our later requests
+/// in a call to this. Not measured, the network decides.
 pub const OWN_REQUEST_BYTES: usize = 1300;
-/// What a request to a line needs for its signature. One without a signature is shorter by this.
+/// What is kept free in it for its signature: the name of the caller goes first.
 pub const SIGNATURE_BYTES: usize = 300;
 /// The longest ordinary call to the outside in a build for trials, which can call one number.
 pub const TRIAL_CALL: Duration = Duration::from_secs(10 * 60);
