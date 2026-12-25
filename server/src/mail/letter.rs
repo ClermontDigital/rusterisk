@@ -340,9 +340,9 @@ impl Caretaker {
                 "The call engine and the server do not work together",
                 format!(
                     "{reason} The trouble began on {since}.\n\n\
-                     The call engine runs, so this does not stop desk phones or calls. But no \
-                     change reaches it, so a phone that was removed may still work, and an app may \
-                     not be woken for a call.\n\n\
+                     This alone does not stop desk phones or calls. To be sure, try a call. No \
+                     change reaches the engine, so a phone that was removed may still work, and an \
+                     app may not be woken for a call.\n\n\
                      Somebody on the machine has to repair that.\n\n"
                 ),
             ),
@@ -694,7 +694,7 @@ mod tests {
             assert!(text.contains("for ten minutes without a break"), "{text}");
             let has_reason = text.starts_with("Look at the log. ");
             assert_eq!(has_reason, subject != gone, "{text}");
-            let goes_on = text.contains("does not stop desk phones or calls");
+            let goes_on = text.contains("not stop desk phones or calls. To be sure, try a call.");
             assert_eq!(goes_on, subject == runs, "{text}");
             let warns = text.contains("emergency, call from a mobile phone");
             assert_eq!(warns, subject != runs, "{text}");
