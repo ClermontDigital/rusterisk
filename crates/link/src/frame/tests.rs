@@ -605,17 +605,22 @@ fn an_entry_of_a_newer_engine_is_kept() {
     assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Err(expected));
 }
 
-/// Such as one who came in by a way that this server does not know yet. What comes after that entry
-/// is read as always.
+/// Such as a caller who came in by a way that this server does not know yet, or a new reason why a
+/// call ended. What comes after that entry is read as always.
 #[test]
-fn a_caller_that_only_a_newer_engine_knows_holds_up_nothing() {
-    let entry = concat!(
+fn a_word_that_only_a_newer_engine_knows_holds_up_nothing() {
+    let caller = concat!(
         r#"{"Emergency":{"address":"203.0.113.9","by":{"StrangerByMast":"d3f9c2a81b7e4d605"},"#,
         r#""connected":false,"dialled":"000","office":null,"#,
         r#""record":"00112233445566778899aabbccddeeff","tried":null}}"#,
     );
-    let read = |entry: &str| {
-        let journal = r#"{"Journal":{"store":"Emergency","seq":1,"at":"2026-12-24T01:00:00Z","#;
+    let reason = concat!(
+        r#"{"Ended":{"rang":0,"record":"00112233445566778899aabbccddeeff","#,
+        r#""talked":0,"why":"LineFull"}}"#,
+    );
+    let read = |store: Store, entry: &str| {
+        let journal =
+            format!(r#"{{"Journal":{{"store":"{store:?}","seq":1,"at":"2026-12-24T01:00:00Z","#);
         let json = format!(r#"{journal}"entry":{entry}}}}}"#);
         let mut reader = Reader::<Event>::new();
         reader.add(&frame(json.as_bytes()));
@@ -624,15 +629,25 @@ fn a_caller_that_only_a_newer_engine_knows_holds_up_nothing() {
         assert_eq!(reader.next().unwrap(), Some(Ok(Event::Alive)));
         first
     };
-    let expected = Unreadable::Entry {
-        store: Store::Emergency,
-        seq: 1,
-        at: "2026-12-24T01:00:00Z".parse().unwrap(),
-        json: entry.into(),
-    };
-    assert_eq!(read(entry), Err(expected));
-    // Nothing else in it was wrong.
-    assert!(read(&entry.replace("StrangerByMast", "StrangerOverTls")).is_ok());
+    for (store, entry, unknown, known) in [
+        (
+            Store::Emergency,
+            caller,
+            "StrangerByMast",
+            "StrangerOverTls",
+        ),
+        (Store::Calls, reason, "LineFull", "DeviceFull"),
+    ] {
+        let expected = Unreadable::Entry {
+            store,
+            seq: 1,
+            at: "2026-12-24T01:00:00Z".parse().unwrap(),
+            json: entry.into(),
+        };
+        assert_eq!(read(store, entry), Err(expected));
+        // Nothing else in it was wrong.
+        assert!(read(store, &entry.replace(unknown, known)).is_ok());
+    }
 }
 
 #[test]
