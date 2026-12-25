@@ -640,9 +640,16 @@ fn how_soon_a_missing_reply_counts() {
         let questions = world.got(BEN_AT);
         assert!(questions.iter().all(|got| got.what() == "OPTIONS"));
         world.wait(seconds - 0.1);
+        world.packets.clear();
         world.events.clear();
         world.send(BEN_AT, &questions[0].reply("200 OK", "", ""));
         assert_eq!(world.event(), asked(leg, Presence::Replied));
+
+        // The end of the call has all its time, whichever call it is.
+        world.phones_say_yes = true;
+        world.end(leg, Cause::HungUp);
+        world.got_one(BEN_AT, "BYE");
+        assert_eq!(world.repeats(40.0, BEN_AT), each(&OFTEN, "BYE"));
     }
 }
 
@@ -738,15 +745,20 @@ fn a_phone_whose_device_is_signed_in_elsewhere_is_mute() {
 fn a_silence_from_before_the_device_was_elsewhere_does_not_count() {
     for stays in [true, false] {
         let (mut world, mut ben, leg) = (new_world(), Phone::ben(), leg(1));
-        let contact = ben.register(&mut world);
+        let mut contact = ben.register(&mut world);
         ben_answers(&mut world, leg, contact);
-        becomes_silent(&mut world, contact);
-        assert_eq!(without_a_reply(&mut world, leg).0, Presence::Gone);
-        is_elsewhere(&mut world, &mut ben, true);
-        if !stays {
-            is_elsewhere(&mut world, &mut ben, false);
+        // The second time is within the same hour, so the log does not mention it.
+        for starts in [3, 4] {
+            becomes_silent(&mut world, contact);
+            assert_eq!(without_a_reply(&mut world, leg).0, Presence::Gone);
+            is_elsewhere(&mut world, &mut ben, true);
+            if !stays {
+                is_elsewhere(&mut world, &mut ben, false);
+            }
+            assert_eq!(without_a_reply(&mut world, leg).0, Presence::Mute);
+            (ben.at, ben.starts) = (BEN_AT.into(), starts);
+            contact = renews(&mut world, &mut ben);
         }
-        assert_eq!(without_a_reply(&mut world, leg).0, Presence::Mute);
     }
 }
 
@@ -976,8 +988,11 @@ fn a_phone_has_begun_anew_only_with_a_new_name_at_the_same_address() {
     replies_after(&mut world, 0.0);
     replies_after(&mut world, 8.0);
     let mut other = Phone::new(BEN, "ben's", "192.168.1.99:5060");
-    other.starts = 3;
-    other.register(&mut world);
+    for starts in [3, 4] {
+        other.starts = starts;
+        other.register(&mut world);
+    }
+    does_not_know_the_call(&mut world, leg, Presence::Replied);
     renews(&mut world, &mut ben);
     does_not_know_the_call(&mut world, leg, Presence::Replied);
     starts_again(&mut world);
