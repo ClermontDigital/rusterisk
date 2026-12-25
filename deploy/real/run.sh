@@ -1138,7 +1138,7 @@ if [ "$part" = replace ]; then
   want 'nobody can say whether a call to 000 is up on the new engine: it stays, and .env names the old one' \
     "$? $(engine)" '1 yes f e'
   has 'it says what .env names, where to look, how to keep it and how to go back' "$W/out" \
-    "Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $F   It runs already, so that ends no call. To go back: ./replace engine $E"
+    "Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $F   It runs already, so that ends no call, whatever its question says. To go back: ./replace engine $E"
   want 'and it does not say that the old one comes back' "$(grep -c 'The old one' "$W/out")" 0
   swap yes engine "$E"
   want 'then the way back that it names' "$? $(engine)" '0 yes e e'
