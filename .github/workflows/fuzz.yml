@@ -40,6 +40,8 @@ jobs:
             target: problem
           - part: front
             target: certificates
+          - part: types
+            target: state
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-20
       SYSTEM: x86_64-unknown-linux-gnu
