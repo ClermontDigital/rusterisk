@@ -19,7 +19,10 @@ use crate::{
     help,
     leg::{End, Leg, Office, Place},
     places::{Listener, New, Room, Stage, Who},
-    plan::{OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner, plan},
+    plan::{
+        ForHelp, OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner,
+        plan,
+    },
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
     redials::Redials,
@@ -899,7 +902,11 @@ impl Exchange {
                     (true, true) => help::Room::CanBeMade,
                     (true, false) => help::Room::Full,
                 };
-                (room, can_make)
+                ForHelp {
+                    room,
+                    can_guess: can_make,
+                    has_just_ended: exchange.rooms.has_just_ended(now, trunk.id),
+                }
             })
         });
         // If that breaks, the next step asks again.
@@ -1332,9 +1339,9 @@ impl Exchange {
         };
         #[cfg(test)]
         let left = office.room;
-        self.legs.retain(|_, known| known.call != n);
+        let before = self.take_legs(n);
         out.append(&mut done);
-        match outcome {
+        let after = match outcome {
             Ok(()) => {
                 self.know(&call);
                 #[cfg(test)]
@@ -1351,6 +1358,24 @@ impl Exchange {
                 out.extend(entry.map(|entry| Output::Journal(Store::Calls, entry)));
                 After::Over
             }
+        };
+        for (leg, known) in &before {
+            if !self.legs.contains_key(leg) {
+                self.has_ended(now, known);
+            }
+        }
+        after
+    }
+
+    fn take_legs(&mut self, n: u64) -> Vec<(LegId, Known)> {
+        let legs = self.legs.extract_if(.., |_, known| known.call == n);
+        legs.collect()
+    }
+
+    /// This leg is over. If it was on a line that has not said so itself, that hears of it now.
+    fn has_ended(&mut self, now: Duration, known: &Known) {
+        if let Some(trunk) = known.line.filter(|_| known.leg.in_signalling) {
+            self.rooms.has_ended(now, trunk);
         }
     }
 
@@ -1441,8 +1466,8 @@ impl Exchange {
 
     /// Ends all the legs of a call that is not in any table.
     fn end(&mut self, now: Duration, record: &Record, why: Cause, out: &mut Vec<Output>) {
-        let legs = self.legs.extract_if(.., |_, known| known.call == record.n);
-        for (_, known) in legs {
+        for (_, known) in self.take_legs(record.n) {
+            self.has_ended(now, &known);
             known.leg.end(why, out);
         }
         let entry = record.ended(now, why);

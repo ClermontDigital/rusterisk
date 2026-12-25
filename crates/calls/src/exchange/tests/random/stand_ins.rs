@@ -200,7 +200,13 @@ impl Sip {
             (Does::Ring { early }, State::IsCalled) => self.ring(leg, early),
             (Does::Answer { can }, State::IsCalled) => self.answer(leg, can),
             (Does::Refuse(why), State::IsCalled) => {
-                let code = 0;
+                let code = match why {
+                    Refusal::Busy => 486,
+                    Refusal::Declined => 603,
+                    Refusal::NoCodec => 488,
+                    Refusal::Unavailable => 503,
+                    _ => 0,
+                };
                 self.end(leg, SignalEvent::Refused { leg, code, why });
             }
             (Does::End(why), _) => self.end(leg, SignalEvent::Gone { leg, why }),

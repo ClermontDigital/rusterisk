@@ -18,6 +18,7 @@ const fn line(trunk: TrunkId, office: OfficeId) -> Line {
         has_route: true,
         room: Room::Free,
         can_guess: false,
+        has_just_ended: false,
     }
 }
 
@@ -111,6 +112,7 @@ fn every_line_has_its_place_in_the_order() {
         has_route,
         room,
         can_guess: false,
+        has_just_ended: false,
     };
     let lines = [
         of(1, FAR, true, Room::Full),
@@ -178,6 +180,7 @@ fn a_slow_line_goes_on_beside_the_next_one() {
     let mut bench = Bench::trying(desk(), &lines);
     bench.until(1.9);
     assert_eq!(bench.hears(A, News::Replies), []);
+    assert_eq!(bench.until(4.9), []);
     assert_eq!(bench.until(9.9), [(5.0, begins(B, Why::DoesNotRing))]);
     // The first answer wins, whoever began first.
     let expected = [Step::Connect(B), ends(A, Why::OtherAnswered)];
@@ -569,24 +572,48 @@ fn a_line_that_refuses_although_it_is_free_is_tried_three_times_more() {
         makes_room: true,
         why: Why::Refused(code),
     };
-    let all = [line(A, HOME), line(B, HOME), line(C, HOME)];
+    let sentence = Step::Sentence(Why::NoneLeft);
+    // As long as another line of the office has room, nobody else's call ends. But that comes
+    // before another office.
+    let all = [line(A, HOME), line(B, HOME), line(C, AWAY), line(D, FAR)];
     let mut bench = Bench::trying(desk(), &all);
-    assert_eq!(bench.hears(A, News::Refuses(486)), [makes_room(A, 486)]);
-    for seconds in [0.5, 1.0] {
-        assert_eq!(bench.hears(A, News::Refuses(486)), []);
-        let again = begins(A, Why::TriesAgain);
-        assert_eq!(bench.until(seconds), [(seconds, again)]);
-    }
-    // On two lines at most.
     let next = begins(B, Why::Refused(486));
     assert_eq!(bench.hears(A, News::Refuses(486)), [next]);
-    assert_eq!(bench.hears(B, News::Refuses(600)), [makes_room(B, 600)]);
-    assert_eq!(
-        bench.hears(B, News::Refuses(404)),
-        [begins(C, Why::Refused(404))]
-    );
-    let sentence = Step::Sentence(Why::NoneLeft);
-    assert_eq!(bench.hears(C, News::Refuses(486)), [sentence]);
+    assert_eq!(bench.hears(B, News::Refuses(486)), [makes_room(B, 486)]);
+    for seconds in [0.5, 1.0] {
+        assert_eq!(bench.hears(B, News::Refuses(486)), []);
+        let again = begins(B, Why::TriesAgain);
+        assert_eq!(bench.until(seconds), [(seconds, again)]);
+    }
+    let next = begins(C, Why::Refused(486));
+    assert_eq!(bench.hears(B, News::Refuses(486)), [next]);
+    // Of other offices, all are alike.
+    let next = begins(D, Why::Refused(486));
+    assert_eq!(bench.hears(C, News::Refuses(486)), [next]);
+    assert_eq!(bench.hears(D, News::Refuses(600)), [makes_room(D, 600)]);
+    assert_eq!(bench.hears(D, News::Refuses(404)), [sentence]);
+    // One that is full would cost somebody a call as well.
+    let full = Line {
+        room: Room::CanBeMade,
+        ..line(B, HOME)
+    };
+    let mut bench = Bench::trying(desk(), &[line(A, HOME), full]);
+    assert_eq!(bench.hears(A, News::Refuses(486)), [makes_room(A, 486)]);
+
+    // On two lines at most.
+    let all = [line(A, HOME), line(B, HOME), line(C, HOME), line(D, AWAY)];
+    let mut bench = Bench::trying(desk(), &all);
+    assert_eq!(bench.until(2.0), [(2.0, begins(B, Why::Silent))]);
+    let next = begins(C, Why::Refused(486));
+    assert_eq!(bench.hears(A, News::Refuses(486)), [next]);
+    for trunk in [B, C] {
+        let steps = bench.hears(trunk, News::Refuses(503));
+        assert_eq!(steps, [makes_room(trunk, 503)]);
+    }
+    assert_eq!(bench.hears(B, News::Refuses(404)), []);
+    let next = begins(D, Why::Refused(404));
+    assert_eq!(bench.hears(C, News::Refuses(404)), [next]);
+    assert_eq!(bench.hears(D, News::Refuses(486)), [sentence]);
 
     // Only in the first round.
     let one = [line(A, HOME)];
@@ -602,6 +629,63 @@ fn a_line_that_refuses_although_it_is_free_is_tried_three_times_more() {
         assert_eq!(bench.hears(A, News::Refuses(code)), [sentence], "{code}");
     }
     let mut bench = Bench::trying(desk(), &one);
+    bench.hears(A, News::Rings);
+    assert_eq!(bench.hears(A, News::Refuses(486)), [sentence]);
+}
+
+/// Whoever hangs up and dials again finds the last call there. The provider needs a moment to see
+/// that it is over, and until then nobody else's call has to end.
+#[test]
+fn a_line_whose_last_call_has_just_ended_is_tried_twice_more() {
+    let twice_more = |bench: &mut Bench, from: f64| {
+        for seconds in [from + 0.5, from + 1.0] {
+            assert_eq!(bench.hears(A, News::Refuses(486)), []);
+            assert_eq!(bench.until(seconds - 0.1), []);
+            let again = begins(A, Why::TriesAgain);
+            assert_eq!(bench.until(seconds), [(seconds, again)]);
+        }
+    };
+    let has_ended = |can_guess| Line {
+        has_just_ended: true,
+        can_guess,
+        ..line(A, HOME)
+    };
+    let sentence = Step::Sentence(Why::NoneLeft);
+    let mut bench = Bench::trying(desk(), &[has_ended(false)]);
+    twice_more(&mut bench, 0.0);
+    assert_eq!(bench.hears(A, News::Refuses(486)), [sentence]);
+    // The next round does the same once more.
+    assert_eq!(bench.until(11.0), [(11.0, begins(A, Why::NewRound))]);
+    twice_more(&mut bench, 11.0);
+    assert_eq!(bench.hears(A, News::Refuses(486)), []);
+    assert_eq!(bench.until(20.0), []);
+
+    // If that does not help, an ordinary call ends.
+    let mut bench = Bench::trying(desk(), &[has_ended(true)]);
+    twice_more(&mut bench, 0.0);
+    let makes_room = Step::Try {
+        trunk: A,
+        makes_room: true,
+        why: Why::Refused(486),
+    };
+    assert_eq!(bench.hears(A, News::Refuses(486)), [makes_room]);
+    twice_more(&mut bench, 1.0);
+    assert_eq!(bench.hears(A, News::Refuses(486)), [sentence]);
+
+    // Another line of the office does not have to wait for it, and another office does.
+    for (office, is_next) in [(HOME, true), (AWAY, false)] {
+        let mut bench = Bench::trying(desk(), &[has_ended(true), line(B, office)]);
+        let steps = bench.hears(A, News::Refuses(486));
+        let next = [begins(B, Why::Refused(486))];
+        assert_eq!(steps, next[..usize::from(is_next)]);
+    }
+
+    // The number does not speak of room, or it has rung.
+    for code in [0, 302, 404, 604] {
+        let mut bench = Bench::trying(desk(), &[has_ended(true)]);
+        assert_eq!(bench.hears(A, News::Refuses(code)), [sentence], "{code}");
+    }
+    let mut bench = Bench::trying(desk(), &[has_ended(true)]);
     bench.hears(A, News::Rings);
     assert_eq!(bench.hears(A, News::Refuses(486)), [sentence]);
 }
