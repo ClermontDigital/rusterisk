@@ -3,7 +3,7 @@
 use link::{Entry, Store};
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, Row, SqliteConnection, sqlite::SqliteConnectOptions};
-use types::{Caller, Dialled, RecordId, WayIn};
+use types::{Caller, Dialled, RecordId, WayIn, Where};
 
 use crate::support::{TestServer, until};
 
@@ -95,7 +95,7 @@ async fn the_page_activity_gets_what_it_asks_for() {
         let call = Entry::Emergency {
             record: RecordId::parse(&"a".repeat(32)).unwrap(),
             by: Caller::Stranger(WayIn::LocalNetwork),
-            address: [192, 0, 2, 7].into(),
+            address: Where::Direct([192, 0, 2, 7].into()),
             dialled: Dialled::parse("000").unwrap(),
             office: None,
             tried: None,
