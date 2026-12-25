@@ -244,8 +244,8 @@ impl Caretaker {
                 "The server has lost the call engine three times within an hour. If the engine \
                  starts anew each time, all calls end each time, also those to emergency services. \
                  In an emergency, call from a mobile phone.\n\n\
-                 Somebody on the machine has to find out why. The log of the engine says it. This \
-                 is over once an hour goes by without it.\n\n"
+                 Somebody on the machine has to find out why. Its log is the first place to \
+                 look. This is over once an hour goes by without it.\n\n"
                     .into(),
             ),
             Warning::Certificate(front, trouble) => return self.certificate(*front, trouble),

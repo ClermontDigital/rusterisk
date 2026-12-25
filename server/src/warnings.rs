@@ -35,6 +35,11 @@ const BACK: &str = "engine_back";
 /// It comes back each time, so nothing ends this one.
 const LOST: &str = "engine_lost";
 
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How many a day can come from what the engine does.
+const MAILS_ABOUT_THE_ENGINE: usize = 5;
+
 /// Between two tries for the same mail.
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 
@@ -119,6 +124,15 @@ impl Warning {
         }
     }
 
+    fn is_about_the_engine(&self) -> bool {
+        matches!(self, Self::Engine { .. } | Self::EngineComesAndGoes)
+    }
+
+    /// Calls end, or cannot begin, as far as anybody can know.
+    fn is_serious(&self) -> bool {
+        [GONE, LOST].contains(&self.word())
+    }
+
     /// The next update is something new, also on the same day.
     fn about(&self) -> i64 {
         match self {
@@ -152,6 +166,37 @@ struct Known {
     failing: Option<(Duration, Instant)>,
 }
 
+/// The mails about the engine within a day. Whoever controls it could send any number of them
+/// otherwise, and the office would lose its mail account.
+#[derive(Default)]
+struct Sent {
+    /// With whether it was a serious one.
+    mails: Vec<(Instant, bool)>,
+    /// When there was no room for one last. From then on there is one a day, until no more than
+    /// that has been wanted for a day.
+    full: Option<Instant>,
+}
+
+impl Sent {
+    /// The first serious one of a day always goes out.
+    fn has_room(&mut self, is_serious: bool, now: Instant) -> bool {
+        let is_recent = |at: Instant| now.duration_since(at) < DAY;
+        self.mails.retain(|(at, _)| is_recent(*at));
+        self.full = self.full.filter(|at| is_recent(*at));
+        let most = self.full.map_or(MAILS_ABOUT_THE_ENGINE, |_| 1);
+        let is_first = is_serious && !self.mails.iter().any(|(_, serious)| *serious);
+        let has_room = is_first || self.mails.len() < most;
+        if !has_room {
+            self.full = Some(now);
+        }
+        has_room
+    }
+
+    fn add(&mut self, is_serious: bool, now: Instant) {
+        self.mails.push((now, is_serious));
+    }
+}
+
 /// What the engine has shown of itself last. One that ends again and again shows something else at
 /// each try, so the best of the last minute counts. Nor does it count as gone at once when somebody
 /// puts another release in its place.
@@ -178,28 +223,35 @@ impl Signs {
     }
 }
 
+/// What the loop remembers.
+#[derive(Default)]
+struct Past {
+    known: HashMap<&'static str, Known>,
+    signs: Signs,
+    sent: Sent,
+}
+
 impl Warnings {
     /// Runs until it is stopped from outside.
     pub async fn run(mut self) {
-        let mut known = HashMap::new();
-        let mut signs = Signs::default();
+        let mut past = Past::default();
         loop {
             // First, so that a server which ends again and again does not mail each time.
             sleep(self.rules.look_every).await;
             // Without it no phone works, so it does not wait for the others.
-            if let Some(trouble) = self.look_at_engine(&mut signs) {
-                self.tell(trouble, &mut known).await;
+            if let Some(trouble) = self.look_at_engine(&mut past.signs) {
+                self.tell(trouble, &mut past).await;
             }
             if self.engine.comes_and_goes() {
-                self.tell(Warning::EngineComesAndGoes, &mut known).await;
+                self.tell(Warning::EngineComesAndGoes, &mut past).await;
             }
             for warning in self.look(SystemTime::now()).await {
-                self.tell(warning, &mut known).await;
+                self.tell(warning, &mut past).await;
             }
             let link = self.engine.link();
             let works = link.is_up && self.engine.link_trouble().is_none();
             if works && link.lasts() >= self.rules.back_after {
-                self.engine_is_back(link.since, &mut known).await;
+                self.engine_is_back(link.since, &mut past).await;
             }
         }
     }
@@ -262,8 +314,8 @@ impl Warnings {
         found
     }
 
-    async fn tell(&self, mut warning: Warning, known: &mut HashMap<&'static str, Known>) {
-        let known = self.known(warning.word(), known).await;
+    async fn tell(&self, mut warning: Warning, past: &mut Past) {
+        let known = self.known(warning.word(), &mut past.known).await;
         if let (Warning::Engine { since, .. }, Some((first, _))) = (&mut warning, known.said) {
             // It has not been back since that mail, but for a moment, or this server was away.
             *since = from_unix_seconds(first);
@@ -293,11 +345,17 @@ impl Warnings {
             known.said = Some((about, now));
             return;
         };
-        if !self
-            .send(caretaker, caretaker.warning(&warning), known)
-            .await
-        {
+        let (is_about_the_engine, is_serious) =
+            (warning.is_about_the_engine(), warning.is_serious());
+        if is_about_the_engine && !past.sent.has_room(is_serious, Instant::now()) {
             return;
+        }
+        let letter = caretaker.warning(&warning);
+        if !self.send(caretaker, letter, known).await {
+            return;
+        }
+        if is_about_the_engine {
+            past.sent.add(is_serious, Instant::now());
         }
         known.said = Some((about, now));
         known.is_saved = true;
@@ -308,21 +366,24 @@ impl Warnings {
 
     /// Whoever knows that the engine was gone hears that it is back. The next time is something new
     /// then, also on the same day.
-    async fn engine_is_back(&self, since: SystemTime, known: &mut HashMap<&'static str, Known>) {
+    async fn engine_is_back(&self, since: SystemTime, past: &mut Past) {
         let mut said = Vec::new();
         for word in ENGINE {
-            said.extend(self.known(word, known).await.said);
+            said.extend(self.known(word, &mut past.known).await.said);
         }
         let began = said.into_iter().map(|(began, _)| began).min();
         if let (Some(began), Some(caretaker)) = (began, &self.caretaker) {
             let letter = caretaker.engine_is_back(from_unix_seconds(began), since);
-            let known = known.entry(BACK).or_default();
-            if !self.send(caretaker, letter, known).await {
+            let known = past.known.entry(BACK).or_default();
+            if !past.sent.has_room(false, Instant::now())
+                || !self.send(caretaker, letter, known).await
+            {
                 return;
             }
+            past.sent.add(false, Instant::now());
         }
         for word in ENGINE {
-            let known = self.known(word, known).await;
+            let known = self.known(word, &mut past.known).await;
             *known = Known {
                 is_saved: known.is_saved,
                 ..Known::default()
@@ -348,9 +409,18 @@ impl Warnings {
 
     fn line(&self, warning: &Warning) -> String {
         match warning {
-            Warning::Engine { .. } => "the call engine has not been reached for longer than a \
-                                       minute, so phones may not work"
-                .into(),
+            Warning::Engine { trouble: None, .. } => {
+                "the call engine has not been reached for longer than a minute, so phones may not \
+                 work"
+                    .into()
+            }
+            Warning::Engine {
+                trouble: Some(trouble),
+                ..
+            } => format!(
+                "this server has not worked with the call engine for longer than a minute: {}",
+                trouble.reason
+            ),
             Warning::EngineComesAndGoes => {
                 "the call engine was lost three times within an hour".into()
             }
@@ -816,6 +886,34 @@ mod tests {
     }
 
     #[test]
+    fn mails_about_the_engine_have_a_limit_for_each_day() {
+        let start = Instant::now();
+        let mut sent = Sent::default();
+        let mut goes_out = |is_serious, hours: u32| {
+            let now = start + hours * 60 * MINUTE;
+            let has_room = sent.has_room(is_serious, now);
+            if has_room {
+                sent.add(is_serious, now);
+            }
+            has_room
+        };
+        for hours in 0..5 {
+            assert!(goes_out(false, hours));
+        }
+        assert!(!goes_out(false, 5));
+        // Calm ones never hold back the first one that says that nobody can call.
+        assert!(goes_out(true, 6));
+        assert!(!goes_out(true, 7));
+        // From then on there is one a day.
+        assert!(!goes_out(false, 29));
+        assert!(goes_out(false, 30));
+        assert!(!goes_out(false, 31));
+        // Nothing more was wanted for a day.
+        assert!(goes_out(false, 55));
+        assert!(goes_out(false, 56));
+    }
+
+    #[test]
     fn the_best_sign_of_the_last_minute_counts() {
         let trouble = |kind| LinkTrouble {
             kind,
@@ -844,6 +942,7 @@ mod tests {
             (true, 10 * MINUTE, IS_BACK),
             (false, MINUTE, NO_ENGINE),
             (true, 10 * MINUTE, IS_BACK),
+            (false, MINUTE, NO_ENGINE),
         ] {
             site.engine.has_link(is_up, lasts);
             expected.push(subject);
@@ -851,7 +950,13 @@ mod tests {
             a_while().await;
             assert_eq!(site.mails.subjects(), expected);
         }
+        // Five a day are enough.
+        for (is_up, lasts) in [(true, 10 * MINUTE), (false, MINUTE)] {
+            site.engine.has_link(is_up, lasts);
+            a_while().await;
+        }
         running.abort();
+        assert_eq!(site.mails.subjects(), expected);
     }
 
     #[tokio::test]
