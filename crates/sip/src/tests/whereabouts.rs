@@ -12,6 +12,7 @@ use super::{
     },
     *,
 };
+use crate::LineAt;
 
 /// Another machine in the networks of the line, one that is not in them, and one of ours.
 const SECOND: &str = "1/203.0.113.11:5060";
@@ -32,7 +33,14 @@ fn addresses(at: &[&str]) -> Vec<SocketAddr> {
 /// The name leads there now.
 fn is_at(world: &mut World, at: &[&str]) {
     let now = world.moment();
-    world.sip.line_is_at(now, TrunkId(1), &addresses(at));
+    let line = &world.sip.site.trunks[0];
+    let found = LineAt {
+        line: line.id,
+        server: line.server.clone(),
+        port: line.port,
+        addresses: addresses(at),
+    };
+    world.sip.line_is_at(now, &found);
 }
 
 /// Nothing has come from there for a while, or something has.

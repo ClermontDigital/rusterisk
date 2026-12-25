@@ -277,6 +277,13 @@ impl Sip {
         self.upkeep.moved(now.since_start, &self.settings);
     }
 
+    /// See `Settings::signs_in`. It can take a while until somebody knows that.
+    pub fn may_sign_in(&mut self, now: Now, may: bool) {
+        if mem::replace(&mut self.settings.signs_in, may) != may {
+            self.upkeep.may_sign_in(now.since_start);
+        }
+    }
+
     /// Which addresses this machine has now, such as one in a VPN. The two in the settings count in
     /// any case. No line can be at one of ours, whatever it names.
     pub fn machine(&mut self, addresses: impl IntoIterator<Item = IpAddr>) {
@@ -292,11 +299,19 @@ impl Sip {
         self.places.set_ours(all.collect());
     }
 
-    /// The name of the server of this line leads there now, in the order in which they are to be
-    /// tried. Only a good answer comes here: one that failed, or that has nothing in it, changes
-    /// nothing. What the addresses may be is looked at here.
-    pub fn line_is_at(&mut self, now: Now, line: TrunkId, addresses: &[SocketAddr]) {
-        if self.places.answered(now.since_start, line, addresses) {
+    /// The name of the server of a line leads there now, in the order in which they are to be tried.
+    /// Only a good answer comes here: one that failed, or that has nothing in it, changes nothing.
+    /// If the line has another server by now, this one does not either. What the addresses may be is
+    /// looked at here.
+    pub fn line_is_at(&mut self, now: Now, found: &LineAt) {
+        if !self.places.is_about(found) {
+            return;
+        }
+        let line = found.line;
+        if self
+            .places
+            .answered(now.since_start, line, &found.addresses)
+        {
             self.upkeep.has_address(now.since_start, line);
             info!(%line, "it is known now where the server of this phone line is");
         }
@@ -829,7 +844,7 @@ impl Sip {
 
     /// How each line is, for the status. One that was not asked yet is missing.
     pub fn lines(&self) -> Vec<LineLook> {
-        self.upkeep.look(&self.settings)
+        self.upkeep.look(&self.settings, &self.places)
     }
 
     /// No call comes in on any line from now on, and nothing signs in any more. Has to be called
