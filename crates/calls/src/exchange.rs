@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use link::{Entry, Event, Site, Store};
+use link::{Entry, Event, Site, Store, Trunk};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, Gone,
     Lane, LegId, Now, OfferId, Random, RecordId, Rejection, ScheduleId, SignalEvent, SignalOrder,
@@ -26,7 +26,7 @@ use crate::{
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
     redials::Redials,
-    room::Rooms,
+    room::{Made, Rooms},
     round::Party,
 };
 
@@ -94,12 +94,15 @@ struct Known {
     opens: Option<OfferId>,
     /// It has said where it listens, so whoever it talks to can be heard there.
     has_agreed: bool,
+    /// See `Call::is_confirmed`.
+    is_confirmed: bool,
 }
 
 impl Known {
-    fn new(call: u64, party: &Party) -> Self {
+    fn new(call: u64, party: &Party, is_confirmed: bool) -> Self {
         Self {
             call,
+            is_confirmed,
             leg: party.leg.clone(),
             line: match party.end.who {
                 link::Party::Line { trunk, .. } => Some(trunk),
@@ -122,6 +125,7 @@ impl Known {
 struct Faults {
     same_leg: Complaints,
     too_many_phones: Complaints,
+    turned_away: Complaints,
     no_answer: Complaints,
     call_ends: Complaints,
     record_begins_anew: Complaints,
@@ -165,6 +169,8 @@ trait Kept: Sized {
     fn until(&self) -> Duration;
     /// Two of them talk, and there is no other one.
     fn is_joined(&self) -> bool;
+    /// Whoever calls is there for sure.
+    fn is_confirmed(&self) -> bool;
 }
 
 impl Kept for Call {
@@ -190,6 +196,10 @@ impl Kept for Call {
 
     fn is_joined(&self) -> bool {
         self.is_joined()
+    }
+
+    fn is_confirmed(&self) -> bool {
+        self.is_confirmed()
     }
 }
 
@@ -217,6 +227,11 @@ impl Kept for Help {
     fn is_joined(&self) -> bool {
         self.is_joined()
     }
+
+    /// No line makes such a call, and its lane has a room of its own.
+    fn is_confirmed(&self) -> bool {
+        true
+    }
 }
 
 /// Every call is in `calls` or in `help`, except while it takes a step. Then it is taken out with
@@ -226,6 +241,8 @@ pub struct Exchange {
     /// See `with_sentence`.
     has_sentence: bool,
     site: Arc<Site>,
+    /// The schedules that are closed now. All others are open.
+    closed: BTreeSet<ScheduleId>,
     random: Box<dyn Random>,
     /// The phones that have signed in.
     places: BTreeMap<DeviceId, Place>,
@@ -276,6 +293,7 @@ impl Exchange {
             settings,
             has_sentence: false,
             site,
+            closed: BTreeSet::new(),
             random,
             places: BTreeMap::new(),
             calls: BTreeMap::new(),
@@ -327,8 +345,9 @@ impl Exchange {
             Input::Attempts(entries) => {
                 self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
-            // For later stages. No call goes by the hours yet, so nobody asks which are closed.
-            Input::Closed(_) | Input::ServerHere(_) | Input::Drain(_) => {}
+            Input::Closed(closed) => self.closed = closed.into_iter().collect(),
+            // For later stages.
+            Input::ServerHere(_) | Input::Drain(_) => {}
         }
     }
 
@@ -518,8 +537,10 @@ impl Exchange {
                 let result = Err(Cause::NotAllowed);
                 out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
             }
+            SignalEvent::Confirmed { leg } => {
+                self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
+            }
             SignalEvent::Trying { .. }
-            | SignalEvent::Confirmed { .. }
             | SignalEvent::Asked { .. }
             | SignalEvent::Trunk { .. }
             | SignalEvent::Transfer { .. } => {}
@@ -617,10 +638,19 @@ impl Exchange {
         if crate::plan::breaks_an_office(&arrival.dialled) {
             self.breaks_an_office = true;
         }
+        let trunk = match arrival.from {
+            Caller::Trunk(trunk) => Some(trunk),
+            Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => None,
+        };
+        if trunk.is_some() && leg.lane == Lane::Emergency {
+            // That lane is for those who call for help, and nobody does that on a line.
+            return self.turn_away(now, &arrival, Cause::NotAllowed, out);
+        }
         let mut from = party(&arrival, None);
         let plan = self.ask(now, arrival.record, "where it goes", |exchange| {
             from = party(&arrival, Some(&exchange.site));
-            plan(&exchange.site, ordinary)
+            let shown = arrival.shown.as_ref();
+            plan(&exchange.site, ordinary, arrival.address, shown)
         });
         match plan.unwrap_or(Err(Cause::Broken)) {
             _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
@@ -629,8 +659,11 @@ impl Exchange {
             Ok(_) if !self.can_start(&arrival) => {
                 self.refuse(now, arrival, from, Cause::DeviceFull, out);
             }
-            Ok(_) if self.room(leg.lane) == 0 => {
+            Ok(_) if self.room_for(leg.lane, trunk.is_none()) == 0 => {
                 self.refuse(now, arrival, from, Cause::Full, out);
+            }
+            Ok(_) if trunk.is_some_and(|trunk| !self.has_room(now, trunk)) => {
+                self.refuse(now, arrival, from, Cause::Busy, out);
             }
             Ok(plan) => self.begin(now, arrival, from, plan, out),
             Err(why) => self.refuse(now, arrival, from, why, out),
@@ -866,6 +899,9 @@ impl Exchange {
             for new in &report.tries {
                 self.takes_room(now, *new, (n, is_signed), out);
             }
+            if let Some(help) = self.help.get(&n) {
+                self.rooms.hears(n, |trunk| help.does(trunk));
+            }
         } else if !self.pairs.contains_key(&n) {
             self.rooms.over(now, n);
         }
@@ -951,10 +987,11 @@ impl Exchange {
     /// not count, because it never has two at once.
     fn is_full(&self, now: Duration, trunk: TrunkId, n: u64) -> bool {
         let others = self.calls_on(trunk).filter(|other| *other != n).count();
-        others >= self.most_on(trunk) && !self.rooms.is_kept(now, trunk)
+        let most = self.rooms.most(now, trunk, self.most_on(trunk));
+        others >= most && !self.rooms.is_kept(now, trunk)
     }
 
-    /// How many calls this line can have.
+    /// How many calls this line can have, as the site says.
     fn most_on(&self, trunk: TrunkId) -> usize {
         let mut lines = self.site.trunks.iter();
         let line = lines.find(|line| line.id == trunk);
@@ -984,10 +1021,11 @@ impl Exchange {
     ) {
         let Try { trunk, makes_room } = new;
         let newest = self.ordinary_on(trunk).max().filter(|_| makes_room);
-        let made = newest.map(|_| {
-            let is_full = self.is_full(now, trunk, n);
-            self.rooms.made(now, trunk, is_full, is_signed);
-            self.calls_on(trunk).filter(|other| *other != n).count()
+        let made = newest.map(|_| Made {
+            by: n,
+            is_signed,
+            is_full: self.is_full(now, trunk, n),
+            calls: self.calls_on(trunk).filter(|other| *other != n).count(),
         });
         self.rooms.takes(now, trunk, n, made);
         if let Some(call) = newest.and_then(|n| self.take_out(n)) {
@@ -996,10 +1034,6 @@ impl Exchange {
     }
 
     /// Whether an ordinary call can have a place on this line.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no ordinary call goes out on a line yet")
-    )]
     fn has_room(&self, now: Duration, trunk: TrunkId) -> bool {
         let calls = (self.calls_on(trunk).count(), self.most_on(trunk));
         let is_there = |n| self.calls_on(trunk).any(|call| call == n);
@@ -1202,6 +1236,21 @@ impl Exchange {
         result
     }
 
+    /// A call on a line that gets no place here. That is a line in the log and no entry.
+    fn turn_away(&mut self, now: Duration, arrival: &Arrival, why: Cause, out: &mut Vec<Output>) {
+        let leg = arrival.leg;
+        out.push(Output::Signal(SignalOrder::End { leg, why }));
+        if let Some(left_out) = self.faults.turned_away.add(now) {
+            tracing::warn!(
+                record = %arrival.record,
+                from = ?arrival.from,
+                ?why,
+                left_out,
+                "a call on a phone line gets no place"
+            );
+        }
+    }
+
     /// Without ever having a leg here.
     fn refuse(
         &mut self,
@@ -1211,6 +1260,9 @@ impl Exchange {
         why: Cause,
         out: &mut Vec<Output>,
     ) {
+        if matches!(arrival.from, Caller::Trunk(_)) {
+            return self.turn_away(now, &arrival, why, out);
+        }
         let leg = arrival.leg;
         out.push(Output::Signal(SignalOrder::End { leg, why }));
         let record = Record::new(self.new_call(), arrival.record, now);
@@ -1230,7 +1282,6 @@ impl Exchange {
         let Arrival {
             leg,
             record,
-            address,
             dialled,
             sdp,
             ..
@@ -1238,8 +1289,8 @@ impl Exchange {
         let record = Record::new(self.new_call(), record, now);
         let began = record.began(from.clone(), dialled);
         out.push(Output::Journal(Store::Calls, began));
-        let caller = End::of_device(from, plan.kind, address.ip());
-        let caller = Party::new(Leg::of_caller(leg), caller, 0);
+        let sound = plan.sound.clone();
+        let caller = Party::new(Leg::of_caller(leg), End { who: from, sound }, 0);
         let call = Call::new(record, caller, plan);
         self.know(&call);
         self.step(now, call, out, |call, office| call.begin(sdp, office));
@@ -1261,7 +1312,8 @@ impl Exchange {
 
     /// A phone that was removed is out of its calls at once, except out of an emergency call. So is
     /// one with a new password, because someone else may have the old one, or the phone, and one that
-    /// is of another kind now. A line that was removed is out of them in the same way.
+    /// is of another kind now. A line that was removed is out of them in the same way, and so is one
+    /// that has another provider now.
     fn change_site(&mut self, now: Duration, site: Arc<Site>, out: &mut Vec<Output>) {
         let old = std::mem::replace(&mut self.site, Arc::clone(&site));
         let before = sign_ins(&old);
@@ -1270,6 +1322,12 @@ impl Exchange {
         self.places.retain(|device, _| devices.contains_key(device));
         let all = devices.keys().copied().collect();
         let lines = site.trunks.iter().map(|trunk| trunk.id).collect();
+        let loses_its_calls = |trunk: &&Trunk| {
+            let mut before = old.trunks.iter().filter(|it| it.id == trunk.id);
+            before.any(|it| it.loses_its_calls(trunk))
+        };
+        let unchanged = site.trunks.iter().filter(|it| !loses_its_calls(it));
+        let unchanged = unchanged.map(|trunk| trunk.id).collect();
         devices.retain(|device, now| before.get(device).is_none_or(|old| *old == *now));
         let devices: BTreeSet<_> = devices.into_keys().collect();
         self.count(now, out, |crowd, written| {
@@ -1282,7 +1340,7 @@ impl Exchange {
         for n in calls {
             if let Some(call) = self.take_out(n) {
                 self.step(now, call, out, |call: &mut Call, office| {
-                    call.keep_only(&devices, &lines, office)
+                    call.keep_only(&devices, &unchanged, office)
                 });
             }
         }
@@ -1309,9 +1367,21 @@ impl Exchange {
         most.saturating_sub(self.legs(lane))
     }
 
+    /// How many more legs a call can have there. Those on lines that have not confirmed our answer
+    /// have a share for all of them together, so that the others always find a place.
+    fn room_for(&self, lane: Lane, is_confirmed: bool) -> usize {
+        let room = self.room(lane);
+        if is_confirmed {
+            return room;
+        }
+        let unconfirmed = self.legs.values().filter(|known| !known.is_confirmed);
+        room.min(limits::UNCONFIRMED_LEGS.saturating_sub(unconfirmed.count()))
+    }
+
     fn know(&mut self, call: &impl Kept) {
-        let n = call.record().n;
-        let legs = call.parties().map(|it| (it.leg.id, Known::new(n, it)));
+        let (n, is_confirmed) = (call.record().n, call.is_confirmed());
+        let known = |it: &Party| (it.leg.id, Known::new(n, it, is_confirmed));
+        let legs = call.parties().map(known);
         self.legs.extend(legs);
     }
 
@@ -1353,12 +1423,14 @@ impl Exchange {
     ) -> After {
         let n = call.record().n;
         let was_joined = call.is_joined();
-        let room = self.room(call.lane());
+        let was_confirmed = call.is_confirmed();
+        let room = self.room_for(call.lane(), was_confirmed);
         let mut done = Vec::new();
         let mut office = Office {
             now,
             settings: &self.settings,
             site: &self.site,
+            closed: &self.closed,
             places: &self.places,
             random: &mut *self.random,
             room,
@@ -1389,7 +1461,10 @@ impl Exchange {
             Ok(()) => {
                 self.know(&call);
                 #[cfg(test)]
-                assert_eq!(left, self.room(call.lane()), "a leg was not counted");
+                if call.is_confirmed() == was_confirmed {
+                    let room = self.room_for(call.lane(), was_confirmed);
+                    assert_eq!(left, room, "a leg was not counted");
+                }
                 self.timers.insert((call.until(), n));
                 C::table(self).insert(n, call);
                 After::GoesOn
@@ -1527,7 +1602,8 @@ fn write_down(attempts: Vec<Attempt>, now: Duration, out: &mut Vec<Output>) {
     }
 }
 
-/// Who is calling, as the journal has it. Without the site, a phone is one that nobody knows.
+/// Who is calling, as the journal has it. Without the site, a phone is one that nobody knows, and
+/// nobody says who calls on a line.
 fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
     match &arrival.from {
         Caller::Device(id) => match site.and_then(|site| owner(site, id)) {
@@ -1544,7 +1620,7 @@ fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
         },
         Caller::Stranger(way) => link::Party::Stranger(way.clone()),
         Caller::Trunk(trunk) => {
-            let shown = arrival.shown.as_ref();
+            let shown = site.and(arrival.shown.as_ref());
             let number = shown.and_then(|shown| shown.number.as_deref());
             link::Party::Line {
                 trunk: *trunk,

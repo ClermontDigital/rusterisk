@@ -16,7 +16,7 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 
 | | State |
 |---|---|
-| Calls between desk phones, groups, where a call goes that nobody takes, changes to a call, what happens when a part fails | Work. If such a call is to go to a number outside, the step behind that is next. At messages, a sentence or hours it ends, because the engine cannot do these yet. So nobody rings without an end or hears silence |
+| Calls between desk phones, groups, where a call goes that nobody takes, changes to a call, what happens when a part fails | Work. If such a call is to go to a number outside, the step behind that is next. At messages or a sentence it ends, because the engine cannot do these yet. So nobody rings without an end or hears silence |
 | The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once, and the engine keeps it on its disk. `saved` says whether that has gone well |
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
 | Which phones of a kept site count | Works. The engine uses a site from its disk whole only if it is the last one that the server has sent. Of any other, only the desk phones count that are still in `devices.json`. See "What the engine keeps on its disk" |
@@ -703,7 +703,7 @@ A line that has said only 100 to a call to 000 gets the same `INVITE` again as w
 - **A guess:** the line refuses although our count says that it has room. Then the same, but once in 10 minutes for each line, whoever calls, on at most two lines for each call, only in the first round, and never for somebody without a sign-in.
 - **Never after a number that does not speak of room:** 404, 484, 604 (the number dialled), and 3xx, 400, 401, 407, 415, 420, 421, 482, 483, 488, 505, 606 (our message). For those the next line begins at once.
 - **At most one ordinary call ends for each line and each call to 000,** over all rounds. For those without a sign-in once a minute, for all of them together, and only by our count.
-- **The place that was made stays closed to ordinary calls,** in and out, until 10 minutes after the call to 000 has ended. The next call to 000 takes it and ends nobody's. So does a call to the number that was shown, because for 24 hours that may be 000 calling back.
+- **The place that was made stays closed to ordinary calls,** in and out, until 10 minutes after the call to 000 has ended. If several calls to 000 were on that line at the same time, one empty place there stays closed and not one for each of them. The next call to 000 takes it and ends nobody's. So does a call to the number that was shown, because for 24 hours that may be 000 calling back. After a guess it stays closed only if the line then rings or answers, because otherwise it has refused for some other reason. What a guess says about how many calls the provider allows holds until 10 minutes after the call that has guessed, whoever dials 000 after that.
 
 **Planned: the sentence.** The moment for it is the first of these: there is no line, or each line has refused or counts as given up, or 15 seconds have passed without ringing, or the caller has no place for a line, see "Who has a place, and who gives way".
 
