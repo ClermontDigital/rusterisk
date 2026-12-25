@@ -207,7 +207,11 @@ fn a_line_has_only_the_beginning_of_the_name_of_a_phone() {
     let to = format!("<sip:{ANNA}@192.168.1.2>");
     let request = ben.request("REGISTER", SERVER, &to, "");
     let lines = said(&mut world, BEN_AT, &request);
-    let parts = ["could not register", "device=d000... ", "address=192.168.1.12 "];
+    let parts = [
+        "could not register",
+        "device=d000... ",
+        "address=192.168.1.12 ",
+    ];
     one_line(&lines, &parts);
 
     let line = |text: &str| Line(text.into()).has_the_name_of_a_phone();
