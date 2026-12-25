@@ -1,6 +1,6 @@
 //! What this server and the engine have to agree on: which site is which.
 
-use std::time::SystemTime;
+use std::{collections::HashMap, time::SystemTime};
 
 use ::types::limits::LAST_REVISION;
 use sqlx::Row;
@@ -27,6 +27,10 @@ const REMOVED_AMONG: &str = "\
     SELECT value AS device, \
            (SELECT extension FROM audit WHERE device = value ORDER BY id DESC LIMIT 1) AS extension \
     FROM json_each(?) WHERE value NOT IN (SELECT username FROM devices)";
+
+const NUMBERS_OF: &str = "\
+    SELECT d.username, e.number FROM devices d JOIN extensions e ON e.id = d.extension_id \
+    WHERE d.username IN (SELECT value FROM json_each(?))";
 
 impl Db {
     /// The name of this database, which it keeps for ever.
@@ -200,6 +204,27 @@ impl Db {
             })
         });
         Ok(removed.collect())
+    }
+
+    /// Whose phones these are. One that is not in the database has no number.
+    pub async fn numbers_of(
+        &self,
+        phones: &[DeviceId],
+    ) -> Result<HashMap<DeviceId, ExtensionNumber>, DbError> {
+        let ids: Vec<&str> = phones.iter().map(DeviceId::as_str).collect();
+        let rows = sqlx::query(NUMBERS_OF)
+            .bind(serde_json::json!(ids).to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        let numbers = rows.iter().filter_map(|row| {
+            let device = text(row, "username").ok()??;
+            let number = text(row, "number").ok()??;
+            Some((
+                DeviceId::parse(device).ok()?,
+                ExtensionNumber::parse(number).ok()?,
+            ))
+        });
+        Ok(numbers.collect())
     }
 }
 
@@ -440,7 +465,7 @@ mod tests {
         let removed = add(&db, "102").await.unwrap();
         db.delete_device(&Caller::admin(), &removed).await.unwrap();
         let stranger = new_device_id();
-        let among = [phone, removed.clone(), stranger.clone()];
+        let among = [phone.clone(), removed.clone(), stranger.clone()];
         let expected = [
             Removed {
                 device: removed,
@@ -453,6 +478,8 @@ mod tests {
         ];
         assert_eq!(db.removed_among(&among).await.unwrap(), expected);
         assert_eq!(db.removed_among(&[]).await.unwrap(), []);
+        let numbers = db.numbers_of(&among).await.unwrap();
+        assert_eq!(numbers, HashMap::from([(phone, number("101"))]));
     }
 
     /// While this goes on, nothing else can use the database.

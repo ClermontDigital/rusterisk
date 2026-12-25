@@ -45,7 +45,7 @@ use crate::{
     disk::{AtStart, Before, Disk, Found},
     early::Early,
     exchange::{ExchangeThread, Rules, bell},
-    files::{Folder, InUse},
+    files::{Folder, InUse, lock_beside},
     journal::{Book, Journal},
     link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
     log::{Lines, Log},
@@ -198,6 +198,10 @@ fn run(log: &Log) -> Result<(), EngineError> {
     let listener = new_runtime()?;
     let asked = listener.block_on(async { signals() });
     let mut asked = asked.map_err(StartError::System)?;
+    // Always before the folder: if two engines that start in the same moment had one of them each,
+    // both would end. This thread has it until the engine ends.
+    let in_use = |InUse| StartError::InUse(settings.socket.clone());
+    let _alone = lock_beside(&settings.socket).map_err(in_use)?;
     let mut threads = Threads::default();
     let (disk, at_start) = threads.start_disk(settings.data.clone())?;
     let prepared = prepare(&settings, at_start, &mut asked, Clock::start);
@@ -277,6 +281,7 @@ impl Opened {
             place = ?settings.place,
             ?local,
             sound_ports = ?settings.sound_ports,
+            enough_for = ?settings.room(),
             "everything is open"
         );
     }
@@ -447,7 +452,7 @@ impl Engine<Exchange, Sip, Sound> {
             office: office.ip(),
             public: None,
             local: settings.local.clone(),
-            ports: settings.sound_ports.clone().step_by(2).collect(),
+            ports: settings.ports_of_legs(),
         };
         Ok(Self {
             clock,
@@ -469,6 +474,7 @@ impl Engine<Exchange, Sip, Sound> {
                     .chain(about_networks.map(Box::from))
                     .collect(),
                 is_shut,
+                without_sign_in: settings.without_sign_in(),
             },
             before: found.before,
             journal: Journal::new(book, disk.clone()),

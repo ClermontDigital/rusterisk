@@ -5,10 +5,14 @@ use std::time::Duration;
 
 use link::{DeskPhones, Entry, Group, Party, Site, Store, Target};
 use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change};
-use types::{Cause, DisplayName, FileSum, GroupId, limits::RING_SECONDS};
+use types::{
+    Cause, DisplayName, FileSum, GroupId,
+    limits::{RING_SECONDS, SENTENCE_TIME},
+};
 
 use crate::common::{
-    SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open, open_with,
+    SECOND, both_talk, check_sound, close, connect, has_ended, hears_that_there_is_no_line,
+    hears_the_engine, in_all_weathers, is, open, open_with,
 };
 
 const NOW: Duration = Duration::ZERO;
@@ -447,12 +451,75 @@ fn a2g_a_phone_that_never_signed_in() {
     });
 }
 
-/// There is no line to the outside yet, so the phone can only say that it did not work.
+/// There is no line to the outside yet, and a tone would not tell anybody to use a mobile phone.
 #[test]
-fn a2g_emergency_calls_fail_at_once() {
-    for number in ["000", "112", "+61000"] {
-        refused(TakesCalls::WhenTold, number, 503, NOW);
+fn a2g_whoever_calls_for_help_hears_that_there_is_no_line() {
+    let calls = [
+        ("000", false),
+        ("000", true),
+        ("112", false),
+        ("+61000", false),
+    ];
+    for (number, offers_late) in calls {
+        in_all_weathers(|setup| {
+            let weather = setup.weather;
+            let mut office = open_with(setup, |office| {
+                office.phones[0].habits.offers_late = offers_late;
+            });
+            let uri = format!("sip:{number}@192.168.1.2");
+            let is_good = hears_that_there_is_no_line(&mut office, 0, &uri, weather);
+            close(office);
+            is_good
+        });
     }
+}
+
+/// A voice is of no use to a text phone.
+#[test]
+fn a2g_a_text_phone_that_calls_for_help_is_refused_at_once() {
+    refused(TakesCalls::WhenTold, "106", 503, NOW);
+}
+
+/// After two minutes everybody has heard it.
+#[test]
+fn a2g_the_voice_ends_by_itself() {
+    let mut office = open(Setup::default());
+    office.call_for_help(0, "sip:000@192.168.1.2");
+    office.run(SENTENCE_TIME - SECOND);
+    assert!(is(&office, 0, State::Talking));
+    office.wait("the call to end", 2 * SECOND, |o| has_ended(o, 0));
+    assert!(is(&office, 0, State::Ended(End::HungUpThere)));
+    close(office);
+}
+
+/// To look something up, or because somebody else comes to the phone.
+#[test]
+fn whoever_calls_for_help_can_put_the_call_on_hold() {
+    in_all_weathers(|setup| {
+        let weather = setup.weather;
+        let mut office = open(setup);
+        let is_good = hears_that_there_is_no_line(&mut office, 0, "sip:000@192.168.1.2", weather)
+            && change_works(&mut office, Change::Hold)
+            && change_works(&mut office, Change::GoOn)
+            && hears_the_engine(&mut office, 0, weather);
+        close(office);
+        is_good
+    });
+}
+
+/// The phone gets what it wants. What it hears while it does not listen, it complains about by
+/// itself. `false` if a storm was in the way.
+fn change_works(office: &mut Office, change: Change) -> bool {
+    let replies = |office: &Office| office.call(0).unwrap().later_offers.len();
+    let (before, patience) = (replies(office), office.patience());
+    office.do_with(0, |phone, now| phone.offer_again(now, 0, change));
+    office.wait("a reply, or the end of the call", patience, |o| {
+        replies(o) > before || has_ended(o, 0)
+    });
+    office.run(2 * SECOND);
+    let is_good = office.call(0).unwrap().later_offers.last() == Some(&200);
+    assert!(is_good || office.is_storm(), "{change:?}");
+    is_good && is(office, 0, State::Talking)
 }
 
 /// However a phone calls for help, it is not refused for that, and the call is written down.
@@ -464,17 +531,15 @@ fn a2g_emergency_calls_of_odd_phones() {
         "urn:service:sos",
     ] {
         in_all_weathers(|setup| {
+            let weather = setup.weather;
             let mut office = open_with(setup, |office| {
                 let habits = &mut office.phones[0].habits;
                 (habits.dials_oddly, habits.sends_from) = (true, Some(ANOTHER_PORT));
             });
-            let limit = office.patience();
-            office.do_with(0, |phone, now| phone.dial_address(now, uri.into()));
-            office.wait("the call to end", limit, |o| has_ended(o, 0));
-            let is_good = is(&office, 0, State::Ended(End::Refused(503)));
+            let is_good = hears_that_there_is_no_line(&mut office, 0, uri, weather);
             let stores = office.journal.iter().map(|(store, _)| store);
             let written = stores.filter(|store| **store == Store::Emergency).count();
-            // A storm can take the reply, and every copy of the call.
+            // A storm can take the answer, and every copy of the call.
             assert!(written == 1 || (written == 0 && !is_good), "{written}");
             close(office);
             is_good
@@ -495,7 +560,15 @@ fn a2g_with_the_list_of_desk_phones_nobody_outside_can_be_called_but_help() {
         change: small,
         ..Setup::default()
     });
-    for (number, code) in [("000", 503), ("0733334444", 404), ("001164211234567", 404)] {
+    let uri = "sip:000@192.168.1.2";
+    assert!(hears_that_there_is_no_line(
+        &mut office,
+        0,
+        uri,
+        Weather::Fine
+    ));
+    office.hang_up(0);
+    for (number, code) in [("0733334444", 404), ("001164211234567", 404)] {
         office.dial(0, number);
         office.wait("the call to end", SECOND, |o| has_ended(o, 0));
         assert!(is(&office, 0, State::Ended(End::Refused(code))), "{number}");
@@ -771,7 +844,7 @@ fn habits_of_phones() {
     }
 }
 
-/// The two have no codec in common, and nothing is converted yet.
+/// The one has only µ-law, and the other one only A-law.
 #[test]
 fn no_common_codec() {
     in_all_weathers(|setup| {

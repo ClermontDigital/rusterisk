@@ -13,7 +13,7 @@ use std::{
 };
 
 use proptest::{prelude::*, sample::Index};
-use types::EMERGENCY_NUMBERS;
+use types::{Clip, EMERGENCY_NUMBERS};
 
 use super::*;
 use stand_ins::{Lanes, Reply, Sip, Sound, State, index, speaks};
@@ -35,6 +35,10 @@ const NUMBERS: [&str; 10] = [
 ];
 /// With a crowd, most calls are for the group.
 const NUMBERS_IN_A_CROWD: [&str; 6] = ["600", "600", "103", "600", "102", "000"];
+/// When many call for help.
+const NUMBERS_IN_NEED: [&str; 5] = ["000", "000", "103", "000", "102"];
+/// How many of those there are at most. The limits for all have tests of their own.
+const MOST_IN_NEED: usize = limits::EMERGENCY_CALLS - 1;
 /// How long sound can take to look at an answer, and a phone to answer an offer.
 const PATIENCE: Duration = Duration::from_secs(100);
 
@@ -271,6 +275,30 @@ struct Ledger {
     ring_for: Option<Duration>,
     rings_until: Duration,
     ends: Duration,
+    /// For somebody who has called for help.
+    help: Option<Plea>,
+}
+
+/// Somebody hears that there is no line.
+#[derive(Debug)]
+struct Plea {
+    /// With whom it counts, see `have_called`.
+    whose: (Option<DeviceId>, bool),
+    has_place: bool,
+    has_offered: bool,
+    /// Sound has said that the sentence can begin.
+    is_ready: bool,
+    /// Something has to happen by then, or it is over.
+    goes_on_by: Option<Duration>,
+    ends: Duration,
+    /// Until it is known that it is over.
+    is_up: bool,
+}
+
+impl Plea {
+    fn until(&self) -> Duration {
+        self.goes_on_by.map_or(self.ends, |by| by.min(self.ends))
+    }
 }
 
 /// Everybody leads to somebody else, and in the end to where it began. It follows no rule, as a site
@@ -366,6 +394,8 @@ struct Town {
     more: u32,
     /// Who has called for help: a phone at its home or elsewhere, or a stranger.
     have_called: BTreeSet<(Option<DeviceId>, bool)>,
+    /// Calls for help that this step has to end.
+    over: BTreeSet<LegId>,
     has_stopped: bool,
     last_leg: u64,
     sip: Sip,
@@ -407,6 +437,13 @@ impl Town {
         town
     }
 
+    /// Every other call is one for help.
+    fn in_need() -> Self {
+        let mut town = Self::new();
+        town.dialled = &NUMBERS_IN_NEED;
+        town
+    }
+
     fn with(large: Site, mut bench: Bench) -> Self {
         let mut small = large.clone();
         let large = Arc::new(large);
@@ -433,6 +470,7 @@ impl Town {
             written: BTreeSet::new(),
             more: 0,
             have_called: BTreeSet::new(),
+            over: BTreeSet::new(),
             has_stopped: false,
             last_leg: 0,
             sip: Sip::default(),
@@ -543,8 +581,17 @@ impl Town {
 
     /// Calls come in with everything that sip lets through, and also with what it should not.
     fn dial(&mut self, from: Caller, number: &str, is_urgent: bool, can: Option<&str>) {
+        let is_for_help = EMERGENCY_NUMBERS.contains(&number);
+        let urgent = self
+            .sip
+            .legs
+            .keys()
+            .filter(|leg| leg.lane == Lane::Emergency && leg.maker == Maker::Signalling);
+        if is_for_help && urgent.count() >= MOST_IN_NEED {
+            return;
+        }
         self.last_leg += 1;
-        let lane = if is_urgent || EMERGENCY_NUMBERS.contains(&number) {
+        let lane = if is_urgent || is_for_help {
             Lane::Emergency
         } else {
             Lane::Ordinary
@@ -787,12 +834,14 @@ impl Town {
     /// Writes down an event, unless its leg is dead, and says what it has to lead to.
     fn record(&mut self, input: &Input) -> Must {
         self.taken.clear();
+        self.over.clear();
         for (id, leg) in self.ledger.iter().filter(|(_, leg)| leg.in_sound) {
             self.taken.entry(leg.call).or_insert((id.lane, 0)).1 += 1;
         }
         let leg = match input {
             Input::Due => return self.expected_of_due(),
             Input::Stop => {
+                self.over = self.listeners().map(|(leg, _)| leg).collect();
                 let all = self.journal.iter().map(|n| (*n, Cause::HungUp));
                 return Must::End(all.collect());
             }
@@ -810,9 +859,19 @@ impl Town {
                     ..Ledger::default()
                 };
                 let first = match (self.expected_of(leg.lane, from, dialled), from) {
-                    (Err(Must::Emergency { .. }), _) => Some(Must::Emergency {
-                        is_first: self.asks_for_help(from, *is_at_home, 1),
-                    }),
+                    (Err(Must::Emergency { .. }), _) => {
+                        let is_first = self.asks_for_help(from, *is_at_home, 1);
+                        let plea = self.pleads(from, *is_at_home, sdp.is_some());
+                        let why = plea.as_ref().err().copied();
+                        if let Ok(plea) = plea {
+                            // Its number is not in the journal.
+                            self.began += 1;
+                            new.call = self.began;
+                            new.said.extend(sdp.clone().map(|sdp| (T0, sdp)));
+                            new.help = Some(plea);
+                        }
+                        Some(Must::Emergency { is_first, why })
+                    }
                     (Ok(target), Caller::Device(device)) => {
                         new.call = self.began + 1;
                         new.device = Some(device.clone());
@@ -854,11 +913,21 @@ impl Town {
                 SoundEvent::Ours { leg, .. }
                 | SoundEvent::NoNews { leg, .. }
                 | SoundEvent::Unusable { leg, .. }
+                | SoundEvent::Ready { leg }
                 | SoundEvent::Failed { leg },
             ) => *leg,
             other => panic!("{other:?}"),
         };
         if !self.is_alive(leg) {
+            return Must::Nothing;
+        }
+        if self.ledger[&leg].help.is_some() {
+            if self.record_help(leg, input) {
+                self.over.insert(leg);
+            }
+            return Must::End(BTreeMap::new());
+        }
+        if matches!(input, Input::Signal(SignalEvent::Confirmed { .. })) {
             return Must::Nothing;
         }
         if matches!(input, Input::Signal(SignalEvent::Rings { .. })) {
@@ -897,16 +966,97 @@ impl Town {
         }
     }
 
+    /// Somebody who has called for help hears or says something. Says whether that is the end.
+    fn record_help(&mut self, leg: LegId, input: &Input) -> bool {
+        let now = self.bench.now;
+        let known = self.ledger.get_mut(&leg).unwrap();
+        let is_told = known.is_told;
+        match input {
+            Input::Signal(SignalEvent::Transfer { .. } | SignalEvent::Confirmed { .. }) => false,
+            Input::Signal(event) => {
+                let is_over = matches!(known.hears(event), Heard::Ends(_));
+                let help = known.help.as_mut().unwrap();
+                match event {
+                    SignalEvent::Accepted { id: T0, .. } => {
+                        help.goes_on_by = Some(now + limits::SENTENCE_READY_WITHIN);
+                    }
+                    // It has never said where it listens.
+                    SignalEvent::Rejected { id: T0, .. } => return true,
+                    _ => {}
+                }
+                is_over
+            }
+            Input::Sound(SoundEvent::Ours { id, sdp, .. }) => {
+                known.made.insert(*id, sdp.clone());
+                false
+            }
+            Input::Sound(SoundEvent::Ready { .. }) => {
+                let help = known.help.as_mut().unwrap();
+                help.is_ready = true;
+                if is_told {
+                    help.goes_on_by = None;
+                }
+                false
+            }
+            Input::Sound(SoundEvent::Unusable { .. }) => !is_told,
+            Input::Sound(SoundEvent::Failed { .. }) => true,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What somebody finds who calls for help now. The error is what the phone is told if it hears
+    /// nothing.
+    fn pleads(
+        &mut self,
+        from: &Caller,
+        is_at_home: bool,
+        has_offered: bool,
+    ) -> Result<Plea, Cause> {
+        if self.has_stopped {
+            return Err(Cause::NoTrunk);
+        }
+        let whose = whose(from, is_at_home);
+        let own = self
+            .listeners()
+            .filter(|(_, it)| it.has_place && it.whose == whose);
+        let own: Vec<_> = own.map(|(leg, _)| leg).collect();
+        let most = if whose.0.is_some() { 2 } else { 1 };
+        let has_all = own.len() == most;
+        // Nobody can prove a name that they have given, and nobody here is silent for long enough.
+        let is_over_tls = whose == (None, true);
+        // All are at the same address, and the one with the lowest number has called first.
+        let gives_way = own.into_iter().min().filter(|_| has_all && !is_over_tls);
+        // So of all others, only one that something broken has let in has no place.
+        let given_up = self
+            .listeners()
+            .filter(|(_, it)| !it.has_place && it.whose == whose && !is_over_tls);
+        let mut over: BTreeSet<_> = given_up.map(|(leg, _)| leg).collect();
+        over.extend(gives_way);
+        if over.is_empty() && self.free(Lane::Emergency) == 0 {
+            return Err(Cause::Full);
+        }
+        self.over = over;
+        Ok(Plea {
+            whose,
+            has_place: !has_all || gives_way.is_some(),
+            has_offered,
+            is_ready: false,
+            goes_on_by: Some(self.bench.now + limits::SENTENCE_READY_WITHIN),
+            ends: self.bench.now + limits::SENTENCE_TIME,
+            is_up: true,
+        })
+    }
+
+    /// Those who hear that there is no line, or will in a moment.
+    fn listeners(&self) -> impl Iterator<Item = (LegId, &Plea)> {
+        let all = self.ledger.iter().filter(|(_, leg)| leg.in_sound);
+        all.filter_map(|(id, leg)| Some((*id, leg.help.as_ref()?)))
+    }
+
     /// So many calls for help. Says whether they are the first ones of whoever that is.
     fn asks_for_help(&mut self, from: &Caller, is_at_home: bool, count: u32) -> bool {
         self.for_help += count;
-        let who = match from {
-            Caller::Device(id) => (Some(id.clone()), is_at_home),
-            Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => (None, false),
-            // Those are others, however many come in the other way.
-            Caller::Stranger(WayIn::Tls(_)) => (None, true),
-        };
-        self.have_called.insert(who)
+        self.have_called.insert(whose(from, is_at_home))
     }
 
     fn record_place(&mut self, event: &SignalEvent) {
@@ -939,7 +1089,10 @@ impl Town {
     fn expected_of(&self, lane: Lane, from: &Caller, dialled: &Dialled) -> Result<Target, Must> {
         let is_phone = !matches!(from, Caller::Trunk(_));
         if is_phone && EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
-            return Err(Must::Emergency { is_first: false });
+            return Err(Must::Emergency {
+                is_first: false,
+                why: None,
+            });
         }
         if self.has_stopped {
             return Err(Must::Refuse(Cause::Full));
@@ -1059,6 +1212,9 @@ impl Town {
     }
 
     fn expected_of_due(&mut self) -> Must {
+        let now = self.bench.now;
+        let over = self.listeners().filter(|(_, help)| help.until() <= now);
+        self.over = over.map(|(leg, _)| leg).collect();
         // One after the other in this order, and what one gives back the next one can have.
         let turns = self.bench.exchange.timers.iter().map(|(_, n)| *n);
         let turns: Vec<_> = turns.collect();
@@ -1130,7 +1286,9 @@ impl Town {
 
     /// Those that wait or talk.
     fn callers(&self) -> impl Iterator<Item = LegId> {
-        let is_caller = |leg: &Ledger| leg.in_sound && leg.caller.is_none() && !leg.is_pair;
+        let is_caller = |leg: &Ledger| {
+            leg.in_sound && leg.caller.is_none() && !leg.is_pair && leg.help.is_none()
+        };
         let legs = self.ledger.iter().filter(move |(_, leg)| is_caller(leg));
         legs.map(|(id, _)| *id)
     }
@@ -1234,11 +1392,17 @@ impl Town {
                 known.rings = true;
             }
             SignalOrder::Answer { leg, sdp } => {
+                let now = self.bench.now;
                 let known = self.in_signalling(*leg);
-                assert!(known.is_joined, "{leg:?} could speak to nobody");
+                let is_heard = known.is_joined || known.help.is_some();
+                assert!(is_heard, "{leg:?} could speak to nobody");
                 assert!(!known.is_told && !known.is_asked);
                 assert_eq!(known.made.get(&T0), Some(sdp));
                 known.is_told = true;
+                if let Some(help) = &mut known.help {
+                    // One that wanted our offer has to answer it.
+                    help.goes_on_by = (!help.has_offered).then_some(now + PATIENCE);
+                }
             }
             SignalOrder::End { leg, .. } => self.in_signalling(*leg).in_signalling = false,
             SignalOrder::Offer { leg, id, sdp } => {
@@ -1288,6 +1452,21 @@ impl Town {
                 assert!(known.in_sound, "{leg:?} was closed already");
                 known.in_sound = false;
             }
+            // There is nobody else in a call for help.
+            SoundOrder::MakeOffer {
+                leg, like: None, ..
+            }
+            | SoundOrder::MakeAnswer {
+                leg, like: None, ..
+            } => assert!(self.is_alive(*leg) && self.ledger[leg].help.is_some()),
+            SoundOrder::Play {
+                leg,
+                clips,
+                repeat: true,
+            } => {
+                assert!(self.is_alive(*leg) && self.ledger[leg].help.is_some());
+                assert_eq!(*clips, [Clip::NoEmergency]);
+            }
             SoundOrder::MakeOffer { leg, id, like } => {
                 let like = like.unwrap();
                 assert!(self.is_alive(*leg) && self.is_alive(like));
@@ -1313,12 +1492,12 @@ impl Town {
                 assert!(self.is_alive(*leg));
                 let known = &self.ledger[leg];
                 assert_eq!(known.said.get(id), Some(sdp));
-                assert!(known.is_joined || *id == T0);
+                assert!(known.is_joined || known.help.is_some() || *id == T0);
             }
             SoundOrder::TakeAnswer { leg, id, sdp } => {
                 assert!(self.is_alive(*leg));
                 let known = &self.ledger[leg];
-                if known.is_joined {
+                if known.is_joined || known.help.is_some() {
                     assert_eq!(known.said.get(id), Some(sdp));
                     return;
                 }
@@ -1392,12 +1571,33 @@ impl Town {
                     SignalOrder::Reject { .. } | SignalOrder::TransferResult { .. }
                 )
             }
-            Must::Emergency { is_first } => {
-                let [Output::Signal(SignalOrder::End { why, .. }), rest @ ..] = out else {
+            Must::Emergency { is_first, why } => {
+                can_break = true;
+                let Input::Signal(SignalEvent::Called { leg, .. }) = input else {
                     panic!("{context}");
                 };
-                can_break = true;
-                *why == Cause::NoTrunk && is_written_down(input, rest, has_broken, *is_first, 1)
+                let told = out.iter().find_map(|output| match output {
+                    Output::Signal(SignalOrder::End { leg: ended, why }) => {
+                        (ended == leg).then_some(*why)
+                    }
+                    _ => None,
+                });
+                // The phone comes first.
+                let entries = out
+                    .iter()
+                    .skip_while(|it| !matches!(it, Output::Journal(..)));
+                let entries: Vec<_> = entries.cloned().collect();
+                let has_place = self.listener(*leg).map(|it| it.has_place);
+                if has_broken && (has_place == Some(false) || told == Some(Cause::Full)) {
+                    // Whoever has a place may not be known then, and nobody gives way.
+                    self.over.clear();
+                }
+                if has_broken && let Some(has_place) = has_place {
+                    let known = self.ledger.get_mut(leg).unwrap();
+                    known.help.as_mut().unwrap().has_place = has_place;
+                }
+                (told == *why || has_broken && told.is_some())
+                    && is_written_down(input, &entries, has_broken, *is_first, 1)
             }
             Must::WriteDown { count, is_first } => {
                 can_break = true;
@@ -1426,6 +1626,22 @@ impl Town {
             named.sort();
             assert!(whose.into_iter().eq(named), "{context}");
         }
+
+        // Whoever hears that there is no line goes on with that, except those that have to end, one
+        // that has broken, and one that has never said anything useful.
+        let mut unexpected = 0;
+        for (id, leg) in &mut self.ledger {
+            let Some(help) = leg.help.as_mut().filter(|help| help.is_up) else {
+                continue;
+            };
+            help.is_up = leg.in_sound;
+            if help.is_up == self.over.contains(id) {
+                let sound = self.sound.legs.get(id);
+                let is_silent = leg.is_told && sound.is_none_or(|leg| !leg.has_agreed());
+                unexpected += usize::from(help.is_up || !is_silent);
+            }
+        }
+        assert!(unexpected <= usize::from(has_broken), "{context}");
 
         let pairs: Vec<_> = self.bench.exchange.pairs.keys().copied().collect();
         let mut others: BTreeSet<_> = expected.keys().chain(ends.keys()).copied().collect();
@@ -1467,10 +1683,17 @@ impl Town {
         legs.any(|(id, _)| !self.sound.legs[id].has_agreed())
     }
 
+    fn listener(&self, leg: LegId) -> Option<&Listener> {
+        let known = self.bench.exchange.legs.get(&leg)?;
+        let help = self.bench.exchange.help.get(&known.call)?;
+        Some(&help.listener)
+    }
+
     /// What the exchange has is what the ledger says.
     fn compare(&self) {
         let Exchange {
             calls,
+            help,
             pairs,
             legs,
             timers,
@@ -1488,6 +1711,13 @@ impl Town {
                 assert_eq!(self.ledger[&leg].is_joined, call.is_joined());
             }
         }
+        for (n, help) in help {
+            let party = help.caller();
+            let leg = party.leg.id;
+            assert!(seen.insert(leg), "{leg:?} is in two calls");
+            assert_eq!(legs[&leg], Known::new(*n, party));
+            self.compare_help(leg, help);
+        }
         for (id, known) in legs {
             let leg = &self.ledger[id];
             assert_eq!(leg.is_pair, pairs.contains_key(&known.call));
@@ -1502,7 +1732,9 @@ impl Town {
         let open: BTreeSet<_> = calls.keys().chain(pairs.keys()).copied().collect();
         assert_eq!(self.journal, open);
 
-        let expected: BTreeSet<_> = calls.iter().map(|(n, call)| (call.until(), *n)).collect();
+        let expected = calls.iter().map(|(n, call)| (call.until(), *n));
+        let expected = expected.chain(help.iter().map(|(n, help)| (help.until(), *n)));
+        let expected: BTreeSet<_> = expected.collect();
         assert_eq!(*timers, expected);
         let first = expected.iter().map(|(until, _)| *until);
         let check = (!self.has_stopped).then_some(*next_check);
@@ -1520,9 +1752,23 @@ impl Town {
                 assert!(!leg.is_lost);
                 let is_ready = leg.made.contains_key(&U0);
                 assert!(leg.in_signalling || !is_ready, "{id:?} does not ring");
-            } else {
+            } else if leg.help.is_none() {
                 self.compare_caller(*id, leg);
             }
+        }
+    }
+
+    fn compare_help(&self, id: LegId, help: &Help) {
+        let leg = &self.ledger[&id];
+        let plea = leg.help.as_ref().unwrap();
+        assert_eq!(help.listener.has_place, plea.has_place);
+        // The phone has its answer as soon as it is of any use.
+        let can_begin = plea.is_ready || !plea.has_offered;
+        assert_eq!(leg.is_told, leg.made.contains_key(&T0) && can_begin);
+        // Nothing makes it longer, and a round can only make it shorter.
+        assert!(help.until() <= plea.until());
+        if self.bench.exchange.legs[&id].opens.is_none() {
+            assert_eq!(help.until(), plea.until());
         }
     }
 
@@ -1569,6 +1815,16 @@ impl Town {
     }
 }
 
+/// With whom a call for help counts: a phone at its home or elsewhere, or a stranger.
+fn whose(from: &Caller, is_at_home: bool) -> (Option<DeviceId>, bool) {
+    match from {
+        Caller::Device(id) => (Some(id.clone()), is_at_home),
+        Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => (None, false),
+        // Those are others, however many come in the other way.
+        Caller::Stranger(WayIn::Tls(_)) => (None, true),
+    }
+}
+
 /// Whether this is what the journal has to hear at once about a call for help, or about so many. It
 /// can be nothing, but not for the first one of somebody. After a fault only the office is missing.
 fn is_written_down(
@@ -1597,7 +1853,7 @@ fn is_written_down(
             else {
                 panic!("{entry:?}");
             };
-            record == call && office.is_some() != has_broken && *more >= count - 1
+            record == call && (office.is_some() || has_broken) && *more >= count - 1
         }
         _ => false,
     }
@@ -1672,9 +1928,11 @@ enum Must {
     Nothing,
     /// The phone hears that it cannot have that.
     Reply,
-    /// The first call for help of somebody has its entry at once.
+    /// The first call for help of somebody has its entry at once. Without a reason, the phone hears
+    /// that there is no line.
     Emergency {
         is_first: bool,
+        why: Option<Cause>,
     },
     /// So many calls for help that nobody could take.
     WriteDown {
@@ -1694,13 +1952,13 @@ fn leg_of(event: &SignalEvent) -> Option<LegId> {
         | SignalEvent::Answered { leg, .. }
         | SignalEvent::Refused { leg, .. }
         | SignalEvent::Gone { leg, .. }
+        | SignalEvent::Confirmed { leg }
         | SignalEvent::Asked { leg, .. }
         | SignalEvent::Offered { leg, .. }
         | SignalEvent::Accepted { leg, .. }
         | SignalEvent::Rejected { leg, .. }
         | SignalEvent::Transfer { leg, .. } => Some(*leg),
         SignalEvent::Called { .. }
-        | SignalEvent::Confirmed { .. }
         | SignalEvent::Registered { .. }
         | SignalEvent::Unregistered { .. }
         | SignalEvent::Contact { .. }
@@ -1755,6 +2013,7 @@ fn day_in(mut town: Town, actions: Vec<Action>, evening: &Evening) {
         }
         // Only phones without a call can still talk.
         assert!(town.bench.exchange.calls.is_empty());
+        assert!(town.bench.exchange.help.is_empty());
         // What has waited to be written is written by now.
         for _ in 0..2 {
             town.wait(limits::RECORD_SELDOM);
@@ -1819,5 +2078,17 @@ proptest! {
         evening in evening(),
     ) {
         day_in(Town::crowded(most_legs, &silent), actions, &evening);
+    }
+}
+
+proptest! {
+    #![proptest_config(at_least(2000))]
+
+    #[test]
+    fn many_call_for_help_at_once(
+        actions in prop::collection::vec(action(), 1..150),
+        evening in evening(),
+    ) {
+        day_in(Town::in_need(), actions, &evening);
     }
 }

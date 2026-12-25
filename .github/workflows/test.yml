@@ -669,13 +669,14 @@ jobs:
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
-          if [ "${right:-0}" -ne 872 ]; then
-            echo "::error::Not all of the 872 checks ran and were right, or there are more now"
+          if [ "${right:-0}" -ne 920 ]; then
+            echo "::error::Not all of the 920 checks ran and were right, or there are more now"
             exit 1
           fi
 
-  # Each rule of those scripts is taken out once, in a copy, and a check has to notice. Five jobs,
-  # so that none of them takes long: one for each file, and two that share the rules of replace.
+  # Each rule of those scripts is taken out once, in a copy, and a check has to notice. Six jobs,
+  # so that none of them takes long: one for each file, two that share the rules of replace, and
+  # one for the compose file of an installation with its list and the example of .env.
   rules:
     name: Scripts for the host, each rule taken out
     runs-on: ubuntu-24.04
@@ -685,11 +686,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { file: update-server, share: 1/1, breaks: 43 }
-          - { file: back-server, share: 1/1, breaks: 39 }
-          - { file: replace, share: 1/2, breaks: 35 }
-          - { file: replace, share: 2/2, breaks: 34 }
-          - { file: real/run.sh, share: 1/1, breaks: 14 }
+          - { file: update-server, share: 1/1, breaks: 46 }
+          - { file: back-server, share: 1/1, breaks: 43 }
+          - { file: replace, share: 1/2, breaks: 37 }
+          - { file: replace, share: 2/2, breaks: 37 }
+          - { file: real/run.sh, share: 1/1, breaks: 22 }
+          - { file: compose.yaml compose.jq example.env, share: 1/1, breaks: 106 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -712,7 +714,9 @@ jobs:
           BREAKS: ${{ matrix.breaks }}
 
   # The same scripts with the real docker, on a machine of GitHub that is thrown away afterwards.
-  # The images are stand-ins that the job builds. Four jobs, so that none of them takes long.
+  # The images are stand-ins that the job builds. Five jobs, so that none of them takes long. The
+  # fifth is for the compose file of an installation: what Compose reads from it, what Docker
+  # starts from it, and each script once on it.
   real:
     name: Scripts for the host with the real docker
     runs-on: ubuntu-24.04
@@ -721,7 +725,7 @@ jobs:
       # What one part finds says nothing about the others.
       fail-fast: false
       matrix:
-        part: [update-server, back-server, replace, docker]
+        part: [update-server, back-server, replace, docker, compose]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -737,7 +741,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54,"compose":46}')[matrix.part] }}
 
   calls:
     name: Calls between softphones

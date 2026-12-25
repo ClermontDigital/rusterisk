@@ -236,9 +236,8 @@ fn both_want_something_at_once() {
 }
 
 /// In the moment in which one phone holds the call, the other one gives up the codec of its music.
-/// Nobody converts sound, so the music has to go on in the other codec. If the two offers meet on
-/// the way, the first phone hears of that only after the next try, two seconds later at the latest.
-/// Until then the other one hears nothing, which is better than something that it cannot read.
+/// If the two offers meet on the way, the first phone hears of that only after the next try, two
+/// seconds later at the latest. Until then we exchange its sound, and the music goes on.
 #[test]
 fn one_holds_and_the_other_gives_up_a_codec() {
     let mut crossed = 0;
@@ -275,7 +274,7 @@ fn one_holds_and_the_other_gives_up_a_codec() {
                 }
             }
             let what = format!("phone {who} holds, step {step}");
-            assert!(pause < Duration::from_millis(2200), "{pause:?}, {what}");
+            assert!(pause < Duration::from_millis(100), "{pause:?}, {what}");
             assert!(office.now() - last < SECOND, "nothing any more, {what}");
             let codes = &office.call(who).unwrap().later_offers;
             crossed += u32::from(codes.contains(&491));
