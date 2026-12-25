@@ -18,6 +18,7 @@ use types::{Clip, EMERGENCY_NUMBERS};
 use super::*;
 use stand_ins::{Lanes, Reply, Sip, Sound, State, index, speaks};
 
+mod lines;
 mod stand_ins;
 
 /// Everyone who could call or be called. The last one belongs to no site.
@@ -499,7 +500,7 @@ impl Town {
                 let event = SignalEvent::InVain {
                     record: record_of(theirs(self.last_leg)),
                     from: anyone(who),
-                    address: place("101", 1).address,
+                    address: whence(&anyone(who), place("101", 1).address),
                     is_at_home: self.last_leg.is_multiple_of(2),
                     dialled: Dialled::parse(number).unwrap(),
                     count,
@@ -520,14 +521,14 @@ impl Town {
                 let mut legs = self.sip.legs.iter();
                 let called = legs.find(|(_, leg)| leg.state == State::IsCalled);
                 if let Some(leg) = called.map(|(leg, _)| *leg) {
-                    self.touch(leg, Does::Answer { can: Some("80") });
+                    self.sip.touch(leg, Does::Answer { can: Some("80") });
                 }
                 self.settle();
             }
             Action::Touch { leg, does } => {
                 let legs: Vec<_> = self.sip.legs.keys().copied().collect();
                 if !legs.is_empty() {
-                    self.touch(*leg.get(&legs), does);
+                    self.sip.touch(*leg.get(&legs), does);
                 }
             }
             Action::SoundFails { leg } => {
@@ -602,29 +603,6 @@ impl Town {
         };
         let dialled = Dialled::parse(number).unwrap();
         self.sip.call(leg, from, dialled, can);
-    }
-
-    fn touch(&mut self, leg: LegId, does: Does) {
-        let it = &self.sip.legs[&leg];
-        let is_free = it.round.is_none();
-        match (does, it.state) {
-            (Does::Ring { early }, State::IsCalled) => self.sip.ring(leg, early),
-            (Does::Answer { can }, State::IsCalled) => self.sip.answer(leg, can),
-            (Does::Refuse(why), State::IsCalled) => {
-                let code = 0;
-                self.sip.end(leg, SignalEvent::Refused { leg, code, why });
-            }
-            (Does::End(why), _) => self.sip.end(leg, SignalEvent::Gone { leg, why }),
-            (Does::Offer { can, again }, State::Talks) if is_free => {
-                self.sip.offer(leg, can, again);
-            }
-            (Does::Reply(reply), State::Talks) => {
-                self.sip.reply(leg, reply);
-            }
-            (Does::TakeBack, State::Talks) => self.sip.take_back(leg),
-            (Does::Transfer, State::Talks) => self.sip.transfer(leg),
-            _ => {}
-        }
     }
 
     fn wait(&mut self, time: Duration) {
@@ -1391,11 +1369,12 @@ impl Town {
                 assert!(!known.is_told && !known.rings);
                 known.rings = true;
             }
-            SignalOrder::Answer { leg, sdp } => {
+            SignalOrder::Answer { leg, shown, sdp } => {
                 let now = self.bench.now;
                 let known = self.in_signalling(*leg);
                 let is_heard = known.is_joined || known.help.is_some();
                 assert!(is_heard, "{leg:?} could speak to nobody");
+                assert!(shown.is_none() || known.help.is_some());
                 assert!(!known.is_told && !known.is_asked);
                 assert_eq!(known.made.get(&T0), Some(sdp));
                 known.is_told = true;
@@ -2026,7 +2005,7 @@ fn day_in(mut town: Town, actions: Vec<Action>, evening: &Evening) {
         while !town.sip.legs.is_empty() {
             let legs: Vec<_> = town.sip.legs.keys().copied().collect();
             for leg in legs {
-                town.touch(leg, Does::End(Gone::HungUp));
+                town.sip.touch(leg, Does::End(Gone::HungUp));
             }
             town.settle();
         }

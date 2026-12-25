@@ -2,15 +2,20 @@
 //! that nobody takes.
 //!
 //! A device counts at its home, and once more at all its other addresses together. Everybody else
-//! is a stranger, and counts alone and with all others who have come the same way. The first so
-//! many strangers have a place of their own. One more counts only with all others then, and nobody
-//! loses a call because there is no place.
+//! is a stranger, and counts alone and with all others who have come the same way. A part of what
+//! all of these have together is only for those who have not called lately. The first so many
+//! strangers have a place of their own. One more counts only with all others then, and nobody loses
+//! a call because there is no place.
 
 use std::{collections::BTreeMap, time::Duration};
 
 use types::{SignalEvent, limits};
 
-use crate::{pace::Pace, whose::Whose};
+use crate::{
+    answers::{Answer, Used},
+    pace::Pace,
+    whose::Whose,
+};
 
 #[derive(Debug, Default)]
 pub struct Dials {
@@ -37,6 +42,8 @@ struct Strangers {
 #[derive(Debug, Default)]
 struct Count {
     dials: Pace,
+    /// Only for a stranger alone. What a device has answered, `auth` knows.
+    used: Used,
     last: Duration,
     told_at: Option<Duration>,
     /// An `InVain` of which the exchange has not heard yet. In a box, because hardly anybody has
@@ -52,6 +59,8 @@ pub enum Dial {
     TooMany,
     /// All strangers together dial too often.
     TooManyOfAll,
+    /// A stranger has used this answer before. It does not count as a call.
+    Again,
 }
 
 /// A call for help that nobody takes.
@@ -64,8 +73,9 @@ pub struct InVain {
 }
 
 impl Dials {
-    /// Somebody calls for help, and has signed the call or at least answered a challenge.
-    pub fn take(&mut self, now: Duration, whose: &Whose) -> Dial {
+    /// Somebody calls for help, and has signed the call or at least answered a challenge. The answer
+    /// is only for a stranger.
+    pub fn take(&mut self, now: Duration, whose: &Whose, answer: Option<Answer>) -> Dial {
         match whose {
             Whose::Home(_) | Whose::Elsewhere(_) => {
                 // Only phones of the site get here, so there is always a place.
@@ -78,8 +88,8 @@ impl Dials {
                     false => Dial::TooMany,
                 }
             }
-            Whose::Local(_) => self.local.take(now, whose),
-            Whose::Tls(_) => self.over_tls.take(now, whose),
+            Whose::Local(_) => self.local.take(now, whose, answer),
+            Whose::Tls(_) => self.over_tls.take(now, whose, answer),
         }
     }
 
@@ -142,18 +152,33 @@ impl Dials {
 }
 
 impl Strangers {
-    /// All are asked first. So whoever is refused alone uses up nothing of the others.
-    fn take(&mut self, now: Duration, whose: &Whose) -> Dial {
+    /// All are asked first. So whoever is refused alone uses up nothing of the others. Without a
+    /// place, nobody knows of an earlier call or whether an answer was used, and the call goes on.
+    fn take(&mut self, now: Duration, whose: &Whose, answer: Option<Answer>) -> Dial {
         const MOST: usize = limits::EMERGENCY_DIALS_PER_SECOND;
-        if !self.all.dials.has_room(now, MOST) {
+        const MOST_OF_KNOWN: usize = limits::DIALS_PER_SECOND_OF_KNOWN_STRANGERS;
+        let all = &mut self.all.dials;
+        let has_room = all.has_room(now, MOST_OF_KNOWN)
+            || (all.has_room(now, MOST) && self.is_new(now, whose));
+        if !has_room {
             return Dial::TooManyOfAll;
         }
-        let place = self.place(now, whose);
-        if place.is_some_and(|count| !count.take(now, limits::DIALS_PER_SECOND_OF_STRANGER)) {
-            return Dial::TooMany;
+        if let Some(count) = self.place(now, whose) {
+            if answer.is_some_and(|answer| !count.used.take(answer)) {
+                return Dial::Again;
+            }
+            if !count.take(now, limits::DIALS_PER_SECOND_OF_STRANGER) {
+                return Dial::TooMany;
+            }
         }
         self.all.take(now, MOST);
         Dial::Taken
+    }
+
+    /// Whether this one has had no call lately.
+    fn is_new(&self, now: Duration, whose: &Whose) -> bool {
+        let last = self.each.get(whose).map(|count| count.last);
+        last.is_none_or(|last| last.saturating_add(limits::STRANGER_IS_NEW_AFTER) <= now)
     }
 
     fn place(&mut self, now: Duration, whose: &Whose) -> Option<&mut Count> {
@@ -264,15 +289,14 @@ impl Count {
 
 #[cfg(test)]
 mod tests {
-    use std::net::IpAddr;
-
-    use types::{Caller, DeviceId, Dialled, GivenName, RecordId, Repeatable, WayIn};
+    use types::{Caller, DeviceId, Dialled, GivenName, RecordId, Repeatable, WayIn, Where};
 
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
     const OF_ALL: usize = limits::EMERGENCY_DIALS_PER_SECOND;
     const OF_ONE: usize = limits::DIALS_PER_SECOND_OF_STRANGER;
+    const OF_KNOWN: usize = limits::DIALS_PER_SECOND_OF_KNOWN_STRANGERS;
     /// Both ways in.
     const WAYS: [fn(usize) -> Whose; 2] = [local, over_tls];
 
@@ -294,7 +318,7 @@ mod tests {
         SignalEvent::InVain {
             record: RecordId::generate(&mut Repeatable::new(1)),
             from: Caller::Stranger(WayIn::LocalNetwork),
-            address: IpAddr::from([192, 168, 1, 11]),
+            address: Where::Direct([192, 168, 1, 11].into()),
             is_at_home: false,
             dialled: Dialled::parse("000").unwrap(),
             count,
@@ -305,6 +329,8 @@ mod tests {
     struct World {
         dials: Dials,
         now: Duration,
+        /// How many answers there have been.
+        answers: u64,
         refused: u32,
         /// When it was, and for how many calls it stands.
         heard: Vec<(Duration, u32)>,
@@ -315,13 +341,22 @@ mod tests {
             Self {
                 dials: Dials::default(),
                 now: 1000 * SECOND,
+                answers: 0,
                 refused: 0,
                 heard: Vec::new(),
             }
         }
 
+        /// Each call answers a challenge of its own.
         fn take(&mut self, whose: &Whose) -> Dial {
-            self.dials.take(self.now, whose)
+            self.answers += 1;
+            self.answers_with(whose, self.answers, 1)
+        }
+
+        fn answers_with(&mut self, whose: &Whose, challenge: u64, count: u32) -> Dial {
+            let is_stranger = matches!(whose, Whose::Local(_) | Whose::Tls(_));
+            let answer = is_stranger.then_some(Answer { challenge, count });
+            self.dials.take(self.now, whose, answer)
         }
 
         fn act(&mut self, act: impl FnOnce(&mut Dials, Duration, &mut Vec<SignalEvent>)) {
@@ -415,7 +450,9 @@ mod tests {
     fn a_stranger_who_dials_too_often_takes_nothing_from_the_others() {
         for (who, other_way) in [(WAYS[0], WAYS[1]), (WAYS[1], WAYS[0])] {
             let mut world = World::new();
-            for _ in 0..2 {
+            for second in 0..2 {
+                // Others than in the second before.
+                let who = |n: usize| who(1000 * second + n);
                 for n in 0..100 {
                     let expected = if n < OF_ONE {
                         Dial::Taken
@@ -433,6 +470,74 @@ mod tests {
                 assert_eq!(world.take(&other_way(0)), Dial::Taken);
                 assert_eq!(world.take(&Whose::Home(id(0))), Dial::Taken);
                 world.wait(SECOND);
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_has_not_called_lately_gets_through_beside_those_who_have() {
+        for who in WAYS {
+            let mut world = World::new();
+            let mut taken = 0;
+            // As often as each of them may, for a minute.
+            for half_second in 0..120 {
+                for n in 0..OF_KNOWN {
+                    let dial = world.take(&who(n));
+                    assert!(matches!(dial, Dial::Taken | Dial::TooManyOfAll), "{dial:?}");
+                    taken += usize::from(dial == Dial::Taken);
+                }
+                let newcomer = who(1000 + half_second);
+                assert_eq!(world.take(&newcomer), Dial::Taken, "{half_second}");
+                world.wait(SECOND / 2);
+            }
+            // They still have a part of it.
+            assert!(taken >= 60 * (OF_KNOWN - 2), "{taken}");
+        }
+    }
+
+    #[test]
+    fn all_strangers_together_get_no_more_than_twenty_calls_in_a_second() {
+        for who in WAYS {
+            let mut world = World::new();
+            for n in 0..OF_ALL {
+                assert_eq!(world.take(&who(n)), Dial::Taken, "{n}");
+            }
+            // This one is refused because of the others, again and again.
+            let late = who(OF_ALL);
+            for _ in 0..3 {
+                assert_eq!(world.take(&late), Dial::TooManyOfAll);
+            }
+            world.wait(SECOND);
+            for n in 0..OF_KNOWN {
+                assert_eq!(world.take(&who(n)), Dial::Taken, "{n}");
+            }
+            assert_eq!(world.take(&who(OF_KNOWN)), Dial::TooManyOfAll);
+            // So it is as new as before.
+            assert_eq!(world.take(&late), Dial::Taken);
+            assert_eq!(world.take(&late), Dial::TooManyOfAll);
+        }
+    }
+
+    #[test]
+    fn a_stranger_is_new_again_after_half_a_minute_without_a_call() {
+        for who in WAYS {
+            for (after, expected) in [
+                (
+                    limits::STRANGER_IS_NEW_AFTER - SECOND / 10,
+                    Dial::TooManyOfAll,
+                ),
+                (limits::STRANGER_IS_NEW_AFTER, Dial::Taken),
+            ] {
+                let mut world = World::new();
+                assert_eq!(world.answers_with(&who(0), 7, 1), Dial::Taken);
+                world.wait(after - SECOND / 2);
+                // This is no call.
+                assert_eq!(world.answers_with(&who(0), 7, 1), Dial::Again);
+                world.wait(SECOND / 2);
+                for n in 1..=OF_KNOWN {
+                    assert_eq!(world.take(&who(n)), Dial::Taken, "{n}");
+                }
+                assert_eq!(world.take(&who(0)), expected, "{after:?}");
             }
         }
     }
@@ -613,15 +718,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_answer_is_good_for_one_call_of_a_stranger() {
+        for who in WAYS {
+            let mut world = World::new();
+            assert_eq!(world.answers_with(&who(1), 7, 1), Dial::Taken);
+            for _ in 0..50 {
+                assert_eq!(world.answers_with(&who(1), 7, 1), Dial::Again);
+            }
+            // None of these was a call.
+            assert_eq!(world.answers_with(&who(1), 7, 2), Dial::Taken);
+            assert_eq!(world.answers_with(&who(1), 7, 3), Dial::TooMany);
+            for n in 2..=OF_ALL - OF_ONE + 1 {
+                assert_eq!(world.answers_with(&who(n), 7, 1), Dial::Taken, "{n}");
+            }
+            // It is still good for whoever has to wait for all others.
+            assert_eq!(world.answers_with(&who(1), 8, 1), Dial::TooManyOfAll);
+            // As long as the challenge can be answered.
+            world.wait(limits::CHALLENGE_TIME - SECOND);
+            assert_eq!(world.answers_with(&who(1), 7, 3), Dial::Again);
+            assert_eq!(world.answers_with(&who(1), 8, 1), Dial::Taken);
+        }
+    }
+
+    #[test]
+    fn without_a_place_nobody_asks_whether_an_answer_was_used() {
+        let mut world = World::new();
+        for n in 0..limits::STRANGERS_COUNTED {
+            world.take(&local(n));
+            world.wait(SECOND / 10);
+        }
+        world.wait(SECOND);
+        for _ in 0..2 {
+            assert_eq!(world.answers_with(&local(5000), 7, 1), Dial::Taken);
+        }
+        assert_eq!(world.answers_with(&local(0), 1, 1), Dial::Again);
+    }
+
     /// About as much as `limits.rs` says.
     #[test]
     fn a_full_table_is_small() {
         let mut world = World::new();
-        for n in 0..2 * limits::STRANGERS_COUNTED {
-            for _ in 0..=OF_ONE {
-                world.dials_in_vain(&local(n));
+        for n in 0..limits::STRANGERS_COUNTED + 100 {
+            let whose = local(n);
+            for _ in 0..=limits::CHALLENGES_PER_DEVICE {
+                let dial = world.take(&whose);
+                // Or its answer would not be looked at, and the place would not be full.
+                let is_looked_at = dial != Dial::TooManyOfAll;
+                assert!(is_looked_at || n >= limits::STRANGERS_COUNTED, "{n}");
+                world.in_vain(&whose, dial);
             }
-            world.wait(SECOND / 10);
+            world.wait(SECOND / 4);
         }
         let each = &world.dials.local.each;
         assert_eq!(each.len(), limits::STRANGERS_COUNTED);
@@ -629,9 +776,9 @@ mod tests {
         let places = each.len() * size_of::<(Whose, Count)>() * 11 / 5;
         let more = each.values().map(|count| {
             let waits = size_of::<SignalEvent>() + "000".len();
-            count.dials.bytes() + count.waits.as_ref().map_or(0, |_| waits)
+            count.dials.bytes() + count.used.bytes() + count.waits.as_ref().map_or(0, |_| waits)
         });
         let held = places + more.sum::<usize>();
-        assert!(held < 320 * limits::STRANGERS_COUNTED, "{held} bytes");
+        assert!(held < 540 * limits::STRANGERS_COUNTED, "{held} bytes");
     }
 }

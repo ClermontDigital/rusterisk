@@ -140,8 +140,8 @@ impl Sip {
         let event = SignalEvent::Called {
             leg,
             record: record_of(leg),
+            address: whence(&from, place("101", 1).address),
             from,
-            address: place("101", 1).address,
             is_at_home,
             dialled,
             unknown: None,
@@ -151,7 +151,7 @@ impl Sip {
         self.say(event, leg);
     }
 
-    pub fn ring(&mut self, leg: LegId, early: Option<&str>) {
+    fn ring(&mut self, leg: LegId, early: Option<&str>) {
         let early = early.map(|can| self.first_answer(leg, can));
         let it = self.legs.get_mut(&leg).unwrap();
         it.early = early.clone().or(it.early.take());
@@ -191,13 +191,43 @@ impl Sip {
         self.say(SignalEvent::Offered { leg, id, sdp }, leg);
     }
 
-    pub fn transfer(&mut self, leg: LegId) {
+    /// Someone does something with the phone of this leg, or at the other end of this line, if that
+    /// is possible now.
+    pub fn touch(&mut self, leg: LegId, does: Does) {
+        let it = &self.legs[&leg];
+        let is_free = it.round.is_none();
+        match (does, it.state) {
+            (Does::Ring { early }, State::IsCalled) => self.ring(leg, early),
+            (Does::Answer { can }, State::IsCalled) => self.answer(leg, can),
+            (Does::Refuse(why), State::IsCalled) => {
+                let code = 0;
+                self.end(leg, SignalEvent::Refused { leg, code, why });
+            }
+            (Does::End(why), _) => self.end(leg, SignalEvent::Gone { leg, why }),
+            (Does::Offer { can, again }, State::Talks) if is_free => self.offer(leg, can, again),
+            (Does::Reply(reply), State::Talks) => {
+                self.reply(leg, reply);
+            }
+            (Does::TakeBack, State::Talks) => self.take_back(leg),
+            (Does::Transfer, State::Talks) => self.transfer(leg),
+            _ => {}
+        }
+    }
+
+    /// Whoever is called says no more than that the call has arrived.
+    pub fn has_arrived(&mut self, leg: LegId) {
+        if self.legs[&leg].state == State::IsCalled {
+            self.say(SignalEvent::Trying { leg }, leg);
+        }
+    }
+
+    fn transfer(&mut self, leg: LegId) {
         let to = Dialled::parse("103").unwrap();
         let joining = None;
         self.say(SignalEvent::Transfer { leg, to, joining }, leg);
     }
 
-    pub fn take_back(&mut self, leg: LegId) {
+    fn take_back(&mut self, leg: LegId) {
         let it = self.legs.get_mut(&leg).unwrap();
         if let Some(Round::Theirs { id, .. }) = it.round {
             it.round = None;
@@ -299,7 +329,7 @@ impl Sip {
                     );
                 }
             }
-            SignalOrder::Answer { leg, sdp } => {
+            SignalOrder::Answer { leg, sdp, .. } => {
                 let Some(it) = self.legs.get_mut(&leg) else {
                     return;
                 };
@@ -363,6 +393,7 @@ impl Sip {
 #[derive(Debug, Default)]
 pub struct SoundLeg {
     has_failed: bool,
+    is_line: bool,
     /// The lowest numbers that a round of ours and one of theirs can have.
     next: [u32; 2],
     round: Option<Heard>,
@@ -525,8 +556,12 @@ impl Sound {
 
     fn carry_out(&mut self, order: SoundOrder) -> bool {
         let (leg, id, done) = match order {
-            SoundOrder::Open { leg, .. } => {
-                assert!(self.legs.insert(leg, SoundLeg::default()).is_none());
+            SoundOrder::Open { leg, kind, .. } => {
+                let new = SoundLeg {
+                    is_line: matches!(kind, SoundKind::Trunk { .. }),
+                    ..SoundLeg::default()
+                };
+                assert!(self.legs.insert(leg, new).is_none());
                 return true;
             }
             SoundOrder::Close { leg } => {
@@ -550,7 +585,9 @@ impl Sound {
             }
             SoundOrder::Join { a, b } => {
                 for (one, other) in [(a, b), (b, a)] {
-                    self.legs.get_mut(&one).unwrap().joined = Some(other);
+                    let it = self.legs.get_mut(&one).unwrap();
+                    it.joined = Some(other);
+                    it.plays = false;
                 }
                 return true;
             }
@@ -559,7 +596,13 @@ impl Sound {
                 return true;
             }
             SoundOrder::Play { leg, .. } => {
-                self.legs.get_mut(&leg).unwrap().plays = true;
+                let it = self.legs.get_mut(&leg).unwrap();
+                it.plays = true;
+                it.is_ready = false;
+                return true;
+            }
+            SoundOrder::Silence { leg } => {
+                self.legs.get_mut(&leg).unwrap().plays = false;
                 return true;
             }
             SoundOrder::MakeAnswer { leg, id, .. } if self.legs[&leg].refused == Some(id) => {
@@ -577,6 +620,11 @@ impl Sound {
                 if self.legs[&leg].has_failed {
                     return true;
                 }
+                if let SoundOrder::TakeAnswer { sdp, .. } = &order
+                    && self.legs[&leg].is_line
+                {
+                    return self.takes_from_line(leg, id, sdp.clone());
+                }
                 (leg, id, self.round(leg, id, order))
             }
         };
@@ -591,6 +639,34 @@ impl Sound {
                     None => SoundEvent::NoNews { leg, id },
                 }
             }
+        };
+        self.says[lane(leg)].push_back(event);
+        is_good
+    }
+
+    /// A line can say something before it answers, and something else when it does. If the first
+    /// is of no use, there is nothing left to answer. If only the second is, the first still counts.
+    fn takes_from_line(&mut self, leg: LegId, id: OfferId, sdp: Sdp) -> bool {
+        let it = self.legs.get_mut(&leg).unwrap();
+        let round = it.round.as_mut().filter(|round| round.id == id);
+        let Some(round) = round else {
+            self.fails(leg);
+            return false;
+        };
+        let ours = round.ours.as_ref().expect("we have offered nothing");
+        let is_good = !both(codecs(&sdp), codecs(ours)).is_empty();
+        let event = if is_good {
+            round.theirs = Some(sdp);
+            SoundEvent::Agreed { leg, id }
+        } else {
+            if round.theirs.is_none() {
+                it.withdraw(id);
+                if let Some(last) = &mut it.round {
+                    last.is_left = true;
+                }
+            }
+            let why = Unusable::Malformed;
+            SoundEvent::Unusable { leg, id, why }
         };
         self.says[lane(leg)].push_back(event);
         is_good

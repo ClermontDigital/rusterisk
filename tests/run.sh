@@ -26,6 +26,7 @@ phones_image="rusterisk-test-calltest:$$"
 # Room for 40 legs. The tests place more calls than that, so a leg that is left behind shows.
 sound_ports=10000-10079
 ring_seconds=5
+longest_call= # in seconds, in place of four hours. For the suites that wait for the end of it
 site_file=/work/site/site.json
 site_name=pbx.example # what the server answers to. See calltest/office.py
 desks_name=phones.pbx.example # and the front for desk phones. See calltest/fronts.py
@@ -34,7 +35,7 @@ has_server=   # the real one
 providers=    # the addresses of all stand-ins for a provider. The tests take a line to no other
 
 case "${1:-}" in
-  "" | --selftest) name=calls ;;
+  "" | --selftest) name=calls longest_call=20 ;;
   --server)
     name=server
     sound_ports=10000-10519 # all that there are, for all calls that there can be
@@ -123,6 +124,7 @@ suite() {
     --volume "$run-run:/run/engine:ro" \
     ${has_server:+--volume "$run-data:/data" --volume "$run-disk:/disk:ro"} \
     --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
+    ${longest_call:+--env RUSTERISK_TEST_MAX_CALL_SECONDS="$longest_call"} \
     --env RUSTERISK_TEST_SOUND_PORTS="$sound_ports" \
     --env RUSTERISK_TEST_ENGINE="${engine_state:-}" \
     --env RUSTERISK_TEST_SERVER_RESTARTS="${server_restarts:-0}" \
@@ -227,6 +229,7 @@ docker run --detach --name "$run-engine" --network "$run" --network-alias engine
   ${has_server:+--volume "$run-disk:/var/lib/engine"} \
   --volume "$run-work:/work:ro" ${site_file:+--env RUSTERISK_SITE_FILE="$site_file"} \
   --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
+  ${longest_call:+--env RUSTERISK_TEST_MAX_CALL_SECONDS="$longest_call"} \
   --env RUSTERISK_TEST_SOUND_PORTS="$sound_ports" "$engine_image" >/dev/null
 is_ready() { grep -q "ready for calls" <<<"$(docker logs "$run-engine" 2>&1)"; }
 for _ in $(seq 100); do

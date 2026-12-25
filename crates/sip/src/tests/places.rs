@@ -117,6 +117,12 @@ fn whoever_lacks_the_password_has_no_place() {
         signs_in(&mut world, &mut ben);
         assert_eq!(also_at(&world, BEN), None);
     }
+    // It can call for help all the same, and that says nothing about Ben's phone.
+    for _ in 0..3 {
+        calls(&mut world, &mut other, "000");
+        signs_in(&mut world, &mut ben);
+        assert_eq!(also_at(&world, BEN), None);
+    }
 }
 
 #[test]

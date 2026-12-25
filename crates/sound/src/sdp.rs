@@ -27,8 +27,17 @@ impl Codec {
     /// The best one first. Australia uses A-law.
     const ALL: [Self; 3] = [Self::Pcma, Self::Pcmu, Self::Digits];
 
+    /// They count as one for the choice of a codec, because whoever has only one of them hears the
+    /// other one in it, see `g711`.
+    const G711: [Self; 2] = [Self::Pcma, Self::Pcmu];
+
     fn is_sound(self) -> bool {
         self != Self::Digits
+    }
+
+    /// Whether a phone that has this one can hear the other one.
+    fn counts_as(self, other: Self) -> bool {
+        self == other || [self, other].iter().all(|codec| Self::G711.contains(codec))
     }
 
     /// How far the timestamps go for this many bytes. Digits do not move them.
@@ -93,14 +102,29 @@ impl Formats {
         self.number_of(codec).is_some()
     }
 
+    fn codecs(&self) -> impl Iterator<Item = Codec> {
+        self.0.iter().map(|(_, codec)| *codec)
+    }
+
+    /// Whether it has this codec, or one that counts as the same.
+    fn hears(&self, codec: Codec) -> bool {
+        self.codecs().any(|known| known.counts_as(codec))
+    }
+
     /// Takes out what `other` does not have.
     pub fn limit_to(&mut self, other: &Self) {
         self.0.retain(|(_, codec)| other.has(*codec));
     }
 
-    /// Whether `other` has all of them, in any order and with any numbers.
+    /// Whether `other` can hear all sound in these. Keys do not count: a phone that takes none has
+    /// said so, and then they go to nobody.
+    pub fn are_heard_by(&self, other: &Self) -> bool {
+        self.sounds().all(|(_, codec)| other.hears(codec))
+    }
+
+    /// Whether `other` can hear all of them, also keys, in any order and with any numbers.
     pub fn is_in(&self, other: &Self) -> bool {
-        self.0.iter().all(|(_, codec)| other.has(*codec))
+        self.codecs().all(|codec| other.hears(codec))
     }
 
     pub fn has_sound(&self) -> bool {
@@ -111,29 +135,47 @@ impl Formats {
         self.0.iter().copied().filter(|(_, codec)| codec.is_sound())
     }
 
-    /// All that we can do, and only what `like` can do as well, in the order of `like`.
-    pub fn to_offer(like: Option<&Self>) -> Self {
-        let codecs: Vec<Codec> = match like {
-            Some(like) => like.0.iter().map(|(_, codec)| *codec).collect(),
-            None => Codec::ALL.into(),
-        };
+    /// Both kinds of G.711, first the one that `like` begins with, because nobody has to exchange
+    /// that. Everything else only if `like` can do it as well.
+    ///
+    /// A phone keeps the keys that it has `agreed` on, also while `like` leaves them out. Some phones
+    /// do that only as long as they hold the call.
+    pub fn to_offer(like: Option<&Self>, agreed: Option<&Self>) -> Self {
+        let keeps = |codec: Codec| !codec.is_sound() && agreed.is_some_and(|it| it.has(codec));
+        let sounds = like.into_iter().flat_map(Self::sounds);
+        let mut codecs: Vec<Codec> = sounds.map(|(_, codec)| codec).collect();
+        for codec in Codec::ALL {
+            let is_wanted = Codec::G711.contains(&codec) || like.is_none_or(|like| like.has(codec));
+            if (is_wanted || keeps(codec)) && !codecs.contains(&codec) {
+                codecs.push(codec);
+            }
+        }
         let numbered = codecs.into_iter().map(|codec| (codec.number(), codec));
         Self(numbered.collect())
     }
 
     /// Everything that both phones can do, because the other one may send any of it, and a phone
-    /// need not listen for what its answer does not name (RFC 3264, 6.1 and 7). The numbers stay
-    /// those of the offer. `None` if there is no codec for sound among them.
+    /// need not listen for what its answer does not name (RFC 3264, 6.1 and 7). If they have no
+    /// sound in common, each keeps its own kind of G.711. The numbers stay those of the offer.
+    /// `None` if there is no codec for sound among them.
     ///
     /// Phones send the first one. `like` decides about the order, because that phone has probably
-    /// begun with its own first one. `before` is what we have answered already. It stays first if
-    /// it can.
+    /// begun with its own first one. `before` is what this phone has agreed on already. Its sound
+    /// stays first if it can, and its keys stay as in `to_offer`.
     pub fn to_answer(offered: &Self, like: Option<&Self>, before: Option<&Self>) -> Option<Self> {
         let like = like.unwrap_or(offered);
-        let before = before.into_iter().flat_map(Self::sounds);
-        let wanted = before.chain(like.sounds()).chain(like.0.iter().copied());
+        let sounds = before.into_iter().chain([like]).flat_map(Self::sounds);
+        let shared = sounds.filter(|(_, codec)| like.has(*codec) && offered.has(*codec));
+        let mut codecs: Vec<Codec> = shared.map(|(_, codec)| codec).collect();
+        if codecs.is_empty() {
+            let own = offered.sounds().filter(|(_, codec)| like.hears(*codec));
+            codecs.extend(own.map(|(_, codec)| codec));
+        }
+        let keys = before.into_iter().flat_map(Self::codecs);
+        let keys = keys.filter(|codec| !codec.is_sound());
+        codecs.extend(like.codecs().chain(keys));
         let mut both = Self::default();
-        for (_, codec) in wanted.filter(|(_, codec)| like.has(*codec)) {
+        for codec in codecs {
             if let Some(number) = offered.number_of(codec).filter(|_| !both.has(codec)) {
                 both.0.push((number, codec));
             }

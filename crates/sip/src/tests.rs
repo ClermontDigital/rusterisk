@@ -6,6 +6,8 @@ mod calls;
 mod help;
 mod home;
 mod hostile;
+mod known;
+mod lines;
 mod log;
 mod no_list;
 mod odd;
@@ -14,12 +16,14 @@ mod ports;
 mod registering;
 mod room;
 mod rounds;
+mod strangers;
 mod unread;
 mod upkeep;
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fmt::Debug,
+    net::IpAddr,
     sync::{Arc, Mutex, Once},
     time::Duration,
 };
@@ -29,7 +33,7 @@ use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
     ExtensionId, ExtensionNumber, Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret,
-    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp,
+    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, WayIn, Where,
 };
 
 use crate::{Out, Path, Settings, Sip};
@@ -44,9 +48,23 @@ const BEN_AT: &str = "192.168.1.12:5060";
 const OFFER: &str = "v=0\r\no=anna 1 1 IN IP4 192.168.1.11\r\n";
 const ANSWER: &str = "v=0\r\no=ben 1 1 IN IP4 192.168.1.12\r\n";
 
+/// Such as `192.168.1.11:5060`, or `1/203.0.113.10:5060` for the other end of the first line.
 fn path(address: &str) -> Path {
-    let remote = address.parse().unwrap();
-    Path::Udp { socket: 0, remote }
+    let (socket, remote) = address.split_once('/').unwrap_or(("0", address));
+    Path::Udp {
+        socket: socket.parse().unwrap(),
+        remote: remote.parse().unwrap(),
+    }
+}
+
+fn address(path: Path) -> Option<IpAddr> {
+    path.remote().map(|remote| remote.ip().to_canonical())
+}
+
+/// Whoever is there on a local network, with a port or without.
+fn direct(address: &str) -> Where {
+    let host = address.split(':').next().unwrap();
+    Where::Direct(host.parse().unwrap())
 }
 
 fn sdp(text: &str) -> Sdp {
@@ -178,6 +196,12 @@ struct World {
     /// When a phone is asked whether it is there, it says yes, and no test sees anything of that.
     /// Only those that are about it turn this off.
     phones_say_yes: bool,
+    /// Every address that a packet has come from or has gone to.
+    seen: BTreeSet<IpAddr>,
+    /// Where there was somebody after the last step.
+    there: BTreeSet<IpAddr>,
+    /// What `Sip::gone` has said so far.
+    gone: Vec<IpAddr>,
 }
 
 impl World {
@@ -200,6 +224,9 @@ impl World {
             events: VecDeque::new(),
             tried: Vec::new(),
             phones_say_yes: true,
+            seen: BTreeSet::new(),
+            there: BTreeSet::new(),
+            gone: Vec::new(),
         }
     }
 
@@ -226,6 +253,7 @@ impl World {
             let is_whole = !head.replace("\r\n", "").contains(['\r', '\n']);
             assert!(is_whole, "half an end of a line in {text:?}");
             let got = Got { text };
+            self.seen.extend(address(path));
             match self.phones_say_yes && got.is_question() {
                 true => questions.push((path, got)),
                 false => self.packets.push_back((path, got)),
@@ -238,26 +266,55 @@ impl World {
         assert!(begun.is_none_or(|begun| begun.spare.is_none()));
         let next = self.sip.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
+        self.knows_whoever_is_there();
         for (path, question) in questions {
             self.receive(path, &question.reply("200 OK", "here", ""));
         }
     }
 
+    /// Counts them anew. With a whole office that takes too long.
+    fn knows_whoever_is_there(&mut self) {
+        if self.seen.len() > 20 {
+            return;
+        }
+        let open = self.sip.legs.iter().filter(|leg| leg.is_open());
+        let mut there: BTreeSet<IpAddr> = open.filter_map(|leg| address(leg.path)).collect();
+        there.extend(self.phones().iter().map(|phone| phone.address.ip()));
+        for address in &self.seen {
+            let is_there = there.contains(address);
+            assert_eq!(self.sip.knows(*address), is_there, "{address}");
+        }
+        let gone = self.sip.gone();
+        assert!(gone.iter().all(|address| !there.contains(address)));
+        for address in self.there.difference(&there) {
+            assert!(gone.contains(address), "{address}");
+        }
+        self.gone.extend(gone);
+        self.there = there;
+    }
+
     /// `Trying` comes once, and before what the first reply means.
     fn hears(&mut self, event: SignalEvent) {
-        match event {
+        match &event {
             SignalEvent::Trying { leg } => {
-                assert!(!self.tried.contains(&leg), "{leg:?} was heard before");
-                self.tried.push(leg);
+                assert!(!self.tried.contains(leg), "{leg:?} was heard before");
+                self.tried.push(*leg);
                 return;
             }
             SignalEvent::Rings { leg, .. }
             | SignalEvent::Answered { leg, .. }
             | SignalEvent::Refused { leg, code: 1.., .. } => {
-                assert!(
-                    self.tried.contains(&leg),
-                    "a reply before {leg:?} was heard"
-                );
+                assert!(self.tried.contains(leg), "a reply before {leg:?} was heard");
+            }
+            SignalEvent::Called { from, address, .. }
+            | SignalEvent::InVain { from, address, .. } => {
+                // Both say by which way somebody has come.
+                let is_over_tls = match from {
+                    types::Caller::Stranger(WayIn::LocalNetwork) => false,
+                    types::Caller::Stranger(WayIn::Tls(_)) => true,
+                    types::Caller::Device(_) | types::Caller::Trunk(_) => address.is_encrypted(),
+                };
+                assert_eq!(address.is_encrypted(), is_over_tls, "{from:?} {address:?}");
             }
             _ => {}
         }
@@ -265,6 +322,7 @@ impl World {
     }
 
     fn receive(&mut self, from: Path, message: &str) {
+        self.seen.extend(address(from));
         self.act(|sip, now, out| sip.received(now, from, message.as_bytes(), out));
     }
 
@@ -521,7 +579,7 @@ impl Phone {
                 address,
             } => {
                 assert_eq!(device.as_str(), self.id);
-                assert_eq!(path(&at).remote().unwrap().ip(), address);
+                assert_eq!(direct(&at).ip(), address);
                 contact
             }
             other => panic!("{other:?}"),
@@ -564,7 +622,11 @@ impl Caller {
         let caller = Self::calls(world, number);
         let leg = caller.leg;
         let sdp = sdp(ANSWER);
-        world.order(SignalOrder::Answer { leg, sdp });
+        world.order(SignalOrder::Answer {
+            leg,
+            shown: None,
+            sdp,
+        });
         let ok = world.got_one(ANNA_AT, "200");
         world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
         assert_eq!(world.event(), SignalEvent::Confirmed { leg });
@@ -614,6 +676,8 @@ impl Caller {
 const OFTEN: [f64; 10] = [0.5, 1.5, 3.5, 7.5, 11.5, 15.5, 19.5, 23.5, 27.5, 31.5];
 /// The same for a call to a phone.
 const SELDOM: [f64; 6] = [0.5, 1.5, 3.5, 7.5, 15.5, 31.5];
+/// When a call goes out again to somebody who has said only 100, counted from that reply.
+const TRYING: [f64; 4] = [1.0, 3.0, 7.0, 11.0];
 
 fn each(times: &[f64], what: &str) -> Vec<(f64, String)> {
     times.iter().map(|time| (*time, what.to_owned())).collect()
@@ -624,8 +688,12 @@ fn gone(leg: LegId, why: Gone) -> SignalEvent {
 }
 
 fn answer(world: &mut World, leg: LegId) {
+    answer_with(world, leg, None);
+}
+
+fn answer_with(world: &mut World, leg: LegId, shown: Option<Shown>) {
     let sdp = sdp(ANSWER);
-    world.order(SignalOrder::Answer { leg, sdp });
+    world.order(SignalOrder::Answer { leg, shown, sdp });
 }
 
 /// How much memory the only leg takes up.

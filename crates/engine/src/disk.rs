@@ -68,8 +68,6 @@ pub struct Report {
     pub can_try: bool,
     /// The rule that the site in use breaks.
     pub breaks: Option<Box<str>>,
-    /// The site in use has no phones, because nobody knows which ones are still there.
-    pub has_no_list: bool,
     /// Who has another number in it than before.
     pub renumbered: Arc<[Renumbered]>,
     /// When the engine has failed. Some of it can be long ago.
@@ -514,7 +512,6 @@ impl<F: Files> DiskThread<F> {
             failed_with: self.kept.failed_with(),
             can_try: self.kept.can_try(),
             breaks: self.kept.breaks().map(Into::into),
-            has_no_list: self.kept.has_no_list(),
             renumbered: self.kept.renumbered(),
             failed_at: self.kept.failed_at().to_vec(),
             reads_nothing: self.kept.reads_nothing(),

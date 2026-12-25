@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CallId, ContactId, DeviceId, Dialled, DigestSum, FullNumber, Lane, LegId, OfferId, RecordId,
-    Sdp, ToSend, TrunkId,
+    Sdp, ToSend, TrunkId, Where,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -111,7 +111,7 @@ pub enum Destination {
     },
 }
 
-/// Who is calling, as the other phone shows it. `None`: hidden. For a trunk, `number` is a
+/// Who is at the other end, as a phone shows it. `None`: hidden. For a trunk, `number` is a
 /// `FullNumber`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
@@ -126,7 +126,7 @@ pub enum SignalEvent {
         /// Signalling makes it here, for the whole call.
         record: RecordId,
         from: Caller,
-        address: IpAddr,
+        address: Where,
         /// Whether a device calls from its home, for whatever counts by that. `false` for a stranger
         /// and for a trunk.
         is_at_home: bool,
@@ -145,7 +145,7 @@ pub enum SignalEvent {
     Trying {
         leg: LegId,
     },
-    /// May come several times.
+    /// Comes the first time that it rings, and again with each new sound.
     Rings {
         leg: LegId,
         early: Option<Sdp>,
@@ -218,7 +218,7 @@ pub enum SignalEvent {
     InVain {
         record: RecordId,
         from: Caller,
-        address: IpAddr,
+        address: Where,
         /// As in `Called`.
         is_at_home: bool,
         dialled: Dialled,
@@ -279,6 +279,8 @@ pub enum SignalOrder {
     },
     Answer {
         leg: LegId,
+        /// What the phone is to show in place of what it has dialled. `None`: nothing is said of it.
+        shown: Option<Shown>,
         sdp: Sdp,
     },
     /// Picks the message by itself. The leg does not exist any more after this.
@@ -344,18 +346,23 @@ pub enum Gone {
 
 /// Whether a phone in a call is still there. Some never reply to a question, or not during a call.
 /// So only `Gone` can end an ordinary call, or give the place of a call to emergency services to
-/// somebody else. For a new call of the same phone, `Mute` is enough.
+/// somebody else. For a new call of the same phone, `Outside` or `Mute` is enough.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Presence {
-    /// Whatever it said.
+    /// Whatever it said. Of a line, only a yes counts.
     Replied,
     /// It has replied before, and now it replies neither in the call nor to the usual question
     /// outside it. That one counts only if the phone is signed in at the address that the call
     /// comes from. For everybody else, only the question in the call counts. Or it has left a
     /// question without a reply since the call began, has begun anew, and says that it does not
-    /// know this call (481).
+    /// know this call (481). For somebody without a sign-in, and for a line in a call for help, 481
+    /// alone is enough.
     Gone,
-    /// It does not reply, and nothing says that it is gone.
+    /// No reply in the call, but one outside of it since we asked, at the address of the call.
+    /// Signing in there counts as well.
+    Outside,
+    /// Nothing that counts has come back, and nothing says that it is gone. A no from a line does
+    /// not count.
     Mute,
 }
 
@@ -460,7 +467,7 @@ mod tests {
         }
     }
 
-    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 11));
+    const HERE: Where = Where::Direct(IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 11)));
 
     fn device() -> Caller {
         Caller::Device(DeviceId::parse("d3f9c2a81b7e4d605").unwrap())
@@ -526,7 +533,7 @@ mod tests {
         let other = |count| SignalEvent::InVain {
             record: record(2),
             from: Caller::Stranger(WayIn::LocalNetwork),
-            address: IpAddr::from([192, 168, 1, 12]),
+            address: Where::Direct([192, 168, 1, 12].into()),
             is_at_home: false,
             dialled: Dialled::parse("000").unwrap(),
             count,

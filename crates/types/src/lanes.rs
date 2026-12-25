@@ -129,6 +129,7 @@ impl SoundEvent {
             Self::Ours { leg, .. }
             | Self::NoNews { leg, .. }
             | Self::Unusable { leg, .. }
+            | Self::Agreed { leg, .. }
             | Self::Failed { leg }
             | Self::Direction { leg, .. }
             | Self::FirstSound { leg }
@@ -142,17 +143,20 @@ impl SoundEvent {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::IpAddr, time::Duration};
+    use std::{
+        net::{IpAddr, Ipv4Addr},
+        time::Duration,
+    };
 
     use super::*;
     use crate::{
         Caller, Clip, ContactId, ContactState, Destination, DeviceId, Dialled, Gone, Maker,
         OfferId, Presence, RecordId, Refusal, Rejection, Repeatable, Sdp, Shown, Side, SoundKind,
-        TrunkId, TrunkState, Unusable, WayIn,
+        TrunkId, TrunkState, Unusable, WayIn, Where,
     };
 
     const LANES: [Lane; 2] = [Lane::Emergency, Lane::Ordinary];
-    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
     const ID: OfferId = OfferId { by: Side::Us, n: 1 };
 
     fn leg(lane: Lane) -> LegId {
@@ -180,7 +184,7 @@ mod tests {
                 leg,
                 record: RecordId::generate(&mut Repeatable::new(1)),
                 from: Caller::Device(device()),
-                address: HERE,
+                address: Where::Direct(HERE),
                 is_at_home: false,
                 dialled: dialled(),
                 unknown: None,
@@ -240,6 +244,7 @@ mod tests {
             SignalOrder::Progress { leg, early: None },
             SignalOrder::Answer {
                 leg,
+                shown: None,
                 sdp: sdp.clone(),
             },
             SignalOrder::End {
@@ -295,7 +300,7 @@ mod tests {
         ]
     }
 
-    fn sound_events(leg: LegId) -> [SoundEvent; 10] {
+    fn sound_events(leg: LegId) -> [SoundEvent; 11] {
         let (sdp, id) = (sdp(), ID);
         [
             SoundEvent::Ours { leg, id, sdp },
@@ -305,6 +310,7 @@ mod tests {
                 id,
                 why: Unusable::Malformed,
             },
+            SoundEvent::Agreed { leg, id },
             SoundEvent::Failed { leg },
             SoundEvent::Direction {
                 leg,
@@ -397,7 +403,7 @@ mod tests {
         let event = SignalEvent::InVain {
             record: RecordId::generate(&mut Repeatable::new(1)),
             from: Caller::Stranger(WayIn::LocalNetwork),
-            address: HERE,
+            address: Where::Direct(HERE),
             is_at_home: false,
             dialled: Dialled::parse("000").unwrap(),
             count: 1,

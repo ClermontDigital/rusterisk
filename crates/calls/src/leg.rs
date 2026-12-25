@@ -1,6 +1,11 @@
 //! One end of a call, and what a call can see and do while it takes a step.
 
-use std::{collections::BTreeMap, net::IpAddr, time::Duration};
+use std::{
+    collections::BTreeMap,
+    net::IpAddr,
+    panic::{AssertUnwindSafe, catch_unwind},
+    time::Duration,
+};
 
 use link::{Entry, Site, Store};
 use types::{
@@ -31,6 +36,8 @@ pub struct Office<'a> {
     pub room: usize,
     pub last_leg: &'a mut u64,
     pub out: &'a mut Vec<Output>,
+    /// Something has broken that the step can do without.
+    pub has_caught: bool,
     /// How much more a step can do before it breaks.
     #[cfg(test)]
     pub fuse: &'a mut Option<u32>,
@@ -60,6 +67,21 @@ impl Office<'_> {
         self.burn();
         self.room = self.room.saturating_add(1);
         leg.end(why, self.out);
+    }
+
+    /// Does `work`, which has no part in the orders. `None`: that broke, and the step goes on.
+    pub fn catch<T>(&mut self, work: impl FnOnce() -> T) -> Option<T> {
+        let work = || {
+            #[cfg(test)]
+            self.burn();
+            let result = work();
+            #[cfg(test)]
+            self.burn();
+            result
+        };
+        let result = catch_unwind(AssertUnwindSafe(work)).ok();
+        self.has_caught |= result.is_none();
+        result
     }
 
     /// Lets a test break a step at any place where it does something.
@@ -108,7 +130,7 @@ impl End {
     pub fn device(&self) -> Option<&DeviceId> {
         match &self.who {
             link::Party::Extension { device, .. } => Some(device),
-            link::Party::Line { .. } | link::Party::Stranger => None,
+            link::Party::Line { .. } | link::Party::Stranger(_) => None,
         }
     }
 }

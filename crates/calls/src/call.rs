@@ -1,17 +1,18 @@
 //! One call, from the first message to the last.
 
-use std::{collections::BTreeSet, iter, mem, net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, iter, mem, time::Duration};
 
 use link::{Extension, Site, Target};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane, LegId,
-    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, limits,
+    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, Where,
+    limits,
 };
 
 use crate::{
     leg::{End, Leg, Office},
     plan::{OrdinaryPlan, Step},
-    record::Record,
+    record::{Attempt, Record},
     round::{Party, ROUND_TIME, THEIRS},
 };
 
@@ -19,8 +20,8 @@ use crate::{
 /// legs and writes it down.
 pub type Outcome = Result<(), Cause>;
 
-/// The offer in our first message to a phone.
-const OURS: OfferId = OfferId { by: Side::Us, n: 0 };
+/// The offer in our first message to a phone or a line.
+pub const OURS: OfferId = OfferId { by: Side::Us, n: 0 };
 
 /// What came with a new call.
 #[derive(Debug)]
@@ -28,11 +29,19 @@ pub struct Arrival {
     pub leg: LegId,
     pub record: RecordId,
     pub from: Caller,
-    pub address: IpAddr,
+    pub address: Where,
     pub is_at_home: bool,
     pub dialled: Dialled,
     pub shown: Option<Shown>,
     pub sdp: Option<Sdp>,
+}
+
+impl Arrival {
+    /// What is written about it if it is a call for help. No line has been tried.
+    pub fn attempt(&self, now: Duration) -> Attempt {
+        let (by, dialled) = (self.from.clone(), self.dialled.clone());
+        Attempt::new(now, self.record, by, self.address, dialled)
+    }
 }
 
 #[derive(Debug)]
@@ -117,6 +126,15 @@ impl Call {
             });
         }
         self.go_on(office)
+    }
+
+    /// No ordinary call goes out on a line yet. So a test makes one of a call in the office.
+    #[cfg(test)]
+    pub fn put_on_line(&mut self, trunk: types::TrunkId) {
+        for phone in self.ringing.iter_mut().chain(&mut self.first) {
+            let number = None;
+            phone.party.end.who = link::Party::Line { trunk, number };
+        }
     }
 
     pub fn parties(&self) -> impl Iterator<Item = &Party> {
@@ -417,7 +435,11 @@ impl Call {
             a: leg,
             b: phone.party.leg.id,
         });
-        office.signal(SignalOrder::Answer { leg, sdp });
+        office.signal(SignalOrder::Answer {
+            leg,
+            shown: None,
+            sdp,
+        });
         if self.has_offered {
             phone.party.has_agreed(OURS, Some(THEIRS));
             self.caller.has_agreed(THEIRS, Some(OURS));

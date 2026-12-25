@@ -9,7 +9,9 @@
 #
 # The first four parts run on a compose file of their own, compose.yaml in this folder. The part
 # "compose" runs on the compose file of an installation, deploy/compose.yaml, as it is. For
-# one look it puts a small network of its own beside the machine, and takes it away again.
+# one look it puts a small network of its own beside the machine, and takes it away again. After
+# a run that was killed in the middle of that look, a person takes it away:
+#   ip link del rusterisk-out0; ip netns del rusterisk-outside
 #
 # It says WRONG if a script does not do what it says, or if the way that it names does not lead to
 # a good end. A line that begins with "Docker:" says what the real docker did at a place where the
@@ -168,16 +170,12 @@ install -m 0600 -o 10001 -g 10001 /dev/null "$seen/starts"
 install -m 0700 "$from/update-server" "$from/back-server" "$from/replace" /etc/rusterisk/
 install -m 0600 "$here/compose.yaml" /etc/rusterisk/compose.yaml
 if [ "$part" = compose ]; then
-  # The compose file of an installation as it is, and the other folders and the files that it
-  # names. The files of the keys are empty, as on a machine that uses none of them yet.
+  # The compose file of an installation as it is. The other folders that it names and the files of
+  # the keys are made as the guide says: by systemd, from the file for tmpfiles. The files of the
+  # keys are empty, as on a machine that uses none of them yet.
   install -m 0600 "$from/compose.yaml" /etc/rusterisk/compose.yaml
-  for key in apns-key.p8 fcm-key.json smtp-password smtp-ca.pem; do
-    install -m 0400 -o 10001 -g 10001 /dev/null "/etc/rusterisk/$key"
-  done
-  install -d -m 0755 "$top/tls"
-  install -d -m 2750 -o 10005 -g 10004 "$top/tls/phones"
-  install -d -m 2750 -o 10005 -g 10003 "$top/tls/web"
-  install -d -m 0755 -o 10005 -g 10005 "$top/certificates-state"
+  tmpfiles_said=$(systemd-tmpfiles --create "$from/machine/rusterisk.conf" 2>&1)
+  tmpfiles_end=$?
 fi
 install -m 0600 /dev/null /etc/rusterisk/.env
 cd /etc/rusterisk || exit 1
@@ -1882,6 +1880,48 @@ if [ "$part" = compose ]; then
   every='true,["ALL"],["no-new-privileges:true"],false'
   mb=1048576
 
+  section 'The files of the machine'
+  want 'systemd takes the file for tmpfiles' "$tmpfiles_end $tmpfiles_said" '0 '
+  # Each folder and each file of a key, with its mode, owner and group.
+  want 'and the folders and the files of the keys have the owners and modes that it names' \
+    "$(stat -c '%a %u %g %n' /etc/rusterisk "$top" "$top"/{trial,copies,server,engine,tls,tls/phones,tls/web,certificates,certificates-state} /etc/rusterisk/{apns-key.p8,fcm-key.json,smtp-password,smtp-ca.pem} 2>&1 | tr '\n' ' ')" \
+    "700 0 0 /etc/rusterisk 700 0 0 $top 755 0 0 $top/trial 700 0 0 $top/copies 700 10001 10001 $top/server 700 10002 10002 $top/engine 755 0 0 $top/tls 2750 10005 10004 $top/tls/phones 2750 10005 10003 $top/tls/web 700 10005 10005 $top/certificates 755 10005 10005 $top/certificates-state 400 10001 10001 /etc/rusterisk/apns-key.p8 400 10001 10001 /etc/rusterisk/fcm-key.json 400 10001 10001 /etc/rusterisk/smtp-password 400 10001 10001 /etc/rusterisk/smtp-ca.pem "
+  # The unit and its small script, put where the guide puts them.
+  install -m 0700 "$from/machine/machine-id" /etc/rusterisk/machine-id
+  install -m 0644 "$from/machine/rusterisk-machine.service" /etc/systemd/system/rusterisk-machine.service
+  systemctl daemon-reload
+  want 'systemd finds nothing wrong with the unit that writes the ID of the machine' \
+    "$(systemd-analyze verify /etc/systemd/system/rusterisk-machine.service 2>&1 | grep rusterisk-machine)" ''
+  systemctl start rusterisk-machine.service
+  want 'the unit ends well' "$? $(systemctl is-active rusterisk-machine.service)" '0 active'
+  if [ -e /sys/class/dmi/id/product_uuid ]; then
+    firmware=$(tr -d '[:space:]' < /sys/class/dmi/id/product_uuid)
+  else
+    firmware=none
+  fi
+  if [[ $firmware =~ ^[0Ff-]+$ ]]; then firmware=none; fi      # such an ID is printed on more than one machine
+  # Whether it is the same, and not the ID itself, which is nobody's business.
+  want 'the ID that this machine has in its firmware is in /run/rusterisk/machine, for everybody to read' \
+    "$(stat -c '%a %u' /run/rusterisk/machine 2>&1) $([ -n "$firmware" ] && [ "$(cat /run/rusterisk/machine)" = "$firmware" ] && echo the-same || echo another)" \
+    '644 0 the-same'
+  want 'and systemd runs it before Docker' \
+    "$(systemctl show --property Before --value rusterisk-machine.service | tr ' ' '\n' | grep -c '^docker.service$')" 1
+  # The setting of the system, put where the guide puts it.
+  install -m 0644 "$from/machine/sysctl.conf" /etc/sysctl.d/rusterisk.conf
+  want 'the system takes the file for sysctl, so that the engine gets the buffer for sending that it asks for' \
+    "$(sysctl -p /etc/sysctl.d/rusterisk.conf 2>&1 | tr '\n' ' ')$(sysctl -n net.core.wmem_max 2>&1)" \
+    'net.core.wmem_max = 1048576 1048576'
+  # What a start of the machine does with it: another value first, and a file of this run with a
+  # lower name and a third value. Then systemd reads the files of the system in their order, and
+  # sets this one only. The file of the run goes again.
+  sysctl -q -w net.core.wmem_max=524288
+  between=$(sysctl -n net.core.wmem_max 2>&1)
+  echo 'net.core.wmem_max = 262144' > /etc/sysctl.d/00-rusterisk-run.conf
+  /usr/lib/systemd/systemd-sysctl --prefix=/net/core/wmem_max || echo "systemd-sysctl ended with $?."
+  rm -f /etc/sysctl.d/00-rusterisk-run.conf
+  want 'and systemd sets it again as at a start of the machine, after the other files of the system' \
+    "$between $(sysctl -n net.core.wmem_max 2>&1)" '524288 1048576'
+
   section 'What Compose reads from the compose file of an installation'
   fresh
   cmp -s "$from/compose.yaml" compose.yaml
@@ -1894,7 +1934,8 @@ if [ "$part" = compose ]; then
     docker compose config --format json | jq -c . | sed 's/^/       | /'
   fi
   printf '%s\n' RUSTERISK_PHONES_NAME=phones.pbx.example RUSTERISK_URL=https://pbx.example \
-    RUSTERISK_LOCAL_NETS=10.8.0.0/24 RUSTERISK_WARNING_MAIL=sam@pbx.example RUSTERISK_LOG=debug >> .env
+    RUSTERISK_LOCAL_NETS=10.8.0.0/24 RUSTERISK_EXTERNAL_ADDRESS=198.51.100.7 RUSTERISK_WARNING_MAIL=sam@pbx.example \
+    RUSTERISK_LOG=debug >> .env
   want 'and so it is with more lines in .env' "$(read_by_compose)" ''
   printf 'services:\n  web:\n    privileged: true\n' > compose.override.yaml
   want 'a second file that lies beside it is not read, because .env names the one that counts' "$(read_by_compose)" ''
@@ -1936,12 +1977,13 @@ if [ "$part" = compose ]; then
     "[\"10003:10003\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,300,\"unless-stopped\",\"rusterisk_web\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-web written\",\"/run/web rusterisk_web read\",\"/tls /var/lib/rusterisk/tls/web read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[\"127.0.0.1\"]]"
   want 'the server' "$(made server)" \
     "[\"10001:10001\",$every,$((512 * mb)),$((512 * mb)),1024,1000000000,256,500,\"unless-stopped\",\"rusterisk_server\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\",\"mode=non-blocking\"],[\"core 0 0\"],[\"/certificates-state /var/lib/rusterisk/certificates-state read\",\"/data /var/lib/rusterisk/server written\",\"/problem/phones rusterisk_problem-phones read\",\"/problem/web rusterisk_problem-web read\",\"/run/engine rusterisk_run read\",\"/run/rusterisk /run/rusterisk read\",\"/run/secrets/apns-key /etc/rusterisk/apns-key.p8 read\",\"/run/secrets/fcm-key /etc/rusterisk/fcm-key.json read\",\"/run/secrets/smtp-ca /etc/rusterisk/smtp-ca.pem read\",\"/run/secrets/smtp-password /etc/rusterisk/smtp-password read\",\"/run/web rusterisk_web written\",\"/trial /var/lib/rusterisk/trial read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[]]"
-  # Docker writes into /etc/resolv.conf of a container whom it asks for a name. One on the machine
-  # stands there as host(...).
-  on_the_machine() { docker compose exec -T "$1" grep -c 'host(' /etc/resolv.conf < /dev/null 2>&1; }
-  want 'Docker has given the front for pages no name server of the machine' "$(on_the_machine web)" 0
-  want 'nor the front for desk phones' "$(on_the_machine phones)" 0
-  want 'the server has the line for them, so this look sees the difference' "$(on_the_machine server)" 1
+  # Docker writes into /etc/resolv.conf of a container whom it asks for a name that it does not know.
+  asks() { docker compose exec -T "$1" sed -n 's/^# ExtServers: //p' /etc/resolv.conf < /dev/null 2>&1; }
+  want 'for a name, Docker asks nobody outside the front for pages' "$(asks web)" '[127.0.0.1]'
+  want 'nor outside the front for desk phones' "$(asks phones)" '[127.0.0.1]'
+  others=$(asks server)
+  want "for the server it asks somebody else, so this look sees the difference: $others" \
+    "$(case "$others" in '' | '[127.0.0.1]') echo no ;; '['*']') echo yes ;; *) echo no ;; esac)" yes
   want 'no port of the machine leads to a front' \
     "$(docker ps --format '{{.Ports}}' --filter label=com.docker.compose.project=rusterisk | tr -d '\n')" ''
   # shellcheck disable=SC2016
@@ -2014,6 +2056,8 @@ if [ "$part" = compose ]; then
     want 'and the machine outside still answers the server' "$(out server)" answer
   fi
   outside_away
+  want 'at the end of the look the network beside the machine is gone, and its cable' \
+    "$(ip netns list 2>&1 | grep -c '^rusterisk-outside') $(ip link show rusterisk-out0 2>&1 | grep -c '^[0-9]*: rusterisk-out0')" '0 0'
   trap - EXIT INT TERM HUP
   section 'A folder or a file that is missing'
   docker compose rm -sf server > /dev/null 2>&1
@@ -2031,7 +2075,7 @@ if [ "$part" = compose ]; then
   want 'and it makes neither that file nor a folder in its place' "$([ -e /etc/rusterisk/smtp-ca.pem ] && echo made || echo none)" none
   docker compose rm -sf server > /dev/null 2>&1
   install -m 0400 -o 10001 -g 10001 /dev/null /etc/rusterisk/smtp-ca.pem
-  rmdir /run/rusterisk
+  rm -rf /run/rusterisk
   docker compose up -d --no-deps --wait server > "$W/out" 2>&1
   want 'without the folder of the ID of the machine it starts' "$? $(of server)" '0 yes o'
   want 'and Docker has made that folder' "$([ -d /run/rusterisk ] && echo made || echo none)" made

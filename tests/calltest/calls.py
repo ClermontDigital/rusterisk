@@ -14,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .audio import TONE_A, TONE_B, measure
 from .results import check, wait_until
-from .sip import EchoPhone, SipPhone, reject, ring
+from .sip import EchoPhone, SipPhone, forward, reject, ring
+from .site import engine
 from .softphone import connect, end_call, talk
 from .tests import AT_ONCE, RING_SECONDS, TALK_SECONDS, confirm, rings_nobody, strangers
 
@@ -27,8 +28,13 @@ NUMBERS = {
     "151": 1, "152": 1, "153": 1,
     "161": 1, "162": 1,
     "171": 1, "172": 1, "173": 1,
+    "181": 1, "182": 1,
+    "183": 1, "184": 1, "185": 0, "186": 1,
+    "187": 1, "188": 1,
+    "189": 1, "190": 1, "191": 1,
 }
 UNKNOWN = "199"
+RINGS_WITHIN = 15  # seconds that the engine waits for a phone to say that it rings
 
 
 def legs_with_sound():
@@ -257,3 +263,94 @@ def first_words(site):
             time.sleep(0.15)  # a phone can ask 20 times a second, and a call has three requests
     check(not lost, f"nobody heard the first words of {len(lost)} in {calls} calls: {lost}")
     return f"the first packet arrived in all {calls} calls"
+
+
+def wrong_numbers(site):
+    """6. One after the other: a phone can ask 20 times a second, and each call asks twice."""
+    own = "182"
+    numbers = [
+        UNKNOWN, "7", "00", "0182", "1820", "999999", "1234567", "9" * 200,
+        # There is no line, so nobody outside has a number.
+        "0733334444", "+61733334444", "001164211234567",
+        # Nothing listens to these yet. The last one is only in an engine that breaks on purpose.
+        "*", "%23", "*97", "*99", "*990",
+        # What is no number at all, also around one that would ring.
+        "s", "anybody", site.username(own), f"{own}x", f"{own},30", f"{own}&{UNKNOWN}",
+        f"{own}%26{UNKNOWN}", f"{own}%00", "%24%7B182%7D", f"{own}%2b", f"+{own}",
+    ]
+    # A second @ makes it no address of ours, so any refusal will do.
+    odd = f"{own}@{engine()}"
+
+    def attempt(site):
+        got = {}
+        with site.sip("181") as phone:
+            for number in [*numbers, odd]:
+                got[number] = phone.invite(number, timeout=2)
+                time.sleep(0.12)
+        bad = [f"{number}: {a}" for number, a in got.items() if number != odd
+               and not (a.status == 404 and not a.progress and a.seconds < AT_ONCE)]
+        check(not bad, "these should get 404 at once:\n" + "\n".join(bad))
+        check(got[odd].status is None or got[odd].status >= 400, f"{odd}: {got[odd]}")
+        return f"{len(numbers)} numbers get 404, and {odd}: {got[odd]}"
+
+    with site.phone(own, TONE_B) as bystander:
+        return rings_nobody(site, bystander, attempt, "181", own)
+
+
+def nobody_there(site):
+    """10. Phones that decline, are busy or never answer are in 2g."""
+    with site.sip("183", register=True) as left:
+        check(left.register(expires=0).answered, "183 could not sign out")
+    # It takes its port with it. The engine still knows where it was, and hears nothing from there.
+    site.sip("184", register=True).close()
+    cases = {"signed out": ("183", AT_ONCE), "gone without a word": ("184", RINGS_WITHIN + 1),
+             "without a phone": ("185", AT_ONCE)}
+
+    def attempt(case):
+        with site.sip("186") as phone:
+            return phone.invite(cases[case][0], timeout=RINGS_WITHIN + 5)
+
+    with ThreadPoolExecutor(len(cases)) as pool:
+        got = dict(zip(cases, pool.map(attempt, cases)))
+    for case, (_, most) in cases.items():
+        check(got[case].status == 480, f"{case} should get 480: {got[case]}")
+        check(not got[case].progress, f"{case}, and yet the caller heard ringing: {got[case]}")
+        check(got[case].seconds < most, f"{case} took {got[case].seconds:.1f} s")
+    return "\n".join(f"{case}: {a.responses[-1]} after {a.seconds:.1f} s"
+                     for case, a in got.items())
+
+
+def longest_call(site):
+    """12a. Nobody hangs up. In an office a call can last for four hours. See run.sh."""
+    most = float(os.environ["RUSTERISK_TEST_MAX_CALL_SECONDS"])
+    with site.sip("187", register=True) as caller, site.sip("188", register=True) as called:
+        got = caller.invite("188", keep=True)
+        started = time.monotonic()
+        check(got.answered, f"187 could not call 188: {got}")
+        took = {}
+        for name, call in (("187", got.call), ("188", called.wait_incoming().call)):
+            check(call.ended.wait(started + most + 2 - time.monotonic()),
+                  f"{name} is still in the call after {most + 2:.0f} s")
+            took[name] = call.ended_at - started
+    for name, seconds in took.items():
+        check(abs(seconds - most) < AT_ONCE,
+              f"the call was over for {name} after {seconds:.1f} s, not {most:.0f} s")
+    return ", ".join(f"over for {name} after {seconds:.1f} s" for name, seconds in took.items())
+
+
+def forwards_nothing(site):
+    """14. A phone says that somebody else should be called. For the caller, it has declined."""
+    with site.sip("189", register=True) as forwards, site.sip("190", register=True) as target, \
+         site.sip("191") as caller:
+        others = [f"sip:190@{engine()}", target.contact, f"sip:190@{target.local}", "tel:190",
+                  f"sip:000@{engine()}", "tel:000", "urn:service:sos"]
+        for uri in others:
+            forwards.on_call = forward(uri)
+            got = caller.invite("189", timeout=RING_SECONDS + 5)
+            check(got.status == 486 and got.seconds < AT_ONCE,
+                  f"189 forwards to {uri}, and the caller gets {got} after {got.seconds:.1f} s")
+        check(len(forwards.incoming) == len(others), "189 did not get every call")
+        got = caller.invite("190")
+        check(got.answered, f"191 could not call 190: {got}")
+        check(len(target.incoming) == 1, "190 was called because 189 said so")
+    return f"to {len(others)} addresses, and nobody was called there"

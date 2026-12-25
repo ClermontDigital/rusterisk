@@ -1,7 +1,5 @@
 //! Where the phones are at home.
 
-use std::net::IpAddr;
-
 use types::{Presence, Registration, limits};
 
 use super::*;
@@ -14,7 +12,7 @@ const PEOPLE: &[(&str, &str)] = &[(ANNA, "anna's"), (BEN, "ben's")];
 
 fn is_ben_at_home(world: &World, at: &str) -> bool {
     let ben = DeviceId::parse(BEN).unwrap();
-    world.sip.is_at_home(&ben, at.parse().unwrap())
+    world.sip.is_at_home(&ben, direct(at))
 }
 
 #[track_caller]
@@ -55,7 +53,7 @@ fn kept(world: &mut World) -> (Vec<Home>, Vec<Registration>) {
 fn missing(world: &mut World) -> f64 {
     let (homes, _) = kept(world);
     assert_eq!(homes.len(), 1);
-    assert_eq!(homes[0].address, HOME.parse::<IpAddr>().unwrap());
+    assert_eq!(homes[0].address, direct(HOME));
     homes[0].missing.as_secs_f64()
 }
 
@@ -215,7 +213,7 @@ fn a_home_that_was_kept_may_come_after_the_first_sign_in() {
     is_at_home(&world, HOME);
     // It rings where it is now.
     assert_eq!(world.phones().len(), 1);
-    assert_eq!(world.phones()[0].address, THERE.parse::<IpAddr>().unwrap());
+    assert_eq!(world.phones()[0].address, direct(THERE));
     signs_in(&mut world, "192.168.1.99:5060");
     is_at_home(&world, HOME);
     // A new password ends this one like any other.
@@ -229,7 +227,7 @@ fn away_for_long() -> World {
     let mut world = World::new();
     let home = Home {
         device: DeviceId::parse(BEN).unwrap(),
-        address: HOME.parse().unwrap(),
+        address: direct(HOME),
         missing: limits::HOME_MISSING,
     };
     world.act(|sip, now, _| sip.restore_homes(now, vec![home]));
@@ -342,7 +340,7 @@ fn a_phone_away_from_home_is_asked_where_it_is() {
     world.got_one(there, "ACK");
     world.wait(65.0);
     // It says nothing in the call. Outside of it, it replies, and then not any more.
-    for (says_yes, phone) in [(true, Presence::Mute), (false, Presence::Gone)] {
+    for (says_yes, phone) in [(true, Presence::Outside), (false, Presence::Gone)] {
         world.phones_say_yes = says_yes;
         world.wait(1.0);
         world.events.clear();

@@ -13,7 +13,7 @@ use sound::Sound;
 use types::{
     Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane,
     LegId, Maker, Net, Now, OfficeId, Random, Repeatable, Secret, SignalOrder, SipDigest,
-    SoundKind, SoundOrder, Timestamp,
+    SoundKind, SoundOrder, Timestamp, Where,
 };
 
 use crate::{
@@ -58,6 +58,7 @@ pub struct Open {
 }
 
 type Loses = Box<dyn FnMut(Way, &Message) -> bool>;
+type Changes = Box<dyn FnOnce(Site) -> Site>;
 
 pub struct Setup {
     /// Numbers, and how many phones each of them has.
@@ -69,7 +70,7 @@ pub struct Setup {
     /// How many legs can have sound at the same time.
     pub sound_legs: u16,
     /// Whatever a test wants otherwise in the site.
-    pub change: fn(Site) -> Site,
+    pub change: Changes,
 }
 
 impl Default for Setup {
@@ -80,7 +81,7 @@ impl Default for Setup {
             seed: 1,
             luck: 0,
             sound_legs: 20,
-            change: |site| site,
+            change: Box::new(|site| site),
         }
     }
 }
@@ -346,7 +347,8 @@ impl Office {
     pub fn is_at_home(&self, phone: PhoneId) -> bool {
         let phone = self.phone(phone);
         let device = DeviceId::parse(&phone.user).expect("the name of a device");
-        self.sip.is_at_home(&device, phone.address.ip())
+        self.sip
+            .is_at_home(&device, Where::Direct(phone.address.ip()))
     }
 
     /// Returns which call of this phone it is.
@@ -606,6 +608,8 @@ impl Office {
         let at = parts.into_iter().chain(phones).flatten().min();
         let Some(at) = at.filter(|at| *at <= end) else {
             self.now = end;
+            self.referee.now = end;
+            self.referee.look();
             return false;
         };
         if at > self.now {
@@ -637,6 +641,7 @@ impl Office {
                 }
             }
         }
+        self.referee.look();
         true
     }
 
@@ -652,8 +657,10 @@ impl Office {
                 self.with_sound(|sound, now, out| sound.order(now, order, out));
             }
             Event::ToCalls(input) => {
-                if let Input::Signal(event) = &input {
-                    self.referee.calls_hear(event);
+                match &input {
+                    Input::Signal(event) => self.referee.calls_hear(event),
+                    Input::Sound(event) => self.referee.calls_hear_sound(event),
+                    _ => {}
                 }
                 self.with_calls(input);
             }
@@ -750,6 +757,9 @@ impl Office {
 
     fn with_calls(&mut self, input: Input) {
         let (now, mut out) = (self.moment(), Vec::new());
+        if matches!(input, Input::Stop) {
+            self.referee.calls_stop();
+        }
         self.exchange.handle(now, input, &mut out);
         for output in out {
             match output {

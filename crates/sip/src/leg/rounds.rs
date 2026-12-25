@@ -79,7 +79,7 @@ impl Leg {
 
     pub fn accept(&mut self, id: OfferId, sdp: &Sdp, cx: &mut Context<'_>) {
         if self.is_open() && self.rounds.now == Some(id) {
-            self.say_yes(sdp, cx);
+            self.say_yes(None, sdp, cx);
         }
     }
 
@@ -122,11 +122,11 @@ impl Leg {
         let (cseq, branch) = (self.dialog.cseq, self.next_branch());
         let draft = self
             .dialog
-            .draft(&Method::Invite, &branch, cseq, cx.office)
-            .header("Contact", contact(cx.office))
+            .draft(&Method::Invite, &branch, cseq, cx.us)
+            .header("Contact", contact(cx.us))
             .header("Allow", ALLOW);
         let request = named(draft, self.record).finish(Some(&sdp));
-        let invite = InviteSent::new(cx.now, branch, cseq, self.path, request, cx.out);
+        let invite = InviteSent::new(cx.now, branch, cseq, cx.us, self.path, request, cx.out);
         self.invite = Invite::Sent(invite.after(cx.now, waited));
         self.rounds.now = Some(id);
         self.cancel = Cancel::No;
@@ -135,9 +135,7 @@ impl Leg {
     fn send_question(&mut self, cx: &mut Context<'_>) {
         self.dialog.cseq = self.dialog.cseq.saturating_add(1);
         let (cseq, branch) = (self.dialog.cseq, self.next_branch());
-        let draft = self
-            .dialog
-            .draft(&Method::Options, &branch, cseq, cx.office);
+        let draft = self.dialog.draft(&Method::Options, &branch, cseq, cx.us);
         self.send(branch, Method::Options, draft, cx);
     }
 
@@ -161,6 +159,7 @@ impl Leg {
         self.rounds.now = Some(id);
         self.dialog.move_to(request.contact().ok());
         self.key = Some(key);
+        self.invited_from = path;
         self.invite = Invite::Received(InviteReceived::new(request));
         self.trying(cx);
         let (leg, sdp) = (self.id, request.content.sdp());
@@ -223,6 +222,7 @@ impl Leg {
     pub(super) fn round_refused(&mut self, id: OfferId, code: u16, cx: &mut Context<'_>) {
         match code {
             // The phone does not know this call any more.
+            481 if self.is_help_under_way() => self.all_rejected(id, Rejection::NoReply, cx),
             481 => {
                 self.gone(Gone::Lost, cx);
                 self.hang_up(cx);

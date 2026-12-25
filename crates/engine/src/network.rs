@@ -25,7 +25,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    Caller, Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder,
+    Caller, Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, Where,
     limits::{self, SIP_BYTES_UDP},
 };
 
@@ -36,6 +36,7 @@ use crate::{
     kept::Places,
     link::{ComesFrom, Seen},
     queue::{Crowd, Full, Message, Receiver, Sender},
+    share::Shares,
     watchdog::{self, Pulse},
     world::Clock,
 };
@@ -99,9 +100,16 @@ pub trait Signalling: Send + 'static {
     /// What an earlier engine has said about its phones.
     fn restore(&mut self, now: Now, kept: Places, out: &mut Out);
     /// Whether the calls for help of this device from this address count as those of its home.
-    fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool;
+    fn is_at_home(&self, device: &DeviceId, address: Where) -> bool;
     /// Who has sent something from where no phone can be, and how often.
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
+    /// Whether phones on local networks can call for help without a sign-in, although the settings
+    /// say that they cannot.
+    fn strangers_may_call_anyway(&self) -> bool;
+    /// Whether a phone at this address is signed in, or the other end of an open leg is there.
+    fn knows(&self, address: IpAddr) -> bool;
+    /// The addresses that it has known since this was last asked, and does not any more.
+    fn gone(&mut self) -> Vec<IpAddr>;
     /// How many legs there are, also those that only finish their last messages.
     fn legs(&self) -> usize;
     /// Those that have not ended, the ones for help first.
@@ -160,12 +168,24 @@ impl Signalling for Sip {
         Sip::restore(self, now, kept.phones, out);
     }
 
-    fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+    fn is_at_home(&self, device: &DeviceId, address: Where) -> bool {
         Sip::is_at_home(self, device, address)
     }
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
         Sip::dropped(self)
+    }
+
+    fn strangers_may_call_anyway(&self) -> bool {
+        Sip::strangers_may_call_anyway(self)
+    }
+
+    fn knows(&self, address: IpAddr) -> bool {
+        Sip::knows(self, address)
+    }
+
+    fn gone(&mut self) -> Vec<IpAddr> {
+        Sip::gone(self)
     }
 
     fn legs(&self) -> usize {
@@ -189,6 +209,9 @@ pub struct NetworkThread<S> {
     pub signalling: S,
     pub clock: Clock,
     pub socket: UdpSocket,
+    /// Whether somebody that we do not know can have an answer now. `share::half_is_free`, except in
+    /// tests.
+    pub has_room: fn(&UdpSocket) -> bool,
     /// Rings when there is an order, or when the exchange has ended.
     pub rung: Arc<Notify>,
     pub orders: Receiver<Order>,
@@ -219,6 +242,7 @@ pub struct State {
     is_busy: bool,
     /// When the disk last heard of the phones, counted from the start.
     told_disk: Duration,
+    shares: Shares,
     troubles: Troubles,
 }
 
@@ -359,6 +383,7 @@ impl<S: Signalling> NetworkThread<S> {
             Order::Look(mut seen, say) => {
                 seen.phones = self.signalling.phones(self.clock.now());
                 seen.dropped = self.signalling.dropped();
+                seen.strangers_may_call_anyway = self.signalling.strangers_may_call_anyway();
                 let _ = say.send(seen);
             }
         }
@@ -465,9 +490,30 @@ impl<S: Signalling> NetworkThread<S> {
         let lost = events.into_iter().filter_map(|event| self.tell(event));
         let lost: Vec<_> = lost.collect();
         let now = self.clock.now().since_start;
-        let State { out, troubles, .. } = &mut self.state;
+        // Whoever has just been refused, or has signed out, still has to hear so.
+        let gone = self.signalling.gone();
+        let is_known = |it: IpAddr| self.signalling.knows(it) || gone.contains(&it.to_canonical());
+        let State {
+            out,
+            shares,
+            troubles,
+            ..
+        } = &mut self.state;
         for (path, packet) in out.packets.drain(..) {
-            // A phone or `Sip` repeats what gets lost, so nothing waits here.
+            // A phone or `Sip` repeats what gets lost, so nothing waits here. This step can have
+            // opened a leg or signed a phone in, and then we know that address already.
+            if let Path::Udp { remote, .. } = path
+                && !(is_known(remote.ip()) && shares.takes(now, remote.ip(), &packet))
+                && !(self.has_room)(&self.socket)
+            {
+                if let Some(unsaid) = troubles.room.add(now) {
+                    warn!(
+                        unsaid,
+                        "half of the send buffer is in use, the rest is for known phones"
+                    );
+                }
+                continue;
+            }
             if let Err(error) = send(&self.socket, path, &packet)
                 && let Some(unsaid) = troubles.sending.add(now)
             {
@@ -586,6 +632,7 @@ fn receive(socket: &UdpSocket, bytes: &mut [u8]) -> io::Result<(usize, SocketAdd
 #[derive(Default)]
 struct Troubles {
     queue: Complaints,
+    room: Complaints,
     reading: Complaints,
     sending: Complaints,
 }
@@ -641,6 +688,11 @@ mod tests {
         in_vain: Vec<SignalEvent>,
         breaks_for_one_in_vain: bool,
         flood: Option<Flood>,
+        known: Vec<IpAddr>,
+        /// Whoever says `000` is known from then on, until this call ends.
+        knows_callers: bool,
+        caller: Option<Path>,
+        gone: Vec<IpAddr>,
     }
 
     /// Whoever sends a new packet for each one that was read.
@@ -672,8 +724,15 @@ mod tests {
             if let Some(flood) = &mut self.flood {
                 flood.go_on();
             }
-            let answer = bytes.len().to_string();
+            let answer = match bytes {
+                [b'?', which @ ..] => format!("OPTIONS sip:phone{} SIP/2.0", which.escape_ascii()),
+                _ => bytes.len().to_string(),
+            };
             out.packets.push((path, answer.into()));
+            if let (b"000", true, Path::Udp { remote, .. }) = (bytes, self.knows_callers, path) {
+                self.known.push(remote.ip());
+                self.caller = Some(path);
+            }
             if bytes == b"000" {
                 let call = calls(leg(Lane::Emergency, 1), STRANGER, false);
                 out.events.push(call);
@@ -693,6 +752,10 @@ mod tests {
                 unreachable!();
             };
             self.told.add(Told::Order(leg.n));
+            if let Some(path) = self.caller.take() {
+                self.gone.extend(self.known.pop());
+                out.packets.push((path, b"503".into()));
+            }
             if leg.n == RINGS_ANOTHER {
                 let (n, early) = (leg.n + 1, None);
                 let leg = LegId { n, ..leg };
@@ -730,13 +793,25 @@ mod tests {
             assert!(phones != 2, "on purpose");
         }
 
-        fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+        fn is_at_home(&self, device: &DeviceId, address: Where) -> bool {
             let is_there = |home: &Home| home.device == *device && home.address == address;
             self.homes.iter().any(is_there)
         }
 
         fn dropped(&self) -> Vec<(IpAddr, u32)> {
             vec![(HERE.into(), 5)]
+        }
+
+        fn strangers_may_call_anyway(&self) -> bool {
+            true
+        }
+
+        fn knows(&self, address: IpAddr) -> bool {
+            self.known.contains(&address)
+        }
+
+        fn gone(&mut self) -> Vec<IpAddr> {
+            mem::take(&mut self.gone)
         }
 
         fn legs(&self) -> usize {
@@ -814,25 +889,31 @@ mod tests {
     fn home(n: u8) -> Home {
         Home {
             device: device(n),
-            address: [192, 168, 1, 5].into(),
+            address: Where::Direct([192, 168, 1, 5].into()),
             missing: Duration::ZERO,
         }
     }
 
     /// A call for help, and how the exchange has to hear of it: from a phone at home, from the same
-    /// one elsewhere, and from somebody who has not signed in.
-    fn attempts() -> [((Timestamp, Entry), Earlier); 3] {
-        let there = [192, 168, 1, 6];
+    /// one elsewhere, also if only its way here is another one, and from somebody who has not signed
+    /// in.
+    fn attempts() -> [((Timestamp, Entry), Earlier); 4] {
+        let there = Where::Direct([192, 168, 1, 6].into());
         let from = [
-            (Caller::Device(device(1)), [192, 168, 1, 5], true),
+            (Caller::Device(device(1)), home(1).address, true),
             (Caller::Device(device(1)), there, false),
+            (
+                Caller::Device(device(1)),
+                Where::Front(home(1).address.ip()),
+                false,
+            ),
             (Caller::Stranger(WayIn::LocalNetwork), there, false),
         ];
         from.map(|(by, address, is_at_home)| {
             let entry = Entry::Emergency {
                 record: record(),
                 by,
-                address: address.into(),
+                address,
                 dialled: Dialled::parse("000").unwrap(),
                 office: None,
                 tried: None,
@@ -890,9 +971,14 @@ mod tests {
                 in_vain: Vec::new(),
                 breaks_for_one_in_vain: false,
                 flood: None,
+                known: Vec::new(),
+                knows_callers: false,
+                caller: None,
+                gone: Vec::new(),
             },
             clock: Clock::start(),
             socket,
+            has_room: |_| true,
             rung,
             orders,
             to_exchange,
@@ -1024,6 +1110,107 @@ mod tests {
         let run = bench.thread.run(pending(), &pulse);
         time::timeout(LONG * 2, run).await.unwrap();
         assert_eq!(answer.await.unwrap(), b"4");
+    }
+
+    /// In place of a message: the exchange ends the call.
+    const REFUSED: &[u8] = b"refused";
+
+    /// Which of these messages of one phone have an answer, while more than half of the send buffer
+    /// is in use.
+    async fn answers_without_room(
+        change: impl FnOnce(&mut StandIn),
+        messages: &[&[u8]],
+    ) -> Vec<Vec<u8>> {
+        let (mut bench, _orders) = bench(false).await;
+        change(&mut bench.thread.signalling);
+        bench.thread.has_room = |_| false;
+        let (phone, _) = phone();
+        for message in messages {
+            if *message == REFUSED {
+                bench.thread.carry_out(order(Lane::Emergency, 1));
+                continue;
+            }
+            phone.send_to(message, bench.address).unwrap();
+            wait_for_a_packet(&bench.thread.socket);
+            bench.thread.read(&mut [0; 9]);
+        }
+        // Everything has left before this, and comes in order.
+        bench.thread.has_room = |_| true;
+        phone.send_to(b"the end", bench.address).unwrap();
+        wait_for_a_packet(&bench.thread.socket);
+        bench.thread.read(&mut [0; 9]);
+        let answers = tokio::task::spawn_blocking(move || {
+            let answers = std::iter::from_fn(|| Some(hear(&phone).0));
+            answers.take_while(|answer| answer != b"7").collect()
+        });
+        answers.await.unwrap()
+    }
+
+    fn knows_the_phone(signalling: &mut StandIn) {
+        signalling.known.push(HERE.into());
+    }
+
+    #[tokio::test]
+    async fn without_room_only_known_phones_get_an_answer() {
+        let messages = [&b"x"[..], b"xx"];
+        let answers = answers_without_room(|_| {}, &messages).await;
+        assert!(answers.is_empty(), "{answers:?}");
+        let answers = answers_without_room(knows_the_phone, &messages).await;
+        assert_eq!(answers, [b"1", b"2"]);
+        let elsewhere = |it: &mut StandIn| it.known.push([192, 168, 1, 5].into());
+        let answers = answers_without_room(elsewhere, &messages).await;
+        assert!(answers.is_empty(), "{answers:?}");
+    }
+
+    /// The first answer asks for a signature, and waits for room like all others. This is the one
+    /// after it, and the leg is open by the time when it leaves.
+    #[tokio::test]
+    async fn a_stranger_whose_call_for_help_has_begun_gets_an_answer_without_room() {
+        let answers = answers_without_room(|it| it.knows_callers = true, &[b"xx", b"000"]).await;
+        assert_eq!(answers, [b"3"]);
+    }
+
+    /// Nobody is there any more when the last answer leaves. That is so only for this one.
+    #[tokio::test]
+    async fn a_stranger_who_is_refused_hears_so_without_room() {
+        let messages = [&b"000"[..], REFUSED, b"xx"];
+        let answers = answers_without_room(|it| it.knows_callers = true, &messages).await;
+        assert_eq!(answers, [&b"3"[..], b"503"]);
+    }
+
+    /// The stand-in asks the same each time.
+    #[tokio::test]
+    async fn without_room_a_known_phone_is_asked_once() {
+        let answers = answers_without_room(knows_the_phone, &[b"?", b"?", b"xx"]).await;
+        assert_eq!(answers, [&b"OPTIONS sip:phone SIP/2.0"[..], b"2"]);
+        let answers = answers_without_room(|_| {}, &[b"?"]).await;
+        assert!(answers.is_empty(), "{answers:?}");
+    }
+
+    /// Such as an adapter with eight phones, when one of them calls for help.
+    #[tokio::test]
+    async fn without_room_eight_questions_and_ten_other_packets_leave() {
+        let questions: [&[u8]; 8] = [b"?1", b"?2", b"?3", b"?4", b"?5", b"?6", b"?7", b"?8"];
+        let messages = [&questions[..], &[&b"x"[..]; 10]].concat();
+        let answers = answers_without_room(knows_the_phone, &messages).await;
+        assert_eq!(answers.len(), 18, "{answers:?}");
+    }
+
+    #[tokio::test]
+    async fn a_known_phone_that_says_very_much_waits_for_room_as_well() {
+        let answers = answers_without_room(knows_the_phone, &[&b"x"[..]; 15]).await;
+        assert_eq!(answers, [b"1"; 10]);
+        // With room, there is an answer to everything.
+        let (mut bench, _orders) = bench(false).await;
+        knows_the_phone(&mut bench.thread.signalling);
+        let (phone, _) = phone();
+        for _ in 0..15 {
+            phone.send_to(b"x", bench.address).unwrap();
+            wait_for_a_packet(&bench.thread.socket);
+            bench.thread.read(&mut [0; 9]);
+        }
+        let answers = tokio::task::spawn_blocking(move || (0..15).all(|_| hear(&phone).0 == b"1"));
+        assert!(answers.await.unwrap());
     }
 
     /// The first thing that `Sip` hears, so that the first call finds its phone.
@@ -1242,7 +1429,7 @@ mod tests {
             leg,
             record: record(),
             from,
-            address: HERE.into(),
+            address: Where::Direct(HERE.into()),
             is_at_home,
             dialled: Dialled::parse("000").unwrap(),
             unknown: None,
@@ -1255,7 +1442,7 @@ mod tests {
         SignalEvent::InVain {
             record: record(),
             from,
-            address: HERE.into(),
+            address: Where::Direct(HERE.into()),
             is_at_home,
             dialled: Dialled::parse("000").unwrap(),
             count,
@@ -1386,6 +1573,7 @@ mod tests {
             signalling: new_sip(Arc::new(crate::test_support::site())),
             clock: old.clock,
             socket: old.socket,
+            has_room: old.has_room,
             rung: old.rung,
             orders: old.orders,
             to_exchange: old.to_exchange,
@@ -1638,7 +1826,8 @@ mod tests {
         };
         let mut sip = new_sip(Arc::new(crate::test_support::site()));
         let (now, mut out) = (Clock::start().now(), Out::default());
-        let [there, at_home] = [[192, 168, 1, 5], [192, 168, 1, 9]].map(IpAddr::from);
+        let [there, at_home] =
+            [[192, 168, 1, 5], [192, 168, 1, 9]].map(|it| Where::Direct(it.into()));
         let kept = Places {
             phones: vec![desk_phone_was_here()],
             homes: vec![Home {
@@ -1680,6 +1869,7 @@ mod tests {
             emergency_legs: 0,
             phones: vec![signed_in(device(1))],
             dropped: vec![(HERE.into(), 5)],
+            strangers_may_call_anyway: true,
         };
         assert_eq!(seen.await, Ok(expected));
     }

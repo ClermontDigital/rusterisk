@@ -9,6 +9,7 @@ use crate::{g711::Converter, sdp::Codec};
 mod clips;
 mod emergency;
 mod faults;
+mod kinds;
 mod quiet;
 mod rounds;
 mod ways;
@@ -463,10 +464,11 @@ fn a_key_is_never_heard_as_sound() {
 fn nobody_is_asked_for_what_the_other_cannot_do() {
     let mut bench = Bench::new([10000, 10002]);
     let (offer, answer) = bench.call("8 18", "0 8 101");
-    assert_eq!(line(&offer, "m="), "m=audio 10002 RTP/AVP 8");
+    assert_eq!(line(&offer, "m="), "m=audio 10002 RTP/AVP 8 0");
     assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8");
     // B said more than it was asked. A cannot do that.
-    assert_eq!(bench.packet(10002, B_AT, &rtp(0, 1, 0, 1, b"1")), []);
+    let key = rtp(101, 1, 0, 1, &[5, 0x0a, 0, 160]);
+    assert_eq!(bench.packet(10002, B_AT, &key), []);
 }
 
 #[test]
@@ -741,36 +743,57 @@ fn a_second_answer_counts() {
     assert_eq!(hears(&mut bench, 8), at(6002, 8));
 }
 
+/// They have neither kind of G.711, whether they call, are called or want our offer.
 #[test]
 fn phones_that_do_not_fit() {
-    let mut bench = Bench::new([10000, 10002, 10004]);
-    let no_codec = Unusable::NoCommonCodec;
-    bench.open(A, A_IP);
-    let events = bench.order(take_offer(A, THEIRS, "hello"));
-    assert_eq!(events, unusable(A, THEIRS, Unusable::Malformed));
-    let events = bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "18")));
-    assert_eq!(events, unusable(A, their(1), no_codec));
-    let good = sdp(A_IP, 5004, "0");
-    assert_eq!(bench.order(take_offer(A, their(2), &good)), []);
+    let no_codec = |leg, id| unusable(leg, id, Unusable::NoCommonCodec);
+    for lane in [Lane::Ordinary, Lane::Emergency] {
+        for good in ["8", "0", "8 0 101"] {
+            let [a, b, c] = [A, B, C].map(|leg| LegId { lane, ..leg });
+            let mut bench = Bench::new([10000, 10002, 10004]);
+            bench.open(a, A_IP);
+            let events = bench.order(take_offer(a, THEIRS, "hello"));
+            assert_eq!(events, unusable(a, THEIRS, Unusable::Malformed));
+            let events = bench.order(take_offer(a, their(1), &sdp(A_IP, 5004, "18 101")));
+            assert_eq!(events, no_codec(a, their(1)));
+            let good = sdp(A_IP, 5004, good);
+            assert_eq!(bench.order(take_offer(a, their(2), &good)), []);
 
-    bench.open(B, B_IP);
-    bench.make_offer(B, A);
-    let events = bench.order(take_answer(B, OURS, &sdp(B_IP, 6000, "8 101")));
-    assert_eq!(events, unusable(B, OURS, no_codec));
+            bench.open(b, B_IP);
+            bench.make_offer(b, a);
+            let events = bench.order(take_answer(b, OURS, &sdp(B_IP, 6000, "18 101")));
+            assert_eq!(events, no_codec(b, OURS));
 
-    // Two that have both called us, and that have nothing in common.
-    bench.open(C, C_IP);
-    bench.take_offer(C, &sdp(C_IP, 6000, "8"));
-    let events = bench.order(make(C, THEIRS, Some(A)));
-    assert_eq!(events, unusable(C, THEIRS, no_codec));
-    // Nobody has failed. All three are there until they are closed.
-    assert_eq!(bench.sound.legs.len(), 3);
+            bench.open(c, C_IP);
+            bench.late_offer(c, THEIRS, a);
+            let events = bench.order(take_answer(c, THEIRS, &sdp(C_IP, 6000, "18 101")));
+            assert_eq!(events, no_codec(c, THEIRS));
+            // Nobody has failed. All three are there until they are closed.
+            assert_eq!(bench.sound.legs.len(), 3);
+        }
+    }
 }
 
 /// An offer that is full of other streams. Our answer has to refuse each of them.
 fn too_long_to_answer() -> String {
     let mut text = sdp(A_IP, 5004, "8");
     while text.len() + 8 <= SDP_BYTES {
+        text += "m=a 1 b\n";
+    }
+    text
+}
+
+/// The same, but only an answer that names keys is too long.
+fn too_long_with_keys(port: u16) -> String {
+    let mut text = sdp(A_IP, port, "8 101");
+    let has_answer = |text: &str| {
+        let mut bench = Bench::new([10000]);
+        bench.open(A, A_IP);
+        bench.take_offer(A, text);
+        let events = bench.order(make(A, THEIRS, None));
+        matches!(events[..], [SoundEvent::Ours { .. }])
+    };
+    while has_answer(&text) {
         text += "m=a 1 b\n";
     }
     text

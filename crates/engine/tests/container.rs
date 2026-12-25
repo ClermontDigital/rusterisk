@@ -9,13 +9,18 @@ mod support;
 
 use std::{
     fs,
+    net::{Ipv4Addr, SocketAddr},
     process::Command,
     time::{Duration, Instant},
 };
 
 use types::limits::{ENGINE_USER, MEMORY_BYTES, PHONE_PORT, PROXY_USER, SERVER_USER};
 
-use crate::support::{HERE, LONG, Site, calls::small_site, phone::Phone};
+use crate::support::{
+    HERE, LONG, Site,
+    calls::{site, small_site},
+    phone::{Phone, id_of, password_of},
+};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
 /// The one that `server/Dockerfile` names as well. In the image of the engine, there is nothing that
@@ -89,6 +94,87 @@ socket.on("message", (bytes) => {
   const [, method] = /^CSeq: 1 (\w+)/m.exec(bytes.toString());
   if (heard.size < methods.length && heard.add(method).size === methods.length) end();
 });
+"#;
+
+/// Signs in phones from addresses that nobody else has, and goes. It is told of each phone in three
+/// words: the address, the name and the password.
+const SIGN_IN: &str = r#"
+const { execFileSync } = require("child_process");
+const { createHash } = require("crypto");
+const { createSocket } = require("dgram");
+const [engine, ...phones] = process.argv.slice(1);
+const md5 = (text) => createHash("md5").update(text).digest("hex");
+const target = `sip:${engine}`;
+const signIn = (address, id, password) => {
+  execFileSync("ip", ["addr", "add", `${address}/32`, "dev", "eth0"]);
+  const socket = createSocket("udp4");
+  const register = (count, more) => socket.send([
+    `REGISTER ${target} SIP/2.0`,
+    `Via: SIP/2.0/UDP ${address}:5060;branch=z9hG4bK${id}${count};rport`,
+    "Max-Forwards: 70",
+    `From: <sip:${id}@${engine}>;tag=${id}`,
+    `To: <sip:${id}@${engine}>`,
+    `Call-ID: ${id}`,
+    `CSeq: ${count} REGISTER`,
+    `Contact: <sip:${id}@${address}>`,
+    "Expires: 300",
+    ...more,
+    "Content-Length: 0",
+    "", "",
+  ].join("\r\n"), 5060, engine);
+  let isSigned = false;
+  socket.on("message", (bytes) => {
+    const text = bytes.toString();
+    if (isSigned) {
+      console.log(text.split("\r\n")[0]);
+      socket.close();
+      return;
+    }
+    isSigned = true;
+    const part = (name) => new RegExp(`${name}="([^"]*)"`).exec(text)[1];
+    const [realm, nonce] = [part("realm"), part("nonce")];
+    const who = md5(`${id}:${realm}:${password}`);
+    const what = md5(`REGISTER:${target}`);
+    const response = md5(`${who}:${nonce}:00000001:abcdef:auth:${what}`);
+    register(2, [
+      `Authorization: Digest username="${id}", realm="${realm}", nonce="${nonce}", ` +
+      `uri="${target}", response="${response}", algorithm=MD5, cnonce="abcdef", ` +
+      "nc=00000001, qop=auth",
+    ]);
+  });
+  socket.bind(5060, address, () => register(1, []));
+};
+while (phones.length > 0) signIn(...phones.splice(0, 3));
+"#;
+
+/// Asks from each of these addresses, again and again after so many milliseconds. It does not tell
+/// the network that it has them, so no answer finds its way there.
+const CROWD: &str = r#"
+const { execFileSync } = require("child_process");
+const { createSocket } = require("dgram");
+const [engine, every, ...addresses] = process.argv.slice(1);
+let count = 0;
+const ask = (socket, address) => {
+  count += 1;
+  socket.send([
+    `REGISTER sip:${engine} SIP/2.0`,
+    `Via: SIP/2.0/UDP ${address}:5060;branch=z9hG4bK${count};rport`,
+    "Max-Forwards: 70",
+    `From: <sip:visitor@${engine}>;tag=${count}`,
+    `To: <sip:visitor@${engine}>`,
+    `Call-ID: ${count}-of-a-visitor`,
+    "CSeq: 1 REGISTER",
+    `Contact: <sip:visitor@${address}>`,
+    "Content-Length: 0",
+    "", "",
+  ].join("\r\n"), 5060, engine);
+};
+for (const address of addresses) {
+  execFileSync("ip", ["addr", "add", `${address}/32`, "dev", "eth0"]);
+  const socket = createSocket("udp4");
+  socket.bind(5060, address, () => setInterval(ask, Number(every), socket, address));
+}
+setTimeout(() => console.log("everybody asks"), 4000);
 "#;
 
 fn docker(args: &[&str]) -> (bool, String) {
@@ -302,6 +388,144 @@ fn addresses(network: &str) -> String {
     well(&["network", "inspect", "--format", addresses, network])
 }
 
+/// An engine in this network that has this site, and where it is.
+fn engine_in(network: &Network, name: String, site: &Site, settings: &[&str]) -> (Alone, String) {
+    let site = format!("{}:/site.json:ro", site.file().display());
+    let mut how = vec!["--volume", &site];
+    let always = [
+        "RUSTERISK_SITE_FILE=/site.json",
+        "RUSTERISK_ADDRESS=127.0.0.1",
+        "RUSTERISK_LISTEN=0.0.0.0",
+    ];
+    let settings = always.iter().chain(settings);
+    how.extend(settings.flat_map(|it| ["--env", it]));
+    how.push("rusterisk-engine");
+    let engine = Alone::run(name, &network.0, &how);
+    engine.wait_until("ready for calls");
+    let address = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+    let address = well(&["inspect", "--format", address, &engine.0]);
+    (engine, address)
+}
+
+/// Linux looks for an address that nobody has for about three seconds, and what is for it waits as
+/// long. All that waits may take only half of the room, however many such addresses there are, and
+/// also if phones were signed in there. Whoever is really there calls for help, and hears something
+/// at once: first two that are not signed in and have a challenge from before, then a phone that
+/// is.
+fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
+    let network = Network::new(container);
+    // As many that Linux keeps more for them than the whole buffer, if nothing limits that: at most
+    // 208 KB for each address.
+    let gone: Vec<String> = (201..=212).map(|n: u8| n.to_string()).collect();
+    let numbers = [&["101", "102"].map(String::from)[..], &gone].concat();
+    let site = site(&numbers);
+    let name = format!("{}-looks", container.project);
+    let (engine, address) = engine_in(&network, name, &site, &[]);
+    engine.wait_until("this is the room for what waits to leave for phones");
+    // This machine has the first address in each network of Docker.
+    let gateway = "{{(index .IPAM.Config 0).Gateway}}";
+    let gateway = well(&["network", "inspect", "--format", gateway, &network.0]);
+    let gateway: Ipv4Addr = gateway.parse().unwrap();
+    let [a, b, c, _] = gateway.octets();
+    let there = |n: &str| format!("{a}.{b}.{}.{n}", c + 5);
+    let port: SocketAddr = format!("{address}:5060").parse().unwrap();
+
+    let looks = || {
+        let said = well(&["logs", &engine.0]);
+        said.matches("half of the send buffer is in use").count()
+    };
+    let crowd = |every: &str, addresses: &[String]| {
+        let mut how = vec!["--cap-add", "NET_ADMIN"];
+        how.extend(["--sysctl", "net.ipv4.conf.all.arp_ignore=8"]);
+        how.extend(["--sysctl", "net.ipv4.conf.all.arp_announce=2"]);
+        how.extend([NODE, "node", "--eval", CROWD, &address, every]);
+        how.extend(addresses.iter().map(String::as_str));
+        let everybody = Alone::run(format!("{}-crowd", container.project), &network.0, &how);
+        everybody.wait_until("everybody asks");
+        everybody
+    };
+    let soon = Duration::from_secs(4);
+    // Once a crowd is gone, Linux gives up on its addresses. Whoever has not signed in yet can miss
+    // an answer until then. A real phone asks again, and those of these tests ask once.
+    let quiet = || std::thread::sleep(soon);
+    let had_no_room = |before| assert!(looks() > before, "there was always room for everybody");
+    let made_up: Vec<String> = (1..=100).map(|n: u8| there(&n.to_string())).collect();
+
+    // No phone has signed in here yet, so the engine knows the address only by an open call. The
+    // first one has no password of ours at all.
+    let mut strangers = ["999", "102"].map(|number| Phone::at(gateway, number, port));
+    let challenges = [0, 1, 0, 1, 0].map(|who: usize| (who, strangers[who].challenge("000")));
+    let before = looks();
+    let everybody = crowd("100", &made_up);
+    // The engine repeats this answer after half a second, and only the first one counts.
+    let at_once = Duration::from_millis(400);
+    for (n, (who, challenge)) in challenges.iter().enumerate() {
+        let stranger = &mut strangers[*who];
+        stranger.waits(at_once);
+        let start = Instant::now();
+        let call = stranger.call_with("000", challenge);
+        let refused = stranger.expect("SIP/2.0 503");
+        stranger.accept_refusal(&call, &refused);
+        assert!(start.elapsed() < at_once, "call {n}: {:?}", start.elapsed());
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    had_no_room(before);
+    drop(everybody);
+    quiet();
+
+    let look = |every: &str, addresses: &[String]| {
+        // The engine may ask it meanwhile whether it is still there, and it says yes.
+        let mut phone = Phone::at(gateway, "101", port);
+        phone.sign_in();
+        let before = looks();
+        let _everybody = crowd(every, addresses);
+        phone.waits(soon);
+        for n in 0..10 {
+            let start = Instant::now();
+            // It begins without a signature, like the call of a phone that has not said anything
+            // for a while.
+            let call = phone.call("000");
+            let refused = phone.expect("SIP/2.0 503");
+            phone.accept_refusal(&call, &refused);
+            assert!(start.elapsed() < soon, "call {n}: {:?}", start.elapsed());
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        had_no_room(before);
+    };
+    look("100", &made_up);
+    quiet();
+
+    let phones = gone
+        .iter()
+        .flat_map(|n| [there(n), id_of(n), password_of(n)]);
+    let phones: Vec<String> = phones.collect();
+    let mut how = vec![
+        "--cap-add",
+        "NET_ADMIN",
+        NODE,
+        "node",
+        "--eval",
+        SIGN_IN,
+        &address,
+    ];
+    how.extend(phones.iter().map(String::as_str));
+    let said = run(&network.0, &how);
+    assert_eq!(said, ["SIP/2.0 200 OK"; 12].join("\n"));
+    // Linux forgets by itself where they were, but only after a minute or so.
+    let addresses: Vec<String> = gone.iter().map(|n| there(n)).collect();
+    let forget: Vec<String> = addresses.iter().map(|it| format!("arp -d {it}")).collect();
+    let how = [
+        "--cap-add",
+        "NET_ADMIN",
+        NODE,
+        "sh",
+        "-c",
+        &forget.join(" && "),
+    ];
+    run(&format!("container:{}", engine.0), &how);
+    look("10", &addresses);
+}
+
 /// Where the engine only knows its address there by its way to other networks.
 fn in_a_data_centre_it_warns_of_its_own_network(container: &Container) {
     let list = format!("RUSTERISK_LOCAL_NETS={}", addresses("bridge"));
@@ -322,21 +546,8 @@ fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) 
     let network = Network::new(container);
     // What a visitor in the same network has an answer to, and what the engine says meanwhile.
     let visit = |settings: &[&str]| {
-        let site = format!("{}:/site.json:ro", container.site.file().display());
-        let mut how = vec!["--volume", &site];
-        let always = [
-            "RUSTERISK_SITE_FILE=/site.json",
-            "RUSTERISK_ADDRESS=127.0.0.1",
-            "RUSTERISK_LISTEN=0.0.0.0",
-        ];
-        let settings = always.iter().chain(settings);
-        how.extend(settings.flat_map(|it| ["--env", it]));
-        how.push("rusterisk-engine");
         let name = format!("{}-visited", container.project);
-        let engine = Alone::run(name, &network.0, &how);
-        engine.wait_until("ready for calls");
-        let address = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
-        let address = well(&["inspect", "--format", address, &engine.0]);
+        let (engine, address) = engine_in(&network, name, &container.site, settings);
         let heard = run(&network.0, &[NODE, "node", "--eval", ASK, &address]);
         (heard, well(&["logs", &engine.0]))
     };
@@ -506,6 +717,7 @@ fn the_container_can_do_no_more_than_it_has_to() {
     a_disk_that_others_have_filled_still_takes_what_matters(&container);
     in_a_data_centre_it_answers_only_networks_in_the_list(&container);
     in_a_data_centre_it_warns_of_its_own_network(&container);
+    addresses_that_nobody_has_silence_no_phone(&container);
 
     // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
     // away the socket, and it needs no disk.

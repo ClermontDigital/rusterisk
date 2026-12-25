@@ -10,16 +10,19 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from .audio import TONE_A, TONE_B
+from .faults import helps
 from .link import ALIVE_EVERY, SILENT_AFTER, Server, phones_of
 from .results import check, run, wait_until
 from .sip import SipPhone, ring
 from .site import Site
 from .softphone import connect, end_call, talk
-from .tests import confirm
+from .tests import AT_ONCE, confirm
 
-NUMBERS = {"101": 1, "102": 1, "103": 1, "104": 1, "105": 1, "107": 1, "108": 1}
+NUMBERS = {"101": 1, "102": 1, "103": 1, "104": 1, "105": 1, "107": 1, "108": 1,
+           "121": 1, "122": 1, "123": 1, "124": 1, "125": 1}
 REMOVED = ["104", "107"]
 REMOVED_WITHIN = 5  # seconds
+MOST_CALLS = 4  # that a phone can have started
 
 LEGS = 200
 # What 100 calls may cost. Each limit leaves room for a machine of GitHub that is busy with other
@@ -54,6 +57,8 @@ def everything():
             phone.wait_registered()
         talkers = Talkers(first, second)
         run("s2", removed, site, server, talkers)
+        run("11", limit_of_a_phone, site, server)
+        run("9b", help_at_that_limit, site, server)
         run("s3", server_vanishes, site, server, talkers)
         run("s4", second_server, talkers)
         run("s5", mistakes, site, talkers)
@@ -143,6 +148,62 @@ def removed(site, server, talkers):
         gone = {site.username(number) for number in REMOVED}
         check(not gone & phones_of(status), "the engine says that they are signed in")
     return f"both were out of their calls after {took * 1000:.0f} ms. Meanwhile\n{talkers.heard}"
+
+
+def start(phone, number):
+    got = phone.invite(number, keep=True)
+    check(got.answered, f"a call to {number} should work: {got}")
+    return got.call
+
+
+def one_too_many(phone, number, server):
+    """Only the record tells this 503 from others."""
+    since = server.mark()
+    got = phone.invite(number)
+    check(got.status == 503 and not got.progress and got.seconds < AT_ONCE,
+          f"call {MOST_CALLS + 1} gets {got} after {got.seconds:.1f} s")
+    wait_until(lambda: ends(server, since), 5, "the engine to write down the call")
+    check(ends(server, since) == ["DeviceFull"], f"it has ended with {ends(server, since)}")
+
+
+def ends(server, since):
+    """Why each ordinary call has ended."""
+    return [says["entry"]["Ended"]["why"] for _, name, says in server.events[since:]
+            if name == "Journal" and "Ended" in says["entry"]]
+
+
+def limit_of_a_phone(site, server):
+    """11."""
+    with site.sip("121", register=True) as full, site.sip("122", register=True) as other, \
+         site.sip("123", register=True) as third:
+        calls = [start(full, "122") for _ in range(MOST_CALLS)]
+        one_too_many(full, "122", server)
+        check(len(other.incoming) == MOST_CALLS, "122 rang for a call that was one too many")
+        start(third, "121")
+        start(other, "123")  # it has received as many as it could start
+        calls[0].hangup()
+        start(full, "122")
+        check(not any(call.ended.is_set() for call in calls[1:]), "one of the others is over")
+    return f"{MOST_CALLS} started, and the next one got 503. Both could still be called and call"
+
+
+def help_at_that_limit(site, server):
+    """9b. There is no line, and nobody outside. So this one gets 503 too, for another reason."""
+    with site.sip("124", register=True) as full, site.sip("125", register=True):
+        calls = [start(full, "125") for _ in range(MOST_CALLS)]
+        one_too_many(full, "125", server)
+        since = server.mark()
+        got = full.invite("000")
+        check(got.status == 503 and not got.progress and got.seconds < AT_ONCE,
+              f"a call for help without a line gets {got} after {got.seconds:.1f} s")
+        wait_until(lambda: helps(server, since), 5, "the engine to write down the call for help")
+        entry, = helps(server, since)
+        check(entry["by"] == {"Device": site.username("124")} and entry["dialled"] == "000",
+              f"it is on record as {entry}")
+        check(not ends(server, since), f"an ordinary call has ended: {ends(server, since)}")
+        check(not any(call.ended.is_set() for call in calls), "one of the other calls is over")
+        one_too_many(full, "125", server)
+    return f"with {MOST_CALLS} calls up, one for help is on record, and another one is too many"
 
 
 def server_vanishes(site, server, talkers):

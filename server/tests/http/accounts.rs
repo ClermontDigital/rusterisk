@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use ::types::{Caller, Dialled, RecordId, WayIn};
+use ::types::{Caller, Dialled, RecordId, WayIn, Where};
 use link::{Entry, Store};
 use rusterisk_server::{
     check::check_database, http::listener::WebUsers, server::Ended, signin::reset::reset_account,
@@ -767,7 +767,7 @@ async fn it_says_whether_calls_are_up() {
     let call = Entry::Emergency {
         record: RecordId::parse(&"a".repeat(32)).unwrap(),
         by: Caller::Stranger(WayIn::LocalNetwork),
-        address: [192, 0, 2, 7].into(),
+        address: Where::Direct([192, 0, 2, 7].into()),
         dialled: Dialled::parse("000").unwrap(),
         office: None,
         tried: None,
@@ -889,7 +889,8 @@ async fn the_record_says_who_changed_what() {
     let shown: Vec<_> = entries
         .iter()
         .map(|e| {
-            assert_eq!(e.as_object().unwrap().len(), 11);
+            assert_eq!(e.as_object().unwrap().len(), 12);
+            assert_eq!(e["clock_wrong"], false);
             assert!(e["at"].as_str().unwrap().ends_with('Z'));
             let is_local = e["who"]["kind"] == "command";
             assert_eq!(e["address"].is_null(), is_local);
@@ -943,6 +944,13 @@ async fn the_record_says_who_changed_what() {
         "?limit=x",
         "?before=x",
         "?limit=-1",
+        // Otherwise somebody would take everything for what they have asked for.
+        "?only=calls",
+        "?only=Emergencies",
+        "?only=",
+        "?only=emergencies&only=emergencies",
+        "?Only=emergencies",
+        "?kind=emergency&limit=3",
     ] {
         let refused = page(&mut alice, bad).await;
         assert_eq!(
