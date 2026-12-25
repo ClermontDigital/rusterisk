@@ -277,7 +277,7 @@ impl<S: Signalling> NetworkThread<S> {
     }
 
     fn tell_the_disk(&mut self) {
-        // It is about the phones of a site, and some of them are apps, so it waits for the first one.
+        // Only a site says which phones there are, so it waits for the first one.
         if self.has_site
             && let Some(late) = self.disk.late()
         {
