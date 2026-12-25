@@ -417,7 +417,11 @@ impl Call {
             a: leg,
             b: phone.party.leg.id,
         });
-        office.signal(SignalOrder::Answer { leg, sdp });
+        office.signal(SignalOrder::Answer {
+            leg,
+            shown: None,
+            sdp,
+        });
         if self.has_offered {
             phone.party.has_agreed(OURS, Some(THEIRS));
             self.caller.has_agreed(THEIRS, Some(OURS));
