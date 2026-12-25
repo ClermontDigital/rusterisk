@@ -584,6 +584,11 @@ fn a_phone_gives_its_place_back_whether_it_has_taken_what_was_sent_or_not() {
         let took = closed.elapsed();
         assert_eq!(line(&ended), ("1.3", "closed"));
         assert!(took < Duration::from_secs(2), "{took:?}");
+        // A piece still waited, so nothing more arrives, and the kernel keeps nothing of the
+        // connection either: it is reset, which the phone learns when it sends.
+        thread::sleep(Duration::from_millis(200));
+        let sent = phone.tls.sock.write_all(b"?");
+        assert!(sent.is_err(), "{sent:?}");
     }
     // And their places are free.
     let (well, said) = front.stop();
@@ -621,6 +626,68 @@ fn a_piece_waits_ten_seconds_for_a_phone_and_no_longer() {
     let mut rest = Vec::new();
     let _ = engine.stream.read_to_end(&mut rest);
     assert_eq!(rest, b"");
+}
+
+/// A client that was told the end, with everything that was for it in the kernel, has ended in
+/// the ordinary way. Its place is free at once, and the front keeps the connection for two
+/// seconds more, so that the client can take what it has not confirmed yet. What the client
+/// still sends meanwhile is taken by the kernel and costs it nothing: it goes on sending, and
+/// then reads the whole answer and the end. Then the front lets go of the connection, and the
+/// kernel keeps nothing of it: a client that has not ended it by then is reset. Each of the
+/// two is asked once for that, by a byte that it sends.
+#[test]
+fn after_an_ordinary_end_a_client_has_a_moment_and_no_longer() {
+    for role in ["phones", "web"] {
+        let site = Site::new(role);
+        let behind = Behind::new(&site);
+        let front = Running::start(&site);
+        let client = Client::of(&site);
+        let mut clients = Vec::new();
+        for _ in 0..2 {
+            let mut tried = client.connect(front.at);
+            tried.send(ASKED);
+            let mut other = behind.next();
+            assert_eq!(other.receive(ASKED.len()), ASKED);
+            other.send(ANSWERED);
+            drop(other);
+            // The client says something in the same moment, and again a little later.
+            for pause in [0, 200] {
+                thread::sleep(Duration::from_millis(pause));
+                let sent = tried.tls.write_all(b"1").and_then(|()| tried.tls.flush());
+                assert!(sent.is_ok(), "{role}: {sent:?} after {pause} ms");
+            }
+            // And it still takes all of the answer, is told the end as TLS has it, and does
+            // not end.
+            assert_eq!(tried.rest(), (ANSWERED.to_vec(), true), "{role}");
+            clients.push(tried);
+        }
+        // Behind desk phones the connection is over when the engine has ended it. A browser
+        // that does not end has ten seconds.
+        if role == "web" {
+            thread::sleep(Duration::from_secs(8));
+        }
+        for tried in &clients {
+            assert_eq!(
+                line(&front.end_of(tried.local)),
+                ("1.3", "closed"),
+                "{role}"
+            );
+        }
+        let ended = Instant::now();
+        // The one that ended last is asked early, and the one that ended first is asked late.
+        let (mut early, mut late) = (clients.pop().unwrap(), clients.pop().unwrap());
+
+        thread::sleep(Duration::from_secs(1));
+        let sent = early.tls.sock.write_all(b"?");
+        assert!(sent.is_ok(), "{role}: {sent:?} after {:?}", ended.elapsed());
+        thread::sleep(Duration::from_secs(3));
+        let sent = late.tls.sock.write_all(b"?");
+        assert!(
+            sent.is_err(),
+            "{role}: {sent:?} after {:?}",
+            ended.elapsed()
+        );
+    }
 }
 
 /// What the engine says last reaches a phone that reads, also one that says something in the
