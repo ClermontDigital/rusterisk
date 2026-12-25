@@ -385,6 +385,53 @@ fn without_a_list_no_phone_counts() {
     assert_eq!(kept, expected);
 }
 
+/// The exchange and signalling both go by this.
+#[test]
+fn nobody_can_sign_in_while_no_phone_counts() {
+    let whole = small();
+    let mut without_phones = small();
+    for extension in &mut without_phones.extensions {
+        extension.devices.clear();
+    }
+    let [before, after] = before_and_after();
+    let added = desk_phones(&after).into_iter().filter(|phone| {
+        let mut before = before.extensions.iter().flat_map(|it| &it.devices);
+        before.all(|device| device.id != phone.id || device.digest.as_ref() != Some(&phone.digest))
+    });
+    // One is new, and one has another password.
+    let added: Vec<_> = added.collect();
+    assert_eq!(added.len(), 2);
+    let nobody = list([]);
+    for site in [
+        Site::empty(whole.database),
+        whole.for_emergency(),
+        whole.with_desk_phones(&nobody).0,
+        cut(&whole, None).0,
+        cut(&whole, Some(&nobody)).0,
+        cut(&before, Some(&list(added))).0,
+    ] {
+        assert!(site.nobody_can_sign_in(), "{site:?}");
+    }
+
+    // The last extension of this one has a phone as well, and it is enough if only that one counts.
+    let desks = all_on_a_desk();
+    let last = desk_phones(&desks).into_iter().max_by_key(|phone| {
+        let extensions = desks.extensions.iter();
+        extensions.take_while(|it| it.id != phone.extension).count()
+    });
+    let last = list(last);
+    for site in [
+        // The newest one, from the server or from the disk.
+        whole.clone(),
+        without_phones,
+        whole.with_desk_phones(&list([reception()])).0,
+        cut(&whole, Some(&list([reception()]))).0,
+        cut(&desks, Some(&last)).0,
+    ] {
+        assert!(!site.nobody_can_sign_in(), "{site:?}");
+    }
+}
+
 /// The phone has moved to another office. Whoever answers a call to 000 must not see the old one.
 #[test]
 fn a_desk_phone_is_where_the_list_says() {

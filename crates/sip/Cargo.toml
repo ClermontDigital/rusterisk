@@ -23,5 +23,6 @@ tracing.workspace = true
 types.workspace = true
 
 [dev-dependencies]
+link = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 types = { workspace = true, features = ["testing"] }

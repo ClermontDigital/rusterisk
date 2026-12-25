@@ -6,6 +6,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useRef,
   useSyncExternalStore,
 } from "react";
@@ -68,6 +69,18 @@ export function closeAndFocus(close: () => void, heading: HTMLElement | null): v
 
 export function focusTitle(): void {
   document.querySelector<HTMLElement>("main h1")?.focus();
+}
+
+/** For what can go while something in it has the focus. The title of the page has it then. */
+export function useFocusTitleAfter<T extends HTMLElement>(): RefObject<T | null> {
+  const element = useRef<T>(null);
+  useLayoutEffect(() => {
+    const { current } = element;
+    return () => {
+      if (current?.contains(document.activeElement)) focusTitle();
+    };
+  }, []);
+  return element;
 }
 
 /**

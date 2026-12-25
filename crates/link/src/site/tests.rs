@@ -179,13 +179,12 @@ fn a_very_deep_target_does_not_use_up_the_stack() {
     assert!(deep(10_000).is_err());
 }
 
-fn phone(device: &DeviceId, address: &str) -> PhoneStatus {
+fn phone(device: &DeviceId, address: Where) -> PhoneStatus {
     PhoneStatus {
         device: device.clone(),
-        address: address.parse().unwrap(),
+        address,
         also_at: None,
         since: types::Timestamp::UNIX_EPOCH,
-        encrypted: false,
         model: None,
         replies: None,
     }
@@ -195,15 +194,16 @@ fn phone(device: &DeviceId, address: &str) -> PhoneStatus {
 #[test]
 fn a_phone_whose_office_nobody_knows() {
     let mut site = small();
-    let (inside, elsewhere) = ("192.168.1.20", "10.7.0.20");
-    assert_eq!(
-        site.office_at(inside.parse().unwrap()),
-        Some(site.offices[0].id)
-    );
-    assert_eq!(site.office_at(elsewhere.parse().unwrap()), None);
+    let direct = |address: &str| Where::Direct(address.parse().unwrap());
+    let (inside, elsewhere) = (direct("192.168.1.20"), direct("10.7.0.20"));
+    // Anybody on the internet can be behind an address that looks like one of the office.
+    let looks_inside = Where::Front(inside.ip());
+    assert_eq!(site.office_at(inside), Some(site.offices[0].id));
+    assert_eq!(site.office_at(elsewhere), None);
+    assert_eq!(site.office_at(looks_inside), None);
     let desk = site.extensions[0].devices[0].id.clone();
     let app = site.extensions[1].devices[0].id.clone();
-    let unsaid = |site: &Site, address: &str| {
+    let unsaid = |site: &Site, address: Where| {
         let phones = [phone(&desk, address), phone(&app, address)];
         let phones = site.without_office(&phones).into_iter().cloned();
         phones.collect::<Vec<DeviceId>>()
@@ -222,9 +222,12 @@ fn a_phone_whose_office_nobody_knows() {
     // An app is carried around, so nobody expects to know it.
     assert_eq!(unsaid(&site, elsewhere), slice::from_ref(&desk));
     assert_eq!(unsaid(&site, inside), nobody);
-    assert_eq!(unsaid(&site, "10.2.0.9"), nobody);
+    assert_eq!(unsaid(&site, direct("10.2.0.9")), nobody);
+    assert_eq!(unsaid(&site, looks_inside), slice::from_ref(&desk));
     site.extensions[0].devices[0].office = Some(OfficeId(2));
-    assert_eq!(unsaid(&site, elsewhere), nobody);
+    for address in [elsewhere, looks_inside] {
+        assert_eq!(unsaid(&site, address), nobody);
+    }
 }
 
 #[test]

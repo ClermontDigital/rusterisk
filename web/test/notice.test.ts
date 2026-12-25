@@ -84,6 +84,10 @@ test("before a script runs, and when none ever does, the page is not without wor
       "may be too old for Rusterisk.",
   );
   assert.match(root, /<aside [^>]*aria-label="Emergency calls"/);
+  const icons = readFileSync(new URL("../src/ui/icons.tsx", import.meta.url), "utf8");
+  const lines = [...root.matchAll(/\sd="([^"]+)"/g)].map(([, line]) => line ?? "");
+  assert.equal(lines.length, 3);
+  for (const line of lines) assert.ok(icons.includes(`d="${line}"`), "it is the same drawing");
   assert.match(html, /<html lang="en-AU">/);
 });
 
@@ -108,7 +112,7 @@ test("nobody is told that calls work when the server stops answering", async () 
   await later.later();
   await later.later();
   await later.sees(CANNOT_TELL);
-  assert.ok(later.says("This was so when the server last answered, and may have changed."));
+  assert.ok(later.says("What stands below was so when the server last answered, and may have"));
   assert.ok(later.says("Calls may not work"));
   assert.ok(beginsWithTheNotice());
 });

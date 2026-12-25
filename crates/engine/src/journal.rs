@@ -79,7 +79,7 @@ struct Name {
     from: Each<u64>,
 }
 
-/// What did not get to the server, because there was no room for it any more.
+/// What of a store did not get to the server, because there was no room for it any more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Lost {
     count: u64,
@@ -107,10 +107,13 @@ pub struct Past {
     /// Up to here, this run may give them.
     reserved: Each<u64>,
     unseen: Each<VecDeque<Page>>,
+    /// So many before those have no room any more, and the last run may not have counted them. The
+    /// server can have some of these if it took them after the names were saved.
+    too_many: Each<u64>,
     /// The newest calls for help, the oldest of them first, also those that the server has. They are
     /// for the exchange.
     pub attempts: Vec<(Timestamp, Entry)>,
-    lost: Option<Lost>,
+    lost: Each<Option<Lost>>,
     /// There may be more on the disk that the server does not have.
     leaves_some: bool,
     /// What the last run knew of that.
@@ -124,7 +127,9 @@ struct Saved {
     reserved: Each<u64>,
     /// The server has these, or they are not for it any more.
     seen: Each<u64>,
-    lost: Option<Lost>,
+    /// An older engine has written only one, without its store. That one does not count.
+    #[serde(default)]
+    lost_by_store: Each<Option<Lost>>,
     #[serde(default)]
     left: Left,
 }
@@ -184,9 +189,10 @@ pub struct Book {
     /// `None`: there is no server, or it must not get anything.
     talk: Option<Talk>,
     is_server_wrong: bool,
-    lost: Option<Lost>,
+    lost: Each<Option<Lost>>,
     left: Left,
-    /// As the disk knows it.
+    /// Both as the disk knows them.
+    saved_lost: Each<Option<Lost>>,
     saved_left: Left,
     /// Whether anyone writes the entries down.
     has_disk: bool,
@@ -202,6 +208,7 @@ impl Book {
             last,
             reserved,
             mut unseen,
+            too_many,
             attempts: _,
             lost,
             leaves_some,
@@ -232,6 +239,7 @@ impl Book {
             }),
             talk: None,
             is_server_wrong: false,
+            saved_lost: lost.clone(),
             lost,
             left: Left {
                 has_some: leaves_some,
@@ -244,6 +252,9 @@ impl Book {
             saved_left: left,
             has_disk,
         };
+        for store in STORES {
+            book.count_losses(store, *too_many.get(store), now);
+        }
         for store in [Store::Calls, Store::Lines] {
             book.add(store, Entry::Started, now);
         }
@@ -280,18 +291,21 @@ impl Book {
             add_to(&mut pages.unsaved, page.clone());
         }
         if !add_to(&mut pages.unseen, page) {
-            self.count_loss(at);
+            self.count_losses(store, 1, at);
             self.drop_finished();
         }
     }
 
-    fn count_loss(&mut self, now: Timestamp) {
-        let before = self.recently_lost(now);
-        let count = before.map_or(0, |lost| lost.count).saturating_add(1);
-        if count == 1 {
-            warn!("the journal is full, so its oldest entries go");
+    fn count_losses(&mut self, store: Store, count: u64, now: Timestamp) {
+        if count == 0 {
+            return;
         }
-        self.lost = Some(Lost { count, last: now });
+        let before = self.recently_lost(store, now);
+        if before == 0 {
+            warn!(?store, "the journal is full, so its oldest entries go");
+        }
+        let count = before.saturating_add(count);
+        *self.lost.get_mut(store) = Some(Lost { count, last: now });
     }
 
     /// The numbers that were given last.
@@ -448,8 +462,12 @@ impl Book {
         (*self.name.name.from.get(store), first)
     }
 
-    /// `None`: the disk knows enough. `is_last`: this run gives no more numbers.
-    fn names_to_save(&self, is_last: bool) -> Option<Saved> {
+    fn has_unsaved_losses(&self) -> bool {
+        self.saved_lost != self.lost
+    }
+
+    /// `None`: the disk knows enough, unless it has to hear all of it.
+    fn names_to_save(&self, has_to: bool) -> Option<Saved> {
         let is_short = |store| {
             let pages = self.stores.get(store);
             pages.reserved.saturating_sub(pages.last) < RESERVED / 2
@@ -458,7 +476,7 @@ impl Book {
         let is_known = names().all(|name| name.is_saved)
             && !STORES.into_iter().any(is_short)
             && self.saved_left == self.left;
-        if is_known && !is_last {
+        if is_known && !has_to {
             return None;
         }
         Some(Saved {
@@ -468,13 +486,14 @@ impl Book {
                 pages.reserved.max(pages.last.saturating_add(RESERVED))
             }),
             seen: Each::new(|store| self.done(store).1.saturating_sub(1)),
-            lost: self.lost,
+            lost_by_store: self.lost.clone(),
             left: self.left,
         })
     }
 
     fn have_saved_names(&mut self, saved: &Saved) {
         self.saved_left = saved.left;
+        self.saved_lost = saved.lost_by_store.clone();
         for store in STORES {
             self.stores.get_mut(store).reserved = *saved.reserved.get(store);
         }
@@ -505,15 +524,17 @@ impl Book {
         remove_up_to(&mut self.stores.get_mut(store).unsaved, seq);
     }
 
-    /// `None` once the last loss is a day ago.
-    fn recently_lost(&self, now: Timestamp) -> Option<Lost> {
-        self.lost.filter(|lost| is_within_a_day(lost.last, now))
+    /// How many entries, or 0 once the last loss is a day ago.
+    fn recently_lost(&self, store: Store, now: Timestamp) -> u64 {
+        let lost = self.lost.get(store).as_ref();
+        let recently = lost.filter(|lost| is_within_a_day(lost.last, now));
+        recently.map_or(0, |lost| lost.count)
     }
 
     fn report(&self, now: Timestamp) -> Report {
         let is_recent = |at| is_within_a_day(at, now);
         Report {
-            lost: self.recently_lost(now).map_or(0, |lost| lost.count),
+            lost: Each::new(|store| self.recently_lost(store, now)),
             is_server_wrong: self.is_server_wrong,
             leaves_some: self.left.has_some || self.left.before.is_some_and(is_recent),
             is_in_memory: !self.has_disk,
@@ -538,10 +559,10 @@ fn remove_up_to(pages: &mut VecDeque<Page>, seq: u64) {
 }
 
 /// What the status says about the journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    /// How many entries the server will never get.
-    pub lost: u64,
+    /// How many entries of each store the server will never get.
+    pub lost: Each<u64>,
     /// It gets nothing, because it says that it has more than there is.
     pub is_server_wrong: bool,
     /// There may be entries on the disk that it does not have and will not get.

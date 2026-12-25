@@ -701,11 +701,12 @@ impl Facts<'_> {
         let small_lines = first_few(LINES_NAMED, small_lines);
         let wide_lines = self.site.map(|site| wide_lines(site, self.without_sign_in));
         let wide_lines = first_few(LINES_NAMED, wide_lines.unwrap_or_default());
+        let lost = lost(&journal.lost);
         let more = [
             (failures > 0).then(|| format!("{HAS_FAILED} {failures}")),
             disk.failed_with.map(|it| format!("{SET_ASIDE} {it}")),
             breaks.map(|it| format!("{BREAKS_A_RULE} {it}")),
-            (journal.lost > 0).then(|| format!("{JOURNAL_WAS_FULL} {}", journal.lost)),
+            (!lost.is_empty()).then(|| format!("{JOURNAL_WAS_FULL} {lost}")),
             (!renumbered.is_empty()).then(|| format!("{RENUMBERED} {renumbered}")),
             (!without_office.is_empty()).then(|| format!("{WITHOUT_OFFICE} {without_office}")),
             (!small_lines.is_empty()).then(|| format!("{SMALL_LINES} {small_lines}")),
@@ -744,6 +745,20 @@ fn wide_lines<'a>(site: &'a Site, networks: &[Net]) -> Vec<&'a DisplayName> {
     let lines = site.trunks.iter();
     let wide = lines.filter(|line| names_an_office(&line.networks, networks));
     wide.map(|line| &line.name).collect()
+}
+
+/// How many entries are lost of which store, the worst first.
+fn lost(entries: &Each<u64>) -> String {
+    let stores = [
+        (entries.emergency, "000"),
+        (entries.lines, "lines"),
+        (entries.calls, "calls"),
+    ];
+    let some = stores.into_iter().filter(|(count, _)| *count > 0);
+    let named: Vec<_> = some
+        .map(|(count, about)| format!("{count} about {about}"))
+        .collect();
+    named.join(", ")
 }
 
 /// What a call to emergency services would find. No trunk can be called yet.
@@ -840,8 +855,8 @@ const SET_ASIDE: &str =
 /// Another release has kept it, and had other rules.
 const BREAKS_A_RULE: &str = "The site that the engine has kept breaks a rule:";
 
-const JOURNAL_WAS_FULL: &str =
-    "The server was away for so long that the journal had no room. So many entries are lost:";
+const JOURNAL_WAS_FULL: &str = "The server was away for so long that the journal had no room. At \
+     most so many entries are lost:";
 
 const SERVER_IS_WRONG: &str = "The server says that it has entries of the journal that the engine \
      has never made. So it gets none of them.";

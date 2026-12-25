@@ -199,6 +199,7 @@ dependencies = [
  "steady",
  "tokio",
  "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]
