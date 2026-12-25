@@ -89,7 +89,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Journal | Each call gets into the database once, wherever the server is killed. If the engine is killed, only calls can be missing that ended in the moment before or that waited in memory | `d1`, `d2`, `d4` to `d6`, `d8`, `d9` |
 | Journal | What is damaged or gone on the engine's disk costs only what was in it. The engine begins with the rest, and the server brings the site | `d10`. engine: `a_fault_costs_only_the_line_that_it_is_in`, `without_its_names_the_journal_begins_anew_and_removes_nothing` |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
-| Front | The program in front ends TLS, says in one line who is calling, and copies bytes. A wrong name sees no certificate. Nobody holds more than a place, and no more memory than a test has counted. Whoever hangs up in the middle gives the place back at once. Whoever comes while the server is away waits for it for 5 seconds. Whoever does not read has no place any more after 40 seconds. When a full front ends, the server has room for as many others within a second. A new certificate is used without a restart. One connection passes on only so much in a round, and the log never waits for whoever reads it | front: all of `tests/program.rs`, and the tests beside its code. Its image and its limits: `tests/container.rs` and `tests/limits.rs`, in the job "Front image and limits". Before the real server: `b14` to `b21`, and all others of `--both` and `--disks` |
+| Front | The program in front ends TLS, says in one line who is calling, and copies bytes. A wrong name sees no certificate. Nobody holds more than a place, and no more memory than a test has counted. Whoever hangs up in the middle gives the place back at once. Whoever comes while the server is away waits for it for 5 seconds. Whoever does not read has no place any more after 40 seconds. When a full front ends, the server has room for as many others within a second. A new certificate is used without a restart. One connection passes on only so much in a round, and the log never waits for whoever reads it | front: all of `tests/program.rs`, and the tests beside its code. Its image and its limits: `tests/container.rs` and `tests/limits.rs`, in the job "Front image and limits". Before the real server: `b14` to `b22`, and all others of `--both` and `--disks` |
 | Release | A release has no numbers that break it on purpose, and does not come without the sentence for 000. An engine with those numbers says so | calls: `numbers_that_break_something_do_not_exist`. engine: `a_fault_that_comes_again_and_again_does_not_fill_the_log`, and a step of the job "Engine faults" |
 
 When a test fails, its message and the logs of the programs are printed, and everyone
@@ -107,10 +107,11 @@ as its own user, without rights, with 128 MB and one processor. So the tests ask
 as a browser does, with TLS and by its name, and trust an authority that `run.sh` makes for
 the run. The front says in one line where a connection comes from, and the server counts,
 limits and records the tests by that address (`b2`). All tests of a run are one container and
-so one client. Only the crowds, from `b14` on, are several. A front takes 20 new connections in
-a second from one address, and a store of 64 more, so the tests keep theirs open. While the
-server is away, the front holds a new connection for 5 seconds, and lets it go then. The front
-for desk phones starts as well (`b15`), but the engine has no socket for it yet.
+so one client. Only the crowds, from `b14` on, are several, and in `b22` everybody in them has an
+address of their own. A front takes 20 new connections in a second from one address, and a store
+of 64 more, so the tests keep theirs open. While the server is away, the front holds a new
+connection for 5 seconds, and lets it go then. The front for desk phones starts as well (`b15`),
+but the engine has no socket for it yet.
 
 The tests of the server itself have an engine that is made up. What only those show,
 because the real one takes hours for it or cannot do it yet: the longer waits for a
