@@ -157,9 +157,14 @@ impl Office {
             std::fs::write(&file, serde_json::to_vec(&site).unwrap()).unwrap();
             file
         });
+        // One for the server, if the test does not name another.
+        let socket = match settings.socket.starts_with("/nowhere") {
+            true => folder.path().join("engine.sock"),
+            false => settings.socket.clone(),
+        };
         let settings = Settings {
             site_file,
-            socket: folder.path().join("engine.sock"),
+            socket,
             data: folder.path().join("data"),
             ..settings
         };
@@ -640,18 +645,24 @@ fn a_call_for_help_does_not_wait_for_those_from_before_the_start() {
     office.close();
 }
 
-/// The first one may have the calls of these phones, and knows who they are.
+/// The first one may have the calls of these phones, and knows who they are. It has the server as
+/// well, also for the next time that it connects.
 #[test]
 fn a_second_engine_with_the_same_folder_answers_nobody() {
     let first = Office::open(Some(site(1, &["101"])));
     first.server();
     let data = first.folder.path().join("data");
+    let settings = Settings {
+        socket: first.folder.path().join("engine.sock"),
+        ..settings()
+    };
     for _ in 0..5 {
         let mut threads = Threads::default();
         let disk = threads.start_disk(data.clone()).unwrap();
         let (folder, site) = (TempDir::new().unwrap(), Some(site(1, &["101"])));
         let time = Duration::ZERO;
-        let second = Office::open_on(threads, disk, time, folder, settings(), site, |it| it);
+        let settings = settings.clone();
+        let second = Office::open_on(threads, disk, time, folder, settings, site, |it| it);
         let caller = Caller000::new(second.phones);
         while !second.engine.is_finished() {
             let answer = caller.dial(Duration::from_millis(1));
@@ -661,6 +672,8 @@ fn a_second_engine_with_the_same_folder_answers_nobody() {
         let error = second.engine.join().unwrap().unwrap_err();
         let is_in_use = matches!(error, EngineError::Start(StartError::InUse(_)));
         assert!(is_in_use, "{error}");
+        let (_server, hello) = first.server();
+        assert!(matches!(hello, Some(Event::Hello { .. })), "{hello:?}");
     }
     first.close();
 }
