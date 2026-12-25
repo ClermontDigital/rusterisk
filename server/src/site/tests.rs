@@ -679,7 +679,7 @@ fn an_engine_that_uses_lines_gets_them() {
     let targets: Vec<_> = site
         .numbers
         .iter()
-        .map(|it| (&*it.number.as_str(), &it.target))
+        .map(|it| (it.number.as_str(), &it.target))
         .collect();
     assert_eq!(
         targets,
