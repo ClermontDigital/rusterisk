@@ -279,7 +279,7 @@ impl Setup {
             };
             let numbers = site.numbers.iter();
             let numbers = numbers.filter(|it| it.trunk == provider.line.id);
-            let numbers = numbers.map(|it| it.number.as_str().to_owned());
+            let numbers = numbers.map(|it| it.number.as_str().to_owned()).collect();
             // Nobody outside learns who has which device, or how the office is built.
             let devices = site.extensions.iter().flat_map(|it| &it.devices);
             let secrets = devices.map(|it| it.id.as_str().to_owned());
@@ -287,7 +287,7 @@ impl Setup {
             let secrets = secrets.chain(network).collect();
             let engine = SocketAddr::from((engine, provider.line.our_port));
             let seed = next_seed(&mut seeds);
-            Line::new(n, provider, engine, numbers.collect(), secrets, seed)
+            Line::new(n, provider, engine, numbers, secrets, seed)
         });
         let lines = lines.collect();
         let site = Arc::new(site);
