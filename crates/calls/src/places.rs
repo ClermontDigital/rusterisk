@@ -52,6 +52,8 @@ impl Who {
 /// How far a call for help has come. Of a caller's own calls, the first one here gives way first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
+    /// It has not gone out yet, because the same caller has dialled so often.
+    Waits,
     /// The caller hears that nobody can be reached for now.
     Listens,
     /// Lines are tried, and nobody has answered yet.
@@ -153,6 +155,11 @@ impl New {
         let calls: Vec<_> = calls.filter(|(_, call)| call.has_place).collect();
         let own = calls.iter().filter(|(_, call)| call.who == self.who);
         let own: Vec<_> = own.copied().collect();
+        // Both would go out at the same moment.
+        let mut waits = own.iter().filter(|(_, call)| call.stage == Stage::Waits);
+        if let Some((n, _)) = waits.find(|(_, call)| self.is_given_up(call)) {
+            return Room::InPlaceOf(*n);
+        }
         if own.len() >= self.who.own_places() {
             return self
                 .instead_of_own(&own)
@@ -174,15 +181,17 @@ impl New {
         }
     }
 
-    /// Their own calls from the same address that have no place. Whoever dials again has given those
-    /// up as well, and nothing else would end them. Over TLS that holds only for a silent one, as in
-    /// `instead_of_own`.
+    /// Their own calls from the same address that have no place. Nothing else would end them.
     pub fn given_up<'a>(&self, calls: impl Iterator<Item = (u64, &'a Listener)>) -> Vec<u64> {
-        let own = calls.filter(|(_, call)| {
-            let is_own = call.who == self.who && call.address == self.address;
-            is_own && !call.has_place && (call.is_quiet(self.now) || !self.who.is_over_tls())
-        });
+        let own = calls.filter(|(_, call)| !call.has_place && self.is_given_up(call));
         own.map(|(n, _)| n).collect()
+    }
+
+    /// Whoever dials again at the same address has given up what they had. Over TLS that holds only
+    /// for a silent call, as in `instead_of_own`.
+    fn is_given_up(&self, call: &Listener) -> bool {
+        let is_own = call.who == self.who && call.address == self.address;
+        is_own && (call.is_quiet(self.now) || !self.who.is_over_tls())
     }
 
     /// The oldest of their own calls from the same address, because whoever dials again has given

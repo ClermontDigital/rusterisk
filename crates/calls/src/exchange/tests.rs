@@ -19,6 +19,7 @@ mod lines;
 mod places;
 mod random;
 mod reach;
+mod redials;
 mod room;
 mod rounds;
 mod ways;
