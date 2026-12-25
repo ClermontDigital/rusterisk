@@ -253,9 +253,9 @@ mod tests {
         for (networks, is_office) in [
             (single(most), false),
             (single(most + 1), true),
-            (nets(&["192.168.1.0/28"]), false),
-            (nets(&["192.168.1.0/27"]), true),
-            (nets(&["192.168.1.0/28", "192.168.2.1"]), true),
+            (nets(&["192.168.1.0/30"]), false),
+            (nets(&["192.168.1.0/29"]), true),
+            (nets(&["192.168.1.0/30", "192.168.2.1"]), true),
             (nets(&["0.0.0.0/0"]), true),
             // What is not here does not count.
             (
