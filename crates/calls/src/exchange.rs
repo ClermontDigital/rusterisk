@@ -711,7 +711,7 @@ impl Exchange {
             since: now,
             heard_since: None,
             is_protected: new.has_time,
-            is_quiet: false,
+            quiet_until: Duration::ZERO,
         };
         Ok((listener, over))
     }
