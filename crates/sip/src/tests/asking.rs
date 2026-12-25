@@ -526,7 +526,7 @@ fn a_phone_that_says_nothing_during_a_call() {
     assert_eq!(world.repeats(31.9, BEN_AT), each(&OFTEN, "OPTIONS"));
     world.no_event();
     world.wait(0.1);
-    assert_eq!(world.event(), asked(leg, Presence::Mute));
+    assert_eq!(world.event(), asked(leg, Presence::Outside));
     // Whether that ends the call is not for us to say.
     assert_eq!(world.sip.open(), [leg]);
     world.order(SignalOrder::Ask { leg });
@@ -569,13 +569,14 @@ fn without_a_reply(world: &mut World, leg: LegId) -> (Presence, f64) {
 
 /// Somebody can be at such a phone and not speak, so this must not look like a phone without power.
 #[test]
-fn a_phone_that_replies_only_outside_a_call_is_mute() {
+fn a_phone_that_replies_only_outside_a_call_can_still_be_reached() {
     let (mut world, mut ben, leg) = (World::new(), Phone::ben(), leg(1));
     let contact = ben.register(&mut world);
     ben_answers(&mut world, leg, contact);
     // For 3 hours.
     for n in 0..180 {
-        assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, 32.0));
+        let silence = without_a_reply(&mut world, leg);
+        assert_eq!(silence, (Presence::Outside, 32.0));
         world.wait(28.0);
         world.packets.clear();
         world.no_event();
@@ -636,7 +637,8 @@ fn how_soon_a_missing_reply_counts() {
         replies(&mut world);
         world.wait(1.0);
         world.phones_say_yes = true;
-        assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, seconds));
+        let silence = without_a_reply(&mut world, leg);
+        assert_eq!(silence, (Presence::Outside, seconds));
         world.phones_say_yes = false;
         assert_eq!(without_a_reply(&mut world, leg), (Presence::Gone, seconds));
 
@@ -795,7 +797,12 @@ fn a_phone_that_signs_something_is_not_gone() {
             ben.nonce.clear();
             ben.signed(&mut world, "REGISTER", "sip:192.168.1.2", &to, more);
             world.got_one(BEN_AT, "200");
-            assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, 22.0));
+            // Once it has signed out, it is not signed in at any address.
+            let phone = match leaves {
+                true => Presence::Mute,
+                false => Presence::Outside,
+            };
+            assert_eq!(without_a_reply(&mut world, leg), (phone, 22.0));
         }
     }
 }
@@ -886,7 +893,8 @@ fn a_phone_that_signs_in_again_is_not_gone() {
     world.wait(10.0);
     world.packets.clear();
     renews(&mut world, &mut ben);
-    assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, 22.0));
+    let silence = without_a_reply(&mut world, leg);
+    assert_eq!(silence, (Presence::Outside, 22.0));
 }
 
 /// Signs Ben's phone in after it was switched off and on again.

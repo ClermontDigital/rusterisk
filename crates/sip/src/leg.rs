@@ -843,14 +843,10 @@ impl Leg {
     /// Only one that is known to reply can be gone, because that ends an ordinary call. Somebody
     /// may be at any other, and not speak.
     fn without_reply(&self, outside: Outside) -> Presence {
-        let is_gone = match outside {
-            Outside::There => false,
-            Outside::Silent => true,
-            Outside::Unknown => self.has_replied,
-        };
-        match is_gone {
-            true => Presence::Gone,
-            false => Presence::Mute,
+        match outside {
+            Outside::There => Presence::Outside,
+            Outside::Unknown if !self.has_replied => Presence::Mute,
+            Outside::Silent | Outside::Unknown => Presence::Gone,
         }
     }
 
