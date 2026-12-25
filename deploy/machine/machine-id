@@ -1,0 +1,8 @@
+#!/bin/bash
+# NOT FOR USE YET: this has never run on the machine of an installation.
+# It writes the ID of this machine to /run/rusterisk/machine, where the server reads it. As root. The unit rusterisk-machine.service runs it before Docker starts.
+set -Eeuo pipefail; umask 022; export LC_ALL=C; from=/sys/class/dmi/id/product_uuid; to=/run/rusterisk
+trap 'echo "The ID of this machine is in $from and could not be read, or it is not one. Nothing was written, so the server waits."' ERR
+if test -e "$from"; then id=$(tr -d '[:space:]' < "$from"); else id=none; fi          # none only on a machine that has no such file. One that cannot be read is no reason to say none
+[[ $id =~ ^[!-~]{1,128}$ ]] || false                                                # what the server takes for an ID: 1 to 128 letters that can be seen
+mkdir -p "$to"; echo "$id" > "$to/machine.new"; mv "$to/machine.new" "$to/machine"   # under another name first, so that nobody reads half of it
