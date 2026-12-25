@@ -156,7 +156,7 @@ test("the pages can show every real answer", async () => {
       "added extension 101 with the desk phone",
       "Extension 101 called 000, and the call connected",
       "A phone line was tried. If it answered, another entry says so.",
-      "An unknown phone called 000. There was no phone line to try",
+      "An unknown phone called 000. No phone line was tried",
       "It is not known here if the call connected",
     ],
   ];
