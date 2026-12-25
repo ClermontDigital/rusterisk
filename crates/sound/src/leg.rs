@@ -618,8 +618,10 @@ impl Leg {
                 let is_used = named.is_some_and(|named| named.sound.is_some());
                 self.stray = Some(Stray { address, is_used });
             }
-            self.sound.begin(named.and_then(|named| named.sound));
-            self.reports.begin(named.and_then(|named| named.reports));
+            let (sound, reports) = named.map_or((None, None), |it| (it.sound, it.reports));
+            let is_lost = self.is_line() && sound.is_none();
+            self.sound.begin(sound, is_lost);
+            self.reports.begin(reports, is_lost);
         }
     }
 
