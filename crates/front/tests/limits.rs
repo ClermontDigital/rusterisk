@@ -494,19 +494,33 @@ fn what_waits_when_nobody_reads_is_not_much() {
             behind.stream.set_nonblocking(true).unwrap();
             sockopt::set_socket_send_buffer_size(&behind.stream, numbers.kernel_out).unwrap();
         }
-        let began = Instant::now();
+        // The clients first. What they send waits for as long as the connection is there.
         let (mut up, mut down, mut quiet) = (0, 0, 0);
         while quiet < 3 {
-            let before = up + down;
-            for (tried, behind) in &mut clients {
+            let before = up;
+            for (tried, _) in &mut clients {
                 up += pour(&mut tried.tls);
+            }
+            quiet = if up == before { quiet + 1 } else { 0 };
+            thread::sleep(Duration::from_millis(200));
+        }
+        // What is sent to them comes last, because a piece waits only so long for a desk
+        // phone: until nothing more is taken, and on a machine that is slow for four seconds.
+        // Then it is what was sent by then that is measured, which is less, and no piece has
+        // waited too long.
+        let began = Instant::now();
+        quiet = 0;
+        while quiet < 3 && began.elapsed() < Duration::from_secs(4) {
+            let before = down;
+            for (_, behind) in &mut clients {
                 down += pour(&mut behind.stream);
             }
-            quiet = if up + down == before { quiet + 1 } else { 0 };
+            quiet = if down == before { quiet + 1 } else { 0 };
             thread::sleep(Duration::from_millis(200));
         }
         // And every place before the end of a handshake, each with nearly as much as a
-        // handshake may have.
+        // handshake may have. They come at the very end, because a handshake has only so
+        // long as well.
         let nearly_all = long_hello(HANDSHAKE_BYTES - 1024);
         let unfinished: Vec<TcpStream> = (0..UNFINISHED)
             .map(|number| {
@@ -516,14 +530,16 @@ fn what_waits_when_nobody_reads_is_not_much() {
                 unfinished
             })
             .collect();
-        thread::sleep(Duration::from_secs(1));
+        // Until the front has taken what they sent.
+        thread::sleep(Duration::from_millis(500));
 
         let own = own_memory(&front);
         let (for_clients, connections) = held_for_clients(&front);
         let (there, back, behind) = held_behind(&site);
         let after = began.elapsed();
-        // All of them were there then: nobody had been closed, and nobody had to go. A piece
-        // waits only so long for a desk phone, so this has to be measured before that.
+        // All of them were there then: nobody had been closed, and nobody had to go. If the
+        // machine was so slow that a piece or a handshake had no time left, this says how
+        // long it took.
         assert!(
             front.all_ended().is_empty(),
             "after {after:?}: {:?}",
