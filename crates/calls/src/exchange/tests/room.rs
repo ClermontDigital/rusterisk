@@ -1,0 +1,360 @@
+//! Room for calls for help on lines that are full of ordinary calls.
+
+use super::{
+    emergency::{HELP, play, urgent},
+    lines::{called, line, site_with_lines, tries},
+    *,
+};
+
+const ONE: TrunkId = TrunkId(1);
+const TWO: TrunkId = TrunkId(2);
+
+/// The ordinary calls that end in there, by the number of the caller's leg, and why.
+fn ends(out: &[Output]) -> Vec<(u64, Cause)> {
+    let ends = out.iter().filter_map(|output| match output {
+        Output::Signal(SignalOrder::End { leg, why }) => {
+            let is_one = leg.maker == Maker::Signalling && leg.lane == Lane::Ordinary;
+            is_one.then_some((leg.n, *why))
+        }
+        _ => None,
+    });
+    ends.collect()
+}
+
+impl Bench {
+    /// So many lines, and as many phones as anybody needs. The first line can have `most` calls, and
+    /// has `count`, in which two talk. Their callers have the numbers from 1001 on.
+    fn busy(lines: u32, most: u16, count: u64) -> Self {
+        let mut site = site_with_lines(lines);
+        let crowd = CROWD.map(|number| extension(number, PHONES_OF_EACH));
+        site.extensions.extend(crowd);
+        site.trunks[0].calls = most;
+        let mut bench = Self::with_a_crowd();
+        assert_eq!(bench.handle(Input::Site(Arc::new(site))), []);
+        for n in 1..=count {
+            bench.ordinary(n + 1000);
+        }
+        bench
+    }
+
+    /// Somebody talks on the first line. No ordinary call goes out yet, so this begins as one
+    /// between two phones.
+    fn ordinary(&mut self, n: u64) {
+        let caller = theirs(n);
+        self.call_from(caller, someone(n - 1000), "102");
+        let phone = self.exchange.legs.keys().copied();
+        let phone = phone.filter(|leg| leg.maker == Maker::Exchange && leg.lane == Lane::Ordinary);
+        let phone = phone.max_by_key(|leg| leg.n).unwrap();
+        self.ours(phone, U0);
+        self.answer(phone);
+        assert_eq!(self.ours(caller, T0).len(), 2);
+        let known = self.exchange.legs.get_mut(&phone).unwrap();
+        known.line = Some(ONE);
+        let call = self.exchange.calls.get_mut(&known.call).unwrap();
+        call.put_on_line(ONE);
+    }
+
+    fn ordinary_calls(&self) -> usize {
+        self.exchange.calls.len()
+    }
+
+    fn has_room(&self, trunk: TrunkId) -> bool {
+        self.exchange.has_room(self.now, trunk)
+    }
+
+    /// The leg of the line that is tried for this caller.
+    fn line_of(&self, caller: LegId) -> LegId {
+        let call = self.exchange.legs[&caller].call;
+        let legs = self.exchange.legs.iter();
+        let legs = legs.filter(|(leg, known)| known.call == call && **leg != caller);
+        *legs.map(|(leg, _)| leg).max().unwrap()
+    }
+
+    fn milliseconds(&mut self, count: u64) -> Vec<Output> {
+        self.now += Duration::from_millis(count);
+        self.wait(0)
+    }
+
+    /// Whether a line is tried for this caller.
+    fn is_tried(&self, caller: LegId) -> bool {
+        let help = |known: &Known| self.exchange.help[&known.call].parties().count() > 1;
+        self.exchange.legs.get(&caller).is_some_and(help)
+    }
+
+    /// Somebody dials 000, and the first line goes by what its provider allows. If there is no room,
+    /// it refuses. Says which ordinary calls have ended, and whether it rings.
+    fn dials(&mut self, n: u64, from: &Caller, allowed: usize) -> (Vec<(u64, Cause)>, bool) {
+        let leg = urgent(n);
+        let mut ended = ends(&self.call_from(leg, from.clone(), "000"));
+        loop {
+            if !self.is_tried(leg) {
+                self.milliseconds(500);
+            }
+            if !self.is_tried(leg) {
+                return (ended, false);
+            }
+            let line = self.line_of(leg);
+            assert_eq!(called(&self.ours(line, U0)), [1]);
+            let others = self.exchange.calls_on(ONE).count() - 1;
+            if others < allowed {
+                self.signal(rings(line));
+                return (ended, true);
+            }
+            ended.extend(ends(&self.refuses(line, 486)));
+        }
+    }
+
+    /// The call for help is over, and so many ordinary ones go on.
+    fn ends_with_others(&mut self, count: usize) {
+        assert_eq!(ends(&self.gone(HELP, Gone::HungUp)), []);
+        assert!(self.exchange.help.is_empty());
+        assert_eq!(self.ordinary_calls(), count);
+    }
+}
+
+/// The right address comes before somebody else's call. So the line of another office stays quiet,
+/// and the provider hears of the end before it hears of the new call.
+#[test]
+fn room_is_made_on_the_own_line_and_no_other_office_rings() {
+    let mut bench = Bench::busy(2, 3, 3);
+    let mut site = Site::clone(&bench.exchange.site);
+    site.trunks[1].office = OfficeId(2);
+    bench.handle(Input::Site(Arc::new(site)));
+
+    let caller = || Caller::Device(device("101", 1));
+    let out = bench.call_from(HELP, caller(), "000");
+    let first = line(4);
+    assert!(out[2..].starts_with(&tries(first, HELP)), "{out:?}");
+    // The newest one, on both sides and in the record.
+    let (phone, other) = (theirs(1003), ours(3));
+    let why = Cause::MadeRoom;
+    let over = [end(phone, why), close(phone), end(other, why), close(other)];
+    assert_eq!(out[4..8], over);
+    let [Output::Journal(Store::Calls, entry)] = &out[8..] else {
+        panic!("{out:?}");
+    };
+    let Entry::Ended { record, why, .. } = entry else {
+        panic!("{entry:?}");
+    };
+    assert_eq!((*record, *why), (record_of(phone), Cause::MadeRoom));
+    assert_eq!(called(&bench.ours(first, U0)), [1]);
+
+    // The provider has not seen the end yet.
+    for next in [line(5), line(6)] {
+        assert_eq!(
+            bench.refuses(line(next.n - 1), 486),
+            [close(line(next.n - 1))]
+        );
+        assert_eq!(bench.milliseconds(499), []);
+        assert_eq!(bench.milliseconds(1), tries(next, HELP));
+        assert_eq!(called(&bench.ours(next, U0)), [1]);
+    }
+    bench.takes(line(6));
+    assert_eq!(bench.ordinary_calls(), 2);
+    assert_eq!(bench.exchange.calls_on(ONE).count(), 3);
+    assert_eq!(bench.exchange.calls_on(TWO).count(), 0);
+}
+
+#[test]
+fn as_long_as_another_own_line_has_room_nobodys_call_ends() {
+    let mut bench = Bench::busy(2, 3, 3);
+    let out = bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+    assert!(out.ends_with(&tries(line(4), HELP)), "{out:?}");
+    assert_eq!(called(&bench.ours(line(4), U0)), [2]);
+    bench.takes(line(4));
+    bench.ends_with_others(3);
+}
+
+/// Once because the line is full by our count, and once because its provider allows fewer calls than
+/// the site says. Each time one of the ten ends, and no other one gets the place back.
+#[test]
+fn whoever_dials_again_and_again_ends_one_call() {
+    for most in [10, 20] {
+        let mut bench = Bench::busy(1, most, 10);
+        let caller = Caller::Device(device("101", 1));
+        let mut ended = Vec::new();
+        for n in 1..=100 {
+            let (ends, rings) = bench.dials(n, &caller, 10);
+            assert!(rings, "{most}: call {n}");
+            ended.extend(ends);
+            assert!(!bench.has_room(ONE), "{most}: call {n}");
+            bench.gone(urgent(n), Gone::Cancelled);
+            assert!(!bench.has_room(ONE), "{most}: call {n}");
+            bench.wait(5);
+        }
+        assert_eq!(ended, [(1010, Cause::MadeRoom)], "{most}");
+        assert_eq!(bench.ordinary_calls(), 9);
+    }
+}
+
+/// Then it is open for everybody again.
+#[test]
+fn the_place_stays_closed_until_ten_minutes_after_the_last_call_for_help() {
+    let kept = limits::ROOM_KEPT.as_secs();
+    let caller = Caller::Device(device("101", 1));
+    let mut bench = Bench::busy(1, 3, 3);
+    assert_eq!(bench.dials(1, &caller, 3).0.len(), 1);
+    // As long as it takes.
+    bench.wait(2 * kept);
+    assert!(!bench.has_room(ONE));
+    bench.gone(urgent(1), Gone::HungUp);
+    bench.wait(kept - 1);
+    assert!(!bench.has_room(ONE));
+    // The next one takes it, and nobody else's call ends.
+    assert_eq!(bench.dials(2, &caller, 3), (vec![], true));
+    bench.gone(urgent(2), Gone::HungUp);
+    bench.wait(kept - 1);
+    assert!(!bench.has_room(ONE));
+    bench.wait(1);
+    assert!(bench.has_room(ONE));
+    bench.ordinary(1004);
+    assert!(!bench.has_room(ONE));
+    assert_eq!(bench.dials(3, &caller, 3).0, [(1004, Cause::MadeRoom)]);
+
+    // One that is gone from the site keeps nothing.
+    bench.gone(urgent(3), Gone::HungUp);
+    let site = Arc::clone(&bench.exchange.site);
+    let mut without = Site::clone(&site);
+    without.trunks.clear();
+    without.emergency.clear();
+    bench.handle(Input::Site(Arc::new(without)));
+    bench.handle(Input::Site(site));
+    assert!(bench.has_room(ONE));
+}
+
+/// The two talk on without us, and the line has their call as long as they do.
+#[test]
+fn a_call_that_has_broken_keeps_its_place() {
+    let kept = limits::ROOM_KEPT.as_secs();
+    let mut bench = Bench::busy(1, 3, 3);
+    bench.dials(1, &Caller::Device(device("101", 1)), 3);
+    let line = bench.line_of(HELP);
+    bench.takes(line);
+    bench.exchange.fuse = Some(0);
+    bench.signal(rings(line));
+    assert_eq!(bench.exchange.pairs.len(), 1);
+    bench.wait(2 * kept);
+    assert!(!bench.has_room(ONE));
+    bench.gone(line, Gone::HungUp);
+    bench.wait(kept - 1);
+    assert!(!bench.has_room(ONE));
+    bench.wait(1);
+    assert!(bench.has_room(ONE));
+}
+
+/// Or else, with a provider that refuses everything, each phone that dials would end another call.
+#[test]
+fn a_guess_ends_one_call_in_ten_minutes_whoever_dials() {
+    let mut bench = Bench::busy(1, 20, 10);
+    let mut ended = Vec::new();
+    let phones = [("101", 1), ("103", 1), ("103", 2), ("911", 1)];
+    for (n, (extension, phone)) in (1..).zip(phones) {
+        let from = Caller::Device(device(extension, phone));
+        let (ends, rings) = bench.dials(n, &from, 0);
+        assert!(!rings);
+        ended.extend(ends);
+    }
+    assert_eq!(ended, [(1010, Cause::MadeRoom)]);
+    for n in 1..=4 {
+        bench.gone(urgent(n), Gone::HungUp);
+    }
+    bench.wait(limits::ROOM_GUESSED_EVERY.as_secs());
+    let from = Caller::Device(device("101", 1));
+    assert_eq!(bench.dials(5, &from, 0).0, [(1009, Cause::MadeRoom)]);
+}
+
+/// It is about the number or about our message, so room would not help.
+#[test]
+fn a_reply_that_does_not_speak_of_room_ends_nobodys_call() {
+    for code in [0, 302, 400, 401, 404, 407, 488, 604] {
+        let mut bench = Bench::busy(2, 20, 10);
+        bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+        bench.ours(line(11), U0);
+        let expected = [&[close(line(11))][..], &tries(line(12), HELP)].concat();
+        assert_eq!(bench.refuses(line(11), code), expected, "{code}");
+        bench.ours(line(12), U0);
+        bench.takes(line(12));
+        bench.ends_with_others(10);
+    }
+}
+
+/// However many rounds there are.
+#[test]
+fn one_call_for_help_ends_one_call_on_a_line() {
+    for most in [10, 20] {
+        let mut bench = Bench::busy(1, most, 10);
+        let mut out = bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+        let mut ended = Vec::new();
+        let mut calls = 0;
+        for _ in 0..400 {
+            ended.extend(ends(&out));
+            if out.contains(&play(HELP)) {
+                bench.ours(HELP, T0);
+                bench.ready(HELP);
+            }
+            if bench.is_tried(HELP) {
+                let line = bench.line_of(HELP);
+                calls += called(&bench.ours(line, U0)).len();
+                out = bench.refuses(line, 503);
+            } else {
+                out = bench.milliseconds(500);
+            }
+        }
+        assert!(bench.exchange.help.is_empty());
+        assert_eq!(ended, [(1010, Cause::MadeRoom)], "{most}");
+        // Three in the first round, and one that was not expected to be refused.
+        let first = limits::ROOM_TRIES + usize::from(most == 20);
+        assert_eq!(calls, first + limits::MORE_ROUNDS, "{most}");
+    }
+}
+
+/// Once a minute for all of them together, and only if the line is full by our count.
+#[test]
+fn those_who_have_not_signed_in_end_fewer_calls() {
+    let mut bench = Bench::busy(1, 20, 10);
+    assert_eq!(bench.dials(1, &STRANGER, 10), (vec![], false));
+
+    let mut bench = Bench::busy(1, 10, 10);
+    let dial = |bench: &mut Bench, n: u8| {
+        let out = bench.help_from(n, STRANGER);
+        let leg = urgent(n.into());
+        let line = bench.line_of(leg);
+        assert_eq!(called(&bench.ours(line, U0)), [1]);
+        bench.signal(rings(line));
+        ends(&out)
+    };
+    assert_eq!(dial(&mut bench, 1), [(1010, Cause::MadeRoom)]);
+    // The line is full again, and is called all the same.
+    assert_eq!(dial(&mut bench, 2), []);
+    bench.wait(59);
+    assert_eq!(dial(&mut bench, 3), []);
+    bench.wait(1);
+    assert_eq!(dial(&mut bench, 4), [(1009, Cause::MadeRoom)]);
+    // A phone that has signed in does not wait for that.
+    let from = Caller::Device(device("101", 1));
+    let out = bench.call_from(urgent(5), from, "000");
+    assert_eq!(ends(&out), [(1008, Cause::MadeRoom)]);
+}
+
+/// At most the one call that was to end is over, and the line can still be answered.
+#[test]
+fn whatever_breaks_while_room_is_made_the_others_go_on() {
+    let mut told_no = 0;
+    for fuse in 0.. {
+        let mut bench = Bench::busy(1, 3, 3);
+        bench.exchange.fuse = Some(fuse);
+        bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+        if bench.exchange.fuse.take().is_some() {
+            assert!(told_no > 0 && fuse > told_no);
+            break;
+        }
+        assert_eq!(bench.exchange.caught(), 1);
+        let is_over = bench.exchange.help.is_empty();
+        assert!(bench.ordinary_calls() >= 2, "{fuse}");
+        assert!(!is_over || bench.ordinary_calls() == 3, "{fuse}");
+        assert_eq!(bench.exchange.calls_on(ONE).count(), 3, "{fuse}");
+        if is_over {
+            told_no += 1;
+        }
+    }
+}

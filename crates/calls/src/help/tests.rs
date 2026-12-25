@@ -17,6 +17,7 @@ const fn line(trunk: TrunkId, office: OfficeId) -> Line {
         office,
         has_route: true,
         room: Room::Free,
+        can_guess: false,
     }
 }
 
@@ -109,6 +110,7 @@ fn every_line_has_its_place_in_the_order() {
         office,
         has_route,
         room,
+        can_guess: false,
     };
     let lines = [
         of(1, FAR, true, Room::Full),
@@ -552,6 +554,55 @@ fn a_full_line_is_tried_three_times() {
         ..full
     };
     let mut bench = Bench::trying(desk(), &[crowded]);
+    assert_eq!(bench.hears(A, News::Refuses(486)), [sentence]);
+}
+
+/// The provider allows fewer calls than the site says, or counts one that is over already.
+#[test]
+fn a_line_that_refuses_although_it_is_free_is_tried_three_times_more() {
+    let line = |trunk, office| Line {
+        can_guess: true,
+        ..line(trunk, office)
+    };
+    let makes_room = |trunk, code| Step::Try {
+        trunk,
+        makes_room: true,
+        why: Why::Refused(code),
+    };
+    let all = [line(A, HOME), line(B, HOME), line(C, HOME)];
+    let mut bench = Bench::trying(desk(), &all);
+    assert_eq!(bench.hears(A, News::Refuses(486)), [makes_room(A, 486)]);
+    for seconds in [0.5, 1.0] {
+        assert_eq!(bench.hears(A, News::Refuses(486)), []);
+        let again = begins(A, Why::TriesAgain);
+        assert_eq!(bench.until(seconds), [(seconds, again)]);
+    }
+    // On two lines at most.
+    let next = begins(B, Why::Refused(486));
+    assert_eq!(bench.hears(A, News::Refuses(486)), [next]);
+    assert_eq!(bench.hears(B, News::Refuses(600)), [makes_room(B, 600)]);
+    assert_eq!(
+        bench.hears(B, News::Refuses(404)),
+        [begins(C, Why::Refused(404))]
+    );
+    let sentence = Step::Sentence(Why::NoneLeft);
+    assert_eq!(bench.hears(C, News::Refuses(486)), [sentence]);
+
+    // Only in the first round.
+    let one = [line(A, HOME)];
+    let mut bench = Bench::trying(desk(), &one);
+    assert_eq!(bench.hears(A, News::Refuses(404)), [sentence]);
+    assert_eq!(bench.until(10.0), [(10.0, begins(A, Why::NewRound))]);
+    assert_eq!(bench.hears(A, News::Refuses(486)), []);
+    assert_eq!(bench.until(19.0), []);
+
+    // The number does not speak of room, or it has rung.
+    for code in [0, 302, 400, 401, 404, 407, 488, 606] {
+        let mut bench = Bench::trying(desk(), &one);
+        assert_eq!(bench.hears(A, News::Refuses(code)), [sentence], "{code}");
+    }
+    let mut bench = Bench::trying(desk(), &one);
+    bench.hears(A, News::Rings);
     assert_eq!(bench.hears(A, News::Refuses(486)), [sentence]);
 }
 
