@@ -96,7 +96,7 @@ The images of `engine`, `phones`, `web` and `server` have a health check. An upd
 | `copies`: the database from before the last update, for a week | root | nobody |
 | `tls/phones` and `tls/web`, in each container `/tls`, see "The front" | `certificates`, or a person | that front |
 | `certificates`, with the account key | `certificates` | |
-| `certificates-state`: how the renewals go | `certificates` | `server` |
+| `certificates-state`, with `state.json`: how the orders go | `certificates` | `server` |
 
 The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory (`tmpfs`), that belong to the program that opens them. If they were on the disk, a disk that hangs would hold up the engine as well. Each accepts only the users that it is for, which the kernel vouches for: `engine.sock` the server, and `web.sock` the front for pages and the server itself, for its own commands. **Planned:** the same holds for `phones.sock`, with the front for desk phones, and the file `problem` of each front is in such a volume too.
 
@@ -929,7 +929,7 @@ For a person on the machine, and for the scripts of an update. They run in the c
 
 **Places.** When all are taken, a new connection gets one from the address that holds the most. On 5061 only a connection whose handshake has not ended gives way: after it, the engine decides who stays. Each address has only so many handshakes in store, and what comes beyond that is closed.
 
-**Certificates** are files, one for each name: `current.pem` with the key and its chain, `previous.pem` with the one before, and for desk phones `roots.pem` with the roots that they know. A front looks at them once a second. It takes a new one without a restart, and only if its key fits, its name is right and it has not ended, for desk phones also only if it leads to one of those roots. Otherwise the one in use stays. Only a front that has just started and finds none that is right takes what it can get, also one that has ended: some phones do not check, and may have to call 000. What is wrong with its certificate, when that ends, and how often desk phones have refused it, a front writes into its file `problem`. **Planned:** `rusterisk-certificates` renews certificates after a third of their life, and a mail says when one is refused or about to end.
+**Certificates** are files, one for each name: `current.pem` with the key and its chain, `previous.pem` with the one before, and for desk phones `roots.pem` with the roots that they know. A front looks at them once a second. It takes a new one without a restart, and only if its key fits, its name is right and it has not ended, for desk phones also only if it leads to one of those roots. Otherwise the one in use stays. Only a front that has just started and finds none that is right takes what it can get, also one that has ended: some phones do not check, and may have to call 000. What is wrong with its certificate, when that ends, and how often desk phones have refused it, a front writes into its file `problem`. **Planned:** `rusterisk-certificates` renews certificates after a third of their life, and tries again after 1, 10 and 100 minutes and then once a day. A mail says when one is refused or about to end, or when no order has worked for a day.
 
 **Its health check** finishes a handshake from 127.0.0.1, and says yes once the front has run for 10 seconds. Nothing that comes from there is ever passed on. So a front never runs on the host's network, and nothing stands before it in its own container.
 
