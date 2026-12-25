@@ -704,6 +704,7 @@ const CODES = { [CODE]: "123456", [RECOVERY]: "first-code" };
 /** What the server refuses for a while, and the codes that can be sent again after it. */
 const PUT_OFF: [Refused, string[]][] = [
   [new Refused(429, "too_many_requests", 1), [CODE, RECOVERY]],
+  [new Refused(429, "too_many_sign_ins", 5), [CODE, RECOVERY]],
   [new Refused(429, "too_many_attempts", 40), [RECOVERY]],
   [new Refused(503, "database_held", 60), [RECOVERY]],
   // That can go on for days, and nobody knows who sits here then.

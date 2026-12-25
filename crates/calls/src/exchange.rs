@@ -8,21 +8,20 @@ use std::{
 use link::{Entry, Event, Site, Store};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random,
-    Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
+    RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp,
+    limits,
 };
 
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     leg::{Leg, Office, Place},
-    plan::{EmergencyPlan, OrdinaryPlan, emergency, office, owner, plan},
-    record::Record,
+    plan::{OrdinaryPlan, emergency, office, owner, plan},
+    record::{Attempt, Crowd, Record},
     round::Party,
 };
 
 /// How often signalling and sound are told which legs there are.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
-/// How often the log can say that an emergency call was not connected. The journal has each one.
-const COMPLAIN_EVERY: Duration = Duration::from_secs(10);
 
 /// What is the same for every site. Only tests change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,17 +105,20 @@ pub struct Exchange {
     /// One for each call: when, and which.
     timers: BTreeSet<(Duration, u64)>,
     next_check: Duration,
-    /// When the log has said last that an emergency call was not connected, and how many there have
-    /// been since.
-    complained: Option<Duration>,
-    unsaid: u64,
+    /// Who has called for help.
+    crowd: Crowd,
     has_stopped: bool,
+    caught: u64,
     /// Numbers are not used again.
     last_call: u64,
     last_leg: u64,
     /// Someone has dialled the number after which the next search for an office breaks.
     #[cfg(any(test, feature = "faults"))]
     breaks_an_office: bool,
+    /// How many things in a row break: the next one that is done with the record of calls for help,
+    /// and then the writing of what waits there.
+    #[cfg(test)]
+    breaks_the_count: u8,
     #[cfg(test)]
     fuse: Option<u32>,
     /// How many legs each lane can have, if that is fewer than usual. So a test need not fill them.
@@ -136,13 +138,15 @@ impl Exchange {
             legs: BTreeMap::new(),
             timers: BTreeSet::new(),
             next_check: CHECK_EVERY,
-            complained: None,
-            unsaid: 0,
+            crowd: Crowd::default(),
             has_stopped: false,
+            caught: 0,
             last_call: 0,
             last_leg: 0,
             #[cfg(any(test, feature = "faults"))]
             breaks_an_office: false,
+            #[cfg(test)]
+            breaks_the_count: 0,
             #[cfg(test)]
             fuse: None,
             #[cfg(test)]
@@ -151,15 +155,24 @@ impl Exchange {
     }
 
     pub fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
-        let now = now.since_start;
+        let Now {
+            since_start: now,
+            wall,
+        } = now;
         match input {
             Input::Due => self.due(now, out),
             Input::Signal(event) => self.signal(now, event, out),
             Input::Sound(event) => self.sound(now, event, out),
             Input::Site(site) => self.change_site(now, site, out),
             Input::Stop => self.stop(now, out),
+            Input::Attempts(entries) => {
+                self.count(now, out, |crowd| {
+                    crowd.remember(now, wall, entries);
+                    Vec::new()
+                });
+            }
             // For later stages.
-            Input::ServerHere(_) | Input::Attempts(_) | Input::Drain(_) => {}
+            Input::ServerHere(_) | Input::Drain(_) => {}
         }
     }
 
@@ -167,12 +180,18 @@ impl Exchange {
     pub fn next_due(&self) -> Option<Duration> {
         let timer = self.timers.first().map(|(until, _)| *until);
         let check = (!self.has_stopped).then_some(self.next_check);
-        timer.into_iter().chain(check).min()
+        let entry = self.crowd.next_due();
+        [timer, check, entry].into_iter().flatten().min()
     }
 
     /// How many legs this lane has.
     pub fn legs(&self, lane: Lane) -> usize {
         self.legs.keys().filter(|leg| leg.lane == lane).count()
+    }
+
+    /// How often something has broken here and was caught, so that at most one call has noticed it.
+    pub fn caught(&self) -> u64 {
+        self.caught
     }
 
     /// Each timer runs once, also if its call wants to be woken again at once.
@@ -183,6 +202,9 @@ impl Exchange {
             if let Some(call) = self.take_out(n) {
                 self.step(now, call, out, Call::due);
             }
+        }
+        if self.crowd.next_due().is_some_and(|due| due <= now) {
+            self.count(now, out, |crowd| crowd.due(now));
         }
         if !self.has_stopped && self.next_check <= now {
             self.next_check = now.saturating_add(CHECK_EVERY);
@@ -222,6 +244,7 @@ impl Exchange {
         while let Some((_, record)) = self.pairs.pop_first() {
             self.end(now, &record, Cause::HungUp, out);
         }
+        self.count(now, out, |crowd| crowd.flush(now));
     }
 
     fn signal(&mut self, now: Duration, event: SignalEvent, out: &mut Vec<Output>) {
@@ -310,6 +333,20 @@ impl Exchange {
                     call.rejected(leg, id, why, office)
                 });
             }
+            // Nobody waits for an answer to this, and it takes nothing from anybody who calls.
+            SignalEvent::InVain {
+                record,
+                from,
+                address,
+                dialled,
+                count,
+            } => {
+                if emergency(&from, &dialled).is_ok() {
+                    let mut attempt = Attempt::new(now, record, from, address, dialled);
+                    attempt.more = count.saturating_sub(1);
+                    self.attempt(now, attempt, out);
+                }
+            }
             // For later stages. Until then a phone hears that it cannot have this, and its call
             // goes on.
             SignalEvent::Transfer { leg, .. } if self.legs.contains_key(&leg) => {
@@ -320,8 +357,7 @@ impl Exchange {
             | SignalEvent::Confirmed { .. }
             | SignalEvent::Asked { .. }
             | SignalEvent::Trunk { .. }
-            | SignalEvent::Transfer { .. }
-            | SignalEvent::InVain { .. } => {}
+            | SignalEvent::Transfer { .. } => {}
         }
     }
 
@@ -361,17 +397,18 @@ impl Exchange {
             return;
         }
         // First and alone, so that nothing that breaks in the rest can end a call for help.
-        if let Some(plan) = emergency(&arrival.from, &arrival.dialled) {
-            return self.emergency(now, arrival, &plan, out);
-        }
+        let ordinary = match emergency(&arrival.from, &arrival.dialled) {
+            Ok(_) => return self.emergency(now, arrival, out),
+            Err(ordinary) => ordinary,
+        };
         #[cfg(any(test, feature = "faults"))]
         if crate::plan::breaks_an_office(&arrival.dialled) {
             self.breaks_an_office = true;
         }
         let mut from = party(&arrival, None);
-        let plan = self.ask(|site| {
+        let plan = self.ask(arrival.record, "where it goes", |site| {
             from = party(&arrival, Some(site));
-            plan(site, &arrival.from, &arrival.dialled)
+            plan(site, ordinary)
         });
         match plan.unwrap_or(Err(Cause::Broken)) {
             _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
@@ -381,9 +418,14 @@ impl Exchange {
         }
     }
 
-    /// Asks the site about a call. `None`: that broke. Then only this call has to do without the
-    /// answer.
-    fn ask<T>(&mut self, question: impl FnOnce(&Site) -> T) -> Option<T> {
+    /// Asks the site `what` about a call. `None`: that broke. Then only this call has to do without
+    /// the answer.
+    fn ask<T>(
+        &mut self,
+        record: RecordId,
+        what: &str,
+        question: impl FnOnce(&Site) -> T,
+    ) -> Option<T> {
         let ask = || {
             #[cfg(test)]
             crate::leg::burn(&mut self.fuse);
@@ -394,7 +436,8 @@ impl Exchange {
         };
         let answer = catch_unwind(AssertUnwindSafe(ask)).ok();
         if answer.is_none() {
-            tracing::error!("a fault: the site gives no answer about a call");
+            self.caught += 1;
+            tracing::error!(%record, what, "a fault: the site gives no answer about a call");
         }
         answer
     }
@@ -402,49 +445,87 @@ impl Exchange {
     /// There is no trunk yet that could take it. The phone hears that at once, so that it can try
     /// another way. This needs no phone that has signed in: that event may still be on its way,
     /// because emergency calls overtake everything else.
-    fn emergency(
-        &mut self,
-        now: Duration,
-        arrival: Arrival,
-        plan: &EmergencyPlan,
-        out: &mut Vec<Output>,
-    ) {
-        let is_early = |last: Duration| now.saturating_sub(last) < COMPLAIN_EVERY;
-        if self.complained.is_some_and(is_early) {
-            self.unsaid = self.unsaid.saturating_add(1);
-        } else {
-            self.complained = Some(now);
-            tracing::error!(
-                number = plan.number.dialled(),
-                unsaid = std::mem::take(&mut self.unsaid),
-                "an emergency call was not connected, because there is no trunk"
-            );
-        }
+    fn emergency(&mut self, now: Duration, arrival: Arrival, out: &mut Vec<Output>) {
         out.push(Output::Signal(SignalOrder::End {
             leg: arrival.leg,
             why: Cause::NoTrunk,
         }));
+        let attempt = Attempt::new(
+            now,
+            arrival.record,
+            arrival.from,
+            arrival.address,
+            arrival.dialled,
+        );
+        self.attempt(now, attempt, out);
+    }
+
+    /// Each attempt to call for help is written down or counted, also after the end of all other
+    /// calls. Nothing else happens here.
+    fn attempt(&mut self, now: Duration, mut attempt: Attempt, out: &mut Vec<Output>) {
         #[cfg(any(test, feature = "faults"))]
         let breaks = std::mem::take(&mut self.breaks_an_office);
         // If this breaks, nobody knows the office, and the call goes on all the same.
-        let office = self.ask(|site| {
+        let office = self.ask(attempt.record, "from which office", |site| {
             #[cfg(any(test, feature = "faults"))]
             assert!(!breaks, "the fault that someone has dialled");
-            office(site, &arrival.from, arrival.address)
+            office(site, &attempt.by, attempt.address)
         });
-        let entry = Entry::Emergency {
-            record: arrival.record,
-            by: arrival.from,
-            address: arrival.address,
-            dialled: arrival.dialled,
-            office: office.flatten(),
-            tried: None,
-            connected: false,
-            // Each one is written.
-            more: 0,
-            more_tried: 0,
+        attempt.office = office.flatten();
+        let home = match &attempt.by {
+            Caller::Device(id) => self.places.get(id).map(|place| place.address),
+            Caller::Stranger | Caller::Trunk(_) => None,
         };
-        out.push(Output::Journal(Store::Emergency, entry));
+        let whole = attempt.clone();
+        let is_counted = self.count(now, out, |crowd| {
+            let whose = crowd.whose(now, &attempt.by, attempt.address, home);
+            let record = attempt.record;
+            let entry = crowd.hear(now, &whose, attempt);
+            // No line can take it yet, so nothing more comes.
+            crowd.over(&whose, record);
+            entry.into_iter().collect()
+        });
+        if !is_counted {
+            write_down(vec![whole.entry(now)], out);
+        }
+    }
+
+    /// Works on the record of calls for help, and writes down what comes of it. Says whether that
+    /// went well. If not, the record begins anew, and what has waited in it is written before, if
+    /// that can still be done.
+    fn count(
+        &mut self,
+        now: Duration,
+        out: &mut Vec<Output>,
+        work: impl FnOnce(&mut Crowd) -> Vec<Entry>,
+    ) -> bool {
+        #[cfg(test)]
+        let breaks = std::mem::take(&mut self.breaks_the_count);
+        let work = || {
+            #[cfg(test)]
+            assert!(breaks == 0, "a fault");
+            work(&mut self.crowd)
+        };
+        let result = catch_unwind(AssertUnwindSafe(work));
+        let is_well = result.is_ok();
+        let entries = result.unwrap_or_else(|_| {
+            self.caught += 1;
+            let mut broken = std::mem::take(&mut self.crowd);
+            let rest = || {
+                #[cfg(test)]
+                assert!(breaks <= 1, "a fault");
+                broken.flush(now)
+            };
+            let rest = catch_unwind(AssertUnwindSafe(rest));
+            let what_waited_is_lost = rest.is_err();
+            tracing::error!(
+                what_waited_is_lost,
+                "a fault: the record of calls for help begins anew"
+            );
+            rest.unwrap_or_default()
+        });
+        write_down(entries, out);
+        is_well
     }
 
     /// Without ever having a leg here.
@@ -513,8 +594,11 @@ impl Exchange {
         let mut devices = sign_ins(&site);
         // Signalling says who has to sign in again, and may know of some who have done that.
         self.places.retain(|device, _| devices.contains_key(device));
+        let all = devices.keys().copied().collect();
+        let lines = site.trunks.iter().map(|trunk| trunk.id).collect();
         devices.retain(|device, now| before.get(device).is_none_or(|old| *old == *now));
         let devices: BTreeSet<_> = devices.into_keys().collect();
+        self.count(now, out, |crowd| crowd.keep_only(now, &all, &lines));
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
@@ -632,6 +716,7 @@ impl Exchange {
 
     /// A step has panicked, and its call is lost. The legs are still known as they were before it.
     fn broken(&mut self, now: Duration, record: Record, was_joined: bool, out: &mut Vec<Output>) {
+        self.caught += 1;
         let n = record.n;
         let mut legs = self.legs.values().filter(|known| known.call == n);
         let is_emergency = |leg: &Leg| leg.id.lane == Lane::Emergency && leg.in_signalling;
@@ -682,6 +767,12 @@ impl Exchange {
             known.leg.end(why, out);
         }
         out.push(Output::Journal(Store::Calls, record.ended(now, why)));
+    }
+}
+
+fn write_down(entries: Vec<Entry>, out: &mut Vec<Output>) {
+    for entry in entries {
+        out.push(Output::Journal(Store::Emergency, entry));
     }
 }
 

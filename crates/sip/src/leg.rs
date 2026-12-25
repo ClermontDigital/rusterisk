@@ -10,12 +10,13 @@ mod rounds;
 use std::{net::SocketAddr, time::Duration};
 
 use types::{
-    Caller, Cause, DeviceId, Gone, LegId, Presence, Random, RecordId, Refusal, Rejection, Sdp,
-    SignalEvent, limits,
+    Caller, Cause, DeviceId, Gone, Lane, LegId, Presence, Random, RecordId, Refusal, Rejection,
+    Sdp, SignalEvent, limits,
 };
 
 use crate::{
     Out, Path,
+    asking::Outside,
     dialog::{Ack, Dialog, branch, contact},
     leg::rounds::Rounds,
     message::{ALLOW, Draft, Method, Request, Response},
@@ -99,6 +100,13 @@ pub struct Leg {
     requests: Vec<RequestSent>,
     /// The exchange wants to know whether the phone is still there, and we have not asked it yet.
     must_ask: bool,
+    /// When it wanted to know that the last time.
+    pub asked_at: Duration,
+    /// The phone has replied to such a question of this call.
+    has_replied: bool,
+    /// Since the call began, the phone has left a question without a reply for several seconds, in
+    /// the call or outside of it.
+    was_away: bool,
     /// Since the call began, the phone has begun to count its registrations from the start.
     has_begun_anew: bool,
     branches: u32,
@@ -218,6 +226,9 @@ impl Leg {
             acks: Vec::new(),
             requests: Vec::new(),
             must_ask: false,
+            asked_at: Duration::ZERO,
+            has_replied: false,
+            was_away: false,
             has_begun_anew: false,
             branches: 0,
             keep_until: Duration::ZERO,
@@ -390,11 +401,17 @@ impl Leg {
     }
 
     /// Asks the phone whether it is still there. That goes out once nothing else is under way, or
-    /// it would overtake an `INVITE` that got lost, and the phone would refuse that one.
-    pub fn ask(&mut self) {
+    /// it would overtake an `INVITE` that got lost, and the phone would refuse that one. Gives
+    /// whether this is a new question. While one is out, that is enough.
+    pub fn ask(&mut self, now: Duration) -> bool {
         let mut methods = self.requests.iter().map(|sent| &sent.method);
         let is_asked = methods.any(|method| *method == Method::Options);
-        self.must_ask = self.is_connected() && !is_asked;
+        if !self.is_connected() || is_asked {
+            return false;
+        }
+        self.must_ask = true;
+        self.asked_at = now;
+        true
     }
 
     /// The final reply to a call that came in, when it is not a yes.
@@ -461,8 +478,12 @@ impl Leg {
 
     fn send(&mut self, branch: Box<str>, method: Method, draft: Draft, cx: &mut Context<'_>) {
         let bytes = draft.finish(None);
+        let is_urgent = method == Method::Options && self.id.lane == Lane::Emergency;
         let request = RequestSent::new(cx.now, branch, method, self.path, bytes, cx.out);
-        self.requests.push(request);
+        self.requests.push(match is_urgent {
+            true => request.within(limits::EMERGENCY_REPLY_WITHIN),
+            false => request,
+        });
     }
 
     fn next_branch(&mut self) -> Box<str> {
@@ -526,13 +547,19 @@ impl Leg {
             && matches!(&self.invite, Invite::Sent(invite) if !invite.is_done())
     }
 
-    /// The phone has signed in there. What is under way follows it, unless this is another phone
-    /// with the same name.
-    pub fn phone_is_at(&mut self, path: Path, is_same: bool, anew: bool) {
-        if is_same || self.path.sender() == path.sender() {
+    /// The device has signed in there. If its phone was here until now, what is under way follows
+    /// it. Otherwise that is another phone with the same name.
+    pub fn phone_is_at(&mut self, path: Path, was_at: Option<Path>, anew: bool) {
+        let is_here = |place: Path| place.sender() == self.path.sender();
+        if is_here(path) || was_at.is_some_and(is_here) {
             self.path = path;
             self.has_begun_anew |= anew;
         }
+    }
+
+    /// The phone there has not replied to the usual question for a while.
+    pub fn phone_is_late(&mut self, path: Path) {
+        self.was_away |= self.path.sender() == path.sender();
     }
 
     pub fn came_again(&mut self, path: Path, cx: &mut Context<'_>) {
@@ -656,6 +683,7 @@ impl Leg {
             self.requests
                 .retain(|sent| response.code < 200 || !is_for(sent));
             if response.method == Method::Options && self.requests.len() < before {
+                self.has_replied = true;
                 let phone = match self.is_forgotten(response.code) {
                     true => Presence::Gone,
                     false => Presence::Replied,
@@ -690,11 +718,30 @@ impl Leg {
     /// Whether the phone does not know this call any more, by its reply to our question.
     ///
     /// 481 alone does not say so. Some phones reply that to every `OPTIONS` during a call, and one
-    /// that is on hold must not end because of that. The price is on purpose: a phone that was
-    /// switched off for a moment, and that names its registrations as before, keeps its dead call
-    /// until the longest time for a call is over.
+    /// that is on hold must not end because of that. Nor does it say more if the phone has a new
+    /// name for its registrations, because it may take one each time. So it also has to have been
+    /// away, as it is while it starts.
+    ///
+    /// The price is on purpose: a phone that was switched off for a moment, and that names its
+    /// registrations as before, keeps its dead call until the longest time for a call is over.
     fn is_forgotten(&self, code: u16) -> bool {
-        code == 481 && self.has_begun_anew
+        code == 481 && self.has_begun_anew && self.was_away
+    }
+
+    /// What it means that the phone has not replied to our question.
+    ///
+    /// Only one that is known to reply can be gone, because that ends an ordinary call. Somebody
+    /// may be at any other, and not speak.
+    fn without_reply(&self, outside: Outside) -> Presence {
+        let is_gone = match outside {
+            Outside::There => false,
+            Outside::Silent => true,
+            Outside::Unknown => self.has_replied,
+        };
+        match is_gone {
+            true => Presence::Gone,
+            false => Presence::Mute,
+        }
     }
 
     fn asked(&mut self, phone: Presence, cx: &mut Context<'_>) {
@@ -817,8 +864,9 @@ impl Leg {
         }
     }
 
-    /// The time that `next_due` gave has come.
-    pub fn due(&mut self, cx: &mut Context<'_>) {
+    /// The time that `next_due` gave has come. `outside`: what the phone has said outside of this
+    /// call since it was asked.
+    pub fn due(&mut self, outside: Outside, cx: &mut Context<'_>) {
         match &mut self.invite {
             Invite::Received(invite) => {
                 let was_accepted = invite.is_accepted();
@@ -839,14 +887,18 @@ impl Leg {
             }
         }
         let path = self.path;
-        let mut is_silent = false;
+        let (mut is_late, mut is_silent) = (false, false);
         self.requests.retain_mut(|sent| {
             let is_over = sent.step(cx.now, path, cx.out) == Step::GiveUp;
-            is_silent |= is_over && sent.method == Method::Options;
+            let is_question = sent.method == Method::Options;
+            is_late |= is_question && sent.is_late();
+            is_silent |= is_question && is_over;
             !is_over
         });
+        self.was_away |= is_late;
         if is_silent {
-            self.asked(Presence::Mute, cx);
+            let phone = self.without_reply(outside);
+            self.asked(phone, cx);
         }
     }
 

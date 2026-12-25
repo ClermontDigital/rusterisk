@@ -24,6 +24,10 @@ pub struct Legs {
 }
 
 impl Legs {
+    pub fn get(&self, id: LegId) -> Option<&Leg> {
+        self.legs.get(&id)
+    }
+
     pub fn by_tag(&self, tag: &str) -> Option<&Leg> {
         self.legs.get(self.tags.get(tag)?)
     }

@@ -34,7 +34,7 @@ jobs:
       # The fuzz targets are not in the workspace.
       - run: |
           bad=0
-          for part in link preface sip sound; do
+          for part in front link preface sip sound; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
@@ -71,6 +71,22 @@ jobs:
             echo "::error::crates/engine/crates.txt does not say what the engine is built from"
             exit 1
           fi
+      # The front is the first thing that a stranger reaches. So every crate that goes into it is
+      # listed, as it is built for Linux and when nothing else is built with it: those that end up
+      # in the program, and those that only build one of them, because the front is the one that
+      # builds C. Each has the part of its version that decides what may take its place, and what
+      # is turned on in it. A new name or a new feature is a decision here as well.
+      - name: What the front is built from
+        if: ${{ !cancelled() }}
+        run: |
+          cargo tree --locked --package front --edges normal,build \
+            --target x86_64-unknown-linux-musl --no-dedupe --prefix none --format '{p} [{f}]' |
+            awk '{ split(substr($2, 2), v, "."); print $1, (v[1] == "0" ? v[1] "." v[2] : v[1]), $NF }' |
+            LC_ALL=C sort -u > "$RUNNER_TEMP/crates"
+          if ! diff crates/front/crates.txt "$RUNNER_TEMP/crates"; then
+            echo "::error::crates/front/crates.txt does not say what the front is built from"
+            exit 1
+          fi
 
   lints:
     name: Engine lints
@@ -85,10 +101,14 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
       - run: cargo clippy --locked --workspace --exclude rusterisk-server --all-targets --all-features -- -D warnings
+      # Built with the others, the front gets what they turn on in the crates that they share. It
+      # has to build without that.
+      - run: cargo clippy --locked --package front --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
       - if: ${{ !cancelled() }}
         run: |
           bad=0
-          for part in link preface sip sound; do
+          for part in front link preface sip sound; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
@@ -107,18 +127,20 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # The program in front has a job of its own, where it is built without the others.
       - run: |
           .github/random-tests.sh > "$RUNNER_TEMP/random"
           mapfile -t random < "$RUNNER_TEMP/random"
           cargo test --locked --workspace --exclude rusterisk-server --exclude office \
-            --no-fail-fast -- "${random[@]/#/--skip=}"
+            --exclude front --no-fail-fast -- "${random[@]/#/--skip=}"
       # These try things at random, and say what breaks the program when they fail.
       - if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           mapfile -t random < "$RUNNER_TEMP/random"
           .github/quietly.sh 10 cargo test --locked --workspace --exclude rusterisk-server \
-            --exclude office --lib --bins --tests --no-fail-fast -- "${random[@]}" |
+            --exclude office --exclude front --lib --bins --tests --no-fail-fast -- \
+            "${random[@]}" |
             tee "$RUNNER_TEMP/said"
           for name in "${random[@]}"; do
             if ! grep -q "^test .*$name .*ok$" "$RUNNER_TEMP/said"; then
@@ -153,6 +175,45 @@ jobs:
       - run: cargo test --locked --package engine --features faults --test faults
       # The real container, as compose.yaml describes it. It must not know those numbers.
       - run: cargo test --locked --package engine --test container -- --ignored
+        if: ${{ !cancelled() }}
+
+  front:
+    name: Front image and limits
+    runs-on: ubuntu-24.04
+    # Usually 10.
+    timeout-minutes: 45
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # The tests beside the code, and the program with stand-ins for the engine and the server
+      # behind it. The front is built by itself here, without what the other crates turn on in
+      # the crates that they share.
+      - run: cargo test --locked --package front --no-fail-fast
+      # The two images: what is in them, and that the program runs in them without rights.
+      - run: cargo test --locked --package front --test container -- --ignored
+        if: ${{ !cancelled() }}
+      # The program in the image is built for another C library than the one above, and with other
+      # settings. So the tests of the program run once more, with that one.
+      - name: The tests of the program, with the program as the image has it
+        if: ${{ !cancelled() }}
+        run: |
+          # Or else the tests would not know the name, and would start the other one again.
+          grep -q '"RUSTERISK_FRONT_UNDER_TEST"' crates/front/tests/support/mod.rs
+          docker create --name front-as-built rusterisk-front-test-phones
+          docker cp front-as-built:/rusterisk-front "$RUNNER_TEMP/rusterisk-front"
+          docker rm front-as-built
+          RUSTERISK_FRONT_UNDER_TEST="$RUNNER_TEMP/rusterisk-front" \
+            cargo test --locked --package front --test program
+      # Size, memory and times of the program as it is in the image. One test at a time, so that
+      # none slows another one down, and with what was measured in the log.
+      - run: >-
+          cargo test --locked --package front --test limits --
+          --ignored --test-threads 1 --nocapture
         if: ${{ !cancelled() }}
 
   service:
@@ -217,6 +278,8 @@ jobs:
           grep --ignore-case "^content-type: text/html; charset=utf-8" "$RUNNER_TEMP/headers"
           grep --ignore-case "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; " \
             "$RUNNER_TEMP/headers"
+          grep --ignore-case "^x-robots-tag: noindex" "$RUNNER_TEMP/headers"
+          grep --ignore-case "^cross-origin-opener-policy: same-origin" "$RUNNER_TEMP/headers"
           for kind in js=text/javascript css=text/css; do
             name=$(grep --only-matching "/assets/[^\"]*\.${kind%=*}" "$RUNNER_TEMP/page")
             type=$(get "$name" --output /dev/null --write-out '%{content_type}')
@@ -322,6 +385,8 @@ jobs:
       # before somebody replaces the engine. compose.yaml gives the server one processor.
       - name: The server's own commands while strangers keep it busy
         run: |
+          # Or else a command that fails would only make the list of times shorter.
+          set -o pipefail
           server=$(docker ps --quiet --filter label=com.docker.compose.service=server)
           [ "$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$server")" = 1000000000 ]
           folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
@@ -333,7 +398,10 @@ jobs:
               echo $((($(date +%s%N) - start) / 1000000))
             done | sort --numeric-sort | xargs
           }
-          for command in healthcheck calls; do echo "$command at rest: $(times $command) ms"; done
+          for command in healthcheck calls; do
+            took=$(times $command)
+            echo "$command at rest: $took ms"
+          done
           sudo sh -c 'cd "$1" && exec setpriv --reuid 10003 --regid 10003 --clear-groups python3 - 60' \
             - "$folder" < server/tests/busy.py > "$RUNNER_TEMP/busy" 2>&1 &
           busy=$!
@@ -373,7 +441,7 @@ jobs:
       # not have it. So only this check allows it.
       - run: |
           sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
-          for part in link preface sip sound; do
+          for part in front link preface sip sound; do
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done
@@ -462,7 +530,15 @@ jobs:
       - name: What fails quietly is only in the encrypted file
         run: |
           said=$RUNNER_TEMP/said
-          .github/quietly.sh 1 echo "all is well" | grep "^all is well$"
+          last=none
+          # Everyone can read the seed of a run that went well, so the next one needs another.
+          for _ in 1 2; do
+            .github/quietly.sh 1 sh -c 'echo "all is well with $PROPTEST_RNG_SEED"' | tee "$said"
+            seed=$(sed -n 's/^PROPTEST_RNG_SEED=\([0-9][0-9]*\)$/\1/p' "$said")
+            grep "^all is well with $seed$" "$said"
+            [ "$seed" != "$last" ]
+            last=$seed
+          done
           for how in "exit 3" "sleep 60"; do
             if .github/quietly.sh 0.02 sh -c "echo a find; echo a find >&2; $how" > "$said" 2>&1; then
               echo "::error::It hides that something has failed"
@@ -476,8 +552,10 @@ jobs:
       - name: Each test that tries things at random is known
         run: |
           .github/random-tests.sh > /dev/null
-          file=$RUNNER_TEMP/tests.rs
-          cat > "$file" <<END
+          names=$PWD/.github/random-tests.sh
+          mkdir -p "$RUNNER_TEMP/some/src/tests" "$RUNNER_TEMP/some/src/bin" "$RUNNER_TEMP/some/tests/all"
+          cd "$RUNNER_TEMP/some"
+          cat > src/tests/good.rs <<END
           proptest! {
               #[test]
               fn one(a in 0..3) {
@@ -487,21 +565,55 @@ jobs:
               #[ignore]
               fn two(
               ) {}
+              #[test] fn three(a in 0..3) { } // not like fn four(a)
           }
           #[test]
-          fn three() {}
+          fn four() {}
           END
-          [ "$(.github/random-tests.sh "$file" | tr '\n' ' ')" = "::one ::two " ]
-          for other in "proptest!(|(a in 0..3)| {});" "TestRunner::default()" "proptest! {}"; do
-            echo "$other" > "$file"
-            if .github/random-tests.sh "$file"; then exit 1; fi
+          [ "$("$names" src/tests/good.rs | tr '\n' ' ')" = "::one ::two ::three " ]
+          # refuses <why> <file> [what is in it]
+          refuses() {
+            [ $# = 2 ] || echo "$3" > "$2"
+            if "$names" "$2" 2> why || ! grep "$1" why; then
+              echo "::error::It takes this, or refuses it for another reason:"
+              cat "$2" why
+              exit 1
+            fi
+          }
+          block() { printf 'proptest! {\n    %s\n}\n' "$@"; }
+          other=src/tests/other.rs
+          for form in "proptest!(|(a in 0..3)| {});" "TestRunner::default()" "proptest! {}" \
+            "#[property_test] fn one(a: u8) {}"; do
+            refuses "knows only" $other "$form"
+          done
+          refuses "no test in this block" $other "$(block "")"
+          refuses "a name that nobody can read" $other "$(block $'#[test] fn one() {}\n    #[test] fn Two() {}')"
+          refuses "a second test" $other "$(block "#[test] fn one() {} #[test] fn two() {}")"
+          refuses "a second test" $other "$(block $'#[test]\n    #[test] fn one() {}')"
+          # Its first test ends like the block.
+          refuses "further in" $other $'proptest! {\n#[test]\nfn one() {\n}\n#[test]\nfn two() {\n}\n}'
+          # Whatever stands here is in no module.
+          for root in src/lib.rs src/main.rs src/bin/one.rs tests/whole.rs tests/all/main.rs; do
+            refuses "put this into a module" $root "$(block "#[test] fn one() {}")"
+          done
+          # An empty list would let all of them run where everyone can read along.
+          git init --quiet
+          if "$names"; then exit 1; fi
+          echo "fn main() {}" > $other
+          rm -r src/*.rs src/bin src/tests/good.rs tests
+          git add .
+          if "$names"; then exit 1; fi
+          for form in "proptest! {}" "TestRunner::default()" "#[property_test]"; do
+            echo "$form" > $other
+            "$names" 2>&1 | grep "knows only"
           done
 
   # The scripts that replace a container on a machine that is in use. See deploy/README.md.
   host:
     name: Scripts for the host
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # It has needed 13.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -509,18 +621,19 @@ jobs:
       - run: >-
           shellcheck deploy/update-server deploy/back-server deploy/replace deploy/try.sh
           deploy/real/run.sh deploy/real/rusterisk-server deploy/real/stop-after
-          deploy/real/failing/docker
+          deploy/real/failing/docker deploy/real/silent/docker
       # They were written with bash 3.2, and a machine that runs them has bash 5.
       - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
       # A number that changes means that somebody has taken a check out or put one in. The number
       # changes with it, so that whoever reads the change sees it.
       - name: Every way through them, with stand-ins for docker
+        if: ${{ !cancelled() }}
         run: |
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
-          if [ "${right:-0}" -ne 533 ]; then
-            echo "::error::Not all of the 533 checks ran and were right, or there are more now"
+          if [ "${right:-0}" -ne 807 ]; then
+            echo "::error::Not all of the 807 checks ran and were right, or there are more now"
             exit 1
           fi
       - name: Each rule is taken out once, and a check notices
@@ -530,8 +643,8 @@ jobs:
           cat "$RUNNER_TEMP/breaks"
           breaks=$(sed -n '$s/^\([0-9]*\) breaks, bash 5\..*/\1/p' "$RUNNER_TEMP/breaks")
           noticed=$(grep -c '^noticed ' "$RUNNER_TEMP/breaks")
-          if [ "${breaks:-0}" -ne 91 ] || [ "$noticed" != "$breaks" ]; then
-            echo "::error::Not each of the 91 breaks ran and was noticed, or there are more now"
+          if [ "${breaks:-0}" -ne 132 ] || [ "$noticed" != "$breaks" ]; then
+            echo "::error::Not each of the 132 breaks ran and was noticed, or there are more now"
             exit 1
           fi
 
@@ -561,7 +674,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":188,"back-server":190,"replace":148,"docker":51}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":216,"back-server":234,"replace":262,"docker":54}')[matrix.part] }}
 
   calls:
     name: Calls between softphones

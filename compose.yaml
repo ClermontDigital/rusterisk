@@ -65,7 +65,7 @@ services:
     restart: on-failure
 
   # Pages, API, database, pushes and mail. It has no port: people get to the pages through a front
-  # with a certificate, which is planned.
+  # with a certificate. That program is built, in crates/front, and nothing here starts it yet.
   server:
     profiles: [server]
     build:

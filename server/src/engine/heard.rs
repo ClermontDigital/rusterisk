@@ -5,6 +5,7 @@
 
 use ::types::limits::{
     BROKEN_ROWS_TOLD, DEVICES, DROPPED_SENDERS_TOLD, OFFICES, STRANGE_THINGS_TOLD, TRUNKS,
+    WARNINGS_TOLD,
 };
 use link::{Broken, EngineStatus, Event, Unreadable};
 
@@ -15,7 +16,6 @@ const LONGEST_ENTRY: usize = 2_000;
 
 /// In characters. Such a text goes into the log, the status or a mail.
 const LONGEST_TEXT: usize = 200;
-const WARNINGS: usize = 20;
 const FORMATS: usize = 20;
 
 pub(super) fn limited(message: Result<Event, Unreadable>) -> Result<Event, Unreadable> {
@@ -112,7 +112,7 @@ fn limit_status(status: &mut EngineStatus) {
     status.phones.truncate(DEVICES);
     status.offices.truncate(OFFICES);
     status.dropped.truncate(DROPPED_SENDERS_TOLD);
-    status.warnings.truncate(WARNINGS);
+    status.warnings.truncate(WARNINGS_TOLD);
     status.warnings.iter_mut().for_each(limit);
     status.lines.truncate(TRUNKS);
     for line in &mut status.lines {
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(status.phones.len(), DEVICES);
         assert_eq!(status.offices.len(), OFFICES);
         assert_eq!(status.dropped.len(), DROPPED_SENDERS_TOLD);
-        assert_eq!(status.warnings.len(), WARNINGS);
+        assert_eq!(status.warnings.len(), WARNINGS_TOLD);
         status
             .warnings
             .iter()

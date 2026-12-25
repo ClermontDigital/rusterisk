@@ -122,11 +122,16 @@ impl Bench {
 
     fn status(&self, server: &mut Server) -> EngineStatus {
         server.say(&Order::Status);
-        let Task::Look(say) = self.task() else {
-            panic!("not a question");
-        };
-        say.send(Seen::default()).unwrap();
-        let Some(Event::Status(status)) = server.hear() else {
+        // It reads all the time, because a lot of the journal can come before the answer.
+        let heard = thread::scope(|scope| {
+            let heard = scope.spawn(|| server.hear());
+            let Task::Look(say) = self.task() else {
+                panic!("not a question");
+            };
+            say.send(Seen::default()).unwrap();
+            heard.join().unwrap()
+        });
+        let Some(Event::Status(status)) = heard else {
             panic!("not a status");
         };
         *status
@@ -867,8 +872,12 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         before: it.number.clone(),
         now: it.number.clone(),
     });
+    // Here and below each field is written out, so that nobody can forget a new one.
     let disk = disk::Report {
+        has_read: true,
+        saved: None,
         failed_with: Some(u64::MAX),
+        can_try: true,
         breaks: Some(longest.as_str().into()),
         has_no_list: true,
         renumbered: renumbered.collect(),
@@ -877,7 +886,6 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_full: true,
         is_behind: true,
         is_slow: true,
-        ..disk::Report::default()
     };
     // A list cannot hold this machine and be missing as well.
     let settings: [Box<str>; 2] = [longest.as_str(); 2].map(Box::from);
@@ -885,6 +893,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         site: Some(&site),
         phones: &phones,
         level: Level::Short,
+        disk: &disk,
         journal: journal::Report {
             lost: u64::MAX,
             is_server_wrong: true,
@@ -892,9 +901,10 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
             is_in_memory: true,
         },
         settings: &settings,
-        ..nothing(&disk)
+        is_shut: false,
+        now: Timestamp::UNIX_EPOCH,
     };
-    // Everything but that there is no site. The server takes 20.
+    // Everything but that there is no site.
     assert_eq!(with_list.warnings().len(), 17);
     let without_list = Facts {
         settings: &settings[..1],
@@ -903,6 +913,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     };
     let warnings = without_list.warnings();
     assert_eq!(warnings.len(), 17);
+    assert!(warnings.len() <= limits::WARNINGS_TOLD);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
     for whole in [
