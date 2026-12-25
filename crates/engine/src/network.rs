@@ -138,7 +138,6 @@ impl Signalling for Sip {
     }
 
     fn restore(&mut self, now: Now, kept: Places, out: &mut Out) {
-        // First, because a phone without a home gets the place where it is signed in.
         self.restore_homes(now, kept.homes);
         Sip::restore(self, now, kept.phones, out);
     }
