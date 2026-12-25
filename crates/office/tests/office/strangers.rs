@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 
 use link::{Entry, Store};
 use office::{End, Office, Phone, Setup, State, Weather};
-use types::{Caller, Random, Repeatable, WayIn};
+use types::{Caller, Random, Repeatable, WayIn, Where};
 
 use crate::common::{
     SECOND, both_talk, check_sound, close, connect, has_ended, hears_that_there_is_no_line,
@@ -108,7 +108,7 @@ fn a5_emergency_calls_need_no_password() {
             panic!("{:?}", office.journal);
         };
         assert_eq!(*by, Caller::Stranger(WayIn::LocalNetwork));
-        assert_eq!(*address, office.phone(2).address.ip());
+        assert_eq!(*address, Where::Direct(office.phone(2).address.ip()));
         assert_eq!(office.journal.len(), 1);
         close(office);
         is_good
