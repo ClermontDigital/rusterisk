@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::limits::{CERTIFICATE_PAUSE, CERTIFICATE_PAUSES};
 
@@ -14,13 +15,51 @@ use crate::limits::{CERTIFICATE_PAUSE, CERTIFICATE_PAUSES};
 /// Whoever reads it passes over names that it does not know, and one that is missing has nothing to
 /// say. Without the file nobody knows anything, and that is no problem: a person can bring the
 /// certificates as well.
+///
+/// If it cannot be read, or its form has another number, nobody knows anything either. Then the
+/// certificate program begins anew, and the server says so in its log.
+///
+/// The server reads it as another user. So neither a secret nor the address of the account may ever
+/// get into it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CertificateOrders {
+    form: Form,
     /// The certificate for desk phones.
     pub phones: CertificateOrder,
     /// The one for pages.
     pub web: CertificateOrder,
+}
+
+/// Goes up only if a name that is there already says something else than before. A new name needs no
+/// new number, because others pass over it.
+const FORM: u32 = 1;
+
+/// The number of the form. It is checked with every reading, so nobody can forget it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+struct Form;
+
+#[derive(Debug, Error)]
+#[error("the form has the number {0}, and this release knows only {known}", known = FORM)]
+struct AnotherForm(u32);
+
+impl TryFrom<u32> for Form {
+    type Error = AnotherForm;
+
+    fn try_from(number: u32) -> Result<Self, AnotherForm> {
+        if number == FORM {
+            Ok(Self)
+        } else {
+            Err(AnotherForm(number))
+        }
+    }
+}
+
+impl From<Form> for u32 {
+    fn from(_: Form) -> Self {
+        FORM
+    }
 }
 
 /// Where the program is with one certificate. All of it is about the last name that there was an
@@ -158,7 +197,7 @@ mod tests {
         orders.phones.begin(name, at("2026-12-25T01:01:00Z"));
         orders.phones.refuse_chain(at("2026-12-25T01:01:09Z"));
         let json = concat!(
-            r#"{"phones":{"name":"phones.pbx.example","tries":2,"#,
+            r#"{"form":1,"phones":{"name":"phones.pbx.example","tries":2,"#,
             r#""trying_since":"2026-12-25T01:00:00Z","next_at":"2026-12-26T01:01:09Z","#,
             r#""chain_refused":"2026-12-25T01:01:09Z"},"web":{"name":null,"tries":0,"#,
             r#""trying_since":null,"next_at":null,"chain_refused":null}}"#,
@@ -174,6 +213,7 @@ mod tests {
         orders.web.tries = 3;
         for json in [
             r#"{"web":{"tries":3}}"#,
+            r#"{"form":1,"web":{"tries":3}}"#,
             r#"{"later":{"tries":9},"phones":{},"web":{"later":[1,{}],"tries":3}}"#,
         ] {
             assert_eq!(read(json).unwrap(), orders, "{json}");
@@ -192,6 +232,35 @@ mod tests {
         }
     }
 
+    /// Nobody can know what the names in it say, so nobody takes anything from it. The number comes
+    /// first, so the reason names it also if the rest could not be read.
+    #[test]
+    fn a_file_of_another_form_is_refused_as_a_whole() {
+        for (json, number) in [
+            (r#"{"form":2}"#, 2),
+            (r#"{"form":2,"web":{"tries":3}}"#, 2),
+            (r#"{"web":{"tries":3},"form":2}"#, 2),
+            (r#"{"form":3,"web":[{"tries":"three"}]}"#, 3),
+            (r#"{"form":0}"#, 0),
+            (r#"{"form":4294967295}"#, u32::MAX),
+        ] {
+            let why = read(json).unwrap_err().to_string();
+            let expected =
+                format!("the form has the number {number}, and this release knows only 1");
+            assert!(why.starts_with(&expected), "{json}: {why}");
+        }
+        for json in [
+            r#"{"form":null}"#,
+            r#"{"form":"1"}"#,
+            r#"{"form":1.0}"#,
+            r#"{"form":-1}"#,
+            r#"{"form":4294967296}"#,
+            r#"{"form":1,"form":1}"#,
+        ] {
+            assert!(read(json).is_err(), "{json}");
+        }
+    }
+
     #[test]
     fn the_longest_file_has_room() {
         // No name in the DNS is longer than 253 characters.
@@ -203,6 +272,7 @@ mod tests {
             chain_refused: Some(Timestamp::MIN),
         };
         let orders = CertificateOrders {
+            form: Form,
             phones: order.clone(),
             web: order,
         };

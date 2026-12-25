@@ -481,8 +481,11 @@ fn whoever_changes_the_kind_of_g711_does_that_alone() {
 /// get none, and afterwards both can press them again. That holds also if the other phone agrees to
 /// something meanwhile. It can be asked for longer packets, or begin a round itself, with an offer
 /// or without one, as some do every few minutes.
+///
+/// If a phone goes on without them, the other one hears of it, because then it has to send its tones
+/// as sound. When they are back, both can press them again.
 #[test]
-fn keys_work_again_after_a_hold_without_them() {
+fn keys_work_again_after_a_hold_without_them_and_when_they_are_back() {
     let heard = |office: &Office, who: PhoneId| {
         let ear = &office.call(who).unwrap().ear;
         let keys = ear.heard[&(1 - who as u16)].keys.iter();
@@ -496,11 +499,14 @@ fn keys_work_again_after_a_hold_without_them() {
         if is_longer {
             wants_longer_packets(&mut office, who);
         }
-        for (key, by, change, has_keys) in [
-            (1, who, Change::GoOn, false),
-            (2, who, Change::Hold, false),
-            (3, 1 - who, again, false),
-            (4, who, Change::GoOn, true),
+        let (none, all) = ([false; 2], [true; 2]);
+        for (key, by, change, has_keys, expected) in [
+            (1, who, Change::Hold, false, [false, true]),
+            (2, 1 - who, again, false, [false, true]),
+            (3, who, Change::GoOn, true, all),
+            (4, who, Change::GoOn, false, none),
+            (5, 1 - who, again, false, none),
+            (6, who, Change::GoOn, true, all),
         ] {
             office.phones[who].habits.has_keys = has_keys;
             let count = replies(&office, by).len() + 1;
@@ -508,17 +514,18 @@ fn keys_work_again_after_a_hold_without_them() {
             settle(&mut office, by, count, Weather::Fine);
             assert_eq!(replies(&office, by), vec![200; count]);
             let agreed = [who, 1 - who].map(|phone| office.call(phone).unwrap().terms.has_keys());
-            assert_eq!(agreed, [has_keys, true], "{key}, {again:?}");
+            assert_eq!(agreed, expected, "{key}, {again:?}");
             for phone in [0, 1] {
                 office.do_with(phone, |phone, _| phone.press(0, key));
             }
             office.run(SECOND);
         }
         // Whatever the other phone has pressed before went to nobody.
-        assert_eq!([0, 1].map(|phone| heard(&office, phone)), [[4], [4]]);
-        // The phone that leaves them out hears of nothing while it holds the call.
+        assert_eq!([0, 1].map(|phone| heard(&office, phone)), [[3, 6]; 2]);
+        // The phone that leaves them out is never asked, and the other one when they are gone and
+        // when they are back.
         let mut expected = [0; 2];
-        expected[1 - who] = u32::from(is_longer);
+        expected[1 - who] = 2 + u32::from(is_longer);
         assert_eq!(asked(&office), expected);
         assert!(hears(&mut office, Weather::Fine, [true, true]));
         close(office);

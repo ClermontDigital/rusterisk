@@ -182,6 +182,7 @@ impl Office {
                 return Ok(());
             };
             let engine = Engine::open(&settings, prepared, disk, &runtime, own_user())?;
+            assert_eq!(engine.link.local, settings.local);
             let engine = Engine {
                 rules: change(engine.rules),
                 clock: engine.clock,
@@ -195,6 +196,7 @@ impl Office {
                 disk: engine.disk,
                 journal: engine.journal,
                 used: engine.used,
+                lookout: engine.lookout,
             };
             let work = engine.start(threads, runtime, GOODBYE)?;
             new_runtime()?.block_on(work.watch(asked, PATIENCE))

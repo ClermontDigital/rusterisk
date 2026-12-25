@@ -59,6 +59,9 @@ const READ_BYTES: usize = 16 * 1024;
 /// Whether apps can connect. Not yet, because nothing opens `ws.sock`. Whoever builds that says so
 /// here, and the pages follow.
 const TAKES_APPS: bool = false;
+/// Whether there are calls on lines. It becomes true only when the engine can call on every line that
+/// `link::check` accepts, with and without a sign-in, by address and by name. The server follows.
+const USES_LINES: bool = false;
 /// So many characters of a warning are told. The server shows no more, and a message has to have
 /// room for all of them.
 pub const WARNING_CHARACTERS: usize = 200;
@@ -474,6 +477,7 @@ impl Desk {
             revision,
             set_aside,
             journal,
+            uses_lines: USES_LINES,
         }
     }
 
@@ -837,7 +841,8 @@ const NO_OTHER_SITE: &str = "The engine has failed with its site and has no othe
 const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
      without phones. Send it again.";
 
-pub const IS_A_REST: &str = "A site with the revision 0 is only what was left of another one.";
+pub const IS_A_REST: &str = "The revision of a site has to be 1 or more. With 0, it is only what was \
+     left of another one.";
 
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
 

@@ -1,12 +1,13 @@
-//! What holds for each call to emergency services as long as no line can take one.
+//! What holds for each call to emergency services as long as no line takes one, because the site has
+//! none or each of them refuses.
 //!
 //! While sound still gets a line ready, whoever calls waits for that. This does not say for how long
 //! that may go on.
 //!
 //! Whoever calls hears the sentence or gets a 503, in time. That ends only if somebody hangs up or
 //! dials again, if a new call takes the place, after two minutes, or with the engine. Each such call
-//! is in the journal, in an entry of its own or as a number in one. One that signalling has refused
-//! leads to that and to nothing else.
+//! is in the journal, in an entry of its own or as a number in one, and once more for each other line
+//! that is called for it. One that signalling has refused leads to that and to nothing else.
 //!
 //! In `crates/calls`, a test holds the exact rules for who gives way and for which entries wait.
 
@@ -18,8 +19,8 @@ use std::{
 
 use link::Entry;
 use types::{
-    Caller, Cause, Clip, Dialled, Gone, LegId, RecordId, SignalEvent, SignalOrder, SoundEvent,
-    SoundOrder, WayIn, Where,
+    Caller, Cause, Clip, Destination, Dialled, Gone, LegId, RecordId, SignalEvent, SignalOrder,
+    SoundEvent, SoundOrder, TrunkId, WayIn, Where,
     limits::{
         CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, SENTENCE_HEARD_AFTER,
         SENTENCE_PROTECTED, SENTENCE_PROTECTED_WITHIN, SENTENCE_READY_WITHIN, SENTENCE_TIME,
@@ -37,6 +38,9 @@ const ANSWER_WITHIN: Duration = SENTENCE_READY_WITHIN.saturating_add(Duration::f
 /// A device at its home, the same device anywhere else, or somebody at this address who has not
 /// signed in. These share places.
 type Who = (Caller, bool, Option<IpAddr>);
+
+/// What an entry says about whoever has called.
+type Whence = (Caller, Where, Dialled);
 
 /// A request of a phone: `Call-ID`, and the number in `CSeq`.
 type Asked = (String, u64);
@@ -107,7 +111,11 @@ pub struct Help {
     told: BTreeSet<String>,
 
     /// Calls that have no entry yet.
-    unwritten: BTreeMap<RecordId, (Caller, Where, Dialled)>,
+    unwritten: BTreeMap<RecordId, Whence>,
+    /// Those that have one, and the lines that are named in all of its entries.
+    entries: BTreeMap<RecordId, (Whence, BTreeSet<TrunkId>)>,
+    /// The lines that were called for each of them.
+    called: BTreeSet<(RecordId, TrunkId)>,
     in_vain: BTreeSet<RecordId>,
     /// Devices that have an entry, at home or elsewhere.
     known: BTreeSet<(Caller, bool)>,
@@ -342,7 +350,10 @@ impl Help {
 
     pub fn calls_order(&mut self, now: Duration, order: &SignalOrder) {
         match order {
-            SignalOrder::Call { record, .. } => {
+            SignalOrder::Call { record, to, .. } => {
+                if let Destination::Trunk { trunk, .. } = to {
+                    self.called.insert((*record, *trunk));
+                }
                 let is_right = !self.in_vain.contains(record);
                 let text = format!("{order:?}");
                 self.need(is_right, "calls", "nobody waits for this call", &text);
@@ -444,10 +455,23 @@ impl Help {
         else {
             return;
         };
-        self.written += 1 + more;
+        self.written += more;
         self.first.remove(record);
-        let call = self.unwritten.remove(record);
-        let is_right = call.is_some_and(|call| call == (by.clone(), *address, dialled.clone()));
+        let from = (by.clone(), *address, dialled.clone());
+        let line = tried.as_ref().map(|tried| tried.trunk);
+        let is_right = if let Some(its) = self.unwritten.remove(record) {
+            self.written += 1;
+            let is_right = its == from;
+            self.entries
+                .insert(*record, (its, line.into_iter().collect()));
+            is_right
+        } else {
+            // One more about the same call has to name another line.
+            let entry = self.entries.get_mut(record);
+            entry.is_some_and(|(its, lines)| {
+                *its == from && line.is_some_and(|line| lines.insert(line))
+            })
+        };
         let text = format!("{entry:?}");
         self.need(
             is_right,
@@ -455,8 +479,9 @@ impl Help {
             "nobody has called for help like this",
             &text,
         );
-        let has_line = tried.is_some() || *connected;
-        self.need(!has_line, "calls", "there is no line", &text);
+        let was_called = line.is_none_or(|line| self.called.contains(&(*record, line)));
+        self.need(was_called, "calls", "this line was not called", &text);
+        self.need(!connected, "calls", "nobody has answered", &text);
     }
 
     // --- After each step ---

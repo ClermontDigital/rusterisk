@@ -1,4 +1,4 @@
-//! Two things out of a certificate that `rustls` does not hand out: when it ends, and its public
+//! What `rustls` does not hand out of a certificate: from when to when it counts, and its public
 //! key as it stands in it. Everything else about a certificate is decided by `rustls`.
 //!
 //! It reads the form that certificates must have (DER) and nothing wider: one way to write a
@@ -21,7 +21,9 @@ const GENERALIZED_TIME: u8 = 0x18;
 /// What is read out of a certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Read<'a> {
-    /// The second since 1970 after which it does not count any more.
+    /// The second since 1970 from which it counts.
+    pub begins: u64,
+    /// The one after which it does not count any more.
     pub ends: u64,
     /// Its public key with the kind of key, as the certificate has it.
     pub key: &'a [u8],
@@ -140,12 +142,12 @@ pub fn certificate(der: &[u8]) -> Option<Read<'_>> {
     let key = next(subject.rest, SEQUENCE)?;
 
     let begins = piece(validity.content)?;
-    time(&begins)?;
     let ends = piece(begins.rest)?;
     if !ends.rest.is_empty() {
         return None;
     }
     Some(Read {
+        begins: time(&begins)?,
         ends: time(&ends)?,
         key: key.whole,
     })
@@ -186,7 +188,7 @@ mod tests {
         for (ends, second) in [(1_798_160_523, false), (67_090_118_400, true)] {
             let made = authority.issue("pbx.example", 1_700_000_000, ends);
             let read = certificate(&made.der[0]).unwrap();
-            assert_eq!(read.ends, ends);
+            assert_eq!((read.begins, read.ends), (1_700_000_000, ends));
             assert_eq!(read.key, made.public_key());
             let tag = if second { GENERALIZED_TIME } else { UTC_TIME };
             let written = [&[tag][..], if second { b"\x0f4096" } else { b"\x0d2612" }].concat();

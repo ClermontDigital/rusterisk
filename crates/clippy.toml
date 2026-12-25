@@ -3,10 +3,10 @@
 allow-unwrap-in-tests = true
 allow-indexing-slicing-in-tests = true
 
-# Most of these take a name as well as an address, and ask the system about the name. Only one
-# function will do that, for the lines, and it is planned. Whoever has an address uses what takes
-# nothing else: `connect_timeout`, `sendto` of `rustix`, or what `socket2`, `mio` and `TcpSocket`
-# have.
+# Most of these take a name as well as an address, and ask the system about the name. Names are
+# looked up only for the lines, by `names` of the engine, which asks the name servers itself. Whoever
+# has an address uses what takes nothing else: `connect_timeout`, `sendto` of `rustix`, or what
+# `socket2`, `mio` and `TcpSocket` have.
 #
 # The two that begin with `try_` ask the runtime, and it may not have looked at the socket yet.
 # `sendto` and `recvfrom` of `rustix` ask the system itself.

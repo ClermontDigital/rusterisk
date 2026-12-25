@@ -29,8 +29,9 @@ allow = [
 ]
 confidence-threshold = 0.9
 exceptions = [
-    # Mozilla's list of certificates, which is data.
+    # Mozilla's list of certificates, which is data. It comes in two forms.
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     { crate = "quoted_printable", allow = ["0BSD"] },
 ]
 unused-allowed-license = "allow"

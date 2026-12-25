@@ -478,6 +478,7 @@ impl Shared {
                 revision: state.site.as_ref().map_or(0, |site| site.revision),
                 set_aside: state.set_aside,
                 journal: state.journal.id,
+                uses_lines: false,
             }
         };
         say(&mut stream, &hello).await?;

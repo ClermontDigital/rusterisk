@@ -254,6 +254,9 @@ impl World {
             assert!(is_whole, "half an end of a line in {text:?}");
             let got = Got { text };
             self.seen.extend(address(path));
+            if path.is_of_a_line() {
+                assert_eq!(lines::unfit(&self.sip.site, &got), None, "{}", got.text);
+            }
             match self.phones_say_yes && got.is_question() {
                 true => questions.push((path, got)),
                 false => self.packets.push_back((path, got)),
@@ -604,7 +607,11 @@ struct Caller {
 
 impl Caller {
     fn calls(world: &mut World, number: &str) -> Self {
-        let mut phone = Phone::anna();
+        Self::calls_with(Phone::anna(), world, number)
+    }
+
+    /// The same with another phone, but at the same address.
+    fn calls_with(mut phone: Phone, world: &mut World, number: &str) -> Self {
         let invite = phone.invite(world, number);
         world.got_one(ANNA_AT, "100");
         let SignalEvent::Called { leg, .. } = world.event() else {
@@ -746,6 +753,7 @@ fn call(world: &mut World, leg: LegId, contact: ContactId) {
             name: Some("Anna \"A\" O'Brien".into()),
         },
         call: None,
+        may_be_help: false,
         sdp: sdp(OFFER),
     });
 }

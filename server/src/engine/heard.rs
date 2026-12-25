@@ -27,6 +27,7 @@ pub(super) fn limited(message: Result<Event, Unreadable>) -> Result<Event, Unrea
             revision,
             set_aside,
             journal,
+            uses_lines,
         }) => {
             formats.truncate(FORMATS);
             Ok(Event::Hello {
@@ -36,6 +37,7 @@ pub(super) fn limited(message: Result<Event, Unreadable>) -> Result<Event, Unrea
                 revision,
                 set_aside,
                 journal,
+                uses_lines,
             })
         }
         Ok(Event::Rejected { revision, mut why }) => {
@@ -118,6 +120,7 @@ fn limit_status(status: &mut EngineStatus) {
     for line in &mut status.lines {
         line.unlisted.truncate(STRANGE_THINGS_TOLD);
         line.unknown.truncate(STRANGE_THINGS_TOLD);
+        line.why_failed.iter_mut().for_each(limit);
     }
 }
 
@@ -175,8 +178,13 @@ mod tests {
             calls: 0,
             minutes: 0,
             seen_at: None,
+            seen_port: None,
             unlisted: vec![address; 1_000],
             unknown: vec![Dialled::parse("101").unwrap(); 1_000],
+            lacks_password: false,
+            signed_in_elsewhere: false,
+            held_back: false,
+            why_failed: Some(text()),
         };
         let office = OfficeStatus {
             office: OfficeId(1),
@@ -215,6 +223,7 @@ mod tests {
         for line in &status.lines {
             assert_eq!(line.unlisted.len(), STRANGE_THINGS_TOLD);
             assert_eq!(line.unknown.len(), STRANGE_THINGS_TOLD);
+            assert_is_limited(line.why_failed.as_ref().unwrap());
         }
     }
 
@@ -251,11 +260,17 @@ mod tests {
             revision: 0,
             set_aside: None,
             journal: JournalId::parse(&"a".repeat(32)).unwrap(),
+            uses_lines: true,
         };
-        let Ok(Event::Hello { formats, .. }) = limited(Ok(hello)) else {
+        let Ok(Event::Hello {
+            formats,
+            uses_lines,
+            ..
+        }) = limited(Ok(hello))
+        else {
             panic!("it is still a greeting");
         };
-        assert_eq!(formats.len(), FORMATS);
+        assert_eq!((formats.len(), uses_lines), (FORMATS, true));
         for unreadable in [
             Unreadable::Other { why: text() },
             Unreadable::Site {

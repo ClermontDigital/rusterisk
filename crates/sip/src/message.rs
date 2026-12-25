@@ -80,12 +80,20 @@ pub enum Name {
     ContentType,
     Expires,
     From,
+    MinExpires,
+    /// `P-Asserted-Identity`, from RFC 3325.
+    PAssertedIdentity,
+    Privacy,
+    ProxyAuthenticate,
     RecordRoute,
+    RemotePartyId,
     Require,
+    RetryAfter,
     Timestamp,
     To,
     UserAgent,
     Via,
+    WwwAuthenticate,
 }
 
 impl Name {
@@ -99,12 +107,19 @@ impl Name {
             "content-type" | "c" => Self::ContentType,
             "expires" => Self::Expires,
             "from" | "f" => Self::From,
+            "min-expires" => Self::MinExpires,
+            "p-asserted-identity" => Self::PAssertedIdentity,
+            "privacy" => Self::Privacy,
+            "proxy-authenticate" => Self::ProxyAuthenticate,
             "record-route" => Self::RecordRoute,
+            "remote-party-id" => Self::RemotePartyId,
             "require" => Self::Require,
+            "retry-after" => Self::RetryAfter,
             "timestamp" => Self::Timestamp,
             "to" | "t" => Self::To,
             "user-agent" => Self::UserAgent,
             "via" | "v" => Self::Via,
+            "www-authenticate" => Self::WwwAuthenticate,
             _ => return None,
         })
     }
@@ -338,6 +353,7 @@ pub struct Response {
     pub contact: Option<Box<str>>,
     pub record_route: Vec<Box<str>>,
     pub content: Content,
+    pub headers: Headers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,7 +441,7 @@ pub fn parse(bytes: &[u8], source: Option<SocketAddr>) -> Result<Parsed, Unreada
     let headers = Headers::read(lines).ok_or(Unreadable("a line of it is not a header"))?;
 
     if let Some(rest) = start.strip_prefix("SIP/2.0 ") {
-        let response = read_response(rest, &headers, body);
+        let response = read_response(rest, headers, body);
         let response = response.map_err(|Bad| Unreadable("it is a response with a mistake"))?;
         return Ok(Parsed::Response(Box::new(response)));
     }
@@ -496,7 +512,7 @@ fn read_request(
     })
 }
 
-fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response, Bad> {
+fn read_response(rest: &str, headers: Headers, body: &[u8]) -> Result<Response, Bad> {
     let code = rest.split(' ').next().unwrap_or_default();
     let is_code = code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit());
     let code = code.parse().ok().filter(|code| (100..700).contains(code));
@@ -504,7 +520,7 @@ fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response,
     let [via] = *headers.list(Name::Via)? else {
         return Err(Bad);
     };
-    let (cseq, method) = cseq(headers)?;
+    let (cseq, method) = cseq(&headers)?;
     // It is used only if it makes sense, because the call exists all the same.
     let contacts = headers.list(Name::Contact).unwrap_or_default();
     let contact = contacts.first();
@@ -513,12 +529,13 @@ fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response,
         code: code.filter(|_| is_code).ok_or(Bad)?,
         branch: Via::read(via).ok_or(Bad)?.branch,
         to_tag: tag(headers.needed(Name::To)?)?,
-        call_id: call_id(headers)?,
+        call_id: call_id(&headers)?,
         cseq,
         method,
         contact: contact.map(Into::into),
-        record_route: record_route(headers)?,
-        content: headers.content(cut(headers, body)?),
+        record_route: record_route(&headers)?,
+        content: headers.content(cut(&headers, body)?),
+        headers,
     })
 }
 
@@ -941,11 +958,11 @@ fn param<'a>(params: &[(&'a str, Option<&'a str>)], name: &str) -> Option<&'a st
 
 /// Who sent a request, and what its replies are recognised by.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Via {
+pub struct Via {
     transport: Box<str>,
     sent_by: Box<str>,
     /// `None` if the sender gives itself a name.
-    address: Option<IpAddr>,
+    pub address: Option<IpAddr>,
     port: Option<u16>,
     /// Empty for phones that follow the older RFC 2543.
     branch: Box<str>,
@@ -953,7 +970,7 @@ struct Via {
 }
 
 impl Via {
-    fn read(text: &str) -> Option<Self> {
+    pub fn read(text: &str) -> Option<Self> {
         let parts = split(text, ';')?;
         let (first, params) = parts.split_first()?;
         let mut protocol = first.splitn(3, '/').map(|part| part.trim_matches(is_space));
@@ -980,10 +997,16 @@ impl Via {
         })
     }
 
+    /// A parameter without a value has an empty one.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        let mut params = self.params.iter();
+        let (_, value) = params.find(|(known, _)| known.eq_ignore_ascii_case(name))?;
+        Some(value.as_deref().unwrap_or_default())
+    }
+
     /// Whether the sender wants replies at the port that it sends from, as in RFC 3581.
     fn asks_for_port(&self) -> bool {
-        let mut names = self.params.iter().map(|(name, _)| name);
-        names.any(|name| name.eq_ignore_ascii_case("rport"))
+        self.param("rport").is_some()
     }
 
     /// As in section 18.2.2 of RFC 3261. Some phones send from one port and listen on another.

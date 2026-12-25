@@ -4,7 +4,7 @@
 //! for any number of callers. Only the time in which nobody takes a place from somebody is kept,
 //! with the record of calls for help.
 
-use std::{net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, net::IpAddr, time::Duration};
 
 use types::{
     Caller, DeviceId, GivenName, WayIn, Where,
@@ -52,6 +52,8 @@ impl Who {
 /// How far a call for help has come. Of a caller's own calls, the first one here gives way first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
+    /// It has not gone out yet, because the same caller has dialled so often.
+    Waits,
     /// The caller hears that nobody can be reached for now.
     Listens,
     /// Lines are tried, and nobody has answered yet.
@@ -74,23 +76,64 @@ pub struct Listener {
     pub heard_since: Option<Duration>,
     /// Until it is heard whole, nobody else gets the place.
     pub is_protected: bool,
+    /// How long it was heard before `since`, all times together.
+    pub heard: Duration,
+    /// Until then, something can still come of a line that is tried meanwhile.
+    pub expects_until: Duration,
+    /// All lines are tried again later.
+    pub has_round: bool,
     /// Its phone sends nothing, as far as sound has said. It says so again and again as long as that
     /// is true, and not a word when only something else than sound comes again. So this does not
     /// hold for longer than until then.
     pub quiet_until: Duration,
 }
 
-/// How easily somebody gives way when all places are taken. The first one goes first.
+/// Who gets the place of somebody who hears the sentence, if all places are taken. The first one
+/// gives way first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Hears {
-    /// They have heard the sentence whole, or have had enough time for that.
-    Again,
-    /// Their time was used up when it began.
-    WithoutTime,
-    Protected,
+enum LeavesTo {
+    /// They have heard it whole, or have had enough time for that, and nothing more is tried.
+    Anybody,
+    /// Their time is used up.
+    SomebodyWithTime,
+    Nobody,
 }
 
 impl Listener {
+    /// The engine asks for the sentence. Its time is not there again only because it begins anew.
+    pub fn begins_to_listen(&mut self, now: Duration) {
+        self.stops_listening(now);
+        self.is_protected &= !self.has_had_its_time(now);
+        self.stage = Stage::Listens;
+        self.since = now;
+        self.heard_since = None;
+    }
+
+    /// It rings, so there is no sentence.
+    pub fn stops_listening(&mut self, now: Duration) {
+        self.heard = self.listened(now);
+        self.stage = Stage::Tries;
+    }
+
+    fn listened(&self, now: Duration) -> Duration {
+        let time = match self.stage {
+            Stage::Listens => now.saturating_sub(self.since),
+            Stage::Waits | Stage::Tries | Stage::Talks => Duration::ZERO,
+        };
+        self.heard.saturating_add(time)
+    }
+
+    /// A call can last longer than it takes until the time of its caller is there again. But that is
+    /// for the next one.
+    pub fn has_had_its_time(&self, now: Duration) -> bool {
+        self.listened(now) >= SENTENCE_PROTECTED
+    }
+
+    /// It keeps its place for the lines that are tried later, as long as its caller has time.
+    pub fn waits_for_a_round(&self) -> bool {
+        self.stage == Stage::Listens && self.has_round
+    }
+
     pub fn falls_quiet(&mut self, now: Duration) {
         self.quiet_until = now.saturating_add(EMERGENCY_QUIET_BEFORE_ASKING);
     }
@@ -103,18 +146,24 @@ impl Listener {
         now < self.quiet_until
     }
 
-    fn hears(&self, now: Duration) -> Hears {
-        let is_whole = match self.heard_since {
-            Some(since) => since.saturating_add(SENTENCE_HEARD_AFTER) <= now,
-            // The phone has not said yet where it listens, and may never do so.
-            None => self.since.saturating_add(SENTENCE_PROTECTED) <= now,
+    /// `has_time`: some is left to its caller.
+    fn leaves_to(&self, now: Duration, has_time: bool) -> LeavesTo {
+        let is_past = |since: Duration, time| since.saturating_add(time) <= now;
+        let is_heard = |since| is_past(since, SENTENCE_HEARD_AFTER);
+        // The phone may never say where it listens, or let the sentence begin again and again.
+        let has_begun_in_time = self.heard_since.is_some() && self.is_protected;
+        let is_whole = self.heard_since.is_some_and(is_heard)
+            || (!has_begun_in_time && is_past(self.since, SENTENCE_PROTECTED));
+        let is_protected = match is_whole {
+            true => self.has_round && has_time && !self.has_had_its_time(now),
+            false => self.is_protected,
         };
-        if is_whole {
-            Hears::Again
-        } else if self.is_protected {
-            Hears::Protected
+        if is_protected || now < self.expects_until {
+            LeavesTo::Nobody
+        } else if is_whole && !self.has_round {
+            LeavesTo::Anybody
         } else {
-            Hears::WithoutTime
+            LeavesTo::SomebodyWithTime
         }
     }
 }
@@ -140,6 +189,8 @@ pub struct New {
     /// Whether some of the time is left in which their calls are protected. Nobody else's sentence
     /// is cut short for somebody without.
     pub has_time: bool,
+    /// Of the calls that wait for a round, those whose callers have none left.
+    pub without_time: BTreeSet<u64>,
     pub now: Duration,
 }
 
@@ -153,6 +204,11 @@ impl New {
         let calls: Vec<_> = calls.filter(|(_, call)| call.has_place).collect();
         let own = calls.iter().filter(|(_, call)| call.who == self.who);
         let own: Vec<_> = own.copied().collect();
+        // Both would go out at the same moment.
+        let mut waits = own.iter().filter(|(_, call)| call.stage == Stage::Waits);
+        if let Some((n, _)) = waits.find(|(_, call)| self.is_given_up(call)) {
+            return Room::InPlaceOf(*n);
+        }
         if own.len() >= self.who.own_places() {
             return self
                 .instead_of_own(&own)
@@ -174,15 +230,17 @@ impl New {
         }
     }
 
-    /// Their own calls from the same address that have no place. Whoever dials again has given those
-    /// up as well, and nothing else would end them. Over TLS that holds only for a silent one, as in
-    /// `instead_of_own`.
+    /// Their own calls from the same address that have no place. Nothing else would end them.
     pub fn given_up<'a>(&self, calls: impl Iterator<Item = (u64, &'a Listener)>) -> Vec<u64> {
-        let own = calls.filter(|(_, call)| {
-            let is_own = call.who == self.who && call.address == self.address;
-            is_own && !call.has_place && (call.is_quiet(self.now) || !self.who.is_over_tls())
-        });
+        let own = calls.filter(|(_, call)| !call.has_place && self.is_given_up(call));
         own.map(|(n, _)| n).collect()
+    }
+
+    /// Whoever dials again at the same address has given up what they had. Over TLS that holds only
+    /// for a silent call, as in `instead_of_own`.
+    fn is_given_up(&self, call: &Listener) -> bool {
+        let is_own = call.who == self.who && call.address == self.address;
+        is_own && (call.is_quiet(self.now) || !self.who.is_over_tls())
     }
 
     /// The oldest of their own calls from the same address, because whoever dials again has given
@@ -209,19 +267,23 @@ impl New {
     }
 
     /// Only those that hear the sentence give way. One over TLS goes first in any case. All others
-    /// keep their place until they have heard the sentence whole, except from somebody with time
-    /// left if they have none.
+    /// keep their place as long as something can come of a line that is tried, and until they have
+    /// heard the sentence whole. If their lines are tried again later, they keep it as long as they
+    /// have time left, and after that somebody without time does not get it either. Then those go
+    /// first for whom nothing more is tried, and of them the one that has heard it longest.
     fn instead_of_others<'a>(&self, calls: impl Iterator<Item = &'a (u64, &'a Listener)>) -> Room {
         let calls = calls.filter(|(_, call)| call.stage == Stage::Listens);
         let give_way = calls.filter_map(|(n, call)| {
-            let (is_over_tls, hears) = (call.who.is_over_tls(), call.hears(self.now));
-            let gives_way = match hears {
-                Hears::Again => true,
-                Hears::WithoutTime => is_over_tls || self.has_time,
-                Hears::Protected => is_over_tls,
+            let is_over_tls = call.who.is_over_tls();
+            let has_time = !self.without_time.contains(n);
+            let to = call.leaves_to(self.now, has_time);
+            let gives_way = match to {
+                LeavesTo::Anybody => true,
+                LeavesTo::SomebodyWithTime => is_over_tls || self.has_time,
+                LeavesTo::Nobody => is_over_tls,
             };
             let since = call.heard_since.unwrap_or(call.since);
-            gives_way.then_some((!is_over_tls, hears, since, *n))
+            gives_way.then_some((!is_over_tls, to, call.has_round, since, *n))
         });
         give_way
             .min()

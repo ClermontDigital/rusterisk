@@ -87,6 +87,11 @@ impl Net {
         // The larger one of the two contains the beginning of the other one.
         self.contains(other.address) || other.contains(self.address)
     }
+
+    /// Whether every address of this one is in the other one as well.
+    pub fn is_inside(&self, other: &Self) -> bool {
+        self == other || (other.bits <= self.bits && other.contains(self.address))
+    }
 }
 
 /// Whether an address that somebody has named may be one of a private network.
@@ -94,7 +99,13 @@ impl Net {
 pub enum Private {
     Allowed,
     Refused,
+    /// Somebody who looks after the site has written it down. So it can be in any network that has
+    /// machines at all, whether they are on the internet or not.
+    Listed,
 }
+
+// `link::check` goes by the next two lists. So if an IPv4 network in one of them changes, the format
+// of a site gets a new number.
 
 /// Private networks, for IPv4 those of RFC 1918 and for IPv6 those of RFC 4193.
 const PRIVATE: [Net; 4] = [
@@ -104,18 +115,22 @@ const PRIVATE: [Net; 4] = [
     v6(0xfc00, 0, 7),
 ];
 
-/// What else is in no way a machine on the internet, by IANA's lists of addresses with a special
-/// use. Those for documentation are not here: nobody has them either, and tests need some.
-const NOT_ON_THE_INTERNET: [Net; 9] = [
-    // Linux takes 0.0.0.0 for this machine.
-    v4([0, 0, 0, 0], 8),
+/// Other networks whose machines are not on the internet, by IANA's lists of addresses with a
+/// special use. Those for documentation are not here: nobody has them either, and tests need some.
+const NOT_ON_THE_INTERNET: [Net; 3] = [
     // Between a provider of internet access and its customers. Some clouds have services there.
     v4([100, 64, 0, 0], 10),
+    v4([192, 0, 0, 0], 24),
+    v4([198, 18, 0, 0], 15),
+];
+
+/// What is in no way another machine that we could mean.
+const NOBODY: [Net; 6] = [
+    // Linux takes 0.0.0.0 for this machine.
+    v4([0, 0, 0, 0], 8),
     v4([127, 0, 0, 0], 8),
     // Without a router in between. In most clouds, a machine asks 169.254.169.254 about itself.
     v4([169, 254, 0, 0], 16),
-    v4([192, 0, 0, 0], 24),
-    v4([198, 18, 0, 0], 15),
     // Many machines at once, then what was never given out, then all machines on the network.
     v4([224, 0, 0, 0], 3),
     // Two kinds with an IPv4 address inside, which could be any of those above.
@@ -142,8 +157,8 @@ const fn v6(first: u16, second: u16, bits: u8) -> Net {
 }
 
 /// Whether we may send to an address only because somebody has named it: a line in what it says
-/// about its sound, or a name server. An address from the site or from where a message came does
-/// not have to go through this.
+/// about its sound, or a name server. An address from where a message came does not have to go
+/// through this.
 ///
 /// Never one of `ours`, which are the addresses of this machine, and never one in `local`, the
 /// networks of the phones, also if private ones are allowed.
@@ -154,9 +169,12 @@ pub fn may_be_named(address: IpAddr, ours: &[IpAddr], local: &[Net], private: Pr
         return false;
     }
     if is_in(&PRIVATE) {
-        return private == Private::Allowed;
+        return private != Private::Refused;
     }
-    !is_in(&NOT_ON_THE_INTERNET) && (address.is_ipv4() || GIVEN_OUT.contains(address))
+    if is_in(&NOT_ON_THE_INTERNET) {
+        return private == Private::Listed;
+    }
+    !is_in(&NOBODY) && (address.is_ipv4() || GIVEN_OUT.contains(address))
 }
 
 impl FromStr for Net {
@@ -404,6 +422,25 @@ mod tests {
     }
 
     #[test]
+    fn a_network_that_is_inside_another_one() {
+        for (one, other, is_inside) in [
+            ("192.168.1.0/24", "192.168.1.0/24", true),
+            ("192.168.1.77/24", "192.168.1.0/24", true),
+            ("192.168.1.0/24", "192.168.0.0/23", true),
+            ("192.168.1.0/24", "192.168.1.0/25", false),
+            ("192.168.1.0/24", "192.168.2.0/24", false),
+            ("192.168.1.0/24", "0.0.0.0/0", true),
+            ("2001:db8:1::/48", "2001:db8::/32", true),
+            ("2001:db8::/32", "2001:db8:1::/48", false),
+            ("192.168.1.0/24", "::/0", false),
+            // Nobody writes one like this, but it is the same as before.
+            ("::ffff:192.168.1.0/120", "::ffff:192.168.1.0/120", true),
+        ] {
+            assert_eq!(net(one).is_inside(&net(other)), is_inside, "{one} {other}");
+        }
+    }
+
+    #[test]
     fn a_length_that_cannot_be_contains_nothing() {
         for bits in [33, 128, 255] {
             let address = "192.168.1.1".parse().unwrap();
@@ -540,6 +577,50 @@ mod tests {
             assert!(named(address, Private::Allowed), "{address}");
             assert!(!named(address, Private::Refused), "{address}");
         }
+    }
+
+    #[test]
+    fn an_address_from_a_list_can_be_in_every_network_that_has_machines() {
+        for good in [
+            "10.1.2.3",
+            "172.16.1.2",
+            "192.168.1.77",
+            "::ffff:192.168.1.77",
+            "100.64.0.0",
+            "100.127.255.255",
+            "192.0.0.1",
+            "198.18.0.0",
+            "198.19.255.255",
+            "203.0.113.9",
+            "fd00::1",
+            "2001:db8::1",
+        ] {
+            assert!(named(good, Private::Listed), "{good}");
+        }
+        for never in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "127.0.0.1",
+            "127.255.255.255",
+            "::ffff:127.0.0.1",
+            "169.254.0.0",
+            "169.254.169.254",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::7f00:1",
+            "64:ff9b::7f00:1",
+            "2001::1",
+            "2002:7f00:1::1",
+            "fe80::1",
+            "ff02::1",
+        ] {
+            assert!(!named(never, Private::Listed), "{never}");
+        }
+        let ours: IpAddr = "192.168.1.2".parse().unwrap();
+        assert!(!may_be_named(ours, &[ours], &[], Private::Listed));
     }
 
     #[test]

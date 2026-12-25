@@ -200,7 +200,13 @@ impl Sip {
             (Does::Ring { early }, State::IsCalled) => self.ring(leg, early),
             (Does::Answer { can }, State::IsCalled) => self.answer(leg, can),
             (Does::Refuse(why), State::IsCalled) => {
-                let code = 0;
+                let code = match why {
+                    Refusal::Busy => 486,
+                    Refusal::Declined => 603,
+                    Refusal::NoCodec => 488,
+                    Refusal::Unavailable => 503,
+                    _ => 0,
+                };
                 self.end(leg, SignalEvent::Refused { leg, code, why });
             }
             (Does::End(why), _) => self.end(leg, SignalEvent::Gone { leg, why }),
@@ -382,9 +388,21 @@ impl Sip {
                     self.go_on(leg);
                 }
             }
+            // Whatever comes of it, that alone ends no call.
+            SignalOrder::Ask { leg } => {
+                if self.legs.contains_key(&leg) {
+                    self.said += 1;
+                    let phone = match self.said % 4 {
+                        0 => Presence::Replied,
+                        1 => Presence::Outside,
+                        2 => Presence::Gone,
+                        _ => Presence::Mute,
+                    };
+                    self.say(SignalEvent::Asked { leg, phone }, leg);
+                }
+            }
             SignalOrder::Progress { .. }
             | SignalOrder::TransferResult { .. }
-            | SignalOrder::Ask { .. }
             | SignalOrder::LetThrough { .. } => {}
         }
     }
@@ -644,10 +662,11 @@ impl Sound {
         is_good
     }
 
-    /// A line can say something before it answers, and something else when it does. If the first
-    /// is of no use, there is nothing left to answer. If only the second is, the first still counts.
+    /// A line can say something before it answers, and something else when it does. What is of no
+    /// use changes nothing: our first offer stays open, and what was agreed still counts.
     fn takes_from_line(&mut self, leg: LegId, id: OfferId, sdp: Sdp) -> bool {
         let it = self.legs.get_mut(&leg).unwrap();
+        let has_agreed = it.has_agreed();
         let round = it.round.as_mut().filter(|round| round.id == id);
         let Some(round) = round else {
             self.fails(leg);
@@ -657,9 +676,12 @@ impl Sound {
         let is_good = !both(codecs(&sdp), codecs(ours)).is_empty();
         let event = if is_good {
             round.theirs = Some(sdp);
+            round.is_left = false;
             SoundEvent::Agreed { leg, id }
         } else {
-            if round.theirs.is_none() {
+            if round.theirs.is_some() {
+                round.is_left = true;
+            } else if has_agreed {
                 it.withdraw(id);
                 if let Some(last) = &mut it.round {
                     last.is_left = true;

@@ -12,10 +12,12 @@ use std::{
 use calls::Input;
 use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
 use sound::{Out, Sound};
+use tokio::sync::watch;
 use tracing::{error, warn};
 use types::{Now, SoundEvent, SoundOrder, limits::SOUND_PACKET_BYTES};
 
 use crate::{
+    addresses::Addresses,
     complaints::Complaints,
     queue::{Full, Message, Receiver, Sender},
     settings::{Mark, StartError, mark, open_port},
@@ -33,6 +35,8 @@ pub trait Bridge: Send + 'static {
     fn order(&mut self, now: Now, order: SoundOrder, out: &mut Out);
     fn due(&mut self, now: Now, out: &mut Out);
     fn next_due(&self) -> Option<Duration>;
+    /// All that this machine has now.
+    fn machine(&mut self, addresses: &Addresses);
 }
 
 impl Bridge for Sound {
@@ -57,6 +61,10 @@ impl Bridge for Sound {
 
     fn next_due(&self) -> Option<Duration> {
         Sound::next_due(self)
+    }
+
+    fn machine(&mut self, addresses: &Addresses) {
+        Sound::machine(self, addresses.iter().copied());
     }
 }
 
@@ -112,6 +120,7 @@ pub struct SoundThread<B> {
     pub ports: Ports,
     pub orders: Receiver<SoundOrder>,
     pub to_exchange: Sender<Input>,
+    pub addresses: watch::Receiver<Addresses>,
 }
 
 impl<B: Bridge> SoundThread<B> {
@@ -127,6 +136,10 @@ impl<B: Bridge> SoundThread<B> {
         let mut unread = BTreeSet::new();
         while !self.orders.is_over() {
             pulse.beat();
+            // Before the first order, so that no line begins without them.
+            if self.addresses.has_changed().unwrap_or_default() {
+                self.bridge.machine(&self.addresses.borrow_and_update());
+            }
             let due = self.bridge.next_due();
             let time = if unread.is_empty() {
                 watchdog::wait(due.map(|due| self.clock.until(due)))
@@ -235,6 +248,7 @@ mod tests {
         Received(u16, SocketAddr, usize),
         Order(u64),
         Due,
+        Machine(Addresses),
     }
 
     /// Sends each packet back from the port after the one it came to, with its first byte changed.
@@ -285,6 +299,10 @@ mod tests {
         fn next_due(&self) -> Option<Duration> {
             self.due
         }
+
+        fn machine(&mut self, addresses: &Addresses) {
+            self.told.add(Told::Machine(addresses.clone()));
+        }
     }
 
     impl StandIn {
@@ -299,6 +317,7 @@ mod tests {
         told: Diary<Told>,
         ports: RangeInclusive<u16>,
         events: Receiver<Input>,
+        found: watch::Sender<Addresses>,
         thread: SoundThread<StandIn>,
     }
 
@@ -310,6 +329,7 @@ mod tests {
         let (order, orders) = queue(&crowd, move || waker.wake().unwrap());
         let (to_exchange, events) = queue(&crowd, || {});
         let told = Diary::default();
+        let (found, addresses) = watch::channel(Addresses::new());
         let thread = SoundThread {
             bridge: StandIn {
                 told: told.clone(),
@@ -321,11 +341,13 @@ mod tests {
             ports: open,
             orders,
             to_exchange,
+            addresses,
         };
         Bench {
             told,
             ports,
             events,
+            found,
             thread,
         }
     }
@@ -405,6 +427,23 @@ mod tests {
             let events: Vec<_> = events.filter(|e| *e != Input::Sound(ready(0))).collect();
             assert_eq!(events, [failed(5), failed(6)].map(Input::Sound));
         }
+    }
+
+    /// Otherwise a line could begin at an address that the bridge does not know as ours yet.
+    #[test]
+    fn it_knows_the_addresses_of_this_machine_before_anything_else() {
+        let bench = bench(2, 1);
+        bench.found.send([HERE.into()].into()).unwrap();
+        bench.thread.bridge.order_itself(7);
+        phone()
+            .0
+            .send_to(b"x", (HERE, *bench.ports.start()))
+            .unwrap();
+        bench.thread.run(&Pulse::default()).unwrap();
+        let told = bench.told.take();
+        assert_eq!(told[0], Told::Machine([HERE.into()].into()));
+        let times = |told: &&Told| matches!(told, Told::Machine(_));
+        assert_eq!(told.iter().filter(times).count(), 1);
     }
 
     #[test]

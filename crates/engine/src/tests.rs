@@ -4,7 +4,10 @@ mod whole;
 
 use std::{
     net::IpAddr,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -18,6 +21,7 @@ use types::{
 
 use super::*;
 use crate::{
+    addresses::{Addresses, Ask},
     exchange::STALL,
     files::made_up::MadeUp,
     kept::{Kept, Places},
@@ -47,6 +51,7 @@ struct StandIn {
     asker: Option<Path>,
     legs: Arc<AtomicUsize>,
     refuses: Arc<AtomicBool>,
+    machine: Arc<Mutex<Addresses>>,
 }
 
 impl StandIn {
@@ -57,6 +62,7 @@ impl StandIn {
             asker: None,
             legs: Arc::default(),
             refuses: Arc::default(),
+            machine: Arc::default(),
         }
     }
 
@@ -197,6 +203,10 @@ impl Bridge for StandIn {
     fn next_due(&self) -> Option<Duration> {
         None
     }
+
+    fn machine(&mut self, addresses: &Addresses) {
+        self.machine.lock().unwrap().clone_from(addresses);
+    }
 }
 
 /// The longest that the engine may take to end. It has to write to a disk that other tests use too.
@@ -246,6 +256,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
         journal: test_support::journal(&disk),
         disk,
         used,
+        lookout: lookout(clock),
     };
     (folder, threads, runtime, engine)
 }
@@ -459,6 +470,46 @@ fn the_last_words_are_out_however_the_main_thread_ends() {
     }
 }
 
+fn lookout(clock: Clock) -> Lookout {
+    Lookout::begin(|| Ok(Addresses::new()), clock)
+}
+
+/// The main thread asks for them, and only the one for sound needs them.
+#[test]
+fn sound_hears_which_addresses_this_machine_has() {
+    static TIMES: AtomicUsize = AtomicUsize::new(0);
+    let ask: Ask = || {
+        let n = TIMES.fetch_add(1, Ordering::SeqCst);
+        let all = [HERE.into(), IpAddr::from([10, 50, 0, 2])];
+        Ok(all.into_iter().take(n + 1).collect())
+    };
+    let (stand_in, clock) = (StandIn::new(Fault::None), Clock::start());
+    let (_folder, threads, runtime, mut engine) = open(stand_in.clone(), clock, || None);
+    let lookout = Lookout::begin(ask, clock);
+    engine.lookout = lookout.due();
+    let work = engine.start(threads, runtime, LONG).unwrap();
+    let wait_for = |count: usize| {
+        let start = Instant::now();
+        while stand_in.machine.lock().unwrap().len() != count {
+            assert!(
+                start.elapsed() < LONG,
+                "sound does not know {count} of them"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait_for(1);
+    let (ask, asked) = mpsc::channel(1);
+    let patience = Patience {
+        look_every: LOOK,
+        longest_end: LONGEST,
+    };
+    let end = thread::spawn(move || new_runtime().unwrap().block_on(work.watch(asked, patience)));
+    wait_for(2);
+    ask.try_send(()).unwrap();
+    end.join().unwrap().unwrap();
+}
+
 fn meter() -> Meter {
     Meter {
         memory: Memory::default(),
@@ -507,6 +558,7 @@ fn the_next_start_knows_that_somebody_has_asked_it_to_stop() {
         threads,
         stop: oneshot::channel().0,
         meter: meter(),
+        lookout: lookout(Clock::start()),
         disk,
     };
     let patience = Patience {
@@ -538,6 +590,7 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
         threads,
         stop,
         meter: meter(),
+        lookout: lookout(Clock::start()),
         disk,
     };
     let patience = Patience {

@@ -10,7 +10,7 @@ use std::{
 };
 
 use calls::{Exchange, Input, Output};
-use link::{Entry, Store};
+use link::{Entry, Tried};
 use tracing::{debug, error, warn};
 use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
@@ -29,6 +29,7 @@ use crate::{
 #[cfg(any(test, feature = "faults"))]
 pub const STALL: &str = "*993";
 
+const HELP: &str = "somebody calls for help";
 /// There may have been a line that nobody has tried.
 const NOT_CONNECTED: &str = "somebody calls for help and is not connected: no line was tried";
 
@@ -228,17 +229,9 @@ impl<R: Rules> ExchangeThread<R> {
                 Some(Input::Sound(SoundEvent::Failed { leg }))
             }
             Output::Journal(store, entry) => {
-                let shown = Discreet(&entry);
-                match store {
-                    // The log has room for this also when nobody reads it.
-                    Store::Emergency if is_without_a_line(&entry) => {
-                        error!(entry = ?shown, "{NOT_CONNECTED}");
-                    }
-                    Store::Emergency => warn!(entry = ?shown, "somebody calls for help"),
+                if !tell_of_help(&entry) {
                     // Whom somebody has called is nobody's business who only reads the log.
-                    Store::Calls | Store::Lines => {
-                        debug!(?store, entry = ?shown, "for the journal");
-                    }
+                    debug!(?store, entry = ?Discreet(&entry), "for the journal");
                 }
                 self.journal.add(store, entry, self.clock.now().wall);
                 None
@@ -251,9 +244,40 @@ impl<R: Rules> ExchangeThread<R> {
     }
 }
 
-/// Whether this is about a call for help that was not even tried.
-fn is_without_a_line(entry: &Entry) -> bool {
-    matches!(entry, Entry::Emergency { tried: None, .. })
+/// What the log says of a call for help: each entry about one has a line there, and room for it also
+/// when nobody reads the log. Who that was and which number the line has shown is in the entry, which
+/// the ID finds. `false`: it is about something else.
+fn tell_of_help(entry: &Entry) -> bool {
+    let Entry::Emergency {
+        record,
+        address,
+        tried,
+        connected,
+        more,
+        more_tried,
+        more_connected,
+        waited,
+        ..
+    } = entry
+    else {
+        return false;
+    };
+    let Some(Tried { trunk, .. }) = tried else {
+        error!(%record, ?address, more, more_tried, more_connected, waited, "{NOT_CONNECTED}");
+        return true;
+    };
+    warn!(
+        %record,
+        ?address,
+        line = trunk.0,
+        connected,
+        more,
+        more_tried,
+        more_connected,
+        waited,
+        "{HELP}"
+    );
+    true
 }
 
 #[cfg(any(test, feature = "faults"))]
@@ -280,7 +304,7 @@ mod tests {
         thread,
     };
 
-    use link::Tried;
+    use link::Store;
     use tracing::Level;
     use types::{
         Caller, DeviceId, Dialled, FullNumber, RecordId, Repeatable, Sdp, Timestamp, TrunkId,
@@ -561,14 +585,21 @@ mod tests {
         assert!(network.is_over() && sound.is_over());
     }
 
-    /// Also when it speaks for others, who have none. If there was no line, it is an error.
+    /// Also when it speaks for others, who have none. If there was no line, it is an error. What was
+    /// dialled and which number the line has shown is not said.
     #[test]
     fn each_entry_about_a_call_for_help_has_its_line_in_the_log() {
         let line = Tried {
-            trunk: TrunkId(1),
+            trunk: TrunkId(3),
             shown: FullNumber::parse("+61733334444").unwrap(),
         };
-        let entries = [(None, 0), (None, 6), (Some(line), 7)].map(|(tried, more)| {
+        let entries = [
+            (None, false, 0),
+            (None, false, 6),
+            (Some(line.clone()), false, 7),
+            (Some(line), true, 0),
+        ];
+        let entries = entries.map(|(tried, connected, more)| {
             let entry = Entry::Emergency {
                 record: record(),
                 by: Caller::Stranger(WayIn::LocalNetwork),
@@ -576,11 +607,11 @@ mod tests {
                 dialled: Dialled::parse("000").unwrap(),
                 office: None,
                 tried,
-                connected: false,
+                connected,
                 more,
-                more_tried: 0,
-                more_connected: 0,
-                waited: 0,
+                more_tried: 4,
+                more_connected: 2,
+                waited: 9,
             };
             Output::Journal(Store::Emergency, entry)
         });
@@ -591,14 +622,26 @@ mod tests {
             bench.run();
         });
         let lines = log.lines();
-        let lines = lines.filter(|line| line.contains("somebody calls for help"));
+        let lines = lines.filter(|line| line.contains(HELP));
         let lines: Vec<_> = lines.collect();
-        assert_eq!(lines.len(), 3, "{log}");
-        for (line, more) in lines.iter().zip(["more: 0,", "more: 6,", "more: 7,"]) {
-            assert!(line.contains(more), "{log}");
-            // An error if there was no line for it.
-            let is_error = line.contains("ERROR") && line.contains("no line was tried");
-            assert_eq!(is_error, line.contains("tried: None"), "{log}");
+        assert_eq!(lines.len(), 4, "{log}");
+        let expected = [
+            ("ERROR", NOT_CONNECTED, "more=0 "),
+            ("ERROR", NOT_CONNECTED, "more=6 "),
+            (" WARN", "line=3 connected=false ", "more=7 "),
+            (" WARN", "line=3 connected=true ", "more=0 "),
+        ];
+        for (line, (level, says, more)) in lines.iter().zip(expected) {
+            let record = format!("record={} ", record());
+            let others = ["127.0.0.1", "more_tried=4 more_connected=2 waited=9"];
+            for part in [level, says, more, &record].into_iter().chain(others) {
+                assert!(line.contains(part), "{part}: {line}");
+            }
+            let (_, said) = line.split_once(HELP).unwrap();
+            let said = said.replace(&record, "");
+            for part in ["+61", "000", "Stranger"] {
+                assert!(!said.contains(part), "{part}: {line}");
+            }
         }
     }
 
@@ -696,13 +739,11 @@ mod tests {
             bench.run();
         });
         assert!(!log.contains(PHONE), "{log}");
-        let said = [
-            NOT_CONNECTED,
-            "calls for help entry",
-            "for the journal",
-            "for the server",
-        ];
-        for said in said {
+        assert!(
+            log.contains(NOT_CONNECTED) && log.contains("line=1 "),
+            "{log}"
+        );
+        for said in ["for the journal", "for the server"] {
             let mut lines = log.lines().filter(|line| line.contains(said));
             assert!(lines.any(|line| line.contains("d3f9...")), "{said}: {log}");
         }
@@ -827,6 +868,7 @@ mod tests {
                         name: None,
                     },
                     call: None,
+                    may_be_help: false,
                     sdp,
                 }),
                 Output::Sound(SoundOrder::Silence { leg: silenced }),

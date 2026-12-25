@@ -18,6 +18,8 @@ mod faults;
 mod lines;
 mod places;
 mod random;
+mod reach;
+mod redials;
 mod room;
 mod rounds;
 mod ways;
@@ -199,6 +201,8 @@ struct Bench {
     now: Duration,
     /// What the journal says about who has answered which call.
     answered: BTreeMap<RecordId, link::Party>,
+    /// Ends of calls for help that signalling has to ask whether they are there.
+    asked: Vec<LegId>,
 }
 
 impl Bench {
@@ -218,6 +222,7 @@ impl Bench {
             exchange: new_exchange().with_sentence(true),
             now: Duration::from_secs(1000),
             answered: BTreeMap::new(),
+            asked: Vec::new(),
         };
         assert_eq!(bench.wait(0), []);
         bench
@@ -254,7 +259,7 @@ impl Bench {
         assert_eq!(self.signal(event), []);
     }
 
-    /// Keeps apart who has answered.
+    /// Keeps apart who has answered, and who is asked.
     fn handle(&mut self, input: Input) -> Vec<Output> {
         let now = Now {
             since_start: self.now,
@@ -273,6 +278,13 @@ impl Bench {
                 assert_eq!(self.answered.insert(record, by), None);
             }
         }
+        out.retain(|output| match output {
+            Output::Signal(SignalOrder::Ask { leg }) => {
+                self.asked.push(*leg);
+                false
+            }
+            _ => true,
+        });
         out
     }
 
@@ -473,6 +485,7 @@ fn one_call() {
             to: called,
             shown,
             call: Some(_),
+            may_be_help: false,
             sdp: offer,
         }),
     ] = &out[..]

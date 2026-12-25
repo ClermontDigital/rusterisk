@@ -80,7 +80,7 @@ enum Cancel {
 pub struct Leg {
     pub id: LegId,
     /// The name of the whole call. A trunk is never told of it, so there it is missing.
-    record: Option<RecordId>,
+    pub record: Option<RecordId>,
     /// Who is at the other end.
     pub peer: Caller,
     /// Where our requests go.
@@ -122,7 +122,9 @@ pub struct Leg {
     must_ask: bool,
     /// When it wanted to know that the last time.
     pub asked_at: Duration,
-    /// It has replied to such a question of this call. Of a line, only a yes counts.
+    /// The last question went out before the call was answered, and so outside of it.
+    is_asked_outside: bool,
+    /// It has replied to a question of the same kind as the last one. Of a line, only a yes counts.
     has_replied: bool,
     /// Since the call began, the phone has left a question without a reply for several seconds, in
     /// the call or outside of it.
@@ -273,6 +275,7 @@ impl Leg {
             requests: Vec::new(),
             must_ask: false,
             asked_at: Duration::ZERO,
+            is_asked_outside: false,
             has_replied: false,
             was_away: false,
             has_begun_anew: false,
@@ -474,15 +477,29 @@ impl Leg {
         self.hang_up(cx);
     }
 
-    /// Asks the phone whether it is still there. That goes out once nothing else is under way, or
-    /// it would overtake an `INVITE` that got lost, and the phone would refuse that one. Gives
-    /// whether this is a new question. While one is out, that is enough.
+    /// Whether somebody calls for help, and we have not said yes yet.
+    fn waits_for_help(&self) -> bool {
+        let has_called = matches!(self.invite, Invite::Received(_));
+        self.id.lane == Lane::Emergency && self.state == State::Ringing && has_called
+    }
+
+    /// Asks the phone whether it is still there. In a call that goes out once nothing else is under
+    /// way, or it would overtake an `INVITE` that got lost, and the phone would refuse that one.
+    /// Gives whether this is a new question. While one is out, that is enough.
+    ///
+    /// Before our yes, only somebody who calls for help is asked, and outside of the call. For the
+    /// phone, a question can belong to the call only once a 180 or 183 of ours has arrived (RFC
+    /// 3261, 12.1), and nobody tells us whether one has.
     pub fn ask(&mut self, now: Duration) -> bool {
         let mut methods = self.requests.iter().map(|sent| &sent.method);
         let is_asked = methods.any(|method| *method == Method::Options);
-        if !self.is_connected() || is_asked {
+        let is_outside = self.waits_for_help();
+        if is_asked || !(is_outside || self.is_connected()) {
             return false;
         }
+        // Some phones reply to only one of the two kinds.
+        self.has_replied &= is_outside == self.is_asked_outside;
+        self.is_asked_outside = is_outside;
         self.must_ask = true;
         self.asked_at = now;
         true
@@ -772,10 +789,9 @@ impl Leg {
     }
 
     pub fn response(&mut self, response: &Response, cx: &mut Context<'_>) {
-        if response.call_id != self.dialog.call_id {
-            return;
-        }
         if response.method != Method::Invite {
+            // The branch says which one it is about (RFC 3261, 17.1.3). A question outside of the
+            // call has another `Call-ID`.
             let before = self.requests.len();
             let is_for = |sent: &RequestSent| {
                 sent.branch == response.branch && sent.method == response.method
@@ -786,6 +802,9 @@ impl Leg {
                 let phone = self.presence(response.code);
                 self.asked(phone, cx);
             }
+            return;
+        }
+        if response.call_id != self.dialog.call_id {
             return;
         }
         let is_last = matches!(&self.invite, Invite::Sent(invite)
@@ -838,9 +857,14 @@ impl Leg {
     ///
     /// Of somebody without a sign-in nobody can see whether they have begun anew, so there 481 is
     /// enough, and so it is for a line in a call for help. It ends no call by itself.
+    ///
+    /// Before our yes the phone may not know the call yet, and the question names none. So there it
+    /// has to have been away as well.
     fn is_forgotten(&self, code: u16) -> bool {
         let is_enough = match &self.peer {
-            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => true,
+            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => {
+                self.was_away || !self.is_asked_outside
+            }
             Caller::Trunk(_) => self.id.lane == Lane::Emergency,
             Caller::Device(_) => self.has_begun_anew && self.was_away,
         };

@@ -660,6 +660,7 @@ fn what_a_called_phone_is_sent() {
             name: Some("A \"b\" \\ c\r\nEvil: yes".into()),
         },
         call: Some(id),
+        may_be_help: false,
         sdp: sdp(OFFER),
     });
     let invite = world.got_one(BEN_AT, "INVITE");
@@ -721,6 +722,7 @@ fn a_hidden_caller() {
             name: None,
         },
         call: None,
+        may_be_help: false,
         sdp: sdp(OFFER),
     });
     let invite = world.got_one(BEN_AT, "INVITE");
@@ -1368,6 +1370,7 @@ fn a_leg_that_has_ended_before_it_began_does_not_begin() {
                 name: None,
             },
             call: None,
+            may_be_help: false,
             sdp: sdp(OFFER),
         });
         // What else has waited behind that.
