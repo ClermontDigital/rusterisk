@@ -327,10 +327,12 @@ impl Caretaker {
                     |it: &NobodyRings| format!("- {}: extension {}\n", it.name, it.extension);
                 let lines: String = lines.iter().map(line).collect();
                 (
-                    "No phone rings when emergency services call back",
+                    "The extension for calls back from emergency services has no phone",
                     format!(
                         "On these phone lines, the extension that is to be rung when emergency \
                          services call back has no phone:\n\n{lines}\n\
+                         If they do, only the phone that has called them can ring, and whatever \
+                         calls to the number of the line lead to.\n\n\
                          Its last phone was removed, or it never had one. Add a phone to it, or \
                          choose another extension on the page \"Calls to 000\".\n\n"
                     ),
@@ -612,8 +614,8 @@ fn about_emergency(changed: &Changed) -> String {
                  an emergency, call from a mobile phone.\n\n"
             ),
             Some((line_of, _)) if line_of == id => format!(
-                "{name} still has a phone line, but none that says who is rung when emergency \
-                 services call back.\n\n"
+                "{name} still has a phone line, but nobody has said who is to be rung there \
+                 when emergency services call back.\n\n"
             ),
             Some((_, other)) => format!(
                 "{name} has no phone line of its own any more. When somebody there calls emergency \

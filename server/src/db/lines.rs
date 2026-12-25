@@ -443,8 +443,8 @@ impl Db {
         Ok(lines)
     }
 
-    /// The lines on which nobody can be rung when emergency services call back, because the extension
-    /// for that has no phone. Its last one may be stolen, so it can be removed all the same.
+    /// The lines whose extension for calls back from emergency services has no phone. Its last one
+    /// may be stolen, so it can be removed all the same.
     pub async fn callbacks_without_phone(&self) -> Result<Vec<NobodyRings>, DbError> {
         let rows = sqlx::query(
             "SELECT l.id, l.name, e.number FROM lines l JOIN extensions e ON e.id = l.callback \
