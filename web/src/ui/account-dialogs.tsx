@@ -126,7 +126,8 @@ function Invited({ invitation, onClose }: { invitation: Invitation; onClose: () 
       <p>
         Give the person the address and the code. Send the code in a way that only they can read,
         and not together with the address. If somebody else may have read the code, change your
-        password. That cancels it.
+        password. That cancels it, unless it has been used. So look at "People who can sign in" as
+        well.
       </p>
       <ShownOnce>
         The code is shown once. It works once, until {dateAndTime(invitation.expires_at)}.
