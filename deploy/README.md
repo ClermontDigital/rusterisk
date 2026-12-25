@@ -57,7 +57,7 @@ So the compose file is the same on every machine, and a new one takes its place 
 
 ## The files of the machine
 
-Four files in `deploy/machine/` set up the machine itself. They are not for use yet either: none
+Five files in `deploy/machine/` set up the machine itself. They are not for use yet either: none
 of them has run on the machine of an installation.
 
 | File | Lies in | Does |
@@ -66,6 +66,7 @@ of them has run on the machine of an installation.
 | `rusterisk-machine.service` | `/etc/systemd/system` | Runs `machine-id` before Docker starts, with no network and no way to write but below `/run`. If it fails, Docker starts all the same |
 | `machine-id` | `/etc/rusterisk` | Writes the ID that the machine has in its firmware to `/run/rusterisk/machine`, where the server reads it, or `none` on a machine that has no such ID. An ID of nothing but `0`, `F` and hyphens is printed on more than one machine of its kind, so it counts as `none` too. If the ID is there and cannot be read, it writes nothing |
 | `daemon.json` | `/etc/docker` | Containers go on while Docker itself starts again |
+| `sysctl.conf` | `/etc/sysctl.d`, as `rusterisk.conf` | So that the engine gets the buffer for sending that it asks for |
 
 `try.sh` holds the file for tmpfiles to the compose file: every folder and every key that the
 compose file takes from the machine is in it, with the user that the compose file gives the
@@ -80,7 +81,8 @@ gone through it on a machine. What is not built yet is marked `Planned:` there a
 today. Its last part has all of that, with one list of where the other parts name it.
 
 `try.sh` holds the guide to the files beside it. The folders and keys that it shows have the owners
-and modes of the file for tmpfiles. Every file of `deploy/` that it installs is there. Every line
+and modes of the file for tmpfiles. The setting that it shows is the line of the file for sysctl.
+Every file of `deploy/` that it installs is there. Every line
 of `.env` that it names is in `example.env`, and it shows as many lines with a value as the two
 files give. It starts no service together with another, each start takes the lock of the scripts,
 and so does each time that it starts the server again. Every link inside it leads to a heading
@@ -134,7 +136,7 @@ for each.
 
 The part `compose` takes the compose file of an installation as it is, with the same stand-in
 images. The folders and the files of the keys it lets systemd make from the file for
-tmpfiles, and it starts the unit that writes the ID of the machine. It holds what Compose reads from that file to the list, looks at each container that Docker
+tmpfiles, it starts the unit that writes the ID of the machine, and it lets the system take the file for sysctl. It holds what Compose reads from that file to the list, looks at each container that Docker
 has made from it, takes a folder and the file of a key away to see that Docker makes neither, and
 runs each of the three scripts once. It puts a small network of its own beside the machine, with a
 listener in it, and looks which container gets an answer from there: the server does, and a front
