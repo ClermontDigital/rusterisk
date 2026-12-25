@@ -890,7 +890,7 @@ fn a_kept_site_that_breaks_many_rules_still_has_phones() {
     let data = folder.path().join("data");
     std::fs::create_dir(&data).unwrap();
     let files = Folder::open(&data).unwrap();
-    let mut kept = Kept::open(files, world::machine(), RELEASE, Clock::start().now());
+    let mut kept = Kept::open(files, world::boot(), RELEASE, Clock::start().now());
     keep(&mut kept, broken);
     kept.end(Duration::ZERO);
     drop(kept);
@@ -915,7 +915,7 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
     let release = world::release();
     let begin = || {
         let files = Folder::open(&data).unwrap();
-        let mut kept = Kept::open(files, world::machine(), &release, Clock::start().now());
+        let mut kept = Kept::open(files, world::boot(), &release, Clock::start().now());
         let site = kept.choose();
         (kept, site)
     };
