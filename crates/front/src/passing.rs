@@ -29,7 +29,6 @@ use std::{
     task::{Context, Poll},
 };
 
-use rustix::io::Errno;
 use tokio::{
     io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf},
     net::UnixStream,
@@ -260,7 +259,10 @@ impl Passing<'_> {
         // connection. If something waits there, the clock does.
         let _ = self.backend.poll_read_ready(cx);
         if has_ended(&self.backend) {
-            return self.backend_ended(cx);
+            // The engine has ended it, perhaps because it threw a stranger out, and a stranger
+            // shall not keep a place by not reading. The piece that waits does not arrive, so
+            // the phone is not told the end either.
+            return Some(End::Closed);
         }
         None
     }
@@ -272,55 +274,12 @@ impl Passing<'_> {
         self.told = matches!(told, Poll::Ready(Ok(())));
     }
 
-    /// What the engine said before it ended, and what nobody has taken from it yet, goes on to
-    /// the phone now, as far as the kernel takes it without waiting. The end of the engine can
-    /// be seen before its last words are, when the phone says something in the same moment.
-    ///
-    /// Says whether all of it has gone to the kernel. Only then is the phone told the end.
-    fn last_words(&mut self, cx: &mut Context<'_>) -> bool {
-        let mut space = [0_u8; limits::PIECE];
-        loop {
-            // The last piece first, as always.
-            if self.client.get_ref().1.wants_write() {
-                let flushed = Pin::new(&mut self.client).poll_flush(cx);
-                if !matches!(flushed, Poll::Ready(Ok(()))) {
-                    return false;
-                }
-            }
-            // The kernel itself is asked, because nothing here waits for a sign that something
-            // has come.
-            let count = match rustix::io::read(&self.backend, space.as_mut_slice()) {
-                Ok(count @ 1..) => count,
-                Err(error) if error == Errno::INTR => continue,
-                // Nothing more is there.
-                _ => return true,
-            };
-            // A round takes only so much, here as everywhere. What is left of it is not sent.
-            if self.went_down >= limits::ROUND_BYTES {
-                return false;
-            }
-            let Some(piece) = space.get(..count) else {
-                return false;
-            };
-            match Pin::new(&mut self.client).poll_write(cx, piece) {
-                Poll::Ready(Ok(taken)) if taken == count => {
-                    self.went_down = self.went_down.saturating_add(taken);
-                }
-                _ => return false,
-            }
-        }
-    }
-
-    /// The engine or the server has closed the connection, or takes nothing more.
+    /// The engine or the server has said all that it had to say, and all of it has gone on.
     fn backend_ended(&mut self, cx: &mut Context<'_>) -> Option<End> {
         if self.front.role == Role::Phones {
-            // The engine has ended it, perhaps because it threw a stranger out, and a stranger
-            // shall not keep a place by not reading. So the front does not wait for the client.
-            // If the kernel takes now all that the engine said last, the phone is told the end
-            // and has a moment to take both. If a piece still waits, nothing more arrives.
-            if self.last_words(cx) {
-                self.tell(cx);
-            }
+            // The engine has ended it, and the front does not wait for the client. The phone
+            // is told the end, and has a moment to take that and what the engine said last.
+            self.tell(cx);
             return Some(End::Closed);
         }
         self.down = Down::Ending;
@@ -378,17 +337,14 @@ impl Passing<'_> {
                             self.ends();
                         }
                         Came::ClientFailed(error) => return Some(self.failed(&error)),
-                        Came::BackendEnded if self.front.role == Role::Web => {
-                            // The server takes nothing more. Only this way is over: what the
-                            // server said before it ended is still on the way down, and is
-                            // passed on until that way ends by itself.
+                        Came::BackendEnded => {
+                            // The engine or the server takes nothing more. Only this way is
+                            // over: what was said before that end is still on the way down,
+                            // and is passed on until that way ends by itself. So a phone that
+                            // says something in the moment in which the engine ends still
+                            // gets what the engine said last.
                             self.up = Up::Dropped;
                             self.ends();
-                        }
-                        Came::BackendEnded => {
-                            if let Some(end) = self.backend_ended(cx) {
-                                return Some(end);
-                            }
                         }
                     }
                 }
@@ -710,15 +666,15 @@ mod tests {
         assert_eq!(came.unwrap(), last_words);
     }
 
-    /// Only so much goes in one round, and the front does not wait for a phone that the engine
-    /// has closed. If the engine said more than that, the phone does not get all of it. Then
-    /// it is not told the end either, as if that had been all: the connection is let go of.
+    /// The same when the engine said more than goes in one round. The way to the phone goes on
+    /// in the next round, until it comes to the end of the engine by itself.
     #[test]
-    fn a_phone_is_told_the_end_only_when_all_that_the_engine_said_has_gone() {
+    fn what_the_engine_said_last_may_be_more_than_goes_in_one_round() {
         let last_words = vec![7; limits::ROUND_BYTES + 2 * limits::PIECE];
-        let (end, told, came) = as_the_engine_ends(last_words);
-        assert_eq!((end, told), (End::Closed, false));
-        assert!(came.is_err(), "{:?}", came.map(|came| came.len()));
+        let (end, told, came) = as_the_engine_ends(last_words.clone());
+        assert_eq!((end, told), (End::Closed, true));
+        let all = came.is_ok_and(|came| came == last_words);
+        assert!(all, "the phone did not get all of it");
     }
 
     /// A client sends far more than one round takes, and all of it waits in the kernel. The
