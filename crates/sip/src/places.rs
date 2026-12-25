@@ -313,13 +313,13 @@ mod tests {
                 let id = if at < "a" { "a" } else { "b" };
                 let at = if matches!(at, "H" | "h") { HOME } else { THERE };
                 if let Some(cseq) = cseq.strip_suffix('?') {
-                    places.asked(ip(at), id, cseq.parse().unwrap());
+                    places.asked(direct(at), id, cseq.parse().unwrap());
                     continue;
                 }
                 let call_id = if cseq.is_empty() { CALL } else { id };
                 sign(&mut places, (1, at, call_id), cseq.parse().unwrap_or(0));
             }
-            let expected = is_two.then(|| ip(THERE));
+            let expected = is_two.then(|| direct(THERE));
             assert_eq!(other(&places, 1, HOME), expected, "{all}");
         }
     }
