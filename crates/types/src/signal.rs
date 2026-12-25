@@ -328,6 +328,14 @@ pub enum SignalOrder {
     },
 }
 
+/// Whether another line may take a call that a line has refused with this code before it rang. 0: it
+/// has sent no reply at all. That is about the line and not about whoever was called. What says that
+/// they are busy, that nobody has the number, or that they do not want to talk is the same on every
+/// line.
+pub fn is_about_the_line(code: u16) -> bool {
+    matches!(code, 0 | 400..=403 | 407 | 408 | 484 | 488 | 500..=599)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Refusal {
     Busy,

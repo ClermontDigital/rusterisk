@@ -7,13 +7,13 @@ use std::{
     time::Duration,
 };
 
-use link::{Entry, Site, Store};
+use link::{Budget, Entry, Site, Store};
 use types::{
     Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, ScheduleId, SignalOrder,
-    SoundKind, SoundOrder,
+    SoundKind, SoundOrder, TrunkId,
 };
 
-use crate::{Output, Settings};
+use crate::{Output, Settings, minutes::Minutes};
 
 /// Where a phone has signed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,15 @@ pub struct Place {
     pub seems_gone: bool,
 }
 
+/// What a line is good for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineNow {
+    pub has_room: bool,
+    /// The last call or question there has failed. It comes after the others and is not left out,
+    /// because this can be old.
+    pub is_down: bool,
+}
+
 pub struct Office<'a> {
     pub now: Duration,
     pub settings: &'a Settings,
@@ -33,6 +42,9 @@ pub struct Office<'a> {
     /// The schedules that are closed now.
     pub closed: &'a BTreeSet<ScheduleId>,
     pub places: &'a BTreeMap<DeviceId, Place>,
+    /// The lines of the site, if the call may want one.
+    pub lines: &'a BTreeMap<TrunkId, LineNow>,
+    pub minutes: &'a Minutes,
     pub random: &'a mut dyn Random,
     /// How many more legs there can be.
     pub room: usize,
@@ -113,6 +125,8 @@ pub struct End {
     pub who: link::Party,
     /// Where its sound comes from: a desk phone, an app, a browser or a line.
     pub sound: SoundKind,
+    /// Whose minutes are used up while it is in a call. Empty for whatever costs nothing.
+    pub pays: Vec<Budget>,
 }
 
 /// The sound of a device that has signed in from there.
@@ -130,8 +144,8 @@ pub fn sound_of(kind: DeviceKind, address: IpAddr) -> SoundKind {
 
 impl End {
     pub fn of_device(who: link::Party, kind: DeviceKind, address: IpAddr) -> Self {
-        let sound = sound_of(kind, address);
-        Self { who, sound }
+        let (sound, pays) = (sound_of(kind, address), Vec::new());
+        Self { who, sound, pays }
     }
 
     pub fn device(&self) -> Option<&DeviceId> {

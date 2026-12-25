@@ -2,16 +2,16 @@
 
 use std::{collections::BTreeSet, iter, mem, time::Duration};
 
-use link::{Extension, Site, Target};
+use link::{Budget, Entry, Extension, Site, Target};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane, LegId,
-    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, TrunkId,
-    Where, limits,
+    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundKind, SoundOrder,
+    ToSend, TrunkId, Where, is_about_the_line, limits,
 };
 
 use crate::{
     leg::{End, Leg, Office},
-    plan::{OrdinaryPlan, Step},
+    plan::{OrdinaryPlan, Outside, Step, Way},
     record::{Attempt, Record},
     round::{Party, ROUND_TIME, THEIRS},
 };
@@ -60,6 +60,11 @@ pub struct Call {
     /// even if it does not follow them, and nobody may ring in a circle.
     steps: usize,
     ringing: Vec<Called>,
+    /// Another line can still take this call to the outside. `None` as soon as one of them has rung
+    /// or answered, or has said something that is the same on all of them.
+    dialling: Option<Dialling>,
+    /// It is a call to the outside, or was one until nobody there took it.
+    goes_out: bool,
     /// How long they ring once the first one of them says that it does. `None`: one has.
     ring_for: Option<Duration>,
     ring_until: Duration,
@@ -76,12 +81,25 @@ pub struct Call {
     ends: Duration,
 }
 
+#[derive(Debug)]
+struct Dialling {
+    /// `ways` are those that were not tried yet.
+    outside: Outside,
+    /// How many more lines it can try.
+    tries: usize,
+    /// The one that it is tried on now has sent a reply of any kind.
+    has_reply: bool,
+}
+
 /// Rings, or is going to as soon as its offer is ready.
 #[derive(Debug)]
 struct Called {
     party: Party,
     to: Destination,
-    call: CallId,
+    /// Who is calling, as it shows there.
+    shown: Shown,
+    /// See `SignalOrder::Call`. A line has none.
+    call: Option<CallId>,
     /// What it said about its sound while it rang.
     early: Option<Sdp>,
     /// What it said when it answered.
@@ -112,6 +130,8 @@ impl Call {
             next: Some(plan.first),
             steps: limits::TARGET_STEPS,
             ringing: Vec::new(),
+            dialling: None,
+            goes_out: false,
             ring_for: None,
             ring_until: Duration::ZERO,
             unanswered: Cause::Offline,
@@ -139,7 +159,7 @@ impl Call {
         self.go_on(office)
     }
 
-    /// No ordinary call goes out on a line yet. So a test makes one of a call in the office.
+    /// So a test about lines can begin with a call in the office.
     #[cfg(test)]
     pub fn put_on_line(&mut self, trunk: TrunkId) {
         for phone in self.ringing.iter_mut().chain(&mut self.first) {
@@ -183,6 +203,15 @@ impl Call {
         self.is_confirmed
     }
 
+    pub fn goes_out(&self) -> bool {
+        self.goes_out
+    }
+
+    /// Whether its next step may be to call on a line.
+    pub fn may_need_a_line(&self) -> bool {
+        self.dialling.is_some() || matches!(self.next, Some(Step::Outside(_)))
+    }
+
     /// This leg has our answer.
     pub fn confirmed(&mut self, leg: LegId, office: &mut Office) -> Outcome {
         if leg == self.caller.leg.id && !self.is_confirmed {
@@ -205,6 +234,12 @@ impl Call {
                 Step::To(Target::Outside { then, .. }) => {
                     // No call can go out yet.
                     self.next = then.map(|then| Step::To(*then));
+                    continue;
+                }
+                Step::Outside(outside) => {
+                    if self.goes_outside(outside, office) {
+                        return Ok(());
+                    }
                     continue;
                 }
                 // It stays there, also if the hour strikes while it rings.
@@ -245,6 +280,130 @@ impl Call {
         if says(why) > says(self.unanswered) {
             self.unanswered = why;
         }
+    }
+
+    /// The same for a line. Of two reasons that say equally much, the later one counts, because
+    /// this line was the better one until then.
+    fn no_line(&mut self, why: Cause) {
+        if says(why) >= says(self.unanswered) {
+            self.unanswered = why;
+        }
+    }
+
+    /// Calls a number of the public network. `false`: there is no line for it, or there are no
+    /// minutes left.
+    fn goes_outside(&mut self, outside: Outside, office: &mut Office) -> bool {
+        self.goes_out = true;
+        self.no_line(Cause::NoTrunk);
+        let mut budgets = outside.budgets.iter();
+        let used_up = budgets.find(|it| !office.minutes.has_some(office.site, office.settings, it));
+        if let Some(budget) = used_up {
+            self.no_line(Cause::LimitReached);
+            office.journal(Entry::LimitReached {
+                limit: name_of(budget).into(),
+                device: self.caller.end.device().cloned(),
+            });
+            return false;
+        }
+        self.dialling = Some(Dialling {
+            outside,
+            tries: limits::LINES_PER_CALL,
+            has_reply: false,
+        });
+        self.next_line(office)
+    }
+
+    /// Begins on the next line that can take a call to the outside. `false`: none is left.
+    fn next_line(&mut self, office: &mut Office) -> bool {
+        let Some(mut dialling) = self.dialling.take() else {
+            return false;
+        };
+        let (site, lines) = (office.site, office.lines);
+        let ways = &mut dialling.outside.ways;
+        ways.retain(|way| {
+            let mut trunks = site.trunks.iter();
+            let line = trunks.find(|line| line.id == way.trunk);
+            let has_room = lines.get(&way.trunk).is_some_and(|line| line.has_room);
+            line.is_some_and(|line| !line.lacks_password()) && has_room
+        });
+        let before = ways.len();
+        ways.retain(|way| {
+            let budget = Budget::Line(way.trunk);
+            office.minutes.has_some(site, office.settings, &budget)
+        });
+        if ways.len() < before {
+            self.no_line(Cause::LimitReached);
+        }
+        let is_up = |way: &Way| lines.get(&way.trunk).is_none_or(|line| !line.is_down);
+        let best = ways.iter().position(is_up).unwrap_or(0);
+        let (Some(way), Some(tries)) = (ways.remove(best), dialling.tries.checked_sub(1)) else {
+            return false;
+        };
+        let mut trunks = site.trunks.iter();
+        let Some(line) = trunks.find(|line| line.id == way.trunk) else {
+            return false;
+        };
+        if office.room == 0 {
+            self.no_line(Cause::Full);
+            return false;
+        }
+        let number = dialling.outside.number.clone();
+        let mut pays = dialling.outside.budgets.clone();
+        pays.push(Budget::Line(way.trunk));
+        let end = End {
+            who: link::Party::Line {
+                trunk: way.trunk,
+                number: Dialled::parse(number.as_str()),
+            },
+            sound: SoundKind::Trunk {
+                networks: line.networks.clone(),
+                emergency: false,
+                inside: line.inside,
+            },
+            pays,
+        };
+        let mut party = Party::new(Leg::of_called(self.lane(), office), end, 1);
+        party.open(office);
+        office.sound(SoundOrder::MakeOffer {
+            leg: party.leg.id,
+            id: OURS,
+            like: Some(self.caller.leg.id),
+        });
+        self.ringing.push(Called {
+            party,
+            to: Destination::Trunk {
+                trunk: way.trunk,
+                number: ToSend::Number(number),
+            },
+            // What we call our people is nobody's business outside.
+            shown: Shown {
+                number: Some(way.shown.as_str().into()),
+                name: None,
+            },
+            call: None,
+            early: None,
+            answer: None,
+        });
+        self.dialling = Some(Dialling {
+            tries,
+            has_reply: false,
+            ..dialling
+        });
+        self.ring_for = None;
+        self.ring_until = office.now.saturating_add(limits::GIVE_UP_LINE);
+        true
+    }
+
+    /// The first reply to our call. A line that has sent one is not given up any more only because
+    /// it does not ring.
+    pub fn trying(&mut self, leg: LegId, office: &mut Office) -> Outcome {
+        let is_line = self.is_on_a_line(leg);
+        let dialling = self.dialling.as_mut();
+        if let Some(dialling) = dialling.filter(|it| is_line && !it.has_reply) {
+            dialling.has_reply = true;
+            self.ring_until = office.now.saturating_add(limits::OUTSIDE_RINGS);
+        }
+        Ok(())
     }
 
     fn ring_extension(&mut self, id: ExtensionId, office: &mut Office) -> Outcome {
@@ -336,7 +495,8 @@ impl Call {
                     device: device.id.clone(),
                     contact: place.contact,
                 },
-                call,
+                shown: self.shown.clone(),
+                call: Some(call),
                 early: None,
                 answer: None,
             });
@@ -362,9 +522,8 @@ impl Call {
             && id == OURS
         {
             phone.party.leg.in_signalling = true;
-            let to = phone.to.clone();
-            let call = Some(phone.call);
-            let shown = self.shown.clone();
+            let (to, shown) = (phone.to.clone(), phone.shown.clone());
+            let call = phone.call;
             let record = self.record.id;
             office.signal(SignalOrder::Call {
                 leg,
@@ -385,6 +544,10 @@ impl Call {
     }
 
     pub fn rings(&mut self, leg: LegId, early: Option<Sdp>, office: &mut Office) -> Outcome {
+        if self.is_on_a_line(leg) {
+            self.trying(leg, office)?;
+            self.dialling = None;
+        }
         if let Some(phone) = self.phone(leg) {
             phone.early = early.or(phone.early.take());
             if let Some(time) = self.ring_for.take() {
@@ -403,6 +566,9 @@ impl Call {
 
     /// The first one wins, if its sound is of any use.
     pub fn answered(&mut self, leg: LegId, sdp: Option<Sdp>, office: &mut Office) -> Outcome {
+        if self.is_on_a_line(leg) {
+            self.dialling = None;
+        }
         let Some(phone) = self.phone(leg) else {
             return Ok(());
         };
@@ -491,11 +657,24 @@ impl Call {
         self.agree(office)
     }
 
-    pub fn refused(&mut self, leg: LegId, why: Refusal, office: &mut Office) -> Outcome {
+    /// `code` is 0 if no reply has come at all.
+    pub fn refused(
+        &mut self,
+        leg: LegId,
+        code: u16,
+        why: Refusal,
+        office: &mut Office,
+    ) -> Outcome {
         self.not_in_signalling(leg);
+        let is_line = self.is_on_a_line(leg);
+        if is_line && !is_about_the_line(code) {
+            self.dialling = None;
+        }
         let why = match why {
             Refusal::Busy | Refusal::Declined => Cause::Busy,
             Refusal::NoCodec => Cause::NoCodec,
+            Refusal::NotFound if is_line => Cause::NotFound,
+            Refusal::NotAllowed | Refusal::Full | Refusal::NoReply if is_line => Cause::NoTrunk,
             Refusal::NotFound
             | Refusal::NotAllowed
             | Refusal::Full
@@ -519,12 +698,21 @@ impl Call {
         let mut ringing = self.ringing.iter();
         let place = ringing.position(|phone| phone.party.leg.id == leg);
         let phone = place.map(|place| self.ringing.remove(place));
-        if let Some(phone) = phone.or_else(|| self.first.take()) {
-            office.end(phone.party.leg, why);
+        match phone.or_else(|| self.first.take()) {
+            Some(phone) => {
+                match phone.is_line() {
+                    true => self.no_line(why),
+                    false => self.nobody_there(why),
+                }
+                office.end(phone.party.leg, why);
+            }
+            None => self.nobody_there(why),
         }
-        self.nobody_there(why);
         if self.ringing.is_empty() && self.first.is_none() {
-            return self.go_on(office);
+            return match self.next_line(office) {
+                true => Ok(()),
+                false => self.go_on(office),
+            };
         }
         // If someone else has answered, that one has its turn when sound has made its reply.
         Ok(())
@@ -570,6 +758,13 @@ impl Call {
             phone.party.due(office);
             return self.agree(office);
         }
+        // Of a call to the outside, only one line has it at a time.
+        if self.dialling.as_ref().is_some_and(|it| !it.has_reply)
+            && let Some(line) = self.ringing.first()
+        {
+            return self.lost(line.party.leg.id, Cause::NoTrunk, office);
+        }
+        self.dialling = None;
         // Only if a phone has said that it rings could somebody have answered for the whole time.
         // Otherwise what was before still counts.
         let has_rung = self.ring_for.is_none();
@@ -670,6 +865,12 @@ impl Call {
         ringing.find(|phone| phone.party.leg.id == leg)
     }
 
+    /// Whether this leg calls somebody outside.
+    fn is_on_a_line(&self, leg: LegId) -> bool {
+        let mut called = self.ringing.iter().chain(&self.first);
+        called.any(|it| it.party.leg.id == leg && it.is_line())
+    }
+
     fn party(&mut self, leg: LegId) -> Option<&mut Party> {
         let phones = self.ringing.iter_mut().chain(&mut self.first);
         let mut all = iter::once(&mut self.caller).chain(phones.map(|phone| &mut phone.party));
@@ -686,6 +887,23 @@ impl Call {
         for phone in self.ringing.drain(..) {
             office.end(phone.party.leg, why);
         }
+    }
+}
+
+impl Called {
+    fn is_line(&self) -> bool {
+        matches!(self.party.end.who, link::Party::Line { .. })
+    }
+}
+
+/// How the journal calls a limit that is reached.
+fn name_of(budget: &Budget) -> &'static str {
+    match budget {
+        Budget::Site => "minutes",
+        Budget::Overseas => "overseas_minutes",
+        Budget::Line(_) => "line_minutes",
+        Budget::Extension(_) => "extension_minutes",
+        Budget::Diversion(_) => "diversion_minutes",
     }
 }
 
