@@ -340,23 +340,22 @@ impl Registrar {
                 continue;
             };
             let news = asking.due(now, uri, path, office, out);
-            if news == News::Nothing {
-                continue;
+            match news {
+                News::Nothing => {}
+                News::Late => late.push((device.clone(), path)),
+                News::Mute => {
+                    let said = self.said.entry(device.clone()).or_default();
+                    said.mute(device, path);
+                }
+                News::Gone => {
+                    let said = self.said.entry(device.clone()).or_default();
+                    said.gone(now, device, path);
+                    // Whoever replies there after this may be another device.
+                    contact.wanted_until = contact.until;
+                    let (contact, state) = (contact.id, ContactState::Failed);
+                    out.events.push(SignalEvent::Contact { contact, state });
+                }
             }
-            late.push((device.clone(), path));
-            if news == News::Late {
-                continue;
-            }
-            let said = self.said.entry(device.clone()).or_default();
-            if news == News::Mute {
-                said.mute(device, path);
-                continue;
-            }
-            said.gone(now, device, path);
-            // Whoever replies there after this may be another device.
-            contact.wanted_until = contact.until;
-            let (contact, state) = (contact.id, ContactState::Failed);
-            out.events.push(SignalEvent::Contact { contact, state });
         }
         self.look_ahead();
         late
