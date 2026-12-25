@@ -14,12 +14,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AppState, Body, NewCredentials, Outcome,
+    credentials::{AskedIfNeeded, NoFields},
     error::{ApiError, Detailed},
+    even_null,
     groups::{Numbers, TargetView},
+    lines::minutes,
     to_the_end,
 };
 use crate::{
-    db::{Caller, Db, DbError, Device, Extension, Line, NobodyRings, Office, Removed},
+    db::{Caller, Db, DbError, Device, Extension, Line, Newcomer, NobodyRings, Office, Removed},
     time::rfc3339,
     types::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -429,9 +432,14 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ExtensionVie
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateExtension {
     number: String,
     name: String,
+    /// For calls to the outside in 24 hours. Null: as many as everybody has. If it is not there,
+    /// the extension calls nobody outside once there are limits for that.
+    #[serde(default, deserialize_with = "even_null")]
+    minutes_a_day: Option<Option<i64>>,
 }
 
 #[derive(Serialize)]
@@ -461,21 +469,22 @@ impl From<NewCredentials> for DeskCredentials {
 
 pub async fn create(
     State(state): State<AppState>,
-    caller: Caller,
-    Body(body): Body<CreateExtension>,
-) -> Result<(StatusCode, Json<CreatedExtension>), ApiError> {
-    let number = ExtensionNumber::parse_new(&body.number)?;
-    let name = DisplayName::parse(&body.name)?;
+    asked: AskedIfNeeded<CreateExtension>,
+) -> Result<(StatusCode, Json<CreatedExtension>), Detailed> {
+    let fields = asked.fields;
+    let number = ExtensionNumber::parse_new(&fields.number).map_err(ApiError::from)?;
+    let name = DisplayName::parse(&fields.name).map_err(ApiError::from)?;
+    let own = |own: Option<i64>| own.map(|own| minutes("minutes_a_day", own)).transpose();
+    let minutes_a_day = fields.minutes_a_day.map(own).transpose()?;
     let desk = NewCredentials::generate();
     to_the_end(async move {
-        state
-            .db
-            .create_extension(&caller, &number, &name, (&desk).into())
-            .await
-            .map_err(|error| match error {
-                DbError::AlreadyExists => ApiError::EXTENSION_EXISTS,
-                other => other.into(),
-            })?;
+        let new = Newcomer::Extension {
+            number: number.clone(),
+            name: name.clone(),
+            desk: desk.phone(),
+            minutes_a_day,
+        };
+        asked.confirmation.let_in(&state, new).await?;
         let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
         let created = CreatedExtension {
             number: number.to_string(),
@@ -535,16 +544,17 @@ pub struct AddedDeskPhone {
 
 pub async fn add_desk_phone(
     State(state): State<AppState>,
-    caller: Caller,
     Path(number): Path<String>,
-) -> Result<(StatusCode, Json<AddedDeskPhone>), ApiError> {
+    asked: AskedIfNeeded<NoFields>,
+) -> Result<(StatusCode, Json<AddedDeskPhone>), Detailed> {
     let number = existing_number(&number)?;
     let desk = NewCredentials::generate();
     to_the_end(async move {
-        state
-            .db
-            .add_desk_phone(&caller, &number, (&desk).into())
-            .await?;
+        let new = Newcomer::DeskPhone {
+            number: number.clone(),
+            desk: desk.phone(),
+        };
+        asked.confirmation.let_in(&state, new).await?;
         let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
         let device = desk.into();
         Ok((
@@ -563,24 +573,29 @@ pub struct NewPairingCode {
 
 pub async fn start_pairing(
     State(state): State<AppState>,
-    caller: Caller,
     Path(number): Path<String>,
-) -> Result<(StatusCode, Json<NewPairingCode>), ApiError> {
+    asked: AskedIfNeeded<NoFields>,
+) -> Result<(StatusCode, Json<NewPairingCode>), Detailed> {
     let number = existing_number(&number)?;
     if state.ws_url.is_none() {
-        return Err(ApiError::NO_APP_ADDRESS);
+        return Err(ApiError::NO_APP_ADDRESS.into());
     }
     let code = PairingCode::generate();
     let expires_at = SystemTime::now() + state.pairing_code_life;
-    state
-        .db
-        .create_pairing_code(&caller, &number, &SecretHash::of(code.expose()), expires_at)
-        .await?;
-    let created = NewPairingCode {
-        code: code.expose().to_owned(),
-        expires_at: rfc3339(expires_at),
+    let new = Newcomer::PairingCode {
+        number,
+        code: SecretHash::of(code.expose()),
+        expires_at,
     };
-    Ok((StatusCode::CREATED, Json(created)))
+    to_the_end(async move {
+        asked.confirmation.let_in(&state, new).await?;
+        let created = NewPairingCode {
+            code: code.expose().to_owned(),
+            expires_at: rfc3339(expires_at),
+        };
+        Ok((StatusCode::CREATED, Json(created)))
+    })
+    .await
 }
 
 #[derive(Deserialize)]

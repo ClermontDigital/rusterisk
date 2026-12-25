@@ -49,6 +49,9 @@ pub enum Access {
     /// An admin who proves it again. The handler takes `Confirmed`, which checks that, or `Asked`,
     /// whose changes cannot be saved without it.
     Confirmed,
+    /// An admin, who proves it again if somebody can call people outside after that. The handler
+    /// takes `AskedIfNeeded`.
+    ConfirmedIfOutside,
     Device,
     /// Anyone with the key from a link in a mail, a few times a minute. The handler takes
     /// `LinkHash`, and checks that.
@@ -183,7 +186,9 @@ async fn admit(
         Access::PairingCode => Some(&state.pairings),
         // They wait for a place where it matters, which is when a password is hashed.
         Access::SetupCode | Access::SignIn => None,
-        Access::Admin | Access::AdminIfAllowed | Access::Confirmed => Some(&state.requests),
+        Access::Admin | Access::AdminIfAllowed | Access::Confirmed | Access::ConfirmedIfOutside => {
+            Some(&state.requests)
+        }
         Access::Device => Some(&state.phones),
         Access::MailLink => Some(&state.links),
     };
@@ -220,7 +225,10 @@ async fn identify(
             Who::PairingCode
         }
         (Access::Anyone | Access::Own | Access::SetupCode | Access::SignIn, _) => Who::Unknown,
-        (Access::Admin | Access::AdminIfAllowed | Access::Confirmed, Some(presented)) => {
+        (
+            Access::Admin | Access::AdminIfAllowed | Access::Confirmed | Access::ConfirmedIfOutside,
+            Some(presented),
+        ) => {
             let right = &state.sign_in.admin_token;
             let is_right = right.as_ref().is_some_and(|right| presented.matches(right));
             // Asked every time, because the token ends with the first account.
@@ -235,7 +243,10 @@ async fn identify(
             }
             Who::AdminToken
         }
-        (Access::Admin | Access::AdminIfAllowed | Access::Confirmed, None) => {
+        (
+            Access::Admin | Access::AdminIfAllowed | Access::Confirmed | Access::ConfirmedIfOutside,
+            None,
+        ) => {
             let id = cookie::read(request.headers(), cookie::SESSION);
             let id = id.ok_or(ApiError::UNAUTHORIZED)?;
             let session = state.db.session(&id, used).await?;
@@ -308,7 +319,9 @@ fn refuse_other_sites(
 ) -> Result<(), ApiError> {
     let from_a_page = match access {
         Some(Access::SetupCode | Access::SignIn) => true,
-        Some(Access::Admin | Access::AdminIfAllowed | Access::Confirmed) => !has_token,
+        Some(
+            Access::Admin | Access::AdminIfAllowed | Access::Confirmed | Access::ConfirmedIfOutside,
+        ) => !has_token,
         _ => false,
     };
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
@@ -474,6 +487,9 @@ mod tests {
                     Access::Admin => "admin",
                     Access::AdminIfAllowed => "admin, if the site allows",
                     Access::Confirmed => "admin, confirmed",
+                    Access::ConfirmedIfOutside => {
+                        "admin, confirmed if it lets somebody call outside"
+                    }
                     Access::Device => "device",
                 };
                 (format!("{method} {path}"), who.into())
@@ -523,9 +539,10 @@ mod tests {
                 | Access::SetupCode
                 | Access::SignIn
                 | Access::MailLink => continue,
-                Access::Admin | Access::AdminIfAllowed | Access::Confirmed => {
-                    ["", "wrong", "device"]
-                }
+                Access::Admin
+                | Access::AdminIfAllowed
+                | Access::Confirmed
+                | Access::ConfirmedIfOutside => ["", "wrong", "device"],
                 Access::Device => ["", "wrong", "admin"],
             };
             let path = path

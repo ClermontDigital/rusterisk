@@ -29,7 +29,6 @@ use crate::{
     types::{
         DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionId, ExtensionNumber, KeyHash,
         Platform, PushTarget, RingSeconds, SecretHash, SipDigest, kind_name, kind_named,
-        new_extension_id,
     },
 };
 
@@ -41,6 +40,7 @@ mod groups;
 mod journal;
 mod lines;
 mod mail;
+mod newcomers;
 mod numbers;
 mod offices;
 mod outside;
@@ -66,6 +66,7 @@ pub use self::{
         are_networks,
     },
     mail::{Claim, DueMail, DueNotice, Patience},
+    newcomers::{DeskPhone, Newcomer},
     numbers::{NUMBERS_AT_ONCE, NewNumber, NewNumbers, NumbersChange},
     offices::Office,
     outside::Outside,
@@ -80,7 +81,7 @@ pub use self::{
 };
 use self::{
     audit::Keep,
-    groups::{no_group_has, nobody_uses_extension, read_groups, seconds_from, then_from},
+    groups::{nobody_uses_extension, read_groups, seconds_from, then_from},
     lines::{read_limits, read_lines, read_numbers},
     offices::read_offices,
 };
@@ -484,36 +485,6 @@ impl Db {
         Ok(SiteChange { tx, before })
     }
 
-    /// Adds an extension with one desk phone.
-    pub async fn create_extension(
-        &self,
-        by: &Caller,
-        number: &ExtensionNumber,
-        name: &DisplayName,
-        desk: NewDevice<'_>,
-    ) -> Result<(), DbError> {
-        let id = new_extension_id().to_string();
-        let mut change = self.begin_site_change(by).await?;
-        let tx = &mut change.tx;
-        no_group_has(tx, number, None).await?;
-        sqlx::query(
-            "INSERT INTO extensions (id, number, name, voicemail, created_at) \
-             VALUES (?, ?, ?, 1, ?)",
-        )
-        .bind(&id)
-        .bind(number.as_str())
-        .bind(name.as_str())
-        .bind(unix_seconds(SystemTime::now()))
-        .execute(&mut **tx)
-        .await
-        .map_err(already_exists)?;
-        add_device(tx, &id, &desk, None).await?;
-        let (number, device) = (number.as_str(), Some(desk.username));
-        self.record(tx, by, Action::CreateExtension, number, device)
-            .await?;
-        change.commit().await
-    }
-
     /// What the engine is told, all from one moment. The extensions are in the order of their
     /// numbers, each with its desk phones first.
     pub async fn stored(&self) -> Result<Stored, DbError> {
@@ -559,55 +530,6 @@ impl Db {
         let action = Action::DeleteExtension;
         self.record(tx, by, action, number.as_str(), None).await?;
         change.commit().await
-    }
-
-    pub async fn add_desk_phone(
-        &self,
-        by: &Caller,
-        number: &ExtensionNumber,
-        desk: NewDevice<'_>,
-    ) -> Result<(), DbError> {
-        let mut change = self.begin_site_change(by).await?;
-        let tx = &mut change.tx;
-        let row = sqlx::query("SELECT id FROM extensions WHERE number = ?")
-            .bind(number.as_str())
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(DbError::NotFound)?;
-        add_device(tx, row.try_get("id")?, &desk, None).await?;
-        let (number, device) = (number.as_str(), Some(desk.username));
-        self.record(tx, by, Action::AddDeskPhone, number, device)
-            .await?;
-        change.commit().await
-    }
-
-    pub async fn create_pairing_code(
-        &self,
-        by: &Caller,
-        number: &ExtensionNumber,
-        code: &SecretHash,
-        expires_at: SystemTime,
-    ) -> Result<(), DbError> {
-        let mut tx = self.begin_for(by).await?;
-        sqlx::query("DELETE FROM pairing_codes WHERE expires_at <= ?")
-            .bind(unix_seconds(SystemTime::now()))
-            .execute(&mut *tx)
-            .await?;
-        let result = sqlx::query(
-            "INSERT INTO pairing_codes (code_hash, extension_id, expires_at, session) \
-             SELECT ?, id, ?, ? FROM extensions WHERE number = ?",
-        )
-        .bind(code.to_hex())
-        .bind(unix_seconds(expires_at))
-        .bind(by.session.as_ref().map(SecretHash::to_hex))
-        .bind(number.as_str())
-        .execute(&mut *tx)
-        .await?;
-        found(result.rows_affected())?;
-        self.record(&mut tx, by, Action::OfferPairing, number.as_str(), None)
-            .await?;
-        tx.commit().await?;
-        Ok(())
     }
 
     /// Takes back a pairing code that no phone has used yet.
@@ -1447,7 +1369,11 @@ mod tests {
     async fn an_extension_number_is_used_once() {
         let (_dir, db) = open().await;
         add(&db, "101").await.unwrap();
-        assert!(matches!(add(&db, "101").await, Err(DbError::AlreadyExists)));
+        let again = add(&db, "101").await;
+        assert!(
+            matches!(again, Err(DbError::Taken(Taken::ByExtension))),
+            "{again:?}"
+        );
         let extensions = db.stored().await.unwrap().extensions;
         assert_eq!(extensions.len(), 1);
         assert_eq!(extensions[0].devices.len(), 1);

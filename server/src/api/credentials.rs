@@ -6,8 +6,9 @@ use std::{
 };
 
 use axum::{
+    body::HttpBody,
     extract::{FromRequest, Request},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -19,7 +20,8 @@ use super::{
 };
 use crate::{
     db::{
-        Caller, Change, Changed, Made, Proof, Refusal, Saved, SecondFactor, Session, StoredAccount,
+        Caller, Change, Changed, Made, Newcomer, Proof, Refusal, Saved, SecondFactor, Session,
+        StoredAccount,
     },
     signin::{
         Checks,
@@ -224,9 +226,17 @@ pub struct Asked<F> {
     pub confirmation: Confirmation,
 }
 
+/// The same for a change that needs a confirmation only sometimes. So the admin token is enough
+/// for it, and so is no body at all if there are no fields.
+pub struct AskedIfNeeded<F> {
+    pub fields: F,
+    pub confirmation: Confirmation,
+}
+
 /// Whoever is asking, with what they have sent as a confirmation. Nobody has looked at that yet.
 pub struct Confirmation {
-    session: Session,
+    /// Missing if they have used the admin token.
+    session: Option<Session>,
     caller: Caller,
     headers: HeaderMap,
     presented: Option<Credentials>,
@@ -236,35 +246,88 @@ impl<F: DeserializeOwned> FromRequest<AppState> for Asked<F> {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &AppState) -> Result<Self, ApiError> {
+        if request.extensions().get::<Session>().is_none() {
+            return Err(ApiError::NEEDS_ACCOUNT);
+        }
+        let (fields, confirmation) = Confirmation::apart(request, state).await?;
+        Ok(Self {
+            fields,
+            confirmation,
+        })
+    }
+}
+
+impl<F: DeserializeOwned> FromRequest<AppState> for AskedIfNeeded<F> {
+    type Rejection = ApiError;
+
+    async fn from_request(mut request: Request, state: &AppState) -> Result<Self, ApiError> {
+        if request.body().is_end_stream() {
+            let json = HeaderValue::from_static("application/json");
+            request.headers_mut().insert(CONTENT_TYPE, json);
+            *request.body_mut() = "{}".into();
+        }
+        let (fields, confirmation) = Confirmation::apart(request, state).await?;
+        Ok(Self {
+            fields,
+            confirmation,
+        })
+    }
+}
+
+impl Confirmation {
+    /// Takes the confirmation out of the body, and reads the rest.
+    async fn apart<F: DeserializeOwned>(
+        request: Request,
+        state: &AppState,
+    ) -> Result<(F, Self), ApiError> {
         let session = request.extensions().get::<Session>().cloned();
-        let session = session.ok_or(ApiError::NEEDS_ACCOUNT)?;
         let caller = request.extensions().get::<Caller>().cloned();
         let caller = caller.ok_or(ApiError::INTERNAL)?;
         let headers = request.headers().clone();
         let Body(mut fields) = Body::<Map<String, Value>>::from_request(request, state).await?;
         let presented = fields.remove("confirm").unwrap_or_default();
         let invalid = |_| ApiError::INVALID_FIELDS;
-        Ok(Self {
-            confirmation: Confirmation {
-                session,
-                caller,
-                headers,
-                presented: Deserialize::deserialize(presented).map_err(invalid)?,
-            },
-            fields: F::deserialize(Value::Object(fields)).map_err(invalid)?,
-        })
+        let confirmation = Self {
+            session,
+            caller,
+            headers,
+            presented: Deserialize::deserialize(presented).map_err(invalid)?,
+        };
+        let fields = F::deserialize(Value::Object(fields)).map_err(invalid)?;
+        Ok((fields, confirmation))
     }
-}
 
-impl Confirmation {
+    fn session(&self) -> Result<&Session, ApiError> {
+        self.session.as_ref().ok_or(ApiError::NEEDS_ACCOUNT)
+    }
+
+    /// Lets somebody in. If they can call people outside then, whoever is asking has to prove again
+    /// who they are. Otherwise nobody looks at what they have sent for that.
+    pub async fn let_in(self, state: &AppState, newcomer: Newcomer) -> Result<(), Detailed> {
+        let change = Change::Newcomer(newcomer);
+        match state.db.make_unconfirmed(&self.caller, &change).await? {
+            None => Ok(()),
+            Some(changed) => self.prove(state, &change, &changed).await.map(drop),
+        }
+    }
+
     /// Makes this change, once the person has proved again who they are. Gives what a new line was
     /// given.
     pub async fn save(self, state: &AppState, change: &Change) -> Result<Option<Made>, Detailed> {
         // First, so that a mistake costs no code, and says nothing about one that is wrong.
         let changed = self.try_out(state, change).await?;
+        self.prove(state, change, &changed).await
+    }
+
+    async fn prove(
+        self,
+        state: &AppState,
+        change: &Change,
+        changed: &Changed,
+    ) -> Result<Option<Made>, Detailed> {
+        let (session, caller) = (self.session()?, &self.caller);
         let presented = self.presented.as_ref();
-        let presented = presented.ok_or_else(|| Detailed::confirm_needed(&changed))?;
-        let (session, caller) = (&self.session, &self.caller);
+        let presented = presented.ok_or_else(|| Detailed::confirm_needed(changed))?;
         let (signed_in, name) = (Some(session), Some(&session.name));
         let (address, headers) = (caller.address, &self.headers);
         let attempt = check(state, address, headers, signed_in, name, presented).await?;
@@ -291,7 +354,7 @@ impl Confirmation {
     }
 
     async fn try_out(&self, state: &AppState, change: &Change) -> Result<Changed, Detailed> {
-        let trial = state.trials.one_more(self.session.id.to_hex());
+        let trial = state.trials.one_more(self.session()?.id.to_hex());
         let _trial = trial.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
         Ok(state.db.try_out(&self.caller, change).await?)
     }
