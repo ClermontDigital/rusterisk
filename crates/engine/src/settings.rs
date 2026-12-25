@@ -56,9 +56,6 @@ const FOR_TESTS: [&str; 8] = [
     SENTENCE,
 ];
 
-/// Whether the ports of phone lines are open. Only then a call can go out or come in on one.
-const OPENS_LINES: bool = false;
-
 /// Where the server connects. The folder belongs to the engine, and the server can only read it.
 const SERVER_SOCKET: &str = "/run/engine/engine.sock";
 /// What the engine keeps for its next start.
@@ -223,7 +220,7 @@ impl Settings {
             machine: None,
             log: Targets::new().with_default(LevelFilter::INFO),
             phone_port: limits::PHONE_PORT,
-            line_ports: OPENS_LINES.then_some(limits::TRUNK_PORTS),
+            line_ports: Some(limits::TRUNK_PORTS),
             sound_ports: limits::SOUND_PORTS,
             socket: SERVER_SOCKET.into(),
             data: DATA_FOLDER.into(),
@@ -619,8 +616,8 @@ mod tests {
         assert!(settings.emergency_without_sign_in);
         assert_eq!(settings.phone_port, 5060);
         assert_eq!(settings.sound_ports, 10000..=10519);
-        // Until calls can go out and come in on a line, nobody on the internet can reach one.
-        assert_eq!((settings.line_ports, settings.machine), (None, None));
+        assert_eq!(settings.line_ports, Some(limits::TRUNK_PORTS));
+        assert_eq!(settings.machine, None);
         assert_eq!(settings.calls, calls::Settings::default());
     }
 

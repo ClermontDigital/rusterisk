@@ -4,7 +4,7 @@ A phone system (PBX) for small offices, written in Rust from the ground up. It h
 
 Desk phones, a mobile app, lines to the outside, voicemail by email, and web pages to look after it all.
 
-> **Early development: not for real calls yet.** Two phones can call each other through the engine. There is no line to the outside, so **000 and all other emergency numbers do not work**. Keep another phone for them. Nobody may rely on Rusterisk for emergency calls until that has been proven with a real phone line.
+> **Early development: not for real calls yet.** Phones can call each other through the engine. It can call the outside over the line of a phone provider as well, and nobody has tried that with a real provider yet. So take it that **000 and all other emergency numbers do not work**, and keep another phone for them. Nobody may rely on Rusterisk for emergency calls until that has been proven with a real phone line.
 
 ## Where it stands
 
@@ -12,7 +12,7 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 |---|---|
 | Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones, and the first that answers has the call. Groups ring all their members, and a call that nobody takes goes on to a colleague or a group. A phone can put a call on hold, without music so far |
 | How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
-| Lines to the outside, with numbers, opening hours, limits for what they cost, and emergency calls | Built, from the engine to the web pages, and tested with made-up providers. No line is in use yet, because each kind has to be tried with a real provider first |
+| Lines to the outside, with numbers, opening hours, limits for what they cost, and emergency calls | Built, from the engine to the web pages, and tested with made-up providers. No line has been tried with a real provider yet |
 | Transfer, music, voicemail, desk phones outside the office | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Works with the new engine, and both are tested together. Pushes are tested against a stand-in for the engine, which does not ask for them yet |
 | The program in front, which encrypts the web pages and the connections of desk phones outside the office | Built, and tested by itself with stand-ins for the engine and the server behind it. Only the compose file for an installation starts it, and that is not for use yet |
