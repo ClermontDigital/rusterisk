@@ -15,9 +15,9 @@ container healthy, and then asks Docker itself whether it is. So the images of t
 
 Only one of the three works at a time. Each takes a lock on the folder `/etc/rusterisk` (`flock`),
 and one that finds it taken says so and ends. A script that waits for a yes holds up no other one:
-it gives the lock back for that time, and looks again after the yes at what it has read before.
-Whatever else starts a container of this installation by itself has to take the same lock, and wait
-for it.
+it gives the lock back for that time, and looks again after the yes at what it has read before. It
+waits for the yes for 5 minutes. Whatever else starts a container of this installation by itself
+has to take the same lock, and wait for it.
 
 After `./back-server`, links in mails that were sent during the trial never work, and voicemail
 messages of the last 3 days that nobody has heard are mailed again.

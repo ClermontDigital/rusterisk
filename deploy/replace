@@ -29,7 +29,7 @@ if runs; then cuts=yes; hour='Not within an hour after a call to 000. '
 else cuts=no; hour=                                              # one that does not run has no call and no connection to lose
   case $code in 9|10) echo "A call to 000 is up. Nothing of $service runs, so starting it cuts no call and does not have to wait for that call." ;; *) echo "Nothing of $service runs, so starting it cuts no call." ;; esac; fi
 flock -u 9                                                       # not while a person is asked: a question that somebody has forgotten holds up nobody
-read -rp "${hour}Type yes: " answer; test "$answer" = yes
+began=$SECONDS; read -t 300 -rp "${hour}Type yes: " answer || { test $((SECONDS - began)) -lt 300 || next='Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'; false; }; test "$answer" = yes
 lock; next="Nothing was changed. .env names another image for $service now than at the question. Begin again, so that the way back is right."; test "$(sed -n "s/^$name=//p" .env)" = "$old"
 ask; next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; ! held || false
 next='Nothing was changed. The server or the engine has gone or come back since the question. Begin again, so that the question says what is known now.'
