@@ -224,6 +224,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             is_shut: false,
         },
         before: Before::default(),
+        early: Vec::new(),
         journal: test_support::journal(&disk),
         disk,
         used,
@@ -688,7 +689,10 @@ fn it_waits_a_few_seconds_for_a_port_that_somebody_else_has() {
     let (soon, too_late) = new_runtime().unwrap().block_on(both);
     let time = start.elapsed();
     assert!(matches!(soon, (Ok("open"), 0)), "{soon:?}");
-    assert!(matches!(too_late, (Err(StartError::Port { .. }), 2)), "{too_late:?}");
+    assert!(
+        matches!(too_late, (Err(StartError::Port { .. }), 2)),
+        "{too_late:?}"
+    );
     assert!((Duration::from_secs(2)..LONG).contains(&time), "{time:?}");
 }
 

@@ -88,6 +88,7 @@ fn restore_ben(world: &mut World) -> ContactId {
         contact: format!("sip:{BEN}@{BEN_AT}").into(),
         address: BEN_AT.parse().unwrap(),
         seconds_left: 300,
+        signed_with: signed_with(BEN, "ben's"),
     };
     world.act(|sip, now, out| sip.restore(now, vec![ben], out));
     let SignalEvent::Registered { contact, .. } = world.event() else {
