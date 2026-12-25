@@ -11,6 +11,7 @@ mod emergency;
 mod faults;
 mod kinds;
 mod lines;
+mod log;
 mod quiet;
 mod rounds;
 mod ways;

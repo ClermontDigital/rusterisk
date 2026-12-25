@@ -575,6 +575,7 @@ mod tests {
                 "AWAY_FROM_TIME",
                 "CATCH_UP",
                 "CLOCK",
+                "COMPLAIN_EVERY",
                 "DESCRIPTION",
                 "EVERY",
                 "GAP",

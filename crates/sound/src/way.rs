@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use types::{Net, Private, may_be_named};
+use types::{Net, Private, Unusable, may_be_named};
 
 /// A place is sure when a second is over since its first packet, and as many packets have come from
 /// there as sound needs in a second. Many can come at once, and a few say little.
@@ -22,12 +22,14 @@ pub enum Peer {
         local: Arc<[Net]>,
     },
     Line {
+        /// By the site. Too much can be in it, such as a whole office.
         networks: Vec<Net>,
         /// In a call to 000, the address that the line names counts as well, because it must not
         /// stay silent only because `networks` is not complete.
         is_emergency: bool,
-        /// Never one of these, whoever names it, and never one where phones are.
-        ours: [IpAddr; 2],
+        /// The addresses of this machine. Never one of these, also if it is in `networks`.
+        ours: Arc<[IpAddr]>,
+        /// Where phones are. A line can be there only if that is in `networks`.
         local: Arc<[Net]>,
     },
 }
@@ -45,15 +47,68 @@ impl Peer {
                 Some(address.unwrap_or(*signed_in_from))
             }
             Self::Line {
-                networks,
                 is_emergency,
                 ours,
                 local,
+                ..
             } => address.filter(|ip| {
                 let may_be = || may_be_named(*ip, ours, local, Private::Refused);
-                is_in(networks, *ip) || *is_emergency && may_be()
+                self.is_listed(*ip) || *is_emergency && may_be()
             }),
         }
+    }
+
+    /// Whether somebody has written down that it can be there. For a phone nobody has to.
+    ///
+    /// A line can be in a private network, such as an adapter in the office or a provider with a
+    /// connection of its own to us. But nothing in the list makes it one of our own addresses, or
+    /// one that no other machine has.
+    pub fn is_listed(&self, address: IpAddr) -> bool {
+        match self {
+            Self::Desk { .. } => true,
+            Self::Line { networks, .. } => is_in(networks, address) && self.can_be_listed(address),
+        }
+    }
+
+    /// Whether it would help to write it down.
+    fn can_be_listed(&self, address: IpAddr) -> bool {
+        match self {
+            Self::Desk { .. } => true,
+            Self::Line { ours, .. } => may_be_named(address, ours, &[], Private::Listed),
+        }
+    }
+
+    /// This machine has other addresses now.
+    pub fn is_not_at(&mut self, addresses: &Arc<[IpAddr]>) {
+        if let Self::Line { ours, .. } = self {
+            *ours = Arc::clone(addresses);
+        }
+    }
+
+    /// Whether this can stand in an SDP as its address, and what is wrong with it if not. A phone
+    /// can write anything.
+    ///
+    /// With 0.0.0.0 a line puts the call on hold, so it has to be up. In a call to 000 it can also
+    /// be any other address that does not count, if we know where the line is all the same.
+    pub fn may_say(
+        &self,
+        address: Option<IpAddr>,
+        is_up: bool,
+        is_found: bool,
+    ) -> Result<(), Unusable> {
+        let Self::Line { is_emergency, .. } = self else {
+            return Ok(());
+        };
+        let is_hold = address.is_some_and(|address| address.is_unspecified());
+        let is_good = match is_hold {
+            true => is_up,
+            false => self.named(address).is_some() || *is_emergency && is_found,
+        };
+        if is_good {
+            return Ok(());
+        }
+        let unlisted = address.filter(|address| self.can_be_listed(*address));
+        Err(unlisted.map_or(Unusable::Malformed, Unusable::Unlisted))
     }
 
     /// Where its sound goes as long as none has come from it. `named` is what `named` has given.
@@ -68,7 +123,7 @@ impl Peer {
     pub fn may_be_at(&self, address: IpAddr, named: Option<IpAddr>) -> bool {
         let is_known = match self {
             Self::Desk { signed_in_from, .. } => *signed_in_from == address,
-            Self::Line { networks, .. } => is_in(networks, address),
+            Self::Line { .. } => self.is_listed(address),
         };
         is_known || named == Some(address)
     }
@@ -114,8 +169,13 @@ impl Way {
     /// `None` as long as nothing has come in this round. But if nobody knows where a line is now,
     /// this is where it was before.
     pub fn found(&self) -> Option<SocketAddr> {
-        let before = || self.left.filter(|_| self.named.is_none());
-        self.found.or_else(before)
+        self.found.or_else(|| self.before())
+    }
+
+    /// Where a line was before it named an address that does not count. `None` if its last one
+    /// does.
+    pub fn before(&self) -> Option<SocketAddr> {
+        self.left.filter(|_| self.named.is_none())
     }
 
     /// Whether a packet from there is one of the phone.
@@ -124,10 +184,15 @@ impl Way {
     /// place that fits better to what the phone said takes over, but only until the first one is
     /// sure. Behind a router, the port that a phone named can belong to someone else, who could
     /// listen in like that at any time.
-    pub fn takes(&mut self, now: Duration, from: SocketAddr) -> bool {
+    ///
+    /// No router is in front of a line, so there the place that it has named takes over at any
+    /// time. Whoever forges a packet from there only brings our sound to where the line wants it.
+    /// Otherwise a late stream of an older call could keep the line out.
+    pub fn takes(&mut self, now: Duration, from: SocketAddr, is_line: bool) -> bool {
+        let is_open = is_line && self.named == Some(from) || !self.is_sure(now);
         match self.found {
             Some(found) if found == from => self.came = self.came.saturating_add(1),
-            Some(found) if self.is_sure(now) || self.fit(from) <= self.fit(found) => return false,
+            Some(found) if !is_open || self.fit(from) <= self.fit(found) => return false,
             None if self.left == Some(from) && self.fit(from) == 0 => {}
             _ => {
                 self.found = Some(from);

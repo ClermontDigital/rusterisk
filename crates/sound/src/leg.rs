@@ -27,9 +27,9 @@ use crate::{
 /// at once.
 const CATCH_UP: Duration = Duration::from_millis(100);
 
-/// After this long without a packet for it, a line hears silence, if it may not be left without
-/// any. On Wi-Fi, packets of a phone can come some hundred milliseconds late and then all at once.
-/// Behind silence they would be heard later than they are, and each time later still.
+/// After this long without a packet for it, a line hears silence. On Wi-Fi, packets of a phone can
+/// come some hundred milliseconds late and then all at once. Behind silence they would be heard
+/// later than they are, and each time later still.
 const GAP: Duration = Duration::from_secs(1);
 
 /// What a leg does by the clock.
@@ -114,6 +114,21 @@ struct Named {
     reports: Option<SocketAddr>,
 }
 
+/// An address where a line wants its sound, although it does not count as one of its networks.
+#[derive(Debug, Clone, Copy)]
+pub struct Stray {
+    pub address: IpAddr,
+    /// It counts all the same.
+    pub is_used: bool,
+}
+
+impl Stray {
+    fn unused(address: IpAddr) -> Self {
+        let is_used = false;
+        Self { address, is_used }
+    }
+}
+
 /// The port to send from, where to, and what.
 pub type Packet = (u16, SocketAddr, Vec<u8>);
 
@@ -130,8 +145,8 @@ pub struct Leg {
     is_ready: bool,
     /// So many bytes of silence are still to come before the first clip.
     silence: usize,
-    /// When a line hears silence next, unless something else has come for it. `None` if it does not
-    /// need any.
+    /// When a line hears silence next, unless something else has come for it. `None` for a phone,
+    /// and until both have agreed.
     fill_at: Option<Duration>,
     /// When the last packet of the other phone was passed on to it.
     passed_at: Option<Duration>,
@@ -149,7 +164,7 @@ pub struct Leg {
     port: u16,
     /// Our address, as this phone or line is told.
     ours: IpAddr,
-    peer: Peer,
+    pub peer: Peer,
     session: u32,
     version: u32,
     /// The last thing that we said.
@@ -169,6 +184,8 @@ pub struct Leg {
     /// The phone has begun this round, nobody can use what it offers, and no other has begun since.
     useless: Option<OfferId>,
     named: Option<Named>,
+    /// The last one, until the log has it.
+    pub stray: Option<Stray>,
     /// What the phone does, as far as the exchange knows.
     direction: Direction,
     sound: Way,
@@ -218,6 +235,7 @@ impl Leg {
             earlier: None,
             useless: None,
             named: None,
+            stray: None,
             direction: Direction::BOTH,
             sound: Way::default(),
             reports: Way::default(),
@@ -324,20 +342,14 @@ impl Leg {
         Duration::from_millis(length.into())
     }
 
-    /// Whether it hears silence when there is nothing else for it. Each line does until the phone
-    /// has said something, because a firewall in front of us lets its sound in only from where we
-    /// have sent some. In a call to 000 a line does all the time, also while the caller is on hold:
-    /// whoever has answered must not take the silence for the end of the call.
-    fn needs_silence(&self) -> bool {
-        match self.peer {
-            Peer::Desk { .. } => false,
-            Peer::Line { is_emergency, .. } => is_emergency || self.passed_at.is_none(),
-        }
-    }
-
+    /// A line hears silence whenever there is nothing else for it, also while the phone is muted or
+    /// holds the call. A firewall in front of us lets its sound in only from where we have sent
+    /// some, some providers end a call without sound after a while, and whoever has answered at 000
+    /// must not think that nobody is there any more.
+    ///
     /// From the moment when both have agreed, which can be before somebody is there.
     pub fn begins_to_fill(&mut self, now: Duration) {
-        if self.fill_at.is_none() && self.needs_silence() && self.has_agreed() {
+        if self.fill_at.is_none() && self.is_line() && self.has_agreed() {
             self.fill_at = Some(now);
         }
     }
@@ -392,9 +404,13 @@ impl Leg {
         if id.by == Side::Us && like.is_some_and(|like| self.suits(like)) {
             return Err(Problem::NoNews);
         }
-        let keeps_keys = like.is_some_and(Self::holds);
-        let agreed = self.agreed_formats().filter(|_| keeps_keys);
-        let formats = Formats::to_offer(like.and_then(Self::can), agreed);
+        // Some phones leave keys out only as long as they hold the call, and this one keeps its own
+        // for that time. And one that asks for our offer cannot say that it wants them back.
+        let agreed = self.agreed_formats();
+        let has_them = agreed.is_some_and(|formats| formats.has(Codec::Digits));
+        let keeps_them = has_them && like.is_some_and(Self::holds);
+        let may_want_them = id.by == Side::Them && like.is_some_and(|it| !it.leaves_keys_out());
+        let formats = Formats::to_offer(like.and_then(Self::can), keeps_them || may_want_them);
         self.say(formats, like)
     }
 
@@ -409,7 +425,8 @@ impl Leg {
     /// them out itself, because then it says so when it wants them again.
     ///
     /// A phone that holds the call is never asked because of keys. It could end that by its answer,
-    /// though nobody has pressed anything.
+    /// though nobody has pressed anything. And a line never has to give up its own: it can also say
+    /// no, or hang up, only so that nobody hears a tone that hardly any line sends.
     fn suits(&self, other: &Self) -> bool {
         let agreed = self.current();
         let agreed = agreed.filter(|round| round.is_agreed() && !round.is_left);
@@ -435,7 +452,7 @@ impl Leg {
         let has_sound = answer.are_heard_by(others) && (is_waiting || others.are_heard_by(answer));
         let has_keys = |formats: &Formats| formats.has(Codec::Digits);
         let keeps_keys = match (has_keys(answer), has_keys(others)) {
-            (true, false) => other.holds(),
+            (true, false) => self.is_line() || other.holds(),
             (false, true) => round.leaves_keys_out(),
             _ => true,
         };
@@ -448,9 +465,22 @@ impl Leg {
         wants.is_some_and(|theirs| theirs.direction != Direction::BOTH)
     }
 
+    /// If a line moves to where we may not send its sound, it hears a no, and both go on as before.
+    /// Otherwise it would go on from there, and neither side would hear the other. But whoever is
+    /// connected with 000 must not risk that the line hangs up, so there we say yes and send our
+    /// sound to where the line was.
     pub fn take_offer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
-        let round = self.begin(id, Side::Them)?;
-        round.theirs = Some(sdp::read(sdp.as_str()).map_err(Problem::Unusable)?);
+        self.begin(id, Side::Them)?;
+        let theirs = sdp::read(sdp.as_str()).map_err(Problem::Unusable)?;
+        let is_up = self.before.as_ref().is_some_and(Round::is_agreed);
+        let is_found = is_up || self.sound.found().is_some();
+        if let Err(why) = self.peer.may_say(theirs.address, is_up, is_found) {
+            self.stray = theirs.address.map(Stray::unused);
+            return Err(Problem::Unusable(why));
+        }
+        if let Some(round) = &mut self.round {
+            round.theirs = Some(theirs);
+        }
         Ok(())
     }
 
@@ -484,11 +514,11 @@ impl Leg {
 
     /// Can come twice for one offer as well, and the last one counts.
     ///
-    /// Whoever calls a line is connected with it by this. So it has to say where it wants its
-    /// sound, and that has to be a place where we may send it. Only a call that is up already can
-    /// be put on hold with 0.0.0.0 in place of that.
+    /// Whoever calls a line is connected with it by this. So we have to know where it wants its
+    /// sound, and that has to be a place where we may send it.
     pub fn take_answer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
         let is_up = self.before.as_ref().is_some_and(Round::is_agreed);
+        let is_found = self.sound.found().is_some();
         let round = go_on(&mut self.round, id, Side::Us)?;
         let ours = round.ours.as_ref().ok_or(Problem::OutOfOrder)?;
         let theirs = sdp::read(sdp.as_str()).and_then(|mut theirs| {
@@ -496,11 +526,9 @@ impl Leg {
             if !theirs.formats.has_sound() {
                 return Err(Unusable::NoCommonCodec);
             }
-            let address = theirs.address;
-            let holds = is_up && address.is_some_and(|address| address.is_unspecified());
-            if self.peer.named(address).is_none() && !holds {
-                tell_of(self.id, address);
-                return Err(Unusable::Malformed);
+            if let Err(why) = self.peer.may_say(theirs.address, is_up, is_found) {
+                self.stray = theirs.address.map(Stray::unused);
+                return Err(why);
             }
             Ok(theirs)
         });
@@ -585,10 +613,10 @@ impl Leg {
         if named != self.named {
             self.named = named;
             let theirs = self.theirs().filter(|it| it.direction.hears);
-            if named.is_some_and(|named| named.sound.is_none())
-                && let Some(theirs) = theirs
-            {
-                tell_of(self.id, theirs.address);
+            let address = theirs.and_then(|theirs| theirs.address);
+            if let Some(address) = address.filter(|it| !self.peer.is_listed(*it)) {
+                let is_used = named.is_some_and(|named| named.sound.is_some());
+                self.stray = Some(Stray { address, is_used });
             }
             self.sound.begin(named.and_then(|named| named.sound));
             self.reports.begin(named.and_then(|named| named.reports));
@@ -652,10 +680,20 @@ impl Leg {
         self.current()?.theirs.as_ref()
     }
 
-    /// The last thing that this phone said about itself, also in a round that is not agreed yet.
-    fn wants(&self) -> Option<&Theirs> {
+    /// The newest round in which this phone has said something, also if it is not agreed yet.
+    fn last_heard(&self) -> Option<&Round> {
         let mut rounds = self.round.iter().chain(&self.before);
-        rounds.find_map(|round| round.theirs.as_ref())
+        rounds.find(|round| round.theirs.is_some())
+    }
+
+    /// The last thing that this phone said about itself.
+    fn wants(&self) -> Option<&Theirs> {
+        self.last_heard()?.theirs.as_ref()
+    }
+
+    /// Whether it has no keys because it wants none, and not because it was offered none.
+    fn leaves_keys_out(&self) -> bool {
+        self.last_heard().is_some_and(Round::leaves_keys_out)
     }
 
     /// What this phone can hear, if it has said so.
@@ -715,7 +753,10 @@ impl Leg {
     /// Gives the usual form of the sender. `None` if the packet is not from this phone or line.
     fn sender(&self, from: SocketAddr, packet: &[u8]) -> Option<SocketAddr> {
         let address = from.ip().to_canonical();
-        let is_known = self.peer.may_be_at(address, self.named_address());
+        // Ours still goes to where a line was, so that is also from where it is heard.
+        let before = || self.sound.before().map(|before| before.ip());
+        let named = self.named_address().or_else(before);
+        let is_known = self.peer.may_be_at(address, named);
         let is_good = is_known && from.port() != 0 && packet.len() <= SOUND_PACKET_BYTES;
         is_good.then(|| SocketAddr::new(address, from.port()))
     }
@@ -725,7 +766,7 @@ impl Leg {
         let from = self.sender(from, packet)?;
         let (header, sound) = Header::read(packet)?;
         // What others send does not use up what this phone may send.
-        if !self.sound.takes(now, from) || self.is_too_much(now) {
+        if !self.sound.takes(now, from, self.is_line()) || self.is_too_much(now) {
             return None;
         }
         // Whatever is in it, the phone is there.
@@ -782,7 +823,6 @@ impl Leg {
         converter.convert(packet.get_mut(HEADER..)?);
         self.silence = 0;
         self.passed_at = Some(now);
-        self.fill_at = self.fill_at.filter(|_| self.needs_silence());
         Some((self.port, to, packet))
     }
 
@@ -791,7 +831,7 @@ impl Leg {
     pub fn take_report(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) {
         if let Some(from) = self.sender(from, packet)
             && let Some(clock) = rtcp::read(packet)
-            && self.reports.takes(now, from)
+            && self.reports.takes(now, from, self.is_line())
         {
             self.heard_at = now;
             if let Some(clock) = clock {
@@ -827,17 +867,6 @@ impl Leg {
         let us = (self.outgoing.source(), self.name);
         let packet = rtcp::write(now, us, sent, heard, is_last);
         Some((self.port + 1, to, packet))
-    }
-}
-
-/// The networks of a line that somebody has forgotten to write down are found by this.
-fn tell_of(leg: LegId, address: Option<IpAddr>) {
-    if let Some(address) = address {
-        tracing::warn!(
-            ?leg,
-            %address,
-            "a line wants its sound at an address that is not in its networks"
-        );
     }
 }
 
