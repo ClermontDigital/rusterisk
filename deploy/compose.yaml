@@ -75,6 +75,8 @@ services:
     image: ${PHONES_IMAGE}
     user: "10004:10004"
     networks: [phones]
+    # A front asks for no name. So its questions end in its own container.
+    dns: ["127.0.0.1"]
     environment:
       # Without its name it does not run.
       RUSTERISK_PHONES_NAME: ${RUSTERISK_PHONES_NAME:-}
@@ -119,6 +121,8 @@ services:
     image: ${WEB_IMAGE}
     user: "10003:10003"
     networks: [web]
+    # A front asks for no name. So its questions end in its own container.
+    dns: ["127.0.0.1"]
     environment:
       RUSTERISK_NAME: ${RUSTERISK_NAME:-}
       # It shows the proof for a certificate of either name.
