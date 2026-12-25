@@ -42,7 +42,8 @@ pub const TICKET_TIME: Duration = MINUTE;
 
 pub const PASSWORD_CHARACTERS: usize = 32;
 pub const CHALLENGE_TIME: Duration = Duration::from_secs(5 * 60);
-/// How many challenges are remembered for each device, with their counters.
+/// How many challenges are remembered for each device, and for each stranger who calls for help,
+/// with their counters.
 pub const CHALLENGES_PER_DEVICE: usize = 8;
 /// After this many failures within `FAILURES_WITHIN`, a device gets one answer in `FAILED_WAIT` at
 /// that address.
@@ -125,10 +126,14 @@ pub const STRANGER_LEGS_WITHOUT_LIST: usize = 22;
 /// New calls: for a device, twice, and for all strangers.
 pub const EMERGENCY_DIALS_PER_SECOND: usize = 20;
 pub const DIALS_PER_SECOND_OF_STRANGER: usize = 2;
+/// A stranger who has had one within `STRANGER_IS_NEW_AFTER` gets another one only while fewer than
+/// this many of all strangers were taken in that second. The others have all 20.
+pub const DIALS_PER_SECOND_OF_KNOWN_STRANGERS: usize = EMERGENCY_DIALS_PER_SECOND / 2;
+pub const STRANGER_IS_NEW_AFTER: Duration = Duration::from_secs(30);
 /// How many strangers are counted one by one, on local networks and over TLS each. The exchange and
 /// signalling both have such a table. If it is full, whoever has a place keeps it, a new one counts
 /// only together with all others, and nobody loses a call. Estimated, not measured: about 0.7 KB
-/// for each in the exchange, and 0.3 in signalling. That is 2 MB when all these tables are full. If
+/// for each in the exchange, and 0.5 in signalling. That is 2.5 MB when all these tables are full. If
 /// all strangers and all devices have hung up on a call within a minute, `Redials` in the exchange
 /// takes up to 1.4 MB more.
 pub const STRANGERS_COUNTED: usize = DEVICES;
