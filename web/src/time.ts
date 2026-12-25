@@ -72,12 +72,15 @@ export function playingTime(seconds: number): string {
   return `${count(minutes, "minute")}${rest === 0 ? "" : ` ${count(rest, "second")}`}`;
 }
 
+/** When the day of that moment began, by the calendar of this computer. */
+export function startOfDay(time: number): number {
+  return new Date(time).setHours(0, 0, 0, 0);
+}
+
 /** "Today", "Yesterday" or the date, by the calendar of this computer. */
 export function day(at: string, now: number): string {
-  const start = (time: number) => new Date(time).setHours(0, 0, 0, 0);
-  const then = start(Date.parse(at));
   // Rounded, because a day with a clock change has 23 or 25 hours.
-  const days = Math.round((start(now) - then) / DAY);
+  const days = Math.round((startOfDay(now) - startOfDay(Date.parse(at))) / DAY);
   if (days === 0) return "Today";
   if (days === 1) return "Yesterday";
   return new Intl.DateTimeFormat(undefined, { dateStyle: "full" }).format(new Date(at));

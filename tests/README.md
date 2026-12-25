@@ -51,7 +51,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | 2 | Two phones call each other and hear each other. Whoever gives up, declines or is not there costs nothing | `2a` to `2j`. office: `calls.rs` |
 | Way | A call that nobody takes goes where the site says, in at most five steps. Nobody rings in a circle or without an end, not even with a site that breaks the rules | calls: `a_call_that_nobody_takes_goes_on`, `a_circle_has_an_end`, `what_cannot_be_done_yet_ends_the_call`. link: `circles`, `how_far_a_call_can_go`. office: `a2k_a_call_that_nobody_takes_goes_on` |
 | Groups | All phones of all members who are here ring at once, but never the one that calls | calls: `a_group_rings_all_members_who_are_here`, `a_large_group` |
-| Hold | Whoever holds a call, goes on or moves its sound agrees on that with the engine alone. The other phone is asked only when a codec goes that it may send | `t1`, `t2`, `t9`. office: `hold_and_resume`, `the_sound_of_a_phone_moves`, `another_codec_needs_both_phones` |
+| Hold | Whoever holds a call, goes on or moves its sound agrees on that with the engine alone. The same goes for its kind of G.711. The other phone is asked only when packets need another length | `t1`, `t2`, `t9`. office: `hold_and_resume`, `the_sound_of_a_phone_moves`, `whoever_changes_the_kind_of_g711_does_that_alone`, `longer_packets_need_both_phones` |
 | 4 | A wrong password gets nothing, and nobody learns which phones there are | `4`. office: `a4_a_wrong_password_and_an_unknown_phone_look_alike` |
 | 5 | Nobody calls without the password of a phone | `5`. office: `a5_nobody_calls_without_the_password` |
 | A1 | A message has at most 8 KB and 100 headers, and only what is needed of it is kept | `h2`. sip: `packets_have_a_largest_size`, `messages_have_a_largest_number_of_headers`, `what_a_phone_has_received_is_not_kept` |
@@ -77,7 +77,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | R3 | An answer that crosses our `CANCEL` leaves no call behind | office: `a2f_the_caller_gives_up_as_the_phone_answers`, `a2g_the_answer_comes_as_the_time_runs_out` |
 | R4 | Of two phones that answer, one has the call | `2h`. office: `a2h_three_phones_and_two_answer_at_once` |
 | R5 | A lost `ACK` or 200 comes again. If it never comes, the call is over after 32 seconds. A phone need not wait for it before it wants the next thing | `t4`. races: `r5_a_message_is_lost_a_few_times`, `r5_nobody_ever_confirms`, `a_change_right_after_the_answer`, `a_change_right_after_another_one` |
-| R6 | After 1,000 times hold and resume, now and then with another codec, there is as much of everything as before | races: `r6_hold_and_resume_a_thousand_times` |
+| R6 | After 1,000 times hold and resume, now and then with packets of another length, there is as much of everything as before | races: `r6_hold_and_resume_a_thousand_times` |
 | R7 | Both may hang up at once. Every `BYE` gets a reply (`r7_both_hang_up_a_moment_apart`), and ours waits for the `ACK` (`hanging_up_right_after_the_answer`) | races: these two |
 | Hostile | Every case of RFC 4475 gets the right reply or none, nonsense as fast as it goes disturbs no call, and no bytes stop a parser | `h1`, `h2`. office: `every_case_of_rfc_4475_while_two_phones_talk`. The jobs "Five minutes" |
 | Together | The engine and the server find each other again by themselves, whichever of them was stopped, killed or away. Calls go on meanwhile, unless the engine is killed | `b1`, `b4`, `b5`, `b11`, `b12` |
@@ -88,8 +88,8 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Together | A database that another program holds does not end the server. One that is stuck does, and Docker starts it again | `b9`, `b10` |
 | Journal | Each call gets into the database once, wherever the server is killed. If the engine is killed, only calls can be missing that ended in the moment before or that waited in memory | `d1`, `d2`, `d4` to `d6`, `d8`, `d9` |
 | Journal | What is damaged or gone on the engine's disk costs only what was in it. The engine begins with the rest, and the server brings the site | `d10`. engine: `a_fault_costs_only_the_line_that_it_is_in`, `without_its_names_the_journal_begins_anew_and_removes_nothing` |
-| Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
-| Front | The program in front ends TLS, says in one line who is calling, and copies bytes. A wrong name sees no certificate. Nobody holds more than a place, and no more memory than a test has counted. A new certificate is used without a restart. One connection passes on only so much in a round, and the log never waits for whoever reads it | front: all of `tests/program.rs`, and the tests beside its code. Its image and its limits: `tests/container.rs` and `tests/limits.rs`, in the job "Front image and limits". Before the real server: `b14` to `b16`, and all others of `--both` and `--disks` |
+| Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t9` |
+| Front | The program in front ends TLS, says in one line who is calling, and copies bytes. A wrong name sees no certificate. Nobody holds more than a place, and no more memory than a test has counted. Whoever hangs up in the middle gives the place back at once. Whoever comes while the server is away waits for it for 5 seconds. Whoever does not read has no place any more after 40 seconds. When a full front ends, the server has room for as many others within a second. A new certificate is used without a restart. One connection passes on only so much in a round, the kernel keeps nothing of a connection that the front has let go of, and the log never waits for whoever reads it | front: all of `tests/program.rs` and `tests/hook.rs`, and the tests beside its code. Its image and its limits: `tests/container.rs` and `tests/limits.rs`, in the job "Front image and limits". Before the real server: `b14` to `b22`, and all others of `--both` and `--disks` |
 | Release | A release has no numbers that break it on purpose, and does not come without the sentence for 000. An engine with those numbers says so | calls: `numbers_that_break_something_do_not_exist`. engine: `a_fault_that_comes_again_and_again_does_not_fill_the_log`, and a step of the job "Engine faults" |
 
 When a test fails, its message and the logs of the programs are printed, and everyone
@@ -107,10 +107,11 @@ as its own user, without rights, with 128 MB and one processor. So the tests ask
 as a browser does, with TLS and by its name, and trust an authority that `run.sh` makes for
 the run. The front says in one line where a connection comes from, and the server counts,
 limits and records the tests by that address (`b2`). All tests of a run are one container and
-so one client. Only the crowds of `b14` and `b16` are several. A front takes 20 new connections
-in a second from one address, and a store of 64 more, so the tests keep theirs open. While the
-server is away, the front holds a new connection for 5 seconds, and lets it go then. The front
-for desk phones starts as well (`b15`), but the engine has no socket for it yet.
+so one client. Only the crowds, from `b14` on, are several, and in `b22` everybody in them has an
+address of their own. A front takes 20 new connections in a second from one address, and a store
+of 64 more, so the tests keep theirs open. While the server is away, the front holds a new
+connection for 5 seconds, and lets it go then. The front for desk phones starts as well (`b15`),
+but the engine has no socket for it yet.
 
 The tests of the server itself have an engine that is made up. What only those show,
 because the real one takes hours for it or cannot do it yet: the longer waits for a

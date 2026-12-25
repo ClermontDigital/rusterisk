@@ -189,9 +189,26 @@ export interface RecoveryCodes {
   recovery_codes: string[];
 }
 
+/** A call to emergency services, or an attempt to make one. */
+export interface EmergencyCall {
+  /** Null when nobody can say when it was. */
+  at: string | null;
+  /** How many calls have no entry of their own, and for how many of those a line was tried. */
+  more: number;
+  more_tried: number;
+  /**
+   * How many answered calls had the entry left out that says so. They are no part of `more`, and
+   * some can be missing. A server may not say.
+   */
+  more_connected?: number;
+}
+
 export interface AuditEntry {
   id: number;
+  /** When it was written down. A call can have been up to 20 minutes before that. */
   at: string;
+  /** Whether that is later than it can be, by the server's clock. A server may not say. */
+  clock_wrong?: boolean;
   refused: boolean;
   action: string;
   who: { kind: string; name: string | null };
@@ -200,7 +217,12 @@ export interface AuditEntry {
   device: string | null;
   account: string | null;
   number: string | null;
+  /** Null for all that is not about such a call, and when the server knows no more about one. */
+  call?: EmergencyCall | null;
 }
+
+/** Which entries of the record: these, or all. */
+export type Only = "emergencies" | null;
 
 export interface AuditPage {
   entries: AuditEntry[];
@@ -518,11 +540,14 @@ export const api = {
   deleteMessage: (number: string, id: string) =>
     request<void>("DELETE", `voicemail/${seg(id)}`, { shownBy: voicemailOf(number) }),
 
-  audit: (before: number | null, background = false, signal?: AbortSignal) =>
-    request<AuditPage>("GET", before === null ? "audit" : `audit?before=${before}`, {
-      background,
-      signal,
-    }),
+  /** The newest entries, or the newest of those before one. */
+  audit: (only: Only, before: number | null, background = false, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (only !== null) query.set("only", only);
+    if (before !== null) query.set("before", String(before));
+    const path = String(query) === "" ? "audit" : `audit?${query}`;
+    return request<AuditPage>("GET", path, { background, signal });
+  },
 
   accounts: (background: boolean, signal?: AbortSignal) =>
     request<Account[]>("GET", "accounts", { background, signal }),
