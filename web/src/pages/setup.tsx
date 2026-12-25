@@ -2,13 +2,12 @@ import { useState } from "react";
 
 import { ApiError, api, type Enrolment } from "../api.ts";
 import { AddAuthenticator, type LastStep, useLastStep } from "../ui/authenticator.tsx";
-import { Dialog } from "../ui/dialog.tsx";
 import { Field, FormError, PasswordField, Submit } from "../ui/form.tsx";
 import { FrontPage } from "../ui/front-page.tsx";
 import { useAction } from "../ui/hooks.ts";
 import { Link, PageTitle } from "../ui/navigation.tsx";
 import { NotEncrypted } from "../ui/not-encrypted.tsx";
-import { useShowOnce } from "../ui/once.tsx";
+import { useOnce } from "../ui/once.tsx";
 import { RecoveryCodesList } from "../ui/recovery-codes.tsx";
 
 const STEPS = ["Name and password", "Authenticator", "Recovery codes"];
@@ -28,7 +27,7 @@ interface Props {
 }
 
 export function SetupPage({ isFirst, onDone, onCodesLost }: Props) {
-  const showOnce = useShowOnce();
+  const once = useOnce();
   const [step, setStep] = useState<Step>({ at: 0 });
   const [ended, setEnded] = useState<unknown>(null);
   const title = isFirst ? "Set up Rusterisk" : "Set up your account";
@@ -37,17 +36,15 @@ export function SetupPage({ isFirst, onDone, onCodesLost }: Props) {
 
   const showCodes = (name: string, codes: string[]) => {
     setStep({ at: 2 });
-    showOnce((close) => (
-      <Dialog title="Save your recovery codes">
-        <RecoveryCodesList
-          account={name}
-          codes={codes}
-          onDone={() => {
-            close();
-            onDone();
-          }}
-        />
-      </Dialog>
+    once.show("Save your recovery codes", (close) => (
+      <RecoveryCodesList
+        account={name}
+        codes={codes}
+        onDone={() => {
+          close();
+          onDone();
+        }}
+      />
     ));
   };
   const startAgain = (error: unknown, unanswered: boolean) => {

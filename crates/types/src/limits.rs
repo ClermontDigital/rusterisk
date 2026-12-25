@@ -90,10 +90,11 @@ pub const ENDED_BYTES: usize = 4 * KB;
 pub const ENDED_TIME: Duration = Duration::from_secs(32);
 pub const ENDED_CALLS: usize = 500;
 
-// Calls to emergency services. Three are counted apart in all that follows: a device at the address
-// where it is signed in, the same device at all its other addresses together, and a stranger. That
-// is an address from which nobody has signed in, or over TLS the name of a phone that was given.
-// "All strangers" are two counts as well: those on local networks, and those over TLS.
+// Calls to emergency services. Three are counted apart in all that follows: a device at its home,
+// the same device at all its other addresses together, and a stranger. That is an address from
+// which nobody has signed in, or over TLS the name of a phone that was given. An app or a browser
+// counts once, wherever it is. "All strangers" are two counts as well: those on local networks, and
+// those over TLS.
 
 /// For a device, twice: see above.
 pub const EMERGENCY_CALLS_PER_DEVICE: usize = 2;
@@ -395,6 +396,19 @@ pub const MEMORY_BYTES: usize = 512 * MB;
 pub const QUEUE_MESSAGES: usize = 2048;
 pub const EMERGENCY_QUEUE_MESSAGES: usize = 512;
 
+// Orders for certificates.
+
+/// Of `state.json`.
+pub const CERTIFICATE_STATE_BYTES: usize = 4 * KB;
+/// After the first orders that bring no certificate.
+pub const CERTIFICATE_PAUSES: [Duration; 3] = [
+    MINUTE,
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(100 * 60),
+];
+/// And after each one from then on.
+pub const CERTIFICATE_PAUSE: Duration = DAY;
+
 pub const PHONE_PORT: u16 = 5060;
 /// Each trunk has one of its own as long as it exists.
 pub const TRUNK_PORTS: RangeInclusive<u16> = 5062..=5081;
@@ -497,7 +511,10 @@ mod tests {
     /// What a protocol says, or what matters to nobody outside the file. Everything else belongs in
     /// this one.
     const OF_THEIR_OWN: [(&str, &[&str]); 4] = [
-        ("calls", &["CHECK_EVERY", "ROUND_TIME", "TRIES"]),
+        (
+            "calls",
+            &["CHECK_EVERY", "COMPLAIN_EVERY", "ROUND_TIME", "TRIES"],
+        ),
         (
             "sip",
             &[

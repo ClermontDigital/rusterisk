@@ -526,7 +526,7 @@ mod tests {
     use std::future::{pending, ready};
 
     use sip::Home;
-    use types::{ContactState, Dialled, Registration, Timestamp};
+    use types::{ContactState, Dialled, Registration, Timestamp, WayIn};
 
     use super::*;
     use crate::{
@@ -706,7 +706,7 @@ mod tests {
         let from = [
             (Caller::Device(device(1)), [192, 168, 1, 5], true),
             (Caller::Device(device(1)), there, false),
-            (Caller::Stranger, there, false),
+            (Caller::Stranger(WayIn::LocalNetwork), there, false),
         ];
         from.map(|(by, address, is_at_home)| {
             let entry = Entry::Emergency {
@@ -988,7 +988,7 @@ mod tests {
             bench.says(SignalEvent::Called {
                 leg: called,
                 record: record(),
-                from: Caller::Stranger,
+                from: Caller::Stranger(WayIn::LocalNetwork),
                 address: HERE.into(),
                 is_at_home: false,
                 dialled: Dialled::parse("000").unwrap(),

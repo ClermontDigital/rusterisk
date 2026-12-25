@@ -1653,7 +1653,7 @@ fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
 #[test]
 fn calls_of_strangers_and_of_a_line_take_no_room_from_others() {
     let line = |n| types::Caller::Trunk(TrunkId(n));
-    for peer in [types::Caller::Stranger, line(1)] {
+    for peer in [types::Caller::Stranger(types::WayIn::LocalNetwork), line(1)] {
         let mut world = World::new();
         let (bens, _) = talk_to_ben(&mut world, 1);
         world.end(bens, Cause::HungUp);

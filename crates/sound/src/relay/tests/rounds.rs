@@ -406,6 +406,47 @@ fn nobody_hears_a_codec_that_he_has_given_up() {
     }
 }
 
+/// Also if both have agreed on another port in this round, and in every kind of call.
+#[test]
+fn a_second_answer_that_fails_leaves_the_first_one() {
+    let no_codec = Unusable::NoCommonCodec;
+    for lane in [Lane::Ordinary, Lane::Emergency] {
+        let [a, b, c] = [A, B, C].map(|leg| LegId { lane, ..leg });
+        let mut bench = Bench::new([10000, 10002, 10004]);
+        bench.call_between([a, b], "8", "8");
+        bench.open(c, C_IP);
+        bench.take_offer(c, &sdp(C_IP, 6000, "0"));
+
+        // Ours, because it should be like that of a phone that knows another codec.
+        let offer = take_offer(a, their(1), &sdp(A_IP, 7000, "8"));
+        assert_eq!(bench.order(offer), []);
+        bench.ours(a, their(1), Some(b));
+        bench.hear_each_other(7000, 6000);
+        let events = bench.order(make(a, their(1), Some(c)));
+        assert_eq!(events, unusable(a, their(1), no_codec));
+        bench.hear_each_other(7000, 6000);
+
+        // And the one of the phone.
+        let [good, useless] = ["8", "18"].map(|formats| sdp(B_IP, 7100, formats));
+        let answer = |n, sdp: &str| take_answer(b, our(n), sdp);
+        let is_useless = |n| unusable(b, our(n), no_codec);
+        bench.ours(b, our(1), None);
+        assert_eq!(bench.order(answer(1, &good)), []);
+        bench.hear_each_other(7000, 7100);
+        assert_eq!(bench.order(answer(1, &useless)), is_useless(1));
+        bench.hear_each_other(7000, 7100);
+        // It goes by what it said last, so it is asked again. If that is good, it need not be.
+        bench.ours(b, our(2), Some(a));
+        assert_eq!(bench.order(answer(2, &useless)), is_useless(2));
+        bench.ours(b, our(3), Some(a));
+        assert_eq!(bench.order(answer(3, &good)), []);
+        assert_eq!(bench.order(answer(3, &useless)), is_useless(3));
+        assert_eq!(bench.order(answer(3, &good)), []);
+        assert_eq!(bench.order(make(b, our(4), Some(a))), no_news(b, our(4)));
+        bench.hear_each_other(7000, 7100);
+    }
+}
+
 /// It goes by its own answer, whatever we think of that. So the next offer is made in any case.
 #[test]
 fn a_phone_that_gave_a_useless_answer_is_asked_again() {
