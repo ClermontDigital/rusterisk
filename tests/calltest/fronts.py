@@ -32,6 +32,8 @@ FRONT_MB = 64
 # only what they have sent, that would be 5 at most. The first run had 20.
 WAITS_MB = 15
 NEWCOMER_WAITS = 1  # seconds
+# After 5 it would count as sick. In the first run, the server needed less than 0.04.
+HEALTHY_WITHIN = 1  # second
 BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
 ENGINE_AWAY = 5  # seconds that a front waits for whoever is behind it
@@ -53,12 +55,8 @@ def every_place_is_taken(office, again):
         host("watch")
         host("clients", "crowd", str(CROWD), "front", asset, str(UNFINISHED))
         wait_until_every_place_is_taken()
-        newcomer, started = Office(), time.monotonic()
-        status, _ = newcomer.ask("GET", asset)
-        took = time.monotonic() - started
-        check(status == 200, f"somebody else gets {status}")
-        check(took < NEWCOMER_WAITS, f"somebody else waits {took:.1f} s for a page")
-        host("healthcheck", "server")
+        took = somebody_else("front", asset)
+        front, server = healthcheck("front"), healthcheck("server")
         ended, ended_at = states(), time.time()
     finally:
         host("clients-go")
@@ -68,8 +66,29 @@ def every_place_is_taken(office, again):
     detail = memory(since, until, ended_at)
     office.agree(again)
     return (f"all {PLACES} and {UNFINISHED} were taken for {seconds:.1f} s, by clients that ask for "
-            f"{size} bytes again and again\nsomebody else had a page after {took * 1000:.0f} ms\n"
-            f"{detail}")
+            f"{size} bytes again and again\nsomebody else had a page after {took * 1000:.0f} ms. To "
+            f"Docker, the front said after {front * 1000:.0f} ms that it is well, and the server after "
+            f"{server * 1000:.0f}\n{detail}")
+
+
+def somebody_else(front, path):
+    """Asks on a connection of its own. Returns how long that took."""
+    newcomer, started = Office(front), time.monotonic()
+    status, _ = newcomer.ask("GET", path)
+    took = time.monotonic() - started
+    newcomer.hang_up()
+    check(status == 200, f"somebody else gets {status}")
+    check(took < NEWCOMER_WAITS, f"somebody else waits {took:.1f} s for a page")
+    return took
+
+
+def healthcheck(who):
+    """Returns how long it took, together with what Docker needs to start the program that asks."""
+    started = time.monotonic()
+    host("healthcheck", who)
+    took = time.monotonic() - started
+    check(took < HEALTHY_WITHIN, f"the {who} says only after {took:.1f} s that it is well")
+    return took
 
 
 def states():
