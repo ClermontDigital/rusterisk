@@ -1812,7 +1812,14 @@ fn the_journal_has_the_beginning_and_the_end() {
 #[test]
 fn the_journal_says_who_has_called() {
     let removed = device("999", 9);
-    let (trunk, stranger) = (TrunkId(1), link::Party::Stranger);
+    let trunk = TrunkId(1);
+    let stranger = link::Party::Stranger(WayIn::LocalNetwork);
+    let named = |extension, n| {
+        let given = GivenName::new(device(extension, n));
+        link::Party::Stranger(WayIn::Tls(given))
+    };
+    let home = place("101", 1).address;
+    let (direct, front) = (Where::Direct(home), Where::Front(home));
     let shown = |number: Option<&str>| {
         let number = number.map(Into::into);
         Some(Shown { number, name: None })
@@ -1821,24 +1828,49 @@ fn the_journal_says_who_has_called() {
         trunk,
         number: number.map(|number| Dialled::parse(number).unwrap()),
     };
-    for (from, shown, party) in [
-        (Caller::Device(device("101", 1)), None, party("101", 1)),
-        (Caller::Device(removed), None, stranger.clone()),
-        (STRANGER, None, stranger.clone()),
-        (over_tls("101", 1), None, stranger),
+    for (from, address, shown, party) in [
+        (
+            Caller::Device(device("101", 1)),
+            direct,
+            None,
+            party("101", 1),
+        ),
+        (
+            Caller::Device(device("101", 1)),
+            front,
+            None,
+            party("101", 1),
+        ),
+        (
+            Caller::Device(removed.clone()),
+            direct,
+            None,
+            stranger.clone(),
+        ),
+        // Even then it is known whose name it gave.
+        (Caller::Device(removed), front, None, named("999", 9)),
+        (STRANGER, direct, None, stranger),
+        // Not as a call of 101.
+        (over_tls("101", 1), front, None, named("101", 1)),
         (
             Caller::Trunk(trunk),
+            direct,
             shown(Some("+61733334444")),
             line(Some("+61733334444")),
         ),
-        (Caller::Trunk(trunk), shown(None), line(None)),
-        (Caller::Trunk(trunk), shown(Some("Anna")), line(None)),
+        (Caller::Trunk(trunk), direct, shown(None), line(None)),
+        (
+            Caller::Trunk(trunk),
+            direct,
+            shown(Some("Anna")),
+            line(None),
+        ),
     ] {
         let dialled = Dialled::parse("555").unwrap();
         let out = Bench::new().signal(SignalEvent::Called {
             leg: A,
             record: record_of(A),
-            address: whence(&from, place("101", 1).address),
+            address,
             from,
             is_at_home: true,
             dialled: dialled.clone(),

@@ -159,7 +159,7 @@ fn a_plan_that_breaks_ends_one_call() {
     let known = party("101", 1);
     // Before anything was found in the site, after all of it, and in the middle.
     for (place, number, who) in [
-        (Some(0), "103", &link::Party::Stranger),
+        (Some(0), "103", &link::Party::Stranger(WayIn::LocalNetwork)),
         (Some(1), "103", &known),
         (None, "*994", &known),
     ] {

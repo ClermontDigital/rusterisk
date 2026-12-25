@@ -8,8 +8,8 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
-    JournalId, KeyHash, OfficeId, PhoneModel, RecordId, RequestId, Timestamp, TrunkId, TrunkState,
-    UseId, Where, limits,
+    GivenName, JournalId, KeyHash, OfficeId, PhoneModel, RecordId, RequestId, Timestamp, TrunkId,
+    TrunkState, UseId, WayIn, Where, limits,
 };
 
 use crate::{Broken, Site};
@@ -231,6 +231,7 @@ pub enum Entry {
 
 /// One end of a call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
 pub enum Party {
     /// `number` is the one of that moment, because it can change.
     Extension {
@@ -243,8 +244,48 @@ pub enum Party {
         trunk: TrunkId,
         number: Option<Dialled>,
     },
-    /// Someone who has not signed in, or whose phone was removed a moment before.
+    /// Someone who has not signed in, or whose phone was removed a moment before. With a name, this
+    /// is no call of the phone of that name, and a search for the calls of that phone leaves it out.
+    Stranger(WayIn),
+}
+
+/// A `Party` as the journal has it. A stranger is written as in a `Caller`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "Party")]
+enum Written {
+    Extension {
+        id: ExtensionId,
+        number: ExtensionNumber,
+        device: DeviceId,
+    },
+    Line {
+        trunk: TrunkId,
+        number: Option<Dialled>,
+    },
     Stranger,
+    StrangerOverTls(GivenName),
+}
+
+impl From<Written> for Party {
+    fn from(written: Written) -> Self {
+        match written {
+            Written::Extension { id, number, device } => Self::Extension { id, number, device },
+            Written::Line { trunk, number } => Self::Line { trunk, number },
+            Written::Stranger => Self::Stranger(WayIn::LocalNetwork),
+            Written::StrangerOverTls(given) => Self::Stranger(WayIn::Tls(given)),
+        }
+    }
+}
+
+impl From<Party> for Written {
+    fn from(party: Party) -> Self {
+        match party {
+            Party::Extension { id, number, device } => Self::Extension { id, number, device },
+            Party::Line { trunk, number } => Self::Line { trunk, number },
+            Party::Stranger(WayIn::LocalNetwork) => Self::Stranger,
+            Party::Stranger(WayIn::Tls(given)) => Self::StrangerOverTls(given),
+        }
+    }
 }
 
 /// The trunk that a call to emergency services went to, and the number that it showed. For 24 hours,

@@ -108,7 +108,7 @@ impl End {
     pub fn device(&self) -> Option<&DeviceId> {
         match &self.who {
             link::Party::Extension { device, .. } => Some(device),
-            link::Party::Line { .. } | link::Party::Stranger => None,
+            link::Party::Line { .. } | link::Party::Stranger(_) => None,
         }
     }
 }

@@ -7,9 +7,9 @@ use std::{
 
 use link::{Entry, Event, Site, Store};
 use types::{
-    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, Lane, LegId, Now,
-    OfferId, Random, RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent,
-    SoundOrder, WayIn, limits,
+    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, Lane,
+    LegId, Now, OfferId, Random, RecordId, Rejection, SignalEvent, SignalOrder, SipDigest,
+    SoundEvent, SoundOrder, WayIn, Where, limits,
 };
 
 use crate::{
@@ -1088,16 +1088,19 @@ fn write_down(entries: Vec<Entry>, out: &mut Vec<Output>) {
 /// Who is calling, as the journal has it. Without the site, a phone is one that nobody knows.
 fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
     match &arrival.from {
-        // It may have been removed since it has signed in.
         Caller::Device(id) => match site.and_then(|site| owner(site, id)) {
             Some((extension, _)) => link::Party::Extension {
                 id: extension.id,
                 number: extension.number.clone(),
                 device: id.clone(),
             },
-            None => link::Party::Stranger,
+            // It was removed after it has signed in, so now its name is only one that it gives.
+            None => link::Party::Stranger(match arrival.address {
+                Where::Direct(_) => WayIn::LocalNetwork,
+                Where::Front(_) => WayIn::Tls(GivenName::new(id.clone())),
+            }),
         },
-        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => link::Party::Stranger,
+        Caller::Stranger(way) => link::Party::Stranger(way.clone()),
         Caller::Trunk(trunk) => {
             let shown = arrival.shown.as_ref();
             let number = shown.and_then(|shown| shown.number.as_deref());

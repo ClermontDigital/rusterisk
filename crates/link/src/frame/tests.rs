@@ -153,7 +153,8 @@ fn entries() -> Vec<Entry> {
         began(phone.clone()),
         began(line(None)),
         began(line(Dialled::parse("+61733334444"))),
-        began(Party::Stranger),
+        began(Party::Stranger(WayIn::LocalNetwork)),
+        began(Party::Stranger(WayIn::Tls(GivenName::new(device())))),
         Entry::Rings {
             record: record(),
             extensions: vec![extension(); limits::MEMBERS_PER_GROUP],
@@ -836,6 +837,45 @@ fn an_older_and_a_newer_attempt_are_understood() {
     assert_eq!(with(r#","encrypted":false"#, ""), entry(false));
     let newer = r#""later":[1],"record""#;
     assert_eq!(with(r#""record""#, newer), entry(false));
+}
+
+/// Entries with these words are on the disks of engines and in the databases of servers. Before
+/// there was TLS, a stranger was always one on a local network.
+#[test]
+fn a_stranger_in_a_call_is_written_as_in_a_call_to_000() {
+    let began = |from| Entry::Began {
+        record: record(),
+        from,
+        dialled: dialled(),
+    };
+    for (way, by) in [
+        (WayIn::LocalNetwork, r#""Stranger""#),
+        (
+            WayIn::Tls(GivenName::new(device())),
+            r#"{"StrangerOverTls":"d3f9c2a81b7e4d605"}"#,
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&Caller::Stranger(way.clone())).unwrap(),
+            by
+        );
+        let json = format!(
+            r#"{{"Began":{{"record":"{}","from":{by},"dialled":"{}"}}}}"#,
+            record(),
+            dialled()
+        );
+        let entry = began(Party::Stranger(way));
+        assert_eq!(serde_json::to_string(&entry).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), entry);
+    }
+    // A name that nobody has proved is no phone, and a phone is no such name.
+    for other in [
+        r#""StrangerOverTls""#,
+        r#"{"StrangerOverTls":"101"}"#,
+        r#"{"Stranger":"d3f9c2a81b7e4d605"}"#,
+    ] {
+        assert!(serde_json::from_str::<Party>(other).is_err(), "{other}");
+    }
 }
 
 /// An entry with a name of today and other fields is no entry of today.
