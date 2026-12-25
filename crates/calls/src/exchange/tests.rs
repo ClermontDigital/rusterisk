@@ -1825,3 +1825,37 @@ fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
         }
     }
 }
+
+/// Nor does a mistake of signalling, however often it comes.
+#[test]
+fn a_mistake_that_comes_again_and_again_does_not_fill_the_log() {
+    type Mistake = fn(&mut Bench, usize);
+    let same_leg: Mistake = |bench, _| {
+        bench.call("102");
+    };
+    let one_more_phone: Mistake = |bench, n| {
+        let now = bench.now;
+        let device = device(&n.to_string(), 99);
+        bench.exchange.registered(now, device, place("101", 1));
+    };
+    let places = limits::PHONES_SIGNED_IN - Bench::new().exchange.places.len();
+    for (step, are_right, says) in [
+        (same_leg, 1, "the ID of another one"),
+        (one_more_phone, places, "more phones have signed in"),
+    ] {
+        let lines = log_of(|| {
+            let mut bench = Bench::new();
+            for n in 0..are_right {
+                step(&mut bench, n);
+            }
+            for n in 0..101 {
+                step(&mut bench, are_right + n);
+                bench.now += Duration::from_millis(100);
+            }
+        });
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, left_out) in lines.iter().zip(["left_out=0 ", "left_out=99 "]) {
+            assert!(line.contains(says) && line.contains(left_out), "{line}");
+        }
+    }
+}
