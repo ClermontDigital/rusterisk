@@ -119,6 +119,7 @@ export function notices(
     ...serious,
     ...problems(known),
     ...linePasswords(known),
+    ...callsBack(known),
     ...journal(known),
     ...settings(known),
     ...waking(known, paired),
@@ -510,6 +511,19 @@ function linePasswords({ line_password }: Status): Notice[] {
         "password that it has, as long as it has one. If it loses that, nobody can call on these " +
         "lines any more, and calls to emergency services may not get through.",
       items: lines.map(({ name }) => apart(name)),
+    },
+  ];
+}
+
+function callsBack({ callback_without_phone }: Status): Notice[] {
+  const lines = callback_without_phone ?? [];
+  if (lines.length === 0) return [];
+  return [
+    {
+      id: "calls-back",
+      title: "The extension for calls back from emergency services has no phone",
+      text: 'Add a phone to it, or choose another one on the page "Calls to 000".',
+      items: lines.map(({ name, extension }) => `${apart(name)}: extension ${extension}`),
     },
   ];
 }

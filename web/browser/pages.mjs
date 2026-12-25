@@ -634,6 +634,10 @@ async function run() {
       await sees("It is in the clipboard at least until something else is copied.");
       await fits(`password-${colorScheme}`);
       await press("I have entered or saved them");
+      await open("/groups", "A call to a group rings everybody", `groups-${colorScheme}`);
+      await open("/lines", "A line leads to a phone provider.", `lines-${colorScheme}`);
+      await open("/numbers", "People outside call you at these numbers.", `numbers-${colorScheme}`);
+      await open("/emergency", "Never try it by calling 000.", `emergency-${colorScheme}`);
       await open("/activity", "added extension", `activity-${colorScheme}`);
       await open("/account", "Invite another person", `account-${colorScheme}`);
       await open("/pair", "Pair this phone in the app", `pair-${colorScheme}`);

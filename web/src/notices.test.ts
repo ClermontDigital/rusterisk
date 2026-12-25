@@ -417,6 +417,21 @@ test("lines whose password is lost are named, with what that can lead to", () =>
   assert.ok(!isUnderstood(unreadable));
 });
 
+test("an extension for calls back that has no phone is named, with its line", () => {
+  const without = (...numbers: string[]): Status => ({
+    ...FINE,
+    callback_without_phone: numbers.map((extension, id) => ({ id, name: "Reception", extension })),
+  });
+  assert.deepEqual(ids(without(), true, [], NONE), []);
+  assert.deepEqual(ids({ ...FINE, callback_without_phone: null }, true, [], NONE), []);
+  const [notice, ...others] = notices(without("102"), true, [], NONE);
+  assert.deepEqual(others, []);
+  assert.equal(notice?.title, "The extension for calls back from emergency services has no phone");
+  assert.deepEqual(notice?.items, ["\u2068Reception\u2069: extension 102"]);
+  const unreadable = { ...FINE, callback_without_phone: "102" } as unknown as Status;
+  assert.ok(!isUnderstood(unreadable));
+});
+
 test("a setting that the server cannot use is named, with what does not work without it", () => {
   const shown = (...ignored_settings: string[]) =>
     notices({ ...FINE, ignored_settings }, true, [], NONE);

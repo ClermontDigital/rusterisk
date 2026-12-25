@@ -7,6 +7,7 @@ import {
   callsTo,
   count,
   LEAST_MINUTES,
+  NOBODY_CHOSEN,
   settingFor,
   whatCanBeCalled,
   whileNotUsed,
@@ -132,8 +133,8 @@ export function LinesPage() {
         </ul>
       )}
 
-      {open?.dialog === "order" && (
-        <OrderLines items={items} onChanged={lines.reload} onClose={close} />
+      {open?.dialog === "order" && data !== null && (
+        <OrderLines list={data} onChanged={lines.reload} onClose={close} />
       )}
       {open?.dialog === "limits" && limits.data !== null && (
         <ChangeLimits
@@ -158,7 +159,7 @@ export function canAdd({ settings_missing, next_port }: LineList): boolean {
   return settings_missing.length === 0 && next_port !== null;
 }
 
-export function NotUsed({ list, what }: { list: LineList; what: "Lines" | "Numbers" }) {
+export function NotUsed({ list, what }: { list: LineList; what: "Lines" | "Numbers" | null }) {
   // Each line has a number, so where there are lines there are numbers too.
   const text = whileNotUsed(list.lines, list.items.length > 0, what);
   if (text === null) return null;
@@ -215,7 +216,7 @@ function LineRow({ line, offices, places }: RowProps) {
           <span className="mono">{line.server}</span>
           {line.state === "not_used_yet" && ", not in use yet"}
         </p>
-        {line.callback === null && <p>Nobody is rung when emergency services call back.</p>}
+        {line.callback === null && <p>{NOBODY_CHOSEN}</p>}
       </div>
     </li>
   );

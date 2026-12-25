@@ -69,6 +69,12 @@ export function explainLines({ code, details }: ApiError): string | null {
       "less, or ask whoever runs the server to raise RUSTERISK_MOST_MINUTES_A_DAY."
     );
   }
+  if (code === "last_route") {
+    return (
+      "Nothing was changed, because this is about calls to 000. Read what is below, and tick the " +
+      "box if you mean it."
+    );
+  }
   if (code === "invalid_network") {
     return (
       `${details.value ?? "One of these"} is not an address of a provider. It is such as ` +

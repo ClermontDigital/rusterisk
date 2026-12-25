@@ -34,6 +34,7 @@ import {
   ProviderFields,
 } from "./line-form.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
+import { MeansForHelp, MeansIt, useLastRoute } from "./route-dialogs.tsx";
 
 interface Props {
   onChanged: () => void;
@@ -122,12 +123,15 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
   const [password, setPassword] = useState("");
   const change = (change: Partial<LineForm>) => setForm((form) => ({ ...form, ...change }));
   const changed = onlyNew(settingsIn(form, password), before);
+  const last = useLastRoute();
   const steps = useTwoSteps(async (confirm) => {
     if (Object.keys(changed).length === 0) return onClose();
-    const answer = await naming(
-      "networks",
-      changed.networks ?? [],
-      api.changeLine(line.id, changed, confirm),
+    const answer = await last.ask((without) =>
+      naming(
+        "networks",
+        changed.networks ?? [],
+        api.changeLine(line.id, { ...changed, ...without }, confirm),
+      ),
     );
     site.refreshStatus();
     onChanged();
@@ -162,6 +166,7 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
             error={errorAt(error, "minutes_a_day")}
           />
           <FormError error={isElsewhere} />
+          <MeansIt last={last} />
           <div className="buttons">
             <Submit action={steps.first} busy="Looking at it">
               Change line
@@ -183,6 +188,7 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
         </dl>
         {changed.sign_in === null && <p>The password of this line is deleted here.</p>}
         {list.lines === "used" && <p>This can end the calls that are on this line now.</p>}
+        <MeansForHelp {...{ steps, list }} />
       </ConfirmStep>
     </>
   );
@@ -201,14 +207,16 @@ function Changed({ name, from, to }: { name: string; from: string; to: string })
 
 export function RemoveLine({ line, list, offices, onChanged, onClose }: LineProps) {
   const site = useSite();
+  const last = useLastRoute();
   const steps = useTwoSteps(async (confirm) => {
-    const answer = await api.removeLine(line.id, confirm);
+    const answer = await last.ask((without) => api.removeLine(line.id, without, confirm));
     site.refreshStatus();
     onChanged();
     site.say(...saidOf(`The line ${apart(line.name)} was removed.`, answer));
   });
   const office = offices.find(({ id }) => id === line.office);
-  const isLast = othersOf(line, list).length === 0;
+  // The server says it itself, but only about an office with somebody who is rung.
+  const isLast = othersOf(line, list).length === 0 && last.offices.length === 0;
   const what = (
     <>
       <p>
@@ -234,6 +242,7 @@ export function RemoveLine({ line, list, offices, onChanged, onClose }: LineProp
             error={steps.first.error}
             notRemoved={`The line ${apart(line.name)} was NOT removed.`}
           />
+          <MeansIt last={last} />
           <div className="buttons">
             <Submit action={steps.first} busy="Looking at it">
               Remove line
@@ -244,13 +253,15 @@ export function RemoveLine({ line, list, offices, onChanged, onClose }: LineProp
       </Dialog>
       <ConfirmStep steps={steps} title={title} act="Remove line" busy="Removing">
         {what}
+        <MeansForHelp {...{ steps, list }} />
       </ConfirmStep>
     </>
   );
 }
 
-export function OrderLines({ items, onChanged, onClose }: Props & { items: PhoneLine[] }) {
+export function OrderLines({ list, onChanged, onClose }: Props & { list: LineList }) {
   const site = useSite();
+  const { items } = list;
   const [order, setOrder] = useState(() => items.map(({ id }) => id));
   const steps = useTwoSteps(async (confirm) => {
     const answer = await api.orderLines(order, confirm);
@@ -319,6 +330,7 @@ export function OrderLines({ items, onChanged, onClose }: Props & { items: Phone
             </li>
           ))}
         </ol>
+        <MeansForHelp {...{ steps, list }} />
       </ConfirmStep>
     </>
   );
