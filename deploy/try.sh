@@ -211,6 +211,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'the names of its network are not its own' real/run.sh 's/rusterisk-out/out/g'
   broken 'nothing takes its network away after a stop' real/run.sh '/^  trap outside_away EXIT$/d'
   broken 'it asks about the way out without its network' real/run.sh 's/^  if \[ "\$outside_ready" = 0 \]; then$/  if true; then/'
+  broken 'nothing takes its network away at the end of the look' real/run.sh '/^  outside_away$/d'
+  broken 'nobody looks whether its network has gone' real/run.sh '/^  want .at the end of the look the network beside the machine is gone/{N;d;}'
   broken 'a machine whose ID cannot be read counts as one without' machine/machine-id 's/^if test -e "\$from"; then /if test -f "$from"; then /'
   broken 'whatever is read counts as an ID' machine/machine-id '/^\[\[ \$id =~ /d'
   broken 'the ID is written under its own name at once' machine/machine-id 's/> "\$to\/machine.new"; mv "\$to\/machine.new" "\$to\/machine" /> "$to\/machine" /'
@@ -535,6 +537,7 @@ want 'when the name of its network is taken, it makes nothing more and takes not
 want 'when the name of its cable is taken, it takes away the network that it has made, and no cable' "$(beside 'link add')" "$net${cable}ends with 1|ip netns del rusterisk-outside|"
 want 'when it has made both, it gives each end its address and takes both away' "$(beside none)" "$net${cable}ip addr add 192.0.2.1/30 dev rusterisk-out0|ip link set rusterisk-out0 up|ip -n rusterisk-outside addr add 192.0.2.2/30 dev rusterisk-out1|ip -n rusterisk-outside link set rusterisk-out1 up|ends with 0|ip link del rusterisk-out0|ip netns del rusterisk-outside|"
 want 'it takes them away after a stop as well, and asks about the way out only when all of it is made' "$(grep -A3 '^  trap outside_away EXIT$' "$from/real/run.sh" | tr '\n' '|') $(grep -c '^  if \[ "\$outside_ready" = 0 \]; then$' "$from/real/run.sh")" "  trap outside_away EXIT|  trap 'exit 1' INT TERM HUP|  outside_make|  outside_ready=\$?| 1"
+want 'at the end of the look it takes them away, and looks whether the real ip has done so' "$(grep -c '^  outside_away$' "$from/real/run.sh") $(grep -A1 '^  outside_away$' "$from/real/run.sh" | grep -c "^  want 'at the end of the look the network beside the machine is gone, and its cable' ")" '1 1'
 # The files of the machine. The small script of the unit runs here, on a file and a folder of its own.
 mid() {   # WHAT: what it does when the place of the ID is that: missing, folder (there, and cannot be read), empty, or what is in it. An older file is there before
   local w=$top/mid end; rm -rf "$w"; mkdir -p "$w/run"; echo before > "$w/run/machine"
