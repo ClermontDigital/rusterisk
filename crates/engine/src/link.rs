@@ -119,6 +119,8 @@ pub struct Link {
     pub settings: Vec<Box<str>>,
     /// See `Settings::is_shut`.
     pub is_shut: bool,
+    /// See `Settings::is_hidden`.
+    pub is_hidden: bool,
     /// See `Settings::without_sign_in`.
     pub without_sign_in: Vec<Net>,
 }
@@ -141,6 +143,7 @@ impl LinkThread {
             site,
             settings,
             is_shut,
+            is_hidden,
             without_sign_in,
         } = self.link;
         let door = Door {
@@ -155,6 +158,7 @@ impl LinkThread {
                 site: Mutex::new(site),
                 settings,
                 is_shut,
+                is_hidden,
                 without_sign_in,
                 to_exchange: self.to_exchange,
                 memory: self.memory,
@@ -305,6 +309,7 @@ struct Desk {
     /// What is wrong with them.
     settings: Vec<Box<str>>,
     is_shut: bool,
+    is_hidden: bool,
     without_sign_in: Vec<Net>,
     to_exchange: Sender<Task>,
     memory: Memory,
@@ -635,6 +640,7 @@ impl Desk {
             journal: self.journal.report(now),
             settings: &self.settings,
             is_shut: self.is_shut,
+            is_hidden: self.is_hidden,
             without_sign_in: &self.without_sign_in,
             now,
         };
@@ -669,6 +675,7 @@ struct Facts<'a> {
     journal: journal::Report,
     settings: &'a [Box<str>],
     is_shut: bool,
+    is_hidden: bool,
     without_sign_in: &'a [Net],
     now: Timestamp,
 }
@@ -701,6 +708,8 @@ impl Facts<'_> {
         let small_lines = first_few(LINES_NAMED, small_lines);
         let wide_lines = self.site.map(|site| wide_lines(site, self.without_sign_in));
         let wide_lines = first_few(LINES_NAMED, wide_lines.unwrap_or_default());
+        let hidden = self.site.filter(|_| self.is_hidden);
+        let hidden = first_few(LINES_NAMED, hidden.map(lines_outside).unwrap_or_default());
         let lost = lost(&journal.lost);
         let more = [
             (failures > 0).then(|| format!("{HAS_FAILED} {failures}")),
@@ -711,6 +720,7 @@ impl Facts<'_> {
             (!without_office.is_empty()).then(|| format!("{WITHOUT_OFFICE} {without_office}")),
             (!small_lines.is_empty()).then(|| format!("{SMALL_LINES} {small_lines}")),
             (!wide_lines.is_empty()).then(|| format!("{WIDE_LINES} {wide_lines}")),
+            (!hidden.is_empty()).then(|| format!("{HIDDEN_FROM_LINES} {hidden}")),
         ];
         let texts = texts.into_iter().flatten().map(shortened);
         let more = more.iter().flatten().map(|it| shortened(it));
@@ -792,6 +802,12 @@ pub fn no_site(disk: &disk::Report) -> &'static str {
     }
 }
 
+/// The lines whose providers know us by our address on the internet.
+fn lines_outside(site: &Site) -> Vec<&DisplayName> {
+    let outside = site.trunks.iter().filter(|line| !line.inside);
+    outside.map(|line| &line.name).collect()
+}
+
 /// For the log and for the server. `is_shut` is what it is in `Link`.
 pub fn no_way_in(is_shut: bool, site: Option<&Site>) -> Option<&'static str> {
     let extensions = site.into_iter().flat_map(|site| &site.extensions);
@@ -845,6 +861,9 @@ const SMALL_LINES: &str = "Two calls to 000 can fill these lines, as they carry 
 /// Of 4, `LOCAL_ADDRESSES_PER_TRUNK`.
 const WIDE_LINES: &str = "These lines name more than 4 local addresses, so for 000 all count as \
      phones. Name only the provider's:";
+
+const HIDDEN_FROM_LINES: &str = "Set RUSTERISK_EXTERNAL_ADDRESS to this machine's public address, \
+     or these lines may send us no sound:";
 
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";
