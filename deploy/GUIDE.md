@@ -33,7 +33,8 @@ is there today" there.
 - A project in Google Cloud in which you may make a machine, a network, an address and firewall
   rules.
 - The right to set records for two names in DNS: one for the pages, one for desk phones.
-- A computer with a browser and `dig`, and your own address if it is fixed.
+- A computer with a browser, `dig` and Google's program `gcloud`, and your own address if it is
+  fixed.
 - **Planned:** the digests of the four images and the commit that they were built from, read on
   the page of the release job.
 - For each office: its public address on each of its ways to the internet, and whether they are
@@ -180,8 +181,9 @@ and one of two pairs. With keys alone: `kbdinteractiveauthentication no` and
 `authenticationmethods any`. With OS Login and a second factor: `kbdinteractiveauthentication yes`
 and `authenticationmethods publickey,keyboard-interactive`, because Google asks for the second
 factor that way, after the key. Leave that as it is. The second names the system. The third names
-`/` as the place that `/var/lib` lies on. The fourth names no account. If it names one, take the
-service account away from the machine before you go on.
+`/` as the place that `/var/lib` lies on. The fourth names no account. If it says
+`command not found`, install `curl` first and type it again. If it names one, take the service
+account away from the machine before you go on.
 
 With keys alone, if the first shows something else, open a second window and see that your key
 works. Then the two lines below. Never with OS Login and a second factor, or nobody gets in any
@@ -255,8 +257,8 @@ ADDRESS is the address of this repository, which the button "Code" on its page s
     git rev-parse HEAD
     ls deploy/machine
 
-The first says that commit. The second names `daemon.json`, `machine-id`,
-`rusterisk-machine.service` and `rusterisk.conf`.
+The first says that commit, or today the newest one on the page of the repository. The second
+names `daemon.json`, `machine-id`, `rusterisk-machine.service` and `rusterisk.conf`.
 
 ### 4.5 Containers that go on while Docker starts again
 
@@ -538,7 +540,8 @@ If its line in `.env` is new or changed as well, the container is made anew in i
 
 **A key that is no longer used:** empty its line in `.env`, empty the file as well
 (`: > /etc/rusterisk/smtp-password`), and make the server anew as above. In that order: a line
-that names an empty file stops all mail, warnings as well.
+that names an empty file stops all mail, warnings as well. With the password of the mail server
+goes the line `RUSTERISK_SMTP_USER`, because one without the other stops all mail too.
 
 **Planned:** when `phones` is no longer used, its name goes out of `.env`, and the server is made
 anew once, in the same way.
@@ -601,7 +604,7 @@ looked for names, numbers and addresses in it.
 | The pages say `update_on_trial` | A trial is on: 8.2 |
 | The pages say `data_waits` | [Part 10](#10-data-that-comes-back). The log of the server and a mail say why |
 | The status says `other_database` | The server has another database than the one that the engine knows. Put the right one back from a backup, as part 10 says. Only the server stops for that, so no call ends. Without a backup, see below |
-| All phones of one office are gone at once | Its public address has changed. Put the new one into the rule for 5061, or open it to everyone: "About 5061" in [14.1](#141-when-a-release-opens-a-port) |
+| All phones of one office are gone at once | Its public address has changed. Put the new one into the rules for 5061 and for sound, or the phones come back without any sound. Or open both to everyone: "About 5061" in [14.1](#141-when-a-release-opens-a-port) |
 | Many strangers on 5061 | Restrict its rule to the offices, as "About 5061" says |
 | A desk phone, a mobile phone with the app or a computer was stolen | Remove it on the pages at once. During a trial, end the trial first. If your SSH key was on it: 3.5 |
 
@@ -639,9 +642,12 @@ and 000 work at once.
 1. **Always a new machine from the snapshot,** made with the whole table of 3.1: its network, its
    tag, no service account. Stop the old one first, and move the reserved address. Never put the
    disk of a snapshot into the old machine. Once the new one is right, delete the old one with
-   its disk. **Look:** all looks of 3.1 and 3.5, `cat /run/rusterisk/machine` on the new machine
-   says another ID than on the old one, and the pages say `data_waits`. If the ID is the same,
-   nothing has noticed the copy: step 2 counts for you as well.
+   its disk. **Look:** all looks of 3.1 and 3.5,
+   `cat /run/rusterisk/machine /var/lib/rusterisk/server/machine` on the new machine shows two
+   IDs that differ, its own and that of the machine that the data comes from, and the pages say
+   `data_waits`. If the ID is the same, nothing has noticed the copy: step 2 counts for you as
+   well. **Only to try a restore,** leave the old machine running, with its address and its disk,
+   and delete the new one afterwards. After a break-in, keep the old disk, as part 9 says.
 2. **Whoever puts back the database or the folder `server` by hand,** also on the same machine,
    types `rm /var/lib/rusterisk/server/machine` first, before any server starts or is updated.
 3. **On the same day,** once `calls` has ended with 0 or 9:
@@ -676,7 +682,7 @@ The same guide, with these differences:
 | 3.1 | Any machine of that size with Debian 12 or newer, or Ubuntu 22.04 or newer, and one disk. What is said about a network, a tag, a service account and metadata has no meaning there |
 | 3.2, 3.4 | The names point to the public address of the office, which has to be a fixed one. The router has to lead the names back to the machine for people in the office as well |
 | 3.3 | There is no firewall of Google, and today the router forwards nothing to the machine. **Planned:** it forwards TCP 443 and UDP 3478, and only TCP 443, for the certificates, if no app is used outside the office, or none at all then if the certificates are your own. For desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. The router forwards nothing else to it, and above all never UDP 5060 and never TCP 22: desk phones do not come over the internet on 5060. If the office has IPv6, the router lets nothing in to this machine that way. A router or firewall of the office must never drop anything on 5061 without a word: it refuses, so that a phone knows at once that its connection is dead. **Look:** the page of the router lists the ports of this row and no other |
-| 3.5 | The step about SSH counts here as well, and more: a new Debian lets people in with a password |
+| 3.5 | The step about SSH counts here as well, and more: a new Debian lets people in with a password. The `gcloud` command and the fourth look are only for Google |
 | 4.7 | A machine without an ID in its firmware shows `none`, and so does one whose ID is nothing but `0` and `F`, which is printed on more than one machine of its kind. Then nothing notices data that has come from another machine, and after a restore a person runs `restored` by hand: [part 10](#10-data-that-comes-back) |
 | 5.2 | `RUSTERISK_PLACE` is `office`. `RUSTERISK_LOCAL_NETS` names the networks that desk phones are on, such as `192.168.20.0/24`. If it stays empty, every private network counts as one. A phone in a network that is not named gets no answer. |
 
@@ -752,9 +758,10 @@ Everyone is `0.0.0.0/0`, and a range is typed as `10000-10519`.
 
 **About 5061.** Google's firewall drops what it does not allow, without a word. So a phone whose
 address is no longer allowed shows for minutes that it tries, and no log of ours names it. If a
-whole office loses its phones at once, look first whether its public address has changed. Restrict
-5061 to the offices only if every way out of an office has a fixed address, also the second one of
-part 2, and name them all in the rule. Otherwise leave it open to everyone.
+whole office loses its phones at once, look first whether its public address has changed. The new
+address goes into the rule for 5061 and into the rule for sound, or the phones come back without
+any sound. Restrict 5061 to the offices only if every way out of an office has a fixed address,
+also the second one of part 2, and name them all in the rule. Otherwise leave it open to everyone.
 
 ### 14.2 Certificates
 
