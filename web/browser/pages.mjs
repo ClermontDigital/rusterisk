@@ -569,8 +569,8 @@ async function run() {
     await page.route("**/api/v1/status", (route) => route.fulfill({ json }));
     for (const colorScheme of ["light", "dark"]) {
       await page.emulateMedia({ colorScheme });
-      await page.goto(`${SITE}/extensions/101`);
-      await title("101 Reception");
+      await page.goto(SITE);
+      await title("Extensions");
       await sees(IPHONES);
       assert.equal((await notices()).length, 4, String(await notices()));
       const [band, masthead, notice, words] = await page.evaluate(() =>
@@ -587,6 +587,9 @@ async function run() {
       await page.screenshot({ path: `${PICTURES}notices-at-first-${colorScheme}.png` });
       await fits(`notices-${colorScheme}`);
       console.log(`   In ${colorScheme}, the page itself begins at ${words.top} of ${height}.`);
+      await page.setViewportSize({ width: 1280, height });
+      await fits(`notices-wide-${colorScheme}`);
+      await page.setViewportSize({ width: 360, height });
     }
     await page.unrouteAll({ behavior: "wait" });
   });
