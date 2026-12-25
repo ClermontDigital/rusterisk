@@ -132,6 +132,15 @@ impl Diary {
         }
     }
 
+    /// Does something with the record, and gives the entries that come of it.
+    fn entries_of(&mut self, work: impl FnOnce(&mut Crowd, &mut Written)) -> Vec<Entry> {
+        let mut written = Written::default();
+        work(&mut self.crowd, &mut written);
+        let now = self.since_start();
+        let attempts = written.attempts.into_iter();
+        attempts.map(|attempt| attempt.entry(now)).collect()
+    }
+
     fn since_start(&self) -> Duration {
         self.now - self.started
     }
@@ -158,7 +167,8 @@ impl Diary {
                 break;
             }
             self.now = self.now.max(due);
-            let entries = self.crowd.due(self.since_start());
+            let now = self.since_start();
+            let entries = self.entries_of(|crowd, out| crowd.due(now, out));
             self.write(entries);
             let next = self.crowd.next_due();
             assert!(
@@ -203,8 +213,9 @@ impl Diary {
         self.on_line.extend(line.map(|_| call.record));
         self.calls += more;
         let expected = attempt.clone();
-        let entry = self.crowd.hear(now, &call.whose, attempt);
-        if let Some(entry) = &entry {
+        let entries = self.entries_of(|crowd, out| crowd.hear(now, &call.whose, attempt, out));
+        assert!(entries.len() <= 1, "{entries:?}");
+        if let Some(entry) = entries.first() {
             // Nothing of it has changed but the numbers.
             let (_, _, more, more_tried) = parts(entry);
             let expected = Attempt {
@@ -214,11 +225,11 @@ impl Diary {
             };
             assert_eq!(*entry, expected.entry(now));
         }
-        let is_written = entry.is_some();
+        let is_written = !entries.is_empty();
         if !is_written {
             self.waits.entry(call.record).or_insert(self.now);
         }
-        self.write(entry.into_iter().collect());
+        self.write(entries);
 
         // Whatever else there was, the first attempt on a line in 24 hours does not wait. After a
         // restart, such an attempt counts from its entry, and that can have waited.
@@ -254,8 +265,17 @@ impl Diary {
         }
     }
 
+    /// The site has only these.
+    fn keep_only(&mut self, devices: &[&DeviceId], lines: &[TrunkId]) -> Vec<Entry> {
+        let now = self.since_start();
+        let devices = devices.iter().copied().collect();
+        let lines = lines.iter().copied().collect();
+        self.entries_of(|crowd, out| crowd.keep_only(now, &devices, &lines, out))
+    }
+
     fn stop(&mut self) {
-        let entries = self.crowd.flush(self.since_start());
+        let now = self.since_start();
+        let entries = self.entries_of(|crowd, out| crowd.flush(now, out));
         self.write(entries);
         assert_eq!(self.crowd.next_due(), None);
     }
@@ -810,11 +830,7 @@ fn whoever_leaves_the_site_gives_the_place_back() {
     }
     let written = diary.written.len();
     let id = device(1);
-    let entries = diary.crowd.keep_only(
-        diary.now,
-        &BTreeSet::from([&id]),
-        &BTreeSet::from([TrunkId(1)]),
-    );
+    let entries = diary.keep_only(&[&id], &[TrunkId(1)]);
     // What waited of the other phone, at both places.
     assert_eq!(entries.len(), 2);
     diary.write(entries);
@@ -827,9 +843,7 @@ fn whoever_leaves_the_site_gives_the_place_back() {
     let call = diary.begin(&leaves, HOME);
     diary.hear(&call, Some(1), false, 0);
     let places = |diary: &mut Diary| {
-        let devices = BTreeSet::from([&id]);
-        let entries = diary.crowd.keep_only(diary.now, &devices, &BTreeSet::new());
-        assert_eq!(entries, []);
+        assert_eq!(diary.keep_only(&[&id], &[]), []);
         diary.crowd.devices.len()
     };
     assert_eq!(places(&mut diary), 2);
@@ -854,9 +868,7 @@ fn a_name_that_leaves_the_site_gives_the_place_back() {
         diary.call(&STRANGER, HOME, &[]);
         let id = device(1);
         let places = |diary: &mut Diary| {
-            let devices = BTreeSet::from([&id]);
-            let lines = BTreeSet::from([TrunkId(1)]);
-            let entries = diary.crowd.keep_only(diary.now, &devices, &lines);
+            let entries = diary.keep_only(&[&id], &[TrunkId(1)]);
             let count = entries.len();
             diary.write(entries);
             assert_eq!(diary.crowd.local.single.len(), 1);
@@ -1066,10 +1078,7 @@ proptest! {
                 Action::GoesOn { .. } | Action::Over { .. } => {}
                 Action::Wait { seconds } => diary.wait(Duration::from_secs(seconds)),
                 Action::Site => {
-                    let now = diary.since_start();
-                    let (id, line) = (device(1), TrunkId(1));
-                    let (devices, lines) = (BTreeSet::from([&id]), BTreeSet::from([line]));
-                    let entries = diary.crowd.keep_only(now, &devices, &lines);
+                    let entries = diary.keep_only(&[&device(1)], &[TrunkId(1)]);
                     diary.write(entries);
                 }
                 Action::Restart { seconds, late } => {
