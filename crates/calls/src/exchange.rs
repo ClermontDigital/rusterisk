@@ -805,13 +805,6 @@ impl Exchange {
             self.no_answer(now, record, "which line is next");
         }
         let whose = whose.as_ref();
-        if let Some(whose) = whose.filter(|_| report.hears_sentence != has_listened) {
-            let listens = report.hears_sentence;
-            self.count(now, out, |crowd, _| match listens {
-                true => crowd.listens(now, whose),
-                false => crowd.has_listened(now, whose),
-            });
-        }
         let is_over = after != After::GoesOn;
         if !is_over {
             for new in &report.tries {
@@ -830,6 +823,14 @@ impl Exchange {
             is_over,
         };
         self.write(now, heard, out);
+        // Whoever calls for the first time is known only now.
+        if let Some(whose) = whose.filter(|_| report.hears_sentence != has_listened) {
+            let listens = report.hears_sentence;
+            self.count(now, out, |crowd, _| match listens {
+                true => crowd.listens(now, whose),
+                false => crowd.has_listened(now, whose),
+            });
+        }
         if !report.steps.is_empty()
             && !self.site.trunks.is_empty()
             && let Some(left_out) = self.faults.help.add(now)
@@ -1316,7 +1317,7 @@ impl Exchange {
                 let why = Rejection::NotAcceptable;
                 out.push(Output::Signal(SignalOrder::Reject { leg, id, why }));
             }
-            if let Some(id) = known.opens {
+            if let Some(id) = known.opens.take() {
                 out.push(Output::Sound(SoundOrder::Withdraw { leg, id }));
             }
         }

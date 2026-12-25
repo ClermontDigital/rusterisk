@@ -86,7 +86,7 @@ pub struct Leg {
     /// Where our requests go.
     pub path: Path,
     /// Where the last `INVITE` of the other end came from.
-    invited_from: Path,
+    pub invited_from: Path,
     pub reach: Reach,
     /// With whom it counts, if a phone calls for help.
     pub whose: Option<Whose>,
