@@ -20,7 +20,7 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 | The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once, and the engine keeps it on its disk. `saved` says whether that has gone well |
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
 | Which phones of a kept site count | Works. The engine uses a site from its disk whole only if it is the last one that the server has sent. Of any other, only the desk phones count that are still in `devices.json`. See "What the engine keeps on its disk" |
-| Offices, lines, outside numbers, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
+| Offices, lines, outside numbers, hours and limits | The engine takes a site that has them. It can write a call to a line that has an address and needs no sign-in, but nothing begins one yet. An outside number gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
 | Emergency calls | A call from a phone that is signed in gets 503 at once, and is in an entry of its own, or in the `more` of a later one, see "The record". Room for these calls is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
 | G.722, the exchange between the two kinds of G.711, what happens to a call without sound | Not in the engine yet |
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
@@ -563,15 +563,15 @@ For a phone over TLS the first one is left out, because an address that the fron
 |---|---|---|---|
 | `REGISTER` | The sign-in name at the provider's domain | The same | `rusterisk` at the public address, with this line's port |
 | Call out | The sign-in name at the provider's domain, or the shown number there if `shown_in` is `From` | The number at the provider's domain | The same |
-| A line without sign-in | The shown number at the public address | As above | The same |
+| A line without sign-in | The shown number at the public address, or `from_user` there if `shown_in` is not `From` | As above | The same |
 
-- **The provider's domain** is `domain`, or else `server`. **The name in From** is `from_user`, or else the sign-in name.
+- **The provider's domain** is `domain`, or else `server`. **The name in From** is `from_user`, or else the sign-in name. A line without a sign-in has the shown number there if it has no `from_user`.
 - **`shown_in`** says where the provider looks for the number that we show: `From`, `AssertedIdentity` (`P-Asserted-Identity`), `RemotePartyId` (`Remote-Party-ID`), or `Nowhere`, when it always shows the main number.
 - **`sends`** says how numbers are written: `0733334444` and `0011` for overseas, `61733334444`, or `+61733334444`.
 - **`inside`** is for a line in our own network, such as an adapter in the office. It is told the office address, and every other line the public one. No part guesses that from an address.
 - **`our_port`** stays the same as long as the line exists. Removing one line moves no other.
 - `REGISTER` asks for 120 seconds and is renewed after 60. A small packet every 20 seconds keeps the way back open. Signing in and calling do not depend on each other: a line whose `REGISTER` is refused can still be tried.
-- Our own requests stay below 1,300 bytes, because some networks lose larger ones.
+- A new call on a line has at most 1,300 bytes, because some networks lose larger packets. If it has more than 1,000, it goes without the name of the caller, so that there is room for a signature. An ordinary call that is still too long is not sent, and counts as refused by this line. A call to 000 goes out however long it is. What we send later in a call has no such limit.
 
 **Which of our numbers was called:** the Request-URI, if it names a number of the site and does not only repeat our `Contact` or sign-in name. Else `To`. Else the main number of the line, and the page "Lines" shows the number that is not in the site. **Who calls** is in `P-Asserted-Identity`, then `Remote-Party-ID`, then `From`, and `Privacy: id` hides it.
 
@@ -651,9 +651,9 @@ Ports, legs and memory for 20 emergency calls are always kept free.
 
 **Planned:** Emergency services always see the main number of the line, because that one has an address. A wrong address is better than no call, because the person at 000 asks.
 
-**Planned:** For 000 our `INVITE` is repeated at least every 4 seconds while a line does not reply, so that a line that comes back hears of it soon. An attempt that has to give way before its line has said anything is not repeated any more, and the next round may begin a new one there. If the line replies to the old one after all, we end that at once.
+**A line that does not reply.** For 000 our `INVITE` is repeated at least every 4 seconds while a line does not reply, so that a line that comes back hears of it soon. An attempt that has to give way before its line has said anything is not repeated any more. If the line replies to it after all, we end it at once. **Planned:** the next round may begin a new one there.
 
-**Planned:** RFC 3261 (17.1.1.2) wants the pauses between repeats to double. For 000 we leave that rule on purpose: the pauses would grow to 16 seconds, and a line that is back would hear nothing for as long. It is the same message each time, so the other side takes it as a repeat and never as a second call (17.2.3).
+RFC 3261 (17.1.1.2) wants the pauses between repeats to double. For 000 we leave that rule on purpose: the pauses would grow to 16 seconds, and a line that is back would hear nothing for as long. It is the same message each time, so the other side takes it as a repeat and never as a second call (17.2.3).
 
 **Planned: room on a line.** When it is the turn of a line that is full by our count, its newest ordinary call ends, one that may be 000 calling back last of all, and 000 is tried there up to three times, 500 ms apart, because the provider may not have seen the end of that call yet. If only calls to 000 are up there, it is tried all the same.
 
@@ -837,7 +837,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | One leg | 512 KB of memory |
 | Calls that a device starts | 4 at once, while it is in them. **Planned:** 2 of them to the outside. Two calls to the outside that it has joined and left count among these 2 for as long as they last, and not among the 4 |
 | Ringing outside | 2 minutes, but never for 000 or a transfer to it |
-| Our own requests over UDP | 1,300 bytes |
+| A new call on a line | 1,300 bytes, and for 000 no limit |
 | Phones that ring for one call | `min(32, free, max(5, free - 40))`, where `free` is how many of the 200 legs are free. The caller gets 503 only if none is |
 | Longest call | 4 hours |
 | Call without sound | **Planned.** After 60 seconds, and in a call to 000 after 10, the engine asks the phone, and again after the same time as long as it is quiet, also while it is on hold. An ordinary call ends only if the phone is gone, and goes on if it is mute, see "Asking phones". A call to 000 that is connected ends by itself only when both ends could not be reached for 10 minutes. "Who has a place, and who gives way" says when it ends for another one |
