@@ -733,6 +733,8 @@ fn an_answer_that_would_be_too_long() {
     bench.take_offer(A, &too_long_to_answer());
     let events = bench.order(make(A, THEIRS, None));
     assert_eq!(events, unusable(A, THEIRS, Unusable::Malformed));
+    bench.close(A);
+    assert!(bench.is_empty());
 }
 
 fn numbered(lane: Lane, n: u64) -> LegId {
@@ -789,6 +791,8 @@ fn legs_for_emergencies_are_kept_free() {
 #[test]
 fn orders_that_cannot_be_done_end_the_leg() {
     let sdp = sdp(A_IP, 5004, "8");
+    let bad_offer = |id| take_offer(A, id, "hello");
+    let bad_answer = |id| take_answer(A, id, "hello");
     let take_offer = |id| take_offer(A, id, &sdp);
     let take_answer = |id| take_answer(A, id, &sdp);
     let (leg, like) = (A, None);
@@ -838,6 +842,15 @@ fn orders_that_cannot_be_done_end_the_leg() {
         (
             vec![take_offer(later(THEIRS)), make_answer(later(THEIRS))],
             take_offer(THEIRS),
+        ),
+        // One that nobody can use. Only our answer to an offer of the phone can be on its way.
+        (vec![bad_offer(THEIRS)], take_offer(THEIRS)),
+        (vec![bad_offer(THEIRS)], make_offer(THEIRS)),
+        (vec![bad_offer(THEIRS)], take_answer(THEIRS)),
+        (vec![make_offer(OURS), bad_answer(OURS)], make_answer(OURS)),
+        (
+            vec![make_offer(THEIRS), bad_answer(THEIRS)],
+            make_answer(THEIRS),
         ),
         // What comes in later stages.
         (vec![], play(&[Clip::Hold])),

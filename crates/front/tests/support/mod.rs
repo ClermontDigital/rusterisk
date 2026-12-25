@@ -845,7 +845,9 @@ impl Tried {
         while self.tls.conn.wants_write() {
             self.tls.conn.write_tls(&mut self.tls.sock).unwrap();
         }
-        self.tls.sock.shutdown(Shutdown::Write).unwrap();
+        // The front may have let go of the connection by now. Then nothing is left to shut,
+        // and the kernel says so.
+        let _ = self.tls.sock.shutdown(Shutdown::Write);
     }
 
     /// Everything that still comes. And whether the front said that this is the end, as TLS has

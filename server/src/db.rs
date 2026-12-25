@@ -882,7 +882,7 @@ pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-fn from_unix_seconds(seconds: i64) -> SystemTime {
+pub(crate) fn from_unix_seconds(seconds: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
 }
 

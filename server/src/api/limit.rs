@@ -17,7 +17,8 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 /// Addresses remembered at once. Bounded, because an attacker can have very many of them.
 const MAX_ADDRESSES: usize = 10_000;
 
-/// Allows each address a number of failures a minute.
+/// Allows each address a number of failures a minute. When there is no room for one more address, it
+/// forgets the one that has been quiet the longest, so that nobody new has to wait for the others.
 #[derive(Debug)]
 pub struct RateLimit {
     per_minute: u32,
@@ -27,7 +28,22 @@ pub struct RateLimit {
 #[derive(Debug)]
 struct Window {
     started: Instant,
+    last: Instant,
     failures: u32,
+}
+
+impl Window {
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            last: now,
+            failures: 0,
+        }
+    }
+
+    fn is_over(&self, now: Instant) -> bool {
+        now.duration_since(self.started) >= WINDOW
+    }
 }
 
 impl RateLimit {
@@ -44,39 +60,37 @@ impl RateLimit {
     /// the limit get through. Holding them up instead would stop an office from pairing its
     /// phones together.
     pub fn check(&self, address: IpAddr, now: Instant) -> Result<(), Duration> {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(window) = seen.get(&network(address)) {
-            let age = now.duration_since(window.started);
-            if age < WINDOW && window.failures >= self.per_minute {
-                return Err(WINDOW - age);
+        let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        match seen.get(&network(address)) {
+            Some(window) if !window.is_over(now) && window.failures >= self.per_minute => {
+                Err(WINDOW - now.duration_since(window.started))
             }
-        } else if seen.len() >= MAX_ADDRESSES {
-            // There is no room to remember a failure, so do not allow one.
-            seen.retain(|_, window| now.duration_since(window.started) < WINDOW);
-            if seen.len() >= MAX_ADDRESSES {
-                return Err(WINDOW);
-            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     pub fn count_failure(&self, address: IpAddr, now: Instant) {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let address = network(address);
         if seen.len() >= MAX_ADDRESSES && !seen.contains_key(&address) {
-            return;
+            make_room(&mut seen, now);
         }
-        let window = seen.entry(address).or_insert(Window {
-            started: now,
-            failures: 0,
-        });
-        if now.duration_since(window.started) >= WINDOW {
-            *window = Window {
-                started: now,
-                failures: 0,
-            };
+        let window = seen.entry(address).or_insert_with(|| Window::new(now));
+        if window.is_over(now) {
+            *window = Window::new(now);
         }
         window.failures += 1;
+        window.last = now;
+    }
+}
+
+fn make_room(seen: &mut HashMap<IpAddr, Window>, now: Instant) {
+    seen.retain(|_, window| !window.is_over(now));
+    if seen.len() >= MAX_ADDRESSES {
+        let quiet = seen.iter().min_by_key(|(_, window)| window.last);
+        if let Some(quiet) = quiet.map(|(address, _)| *address) {
+            seen.remove(&quiet);
+        }
     }
 }
 
@@ -487,14 +501,31 @@ mod tests {
     }
 
     #[test]
-    fn memory_is_bounded() {
-        let limit = RateLimit::new(1);
-        let now = Instant::now();
-        for n in 0..u32::try_from(MAX_ADDRESSES).unwrap() + 100 {
-            limit.count_failure(IpAddr::from(n.to_be_bytes()), now);
+    fn many_addresses_take_bounded_memory_and_keep_nobody_out() {
+        let limit = RateLimit::new(2);
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let address = |n: u32| IpAddr::from(n.to_be_bytes());
+        let many = u32::try_from(MAX_ADDRESSES).unwrap();
+        for n in 0..many {
+            limit.count_failure(address(n), start + Duration::from_millis(n.into()));
         }
+        limit.count_failure(address(0), after(20));
+        for n in many..many + 10 {
+            assert_eq!(limit.check(address(n), after(30)), Ok(()));
+            limit.count_failure(address(n), after(30));
+        }
+        // The ten that have been quiet the longest are forgotten, and nobody else.
+        let is_known = |n| limit.seen.lock().unwrap().contains_key(&address(n));
         assert_eq!(limit.seen.lock().unwrap().len(), MAX_ADDRESSES);
-        assert!(limit.check(ip("192.0.2.1"), now).is_err());
-        assert!(limit.check(ip("192.0.2.1"), now + WINDOW).is_ok());
+        assert!((1..=10).all(|n| !is_known(n)));
+        assert!([0, 11, many - 1, many, many + 9].into_iter().all(is_known));
+        assert!(limit.check(address(0), after(30)).is_err());
+        // Whoever is new has no more tries than the others.
+        limit.count_failure(address(many), after(31));
+        assert!(limit.check(address(many), after(31)).is_err());
+
+        limit.count_failure(address(many + 10), after(120));
+        assert_eq!(limit.seen.lock().unwrap().len(), 1);
     }
 }
