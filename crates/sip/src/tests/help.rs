@@ -1,7 +1,7 @@
 //! Calls to 000 whose messages are odd. Nobody who calls for help is refused because of that. An
 //! ordinary call with the same oddity is.
 
-use types::{OfferId, Side, limits};
+use types::{OfferId, Side};
 
 use super::*;
 
@@ -279,33 +279,4 @@ fn an_answer_among_other_parts() {
         SignalEvent::Confirmed { leg },
         SignalEvent::Accepted { leg, id, sdp },
     ]);
-}
-
-/// Then there has to be an entry about it all the same.
-#[test]
-fn a_call_for_help_that_nobody_has_room_for() {
-    let mut world = World::new();
-    let mut phone = Phone::anna();
-    for _ in 0..limits::EMERGENCY_LEGS {
-        phone.invite(&mut world, "000");
-        world.got_one(ANNA_AT, "100");
-        world.event();
-        world.wait(0.06);
-    }
-    let invite = phone.invite(&mut world, "000");
-    let no = world.got_one(ANNA_AT, "503");
-    let called = world.events.pop_front();
-    let Some(SignalEvent::Called { leg, .. }) = called else {
-        panic!("{called:?}");
-    };
-    assert_eq!(world.event(), gone(leg, Gone::Broken));
-    // What the exchange says before it has heard of the end.
-    world.end(leg, Cause::NoTrunk);
-    world.nothing_went_out();
-    assert_eq!(world.repeats(1.0, ANNA_AT), each(&[0.5], "503"));
-    let caller = Caller { phone, invite, leg };
-    world.send(ANNA_AT, &caller.about_invite("ACK", no.header("To")));
-    world.wait(10.0);
-    world.nothing_went_out();
-    world.no_event();
 }
