@@ -87,6 +87,11 @@ impl Net {
         // The larger one of the two contains the beginning of the other one.
         self.contains(other.address) || other.contains(self.address)
     }
+
+    /// Whether every address of this one is in the other one as well.
+    pub fn is_inside(&self, other: &Self) -> bool {
+        self == other || (other.bits <= self.bits && other.contains(self.address))
+    }
 }
 
 /// Whether an address that somebody has named may be one of a private network.
@@ -400,6 +405,25 @@ mod tests {
         ] {
             assert_eq!(net(one).overlaps(&net(other)), is_both, "{one} {other}");
             assert_eq!(net(other).overlaps(&net(one)), is_both, "{other} {one}");
+        }
+    }
+
+    #[test]
+    fn a_network_that_is_inside_another_one() {
+        for (one, other, is_inside) in [
+            ("192.168.1.0/24", "192.168.1.0/24", true),
+            ("192.168.1.77/24", "192.168.1.0/24", true),
+            ("192.168.1.0/24", "192.168.0.0/23", true),
+            ("192.168.1.0/24", "192.168.1.0/25", false),
+            ("192.168.1.0/24", "192.168.2.0/24", false),
+            ("192.168.1.0/24", "0.0.0.0/0", true),
+            ("2001:db8:1::/48", "2001:db8::/32", true),
+            ("2001:db8::/32", "2001:db8:1::/48", false),
+            ("192.168.1.0/24", "::/0", false),
+            // Nobody writes one like this, but it is the same as before.
+            ("::ffff:192.168.1.0/120", "::ffff:192.168.1.0/120", true),
+        ] {
+            assert_eq!(net(one).is_inside(&net(other)), is_inside, "{one} {other}");
         }
     }
 
