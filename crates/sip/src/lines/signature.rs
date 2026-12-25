@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use link::TrunkSignIn;
+use link::{TrunkPassword, TrunkSignIn};
 use md5::{Digest, Md5};
 use sha2::Sha256;
 use types::{Random, Secret};
@@ -104,12 +104,16 @@ impl Hash {
 }
 
 impl Signer {
-    pub fn new(sign_in: &TrunkSignIn) -> Self {
-        Self {
+    /// `None` as long as nobody knows the password.
+    pub fn new(sign_in: &TrunkSignIn) -> Option<Self> {
+        let TrunkPassword::This(password) = &sign_in.password else {
+            return None;
+        };
+        Some(Self {
             user: sign_in.user.clone(),
-            password: sign_in.password.clone(),
+            password: password.clone(),
             nonces: Vec::new(),
-        }
+        })
     }
 
     /// `reply` is the 401 or 407 to a request for `uri`, and `asked` is that of the same request.
