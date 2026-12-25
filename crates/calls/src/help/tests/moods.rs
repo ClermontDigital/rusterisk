@@ -224,7 +224,7 @@ impl World {
     fn follow(&mut self, steps: &[Step]) {
         let now = self.now();
         self.ask_others();
-        let (mut begins, said) = (self.next_begins(), self.is_said());
+        let (mut begins, mut said) = (self.next_begins(), self.is_said());
         for (n, step) in steps.iter().enumerate() {
             self.check(self.end.is_none() || matches!(step, Step::End { .. }));
             match *step {
@@ -251,7 +251,7 @@ impl World {
                         // As if it had refused.
                         self.at_once = true;
                         self.ask_others();
-                        begins = self.next_begins();
+                        (begins, said) = (self.next_begins(), self.is_said());
                     }
                 }
                 Step::Ring => {
