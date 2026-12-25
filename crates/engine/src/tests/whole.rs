@@ -57,9 +57,9 @@ pub fn site(revision: u64, numbers: &[&str]) -> Site {
 
 /// Without a site, and with ports that are free.
 pub fn settings() -> Settings {
-    let (ports, sound_ports) = free_ports(8);
+    let (ports, all) = free_ports(9);
     drop(ports);
-    let free = Socket::bind((HERE, 0)).unwrap();
+    let (first, phone_port) = all.into_inner();
     Settings {
         site_file: None,
         address: Some(HERE),
@@ -68,8 +68,8 @@ pub fn settings() -> Settings {
         local: vec!["127.0.0.0/8".parse().unwrap()],
         emergency_without_sign_in: true,
         log: "off".parse().unwrap(),
-        phone_port: free.local_addr().unwrap().port(),
-        sound_ports,
+        phone_port,
+        sound_ports: first..=phone_port - 1,
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
@@ -617,7 +617,13 @@ fn whoever_calls_for_help_while_the_disk_does_not_answer_waits_in_the_port() {
         if error.kind() != io::ErrorKind::ConnectionRefused {
             break;
         }
-        assert!(start.elapsed() < LONG, "the port stays shut");
+        if start.elapsed() > LONG {
+            // An engine that has not got its ports ends once the disk has answered.
+            drop(answers);
+            thread::sleep(LONG / 10);
+            let ended = office.engine.is_finished().then(|| office.engine.join());
+            panic!("the port stays shut: {ended:?}");
+        }
         thread::sleep(Duration::from_millis(10));
     }
     for _ in 0..30 {
