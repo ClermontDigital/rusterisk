@@ -40,6 +40,7 @@ mod groups;
 mod journal;
 mod lines;
 mod mail;
+mod numbers;
 mod offices;
 mod push;
 mod restored;
@@ -61,6 +62,7 @@ pub use self::{
         NumberGoesTo, NumberTarget, Place, Provider, Word, are_calls, are_networks,
     },
     mail::{Claim, DueMail, DueNotice, Patience},
+    numbers::{NUMBERS_AT_ONCE, NewNumber, NewNumbers, NumbersChange},
     offices::Office,
     push::Sleeper,
     restored::{Recipient, Restored},

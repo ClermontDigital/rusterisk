@@ -513,15 +513,19 @@ impl Caretaker {
             }
             let (from, to) = (one(&field.from), one(&field.to));
             match changed.action {
-                Action::AddLine => format!("- {what}: {to}\n"),
-                Action::RemoveLine => format!("- {what}: {from}\n"),
+                Action::AddLine | Action::AddNumbers => format!("- {what}: {to}\n"),
+                Action::RemoveLine | Action::RemoveNumbers => format!("- {what}: {from}\n"),
                 _ => format!("- {what}: {to}. Before: {from}\n"),
             }
         };
         let fields: String = changed.fields.iter().map(line).collect();
+        let numbers = changed.some_numbers();
+        let numbers = numbers.map_or_else(String::new, |some| format!("- Numbers: {some}\n"));
         let introduced = match changed.action {
             Action::AddLine => "This is what it has:",
-            Action::RemoveLine => "This is gone:",
+            Action::RemoveLine | Action::RemoveNumbers => "This is gone:",
+            Action::AddNumbers => "These are new:",
+            Action::ChangeNumbers => "This is about:",
             _ => "This is new:",
         };
         // People can have given it any name.
@@ -542,7 +546,7 @@ impl Caretaker {
         let who = who.unwrap_or_default();
         let mut text = format!(
             "The account {by} has {what} on {now}, from the address {address}. {introduced}\n\n\
-             {fields}\n\
+             {numbers}{fields}\n\
              {which}{who}\
              It was confirmed with the password and a code. If you did not expect this, ask the \
              person with this account. If it was not them, somebody else can sign in as them. Then \
@@ -625,6 +629,22 @@ fn what_changed(changed: &Changed) -> (String, String) {
                 "changed the limits for calls to the outside".into(),
             )
         }
+        Action::AddNumbers => (
+            format!("Phone numbers were added: {line}"),
+            format!("added phone numbers to the phone line {line}"),
+        ),
+        Action::ChangeNumbers => {
+            let subject = if is_new(What::Line) {
+                "Phone numbers are on another phone line"
+            } else {
+                "Calls to phone numbers go somewhere else"
+            };
+            (subject.into(), "changed phone numbers".into())
+        }
+        Action::RemoveNumbers => (
+            "Phone numbers were removed".into(),
+            "removed phone numbers".into(),
+        ),
         _ => (
             format!("An office was changed: {office}"),
             format!("changed the office {office}"),
