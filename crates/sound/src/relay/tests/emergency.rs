@@ -427,7 +427,10 @@ fn sixty_legs_of_emergency_calls_have_a_port_of_their_own() {
         (70, 60, 10),
         (61, 0, 1),
     ] {
-        let mut bench = Bench::new((0..ports).map(|n| 10000 + 2 * n));
+        let numbers: Vec<_> = (0..ports).map(|n| 10000 + 2 * n).collect();
+        let room = [ordinary, emergency].map(|lane| Sound::room(&numbers, lane));
+        assert_eq!(room, [expected as usize, 60]);
+        let mut bench = Bench::new(numbers);
         assert_eq!(open_all(&mut bench, emergency, 0..before), before);
         assert_eq!(open_all(&mut bench, ordinary, 0..300), expected, "{ports}");
         assert_eq!(open_all(&mut bench, emergency, before..100), 60 - before);
@@ -443,7 +446,10 @@ fn sixty_legs_of_emergency_calls_have_a_port_of_their_own() {
 #[test]
 fn with_the_few_ports_of_a_test_all_calls_share_them() {
     for ports in [2, 60] {
-        let mut bench = Bench::new((0..ports).map(|n| 10000 + 2 * n));
+        let numbers: Vec<_> = (0..ports).map(|n| 10000 + 2 * n).collect();
+        let room = [Lane::Ordinary, Lane::Emergency].map(|lane| Sound::room(&numbers, lane));
+        assert_eq!(room, [usize::from(ports); 2]);
+        let mut bench = Bench::new(numbers);
         let opened = open_all(&mut bench, Lane::Ordinary, 0..100);
         assert_eq!(opened, u64::from(ports));
         bench.close(numbered(Lane::Ordinary, 0));
