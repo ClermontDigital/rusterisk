@@ -55,6 +55,8 @@ const REFUSED = [
   /^DELETE .*\/pairing: 404$/,
   // A link with a key that nobody was given.
   /^GET .*\/voicemail-link: 403$/,
+  // The page hears that way that someone has signed out elsewhere.
+  /^GET .*\/status: 401$/,
 ];
 page.on("console", (message) => {
   // The answers below say the same of a request, and which one it was.
@@ -395,6 +397,33 @@ async function run() {
       await open("/setup", "Setup code", `setup-${colorScheme}`);
       await open("/", "I cannot sign in", `sign-in-again-${colorScheme}`);
     }
+  });
+
+  await step("what is shown once is covered after a sign-out, and can go unseen", async () => {
+    await fill("Name", "anna");
+    await fill("Password", PASSWORD);
+    await fill(TOTP, digits(secret));
+    await press("Sign in");
+    await title("Extensions");
+    await page.goto(`${SITE}/extensions/101`);
+    await press("Add a desk phone");
+    await sees("The password is shown once.");
+    const password = await page.getByLabel("Password", { exact: true }).innerText();
+    // As another tab does it.
+    const status = await page.evaluate(async () => {
+      const headers = { "Content-Type": "application/json" };
+      return (await fetch("/api/v1/session", { method: "DELETE", headers })).status;
+    });
+    assert.equal(status, 204);
+    await sees("This is covered because", 20);
+    assert.ok(!(await page.content()).includes(password), "the password is not in the page");
+    await fits("covered");
+    await stays("Set up a desk phone for 101");
+    await press("Remove it without showing it");
+    await fits("removing");
+    await press("Remove it for good");
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    await hasFocus("Sign in");
   });
 }
 
