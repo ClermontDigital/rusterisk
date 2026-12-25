@@ -15,18 +15,20 @@ mod early;
 mod exchange;
 mod files;
 mod health;
+mod hours;
 mod journal;
 mod kept;
 mod link;
 mod log;
+mod lookups;
 mod memory;
-#[cfg_attr(not(test), expect(dead_code, reason = "no line has a name yet"))]
 mod names;
 mod network;
 mod panics;
 mod queue;
 mod settings;
 mod share;
+mod sockets;
 mod sound;
 #[cfg(test)]
 mod test_support;
@@ -36,7 +38,7 @@ mod world;
 use std::{
     env,
     io::{self, Write},
-    mem,
+    iter, mem,
     net::{self, IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -51,13 +53,18 @@ use crate::{
     early::Early,
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse, lock_beside},
+    hours::Hours,
     journal::{Book, Journal},
-    link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
+    kept::Machine,
+    link::{DISK_IS_SLOW, Link, LinkThread, about_minutes, no_site, no_way_in},
     log::{Lines, Log},
+    lookups::{Lookups, Ours, named_in},
     memory::{Memory, Meter, Used},
+    names::NameServers,
     network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
     settings::{Mark, Settings, StartError, mark},
+    sockets::Sockets,
     sound::{Bridge, Ports, SoundThread},
     watchdog::{EXCHANGE, LINK, LOOK_EVERY, LOOKS, NETWORK, Pulse, SOUND, Watchdog},
     world::{Clock, SystemRandom},
@@ -68,15 +75,17 @@ use calls::Exchange;
 use sip::Sip;
 use thiserror::Error;
 use tokio::{
-    net::UdpSocket,
     runtime::{self, Runtime},
     signal::unix::{SignalKind, signal},
-    sync::{Notify, mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot, watch},
     time,
 };
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use types::{DatabaseId, limits::SERVER_USER};
+use types::{
+    DatabaseId,
+    limits::{SERVER_USER, TRUNKS},
+};
 
 /// How the program ends if nobody knows what it was asked for.
 const WRONG_USE: u8 = 2;
@@ -208,7 +217,11 @@ fn run(log: &Log) -> Result<(), EngineError> {
     let in_use = |InUse| StartError::InUse(settings.socket.clone());
     let _alone = lock_beside(&settings.socket).map_err(in_use)?;
     let mut threads = Threads::default();
-    let (disk, at_start) = threads.start_disk(settings.data.clone())?;
+    let machine = Machine {
+        here: world::machine(),
+        confirmed: settings.machine.clone(),
+    };
+    let (disk, at_start) = threads.start_disk(settings.data.clone(), machine)?;
     let prepared = prepare(&settings, at_start, &mut asked, Clock::start);
     let Some(prepared) = listener.block_on(prepared)? else {
         listener.block_on(threads.give_up(disk));
@@ -226,6 +239,7 @@ fn warnings(settings: &Settings) -> impl Iterator<Item = Box<str>> {
     let about_settings = settings.warning();
     about_settings
         .into_iter()
+        .chain(settings.about_numbers())
         .chain(IS_FOR_TESTS.map(Box::from))
 }
 
@@ -249,6 +263,8 @@ fn for_signalling(settings: &Settings, office: SocketAddr) -> sip::Settings {
         public: settings.external.map(IpAddr::from),
         local: settings.local.clone(),
         emergency_without_sign_in: settings.emergency_without_sign_in,
+        // The disk says later whether they may.
+        signs_in: false,
     }
 }
 
@@ -289,6 +305,7 @@ struct Opened {
     /// What phones are told.
     office: SocketAddr,
     socket: net::UdpSocket,
+    lines: Vec<net::UdpSocket>,
     /// What `make_room` says.
     room: Option<&'static str>,
     ports: Ports,
@@ -301,14 +318,20 @@ impl Opened {
             .map_or_else(settings::default_address, Ok)?;
         let office = SocketAddr::from((address, settings.phone_port));
         let listen = settings.listen.unwrap_or(address);
-        settings::allow_open_files(settings.sound_ports.len())?;
+        let line_ports = settings.line_ports.clone().into_iter().flatten();
+        let ports = settings.sound_ports.len() + line_ports.clone().count();
+        settings::allow_open_files(ports)?;
         let socket = settings::open_port(listen, settings.phone_port)?;
-        mark([&socket], Mark::Signalling);
+        let lines = line_ports.map(|port| settings::open_port(listen, port));
+        let lines = lines.collect::<Result<Vec<_>, _>>()?;
+        mark(iter::once(&socket).chain(&lines), Mark::Signalling);
         let room = share::make_room(&socket);
+        share::make_room_for_lines(&lines);
         let ports = Ports::open(listen, settings.sound_ports.clone())?;
         Ok(Self {
             office,
             socket,
+            lines,
             room,
             ports,
         })
@@ -324,6 +347,7 @@ impl Opened {
             listen = %settings.listen.map_or(self.office.ip(), IpAddr::from),
             place = ?settings.place,
             ?local,
+            line_ports = settings.line_ports.as_ref().map(tracing::field::debug),
             sound_ports = ?settings.sound_ports,
             enough_for = ?settings.room(),
             "everything is open"
@@ -432,7 +456,7 @@ struct Engine<R, S, B> {
     rules: R,
     signalling: S,
     bridge: B,
-    socket: UdpSocket,
+    sockets: Sockets,
     early: Vec<Early>,
     ports: Ports,
     link: Link,
@@ -441,6 +465,8 @@ struct Engine<R, S, B> {
     journal: Journal,
     used: Used,
     lookout: Lookout,
+    /// The addresses of this machine that the settings name.
+    own: Vec<IpAddr>,
 }
 
 impl Engine<Exchange, Sip, Sound> {
@@ -472,6 +498,7 @@ impl Engine<Exchange, Sip, Sound> {
         let Opened {
             office,
             socket,
+            lines,
             room,
             ports,
         } = opened;
@@ -484,9 +511,12 @@ impl Engine<Exchange, Sip, Sound> {
         if let Some(warning) = no_way_in(is_shut, Some(site.as_ref())) {
             warn!("{warning}");
         }
+        for warning in about_minutes(&settings.calls, Some(site.as_ref())) {
+            warn!("{warning}");
+        }
         let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
-        let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
+        let sockets = Sockets::new(socket, lines).map_err(StartError::System)?;
         Ok(Self {
             clock,
             rules: Exchange::new(
@@ -497,7 +527,7 @@ impl Engine<Exchange, Sip, Sound> {
             .with_sentence(has_sentence(settings)),
             signalling: Sip::new(for_signalling(settings, office), site, Box::new(random()?)),
             bridge: Sound::new(for_sound(settings, office.ip()), Box::new(random()?)),
-            socket,
+            sockets,
             early,
             ports,
             link: Link {
@@ -510,12 +540,16 @@ impl Engine<Exchange, Sip, Sound> {
                 is_shut,
                 is_hidden: settings.is_hidden(office.ip()),
                 local: settings.local.clone(),
+                calls: settings.calls.clone(),
             },
             before: found.before,
             journal: Journal::new(book, disk.clone()),
             disk,
             used: memory::used,
             lookout: Lookout::begin(addresses::here, clock),
+            own: iter::once(office.ip())
+                .chain(settings.external.map(IpAddr::from))
+                .collect(),
         })
     }
 }
@@ -557,6 +591,8 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_sound,
             memory: memory.clone(),
             journal: self.journal.clone(),
+            disk: self.disk.clone(),
+            hours: Hours::of(self.link.site.clone()),
         };
         let sound = SoundThread {
             bridge: self.bridge,
@@ -566,10 +602,21 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_exchange: sound_to_exchange,
             addresses: self.lookout.news(),
         };
+        // Without a port, no line needs to know where its server is.
+        let site = self.link.site.as_deref();
+        let site = site.filter(|_| self.sockets.has_lines());
+        let (names, wanted) = watch::channel(site.map(named_in).unwrap_or_default());
+        let (say_found, found) = mpsc::channel(TRUNKS);
+        let ours = Ours {
+            addresses: self.own,
+            machine: self.lookout.news(),
+            networks: self.link.local.clone(),
+        };
+        let lookups = Lookups::new(NameServers::of_this_machine(), ours, wanted, say_found);
         let network = NetworkThread {
             signalling: self.signalling,
             clock: self.clock,
-            socket: self.socket,
+            sockets: self.sockets,
             has_room: share::half_is_free,
             rung: network_rung,
             orders: network_orders,
@@ -579,6 +626,9 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             before: self.before,
             early: self.early,
             has_site: self.link.site.is_some(),
+            addresses: self.lookout.news(),
+            names,
+            found,
             disk: self.disk.clone(),
             state: network::State::default(),
         };
@@ -617,6 +667,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             stop,
             meter,
             lookout: self.lookout,
+            lookups,
             disk: self.disk,
         })
     }
@@ -673,8 +724,13 @@ impl Default for Threads {
 
 impl Threads {
     /// The first of them, because nobody else may wait for a disk without a limit.
-    fn start_disk(&mut self, folder: PathBuf) -> Result<(Disk, AtStart), StartError> {
+    fn start_disk(
+        &mut self,
+        folder: PathBuf,
+        machine: Machine,
+    ) -> Result<(Disk, AtStart), StartError> {
         let (disk, opening, at_start) = disk::begin(LONGEST_READ);
+        let opening = opening.on(machine);
         self.start_unwatched("disk", move || {
             let opened = opening.run(|| Folder::open(&folder), world::release);
             opened.map_err(|InUse| io::Error::other("another engine has the same folder"))
@@ -726,6 +782,7 @@ struct Work {
     stop: oneshot::Sender<()>,
     meter: Meter,
     lookout: Lookout,
+    lookups: Lookups<NameServers>,
     disk: Disk,
 }
 
@@ -742,8 +799,11 @@ impl Work {
             stop,
             meter,
             mut lookout,
+            lookups,
             disk,
         } = self;
+        // Beside this, because a name server can take long. It ends with the network.
+        tokio::spawn(lookups.run());
         let Threads {
             all,
             end,

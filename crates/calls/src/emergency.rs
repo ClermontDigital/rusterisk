@@ -10,6 +10,10 @@
 //! The caller gets one answer from us, with the voice or with the line. So a line that has answered
 //! waits until sound has looked at what it says and has made that answer. Until then the others go
 //! on, and if this one hangs up or is of no use, nothing is lost.
+//!
+//! A service may begin to talk, or play something, and answer later or never. So the caller and the
+//! first line whose sound can be used hear each other before that. For all the rest, for what is
+//! written down and for which line is next, such a line only rings.
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -19,9 +23,12 @@ use std::{
 
 use link::Tried;
 use types::{
-    Cause, Clip, Destination, EmergencyNumber, FullNumber, Gone, LegId, OfferId, Sdp, Shown,
-    SignalEvent, SignalOrder, SoundEvent, SoundKind, SoundOrder, ToSend, TrunkId,
-    limits::{GIVE_UP_LINE, LINES_AT_ONCE, SENTENCE_AFTER, SENTENCE_READY_WITHIN, SENTENCE_TIME},
+    Cause, Clip, Destination, Dialled, EmergencyNumber, FullNumber, Gone, LegId, OfferId, Sdp,
+    Shown, SignalEvent, SignalOrder, SoundEvent, SoundKind, SoundOrder, ToSend, TrunkId,
+    limits::{
+        ANSWER_SILENT_PHONE_AFTER, GIVE_UP_LINE, LINES_AT_ONCE, SENTENCE_AFTER,
+        SENTENCE_READY_WITHIN, SENTENCE_TIME,
+    },
 };
 
 use crate::{
@@ -31,6 +38,7 @@ use crate::{
     places::{Listener, Stage},
     reach::Reach,
     record::{Attempt, Record, Whose},
+    room::Does,
     round::{Party, THEIRS},
 };
 
@@ -79,6 +87,16 @@ pub struct Help {
     first: Option<TrunkId>,
     /// Who talks to the caller.
     other: Option<OnLine>,
+    /// The line that the caller hears although nobody has answered there.
+    heard: Option<TrunkId>,
+    /// The phone plays what comes from us, and makes no tone itself, although it has no answer.
+    has_early: bool,
+    /// The line that it heard has gone.
+    needs_tone: bool,
+    /// Sound has come from the phone.
+    has_spoken: bool,
+    /// See `ANSWER_SILENT_PHONE_AFTER`.
+    answers_at: Option<Duration>,
     reach: Reach,
     /// It ends because nobody could be reached any more.
     is_lost: bool,
@@ -208,6 +226,11 @@ impl Help {
             tried: Vec::new(),
             first: None,
             other: None,
+            heard: None,
+            has_early: false,
+            needs_tone: false,
+            has_spoken: false,
+            answers_at: None,
             written: BTreeSet::new(),
             has_entry: false,
             entries: Vec::new(),
@@ -275,6 +298,22 @@ impl Help {
         self.tone == Tone::Sentence
     }
 
+    /// How far it has come on this line.
+    pub fn does(&self, trunk: TrunkId) -> Does {
+        let mut lines = self.tried.iter().chain(&self.other);
+        match lines.find(|line| line.trunk == trunk) {
+            Some(line) if line.rings => Does::Rings,
+            Some(_) => Does::IsTried,
+            None => {
+                let search = self.search.as_ref();
+                match search.is_some_and(|search| search.is_on(trunk)) {
+                    true => Does::IsTried,
+                    false => Does::Nothing,
+                }
+            }
+        }
+    }
+
     /// How many more legs it can need now.
     pub fn more_legs(&self) -> usize {
         if self.is_joined() || !self.site_has_lines || !self.listener.has_place {
@@ -331,6 +370,7 @@ impl Help {
         let answered = answered.map(|at| at.saturating_add(GIVE_UP_LINE));
         let times = [
             self.begins_by,
+            self.answers_at,
             self.ends(),
             self.waits().then_some(self.about.goes_out),
             search.and_then(Search::next_due),
@@ -367,7 +407,8 @@ impl Help {
     }
 
     pub fn due(&mut self, office: &mut Office) -> Outcome {
-        let is_over = |time: Duration| time <= office.now;
+        let now = office.now;
+        let is_over = |time: Duration| time <= now;
         if self.ends().is_some_and(is_over) || self.begins_by.is_some_and(is_over) {
             return Err(Cause::NoTrunk);
         }
@@ -376,6 +417,10 @@ impl Help {
             for leg in self.reach.asks(hears_caller, office.now) {
                 office.signal(SignalOrder::Ask { leg });
             }
+        }
+        if self.answers_at.is_some_and(is_over) {
+            self.answers_at = None;
+            self.give(None, None, office);
         }
         self.caller.due(office);
         if let Some(line) = &mut self.other {
@@ -527,7 +572,10 @@ impl Help {
                 return Err(Cause::NoTrunk);
             }
             SoundEvent::Quiet { .. } => self.listener.falls_quiet(office.now),
-            SoundEvent::FirstSound { .. } => self.listener.is_heard(),
+            SoundEvent::FirstSound { .. } => {
+                self.listener.is_heard();
+                (self.has_spoken, self.answers_at) = (true, None);
+            }
             SoundEvent::Agreed { .. }
             | SoundEvent::Unlisted { .. }
             | SoundEvent::Ready { .. }
@@ -640,7 +688,10 @@ impl Help {
         let is_other = |line: &Line| office.is_some_and(|office| office != line.office);
         let mut lines = self.lines.clone();
         lines.retain(|_| self.listener.has_place);
-        lines.sort_by_key(|line| (line.room != Room::Free, is_other(line), !line.has_route));
+        lines.sort_by_key(|line| {
+            let is_full = line.room != Room::Free;
+            (is_full, is_other(line), !line.has_route, line.is_silent)
+        });
         lines.into_iter().take(LINES_AT_ONCE).map(|line| line.trunk)
     }
 
@@ -688,6 +739,9 @@ impl Help {
         self.idle_since = now;
         if line.rings {
             self.quiet_since = now;
+        }
+        if self.heard == Some(trunk) {
+            (self.heard, self.answers_at, self.needs_tone) = (None, None, true);
         }
         Some(line)
     }
@@ -737,13 +791,15 @@ impl Help {
         let end = End {
             who: link::Party::Line {
                 trunk,
-                number: None,
+                number: Dialled::parse(self.about.number.dialled()),
             },
             sound: SoundKind::Trunk {
                 networks: line.networks.clone(),
                 emergency: true,
                 inside: line.inside,
             },
+            pays: Vec::new(),
+            ours: Some(line.main_number.clone()),
         };
         let caller = self.caller.leg.id;
         let mut party = Party::new(Leg::of_called(caller.lane, office), end, 1);
@@ -820,12 +876,11 @@ impl Help {
 
     fn ring(&mut self, office: &mut Office) {
         let leg = self.caller.leg.id;
-        if self.is_given() {
-            office.sound(SoundOrder::Play {
-                leg,
-                clips: vec![Clip::Ringing],
-                repeat: true,
-            });
+        if self.hears_us() {
+            // What a line plays is more than a tone.
+            if self.heard.is_none() {
+                self.play_tone(office);
+            }
         } else {
             if self.hears_sentence() {
                 office.sound(SoundOrder::Silence { leg });
@@ -837,7 +892,17 @@ impl Help {
         self.begins_by = None;
     }
 
+    fn play_tone(&mut self, office: &mut Office) {
+        self.needs_tone = false;
+        office.sound(SoundOrder::Play {
+            leg: self.caller.leg.id,
+            clips: vec![Clip::Ringing],
+            repeat: true,
+        });
+    }
+
     fn say_sentence(&mut self, office: &mut Office) {
+        self.needs_tone = false;
         let entry = self.last_entry();
         self.entries.extend(entry);
         self.has_entry = true;
@@ -855,6 +920,11 @@ impl Help {
             clips: vec![Clip::NoEmergency],
             repeat: true,
         });
+    }
+
+    /// The phone plays what comes from us. Before that, it makes the tone itself.
+    fn hears_us(&self) -> bool {
+        self.is_given() || self.has_early
     }
 
     fn is_given(&self) -> bool {
@@ -881,13 +951,57 @@ impl Help {
         winner
     }
 
+    /// Of the lines that only ring, the first one whose sound can be used. That stays so as well.
+    fn sounding(&self) -> Option<(TrunkId, LegId)> {
+        let lines = || {
+            self.tried
+                .iter()
+                .filter(|line| line.rings && line.is_usable)
+        };
+        let is_heard = |line: &&OnLine| self.heard == Some(line.trunk);
+        let line = lines().find(is_heard).or_else(|| lines().next());
+        line.filter(|_| !self.hears_sentence())
+            .map(|line| (line.trunk, line.party.leg.id))
+    }
+
+    /// The caller and this line hear each other from now on.
+    fn hears_line(&mut self, (trunk, line): (TrunkId, LegId), office: &mut Office) {
+        if self.heard == Some(trunk) {
+            return;
+        }
+        (self.heard, self.needs_tone) = (Some(trunk), false);
+        let leg = self.caller.leg.id;
+        office.sound(SoundOrder::Join { a: leg, b: line });
+        if let Reply::Here(sdp, _) = &self.reply
+            && self.has_offered
+        {
+            let early = Some(sdp.clone());
+            office.signal(SignalOrder::Progress { leg, early });
+            self.has_early = true;
+        }
+        // An app that has an answer from us would not dial with the mobile phone any more if this
+        // comes to nothing. A phone that wants our offer hears nobody before it has that.
+        if self.is_given() || self.has_spoken || !self.about.can_hear {
+            return;
+        }
+        if self.has_offered {
+            self.answers_at = Some(office.now.saturating_add(ANSWER_SILENT_PHONE_AFTER));
+        } else {
+            self.give(None, None, office);
+        }
+    }
+
     /// Whoever calls gets our answer as soon as there is one to give.
     fn answer(&mut self, office: &mut Office) -> Outcome {
         let winner = self.winner();
-        if winner.is_none() && !self.hears_sentence() {
+        let line = winner.or_else(|| self.sounding());
+        if line.is_none() && !self.hears_sentence() {
+            if self.needs_tone && self.hears_us() && self.tone == Tone::Ringing {
+                self.play_tone(office);
+            }
             return Ok(());
         }
-        let like = winner.map(|(_, leg)| leg);
+        let like = line.map(|(_, leg)| leg);
         // It was made for a line that has gone since, or for the sentence. An offer is made only
         // once, so that one stays, and the phone hears the rest later.
         if self.has_offered
@@ -902,6 +1016,10 @@ impl Help {
             Reply::Here(..) | Reply::Given => {
                 if let Some((trunk, _)) = winner {
                     return self.tell(trunk, News::Answers, office);
+                }
+                if let Some(line) = line {
+                    self.hears_line(line, office);
+                    return Ok(());
                 }
                 // The phone gets an answer when the sentence can begin, and until then it can still
                 // hear that we have none. One that wants our offer only says where it listens when
@@ -946,7 +1064,7 @@ impl Help {
         self.reach.joins(b, office.now);
         self.give(None, Some(b), office);
         line.party.has_agreed(OURS, line.tells);
-        self.tone = Tone::Nothing;
+        (self.tone, self.needs_tone) = (Tone::Nothing, false);
         self.dial = Some(Dial::Answered);
         self.listener.stage = Stage::Talks;
         self.begins_by = None;

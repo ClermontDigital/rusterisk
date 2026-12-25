@@ -3,6 +3,7 @@
 
 mod asking;
 mod calls;
+mod calls_in;
 mod help;
 mod home;
 mod hostile;
@@ -16,12 +17,15 @@ mod ports;
 mod registering;
 mod room;
 mod rounds;
+mod signed;
+mod signing_in;
 mod strangers;
 mod unread;
 mod upkeep;
+mod whereabouts;
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Debug,
     net::IpAddr,
     sync::{Arc, Mutex, Once},
@@ -32,11 +36,12 @@ use link::{Device, Extension, PhoneStatus, Site};
 use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
-    ExtensionId, ExtensionNumber, Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret,
-    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, WayIn, Where,
+    ExtensionId, ExtensionNumber, FullNumber, Gone, Lane, LegId, Maker, Now, Random, RecordId,
+    Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, TrunkId,
+    TrunkState, WayIn, Where,
 };
 
-use crate::{Out, Path, Settings, Sip};
+use crate::{NewCalls, Out, Path, Settings, Sip};
 
 const OFFICE: &str = "192.168.1.2:5060";
 const ANNA: &str = "d00000000000000a1";
@@ -200,6 +205,12 @@ struct World {
     seen: BTreeSet<IpAddr>,
     /// Where there was somebody after the last step.
     there: BTreeSet<IpAddr>,
+    /// What was heard of each line, and when. Only the tests that are about it look at this.
+    states: Vec<(Duration, TrunkId, TrunkState)>,
+    /// The last of those for each line that is still the same one.
+    told: BTreeMap<TrunkId, TrunkState>,
+    /// When a small packet went to a line, which only keeps a way open.
+    small: Vec<(Duration, Path)>,
     /// What `Sip::gone` has said so far.
     gone: Vec<IpAddr>,
 }
@@ -209,16 +220,22 @@ impl World {
         Self::with(site(&[(ANNA, "anna's"), (BEN, "ben's")]))
     }
 
+    /// No line signs in here, but each of them is asked whether it is there.
     fn with(site: Arc<Site>) -> Self {
+        Self::made_of(site, false, Box::new(Repeatable::new(7)))
+    }
+
+    fn made_of(site: Arc<Site>, signs_in: bool, random: Box<dyn Random>) -> Self {
         watch_the_log();
         let settings = Settings {
             office: OFFICE.parse().unwrap(),
             local: vec!["192.168.0.0/16".parse().unwrap()],
             public: None,
             emergency_without_sign_in: true,
+            signs_in,
         };
-        Self {
-            sip: Sip::new(settings, site, Box::new(Repeatable::new(7))),
+        let mut world = Self {
+            sip: Sip::new(settings, site, random),
             now: Duration::from_secs(1000),
             packets: VecDeque::new(),
             events: VecDeque::new(),
@@ -226,8 +243,18 @@ impl World {
             phones_say_yes: true,
             seen: BTreeSet::new(),
             there: BTreeSet::new(),
+            states: Vec::new(),
+            told: BTreeMap::new(),
+            small: Vec::new(),
             gone: Vec::new(),
-        }
+        };
+        // The engine does so as well, because something is due from the start on.
+        world.act(|sip, now, out| sip.due(now, out));
+        world
+    }
+
+    fn is_reached_at(&mut self, address: Option<IpAddr>) {
+        self.act(|sip, now, _| sip.public(now, address));
     }
 
     fn moment(&self) -> Now {
@@ -250,6 +277,10 @@ impl World {
         for (path, bytes) in out.packets {
             let text = String::from_utf8(bytes).unwrap();
             let head = text.split("\r\n\r\n").next().unwrap();
+            if path.is_of_a_line() && text == "\r\n\r\n" {
+                self.small.push((self.now, path));
+                continue;
+            }
             let is_whole = !head.replace("\r\n", "").contains(['\r', '\n']);
             assert!(is_whole, "half an end of a line in {text:?}");
             let got = Got { text };
@@ -264,6 +295,13 @@ impl World {
         }
         for event in out.events {
             self.hears(event);
+        }
+        // A line that is somebody else now begins anew, and what the status says was told.
+        let lines = self.sip.lines();
+        self.told
+            .retain(|line, _| lines.iter().any(|look| look.line == *line));
+        for look in lines {
+            assert_eq!(self.told.get(&look.line), Some(&look.state), "{look:?}");
         }
         let begun = self.sip.begun.as_ref();
         assert!(begun.is_none_or(|begun| begun.spare.is_none()));
@@ -318,6 +356,12 @@ impl World {
                     types::Caller::Device(_) | types::Caller::Trunk(_) => address.is_encrypted(),
                 };
                 assert_eq!(address.is_encrypted(), is_over_tls, "{from:?} {address:?}");
+            }
+            SignalEvent::Trunk { trunk, state } => {
+                let before = self.told.insert(*trunk, *state);
+                assert_ne!(before, Some(*state), "{trunk:?} was that already");
+                self.states.push((self.now, *trunk, *state));
+                return;
             }
             _ => {}
         }
@@ -744,6 +788,10 @@ fn record() -> RecordId {
 }
 
 fn call(world: &mut World, leg: LegId, contact: ContactId) {
+    call_that_may_be_help(world, leg, contact, false);
+}
+
+fn call_that_may_be_help(world: &mut World, leg: LegId, contact: ContactId, may_be_help: bool) {
     world.order(SignalOrder::Call {
         leg,
         record: record(),
@@ -753,7 +801,7 @@ fn call(world: &mut World, leg: LegId, contact: ContactId) {
             name: Some("Anna \"A\" O'Brien".into()),
         },
         call: None,
-        may_be_help: false,
+        may_be_help,
         sdp: sdp(OFFER),
     });
 }

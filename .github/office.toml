@@ -1,0 +1,9 @@
+# The tests of a whole office spend their time in our own code, and with this they need much less of
+# it. Each overflow still ends a test, and debug_assert! still counts.
+[profile.dev.package]
+types = { opt-level = 2 }
+link = { opt-level = 2 }
+sip = { opt-level = 2 }
+sound = { opt-level = 2 }
+calls = { opt-level = 2 }
+office = { opt-level = 2 }

@@ -436,7 +436,11 @@ fn phones(count: usize) -> Places {
         signed_with: None,
     };
     let (phones, homes) = (vec![phone; count], Vec::new());
-    Places { phones, homes }
+    Places {
+        phones,
+        homes,
+        lines: Vec::new(),
+    }
 }
 
 fn now(seconds: u64) -> Now {
@@ -1844,6 +1848,39 @@ fn where_the_phones_are_is_written_when_the_disk_has_room_again() {
     );
 }
 
+/// Whoever makes the engine fail again and again must not have new ones, so also an engine that reads
+/// as little as it can reads these.
+#[test]
+fn the_minutes_of_the_last_day_are_there_after_each_start() {
+    let used = |left| {
+        let minutes = vec![(link::Budget::Site, 9)];
+        let left = Duration::from_secs(left);
+        vec![UsedUp { left, minutes }]
+    };
+    let files = fails_while_it_reads();
+    let (mut kept, _) = start(&files);
+    assert_eq!(kept.read_minutes(now(5).wall), []);
+    files.fail(0..usize::MAX);
+    kept.set_minutes(now(5), used(4000));
+    assert_eq!(kept.next_due(), Some(at(15)));
+    let steps = files.steps();
+    kept.set_minutes(now(10), used(5000));
+    assert_eq!(files.steps(), steps);
+    files.fail(0..0);
+    kept.due(at(15));
+    let (kept, _) = start(&copy(&files));
+    assert_eq!(kept.read_minutes(now(10).wall), used(5001));
+    assert_eq!(kept.read_minutes(now(11).wall), used(5000));
+
+    let damaged = copy(&files);
+    damaged.damage(minutes::FILE, |bytes| bytes.truncate(100));
+    let (mut kept, _) = start(&damaged);
+    assert_eq!(kept.read_minutes(now(10).wall), []);
+    // The next ones take its place.
+    kept.set_minutes(now(20), used(60));
+    assert_eq!(kept.read_minutes(now(20).wall), used(61));
+}
+
 /// The desk phone in each site.
 const STAYS: &str = "d3f9c2a81b7e4d605";
 const REMOVED: &str = "d0000000000000e0e";
@@ -2285,4 +2322,133 @@ fn who_is_away_does_not_begin_the_minute_anew() {
     assert_eq!(revision_of(&files), 3);
     kept.uses(at(201), away(5));
     assert_eq!((revision_of(&files), before(&files)), (5, cut(2)));
+}
+
+fn on(machine: &str) -> Machine {
+    Machine {
+        here: Id::parse(machine),
+        confirmed: None,
+    }
+}
+
+fn without_lines(revision: u64) -> Chosen {
+    let mut site = Site::clone(&numbered(revision));
+    site.trunks.clear();
+    site.numbers.clear();
+    site.emergency.clear();
+    let shows = site.extensions.iter_mut().map(|it| &mut it.shows);
+    shows.for_each(|it| *it = None);
+    sent(Arc::new(site))
+}
+
+/// Somebody has started a copy of the server, to look at something or after a restore. If both
+/// signed in, each of them would take the calls of the other.
+#[test]
+fn a_copy_never_signs_in_by_itself() {
+    let files = MadeUp::default();
+    let (mut kept, site) = start(&files);
+    assert!(site.is_none());
+    assert!(kept.may_sign_in(&on("first")));
+    kept.uses(at(0), new_site(1));
+    kept.due(at(60));
+    kept.end(at(61));
+
+    let copied = copy(&files);
+    for revision in 1..4 {
+        let (mut kept, site) = start(&copied);
+        assert_eq!(told(site), whole(revision));
+        let said = log_of(|| assert!(!kept.may_sign_in(&on("second"))));
+        let warning = kept.about_machine().unwrap();
+        assert!(said.contains(warning), "{said}");
+        // Its server brings it a site, and all goes well for an hour.
+        kept.uses(at(5), new_site(revision + 1));
+        kept.due(at(60 * 60));
+        kept.end(at(60 * 60));
+    }
+    let (mut kept, _) = start(&files);
+    let said = log_of(|| assert!(kept.may_sign_in(&on("first"))));
+    assert_eq!((kept.about_machine(), said.as_str()), (None, ""));
+
+    // Somebody says that the first one is off for good.
+    let (mut kept, _) = start(&copied);
+    let confirmed = Machine {
+        confirmed: Id::parse("second"),
+        ..on("second")
+    };
+    assert!(kept.may_sign_in(&confirmed));
+    let (mut kept, _) = start(&copy(&copied));
+    assert!(kept.may_sign_in(&on("second")));
+}
+
+/// The engine before this one did not write down for which machine its disk is.
+#[test]
+fn a_disk_that_names_no_machine_is_right_for_this_one_only_if_it_had_no_line() {
+    for (site, expected) in [(without_lines(1), true), (new_site(1), false)] {
+        let files = MadeUp::default();
+        let (mut kept, _) = start(&files);
+        kept.uses(at(0), site);
+        kept.end(at(1));
+        for _ in 0..2 {
+            let (mut kept, site) = start(&files);
+            assert!(site.is_some());
+            assert_eq!(kept.may_sign_in(&on("this")), expected);
+            assert_eq!(kept.about_machine().is_none(), expected);
+        }
+        let (mut kept, _) = start(&files);
+        assert!(!kept.may_sign_in(&on("another")));
+    }
+
+    // What there was is damaged, or only a part of it is left. Nobody knows what it had.
+    for break_all in [true, false] {
+        let files = MadeUp::default();
+        let (mut kept, _) = start(&files);
+        kept.uses(at(0), new_site(1));
+        kept.due(at(60));
+        kept.end(at(61));
+        let sites = files
+            .all()
+            .into_iter()
+            .filter(|it| it.starts_with("sites/") && it.ends_with(".json"));
+        let sites: Vec<_> = sites.filter(|it| break_all || it != EMERGENCY).collect();
+        sites.iter().for_each(|site| break_file(&files, site));
+        let (mut kept, site) = start(&files);
+        assert_eq!(site.is_none(), break_all);
+        assert!(!kept.may_sign_in(&on("this")));
+    }
+}
+
+/// Without lines there is nothing to say, unless they will not work later either.
+#[test]
+fn the_log_says_what_is_wrong_with_the_machine_only_if_there_are_lines() {
+    for (site, is_said) in [(without_lines(1), false), (new_site(1), true)] {
+        let files = MadeUp::default();
+        let (mut kept, _) = start(&files);
+        assert!(kept.may_sign_in(&on("this")));
+        kept.uses(at(0), site);
+        kept.end(at(1));
+        let (mut kept, _) = start(&files);
+        // No unit has written which one this is.
+        let said = log_of(|| assert!(kept.may_sign_in(&Machine::default())));
+        assert_eq!(!said.is_empty(), is_said, "{said}");
+        assert!(kept.about_machine().is_some());
+        let said = log_of(|| assert!(!kept.may_sign_in(&on("another"))));
+        assert!(!said.is_empty());
+    }
+}
+
+/// Until it is written, a copy of this disk would look like a new one.
+#[test]
+fn a_disk_that_is_full_hears_later_for_which_machine_it_is() {
+    let files = MadeUp::default();
+    let (mut kept, _) = start(&files);
+    files.fail(0..usize::MAX);
+    assert!(kept.may_sign_in(&on("this")));
+    assert!(kept.is_behind());
+    let is_written = || files.all().iter().any(|file| file == "machine");
+    assert!(!is_written());
+    files.fail(0..0);
+    kept.due(kept.next_due().unwrap());
+    assert!(is_written() && !kept.is_behind());
+    let (mut kept, _) = start(&files);
+    assert!(!kept.may_sign_in(&on("another")));
 }

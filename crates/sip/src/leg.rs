@@ -6,6 +6,7 @@
 //! a while and finishes by itself, because the last messages can get lost, too.
 
 mod rounds;
+mod signed;
 
 use std::{net::SocketAddr, time::Duration};
 
@@ -22,12 +23,14 @@ use crate::{
     dialog::{Ack, Dialog, branch, contact},
     host,
     leg::rounds::Rounds,
-    lines::Reach,
+    lines::{Reach, signature::Signer},
     message::{ALLOW, Draft, Method, Request, Response},
     pace::Pace,
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key, RequestSent, Step},
     whose::Whose,
 };
+
+pub use self::signed::SignedCall;
 
 /// How many phones behind one address can answer the same call. All but the first are sent away.
 const MOST_ANSWERS: usize = 4;
@@ -92,6 +95,10 @@ pub struct Leg {
     pub whose: Option<Whose>,
     /// What it has asked for, if no device counts that.
     pub asks: Pace,
+    /// What its line signs with, as it was when the call began.
+    pub signer: Option<Signer>,
+    /// What the provider thinks of that. Whoever keeps the line takes it out.
+    pub signed_call: Option<SignedCall>,
     /// Ours, and no other leg has it.
     pub tag: Box<str>,
     /// Of the last `INVITE` that came from the phone.
@@ -109,6 +116,8 @@ pub struct Leg {
     invite: Invite,
     rounds: Rounds,
     cancel: Cancel,
+    /// Whether the exchange has heard that something has come back.
+    has_tried: bool,
     /// Whether the exchange has heard that it rings.
     has_rung: bool,
     /// The last sound that the exchange has heard of while it rang, as a digest.
@@ -159,6 +168,8 @@ pub struct NewCall<'a> {
     /// The headers that not everybody gets.
     pub more: Vec<(&'static str, String)>,
     pub sdp: &'a Sdp,
+    /// What a line signs with.
+    pub signer: Option<Signer>,
 }
 
 impl NewCall<'_> {
@@ -235,7 +246,9 @@ impl Leg {
         if is_for_help_on_a_line(party.id, &party.peer) {
             invite = invite.often(cx.now);
         }
-        Self::new(cx.now, party, dialog, Invite::Sent(invite))
+        let mut leg = Self::new(cx.now, party, dialog, Invite::Sent(invite));
+        leg.signer = call.signer;
+        leg
     }
 
     fn new(began: Duration, party: Party, dialog: Dialog, invite: Invite) -> Self {
@@ -257,6 +270,8 @@ impl Leg {
             reach,
             whose: None,
             asks: Pace::default(),
+            signer: None,
+            signed_call: None,
             tag,
             key: None,
             began,
@@ -268,6 +283,7 @@ impl Leg {
             invite,
             rounds: Rounds::default(),
             cancel: Cancel::No,
+            has_tried: false,
             has_rung: false,
             early: None,
             sounds: 0,
@@ -291,6 +307,27 @@ impl Leg {
             Caller::Device(device) => Some(device),
             Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => None,
         }
+    }
+
+    /// Who reads our refusals.
+    fn whom(&self) -> Whom {
+        Whom::new(self.id.lane, &self.peer)
+    }
+
+    /// The code for a request that comes too early or too late in this call.
+    pub fn not_now(&self) -> u16 {
+        match self.whom() {
+            Whom::Provider => 491,
+            Whom::Phone | Whom::ForHelp => 500,
+        }
+    }
+
+    /// Whether the other end has begun it with this request, by whichever way that came (RFC 3261,
+    /// 8.2.2.2).
+    pub fn has_begun_with(&self, request: &Request) -> bool {
+        matches!(&self.invite, Invite::Received(invite) if invite.cseq == request.cseq)
+            && self.dialog.call_id == request.call_id
+            && self.dialog.their_tag == request.from_tag
     }
 
     pub fn is_open(&self) -> bool {
@@ -376,7 +413,8 @@ impl Leg {
         };
         let acks: usize = self.acks.iter().map(ack).sum();
         let requests: usize = self.requests.iter().map(RequestSent::bytes).sum();
-        let own = size_of::<Self>() + 2 * self.tag.len() + self.asks.bytes();
+        let signer = self.signer.as_ref().map_or(0, Signer::bytes);
+        let own = size_of::<Self>() + 2 * self.tag.len() + self.asks.bytes() + signer;
         own + self.dialog.bytes() + invite + self.rounds.bytes() + acks + requests
     }
 
@@ -388,6 +426,7 @@ impl Leg {
         while self.bytes() > limits::ENDED_BYTES && !self.acks.is_empty() {
             self.acks.remove(0);
         }
+        self.forget_signed();
         self.bytes() <= limits::ENDED_BYTES
     }
 
@@ -457,7 +496,7 @@ impl Leg {
         self.close(None, cx);
         match before {
             State::Ringing => match &self.invite {
-                Invite::Received(_) => self.say_no(code_for(why, self.id.lane), cx),
+                Invite::Received(_) => self.say_no(code_for(why, self.whom()), cx),
                 Invite::Sent(_) => self.take_back(why, cx),
             },
             State::Talking => self.end_talk(cx),
@@ -790,27 +829,16 @@ impl Leg {
 
     pub fn response(&mut self, response: &Response, cx: &mut Context<'_>) {
         if response.method != Method::Invite {
-            // The branch says which one it is about (RFC 3261, 17.1.3). A question outside of the
-            // call has another `Call-ID`.
-            let before = self.requests.len();
-            let is_for = |sent: &RequestSent| {
-                sent.branch == response.branch && sent.method == response.method
-            };
-            self.requests
-                .retain(|sent| response.code < 200 || !is_for(sent));
-            if response.method == Method::Options && self.requests.len() < before {
-                let phone = self.presence(response.code);
-                self.asked(phone, cx);
-            }
+            self.reacted(response, cx);
             return;
         }
         if response.call_id != self.dialog.call_id {
             return;
         }
-        let is_last = matches!(&self.invite, Invite::Sent(invite)
-            if invite.branch == response.branch && invite.cseq == response.cseq);
+        let is_last = matches!(&self.invite, Invite::Sent(invite) if invite.is_for(response));
         if is_last {
             self.tried(cx);
+            self.look_at_signature(response.code);
         }
         match response.code {
             ..200 if is_last => self.rings(response, cx),
@@ -820,11 +848,29 @@ impl Leg {
         }
     }
 
+    /// The reply to a request of ours that is not an `INVITE`. The branch says which one it is about
+    /// (RFC 3261, 17.1.3). A question outside of the call has another `Call-ID`.
+    fn reacted(&mut self, response: &Response, cx: &mut Context<'_>) {
+        let mut sent = self.requests.iter();
+        let Some(n) = sent.position(|sent| response.code >= 200 && sent.is_for(response)) else {
+            return;
+        };
+        let sent = self.requests.remove(n);
+        // If it goes out again, this reply says nothing yet.
+        if let Some(sent) = self.sign_request(sent, response, cx)
+            && sent.method == Method::Options
+        {
+            let phone = self.presence(response.code);
+            self.asked(phone, cx);
+        }
+    }
+
     /// Something has come back, whatever it means. Of our first `INVITE`, the exchange wants to
     /// know.
     fn tried(&mut self, cx: &mut Context<'_>) {
-        let is_first = matches!(&self.invite, Invite::Sent(invite) if invite.is_calling());
-        if is_first && self.state == State::Ringing {
+        let is_calling = matches!(&self.invite, Invite::Sent(invite) if invite.is_calling());
+        if is_calling && self.state == State::Ringing && !self.has_tried {
+            self.has_tried = true;
             let leg = self.id;
             cx.out.events.push(SignalEvent::Trying { leg });
         }
@@ -908,23 +954,28 @@ impl Leg {
         }
         if response.code == 100 && is_worth_repeating {
             invite.trying(cx.now);
+        } else if response.code == 100 && self.signer.is_some() {
+            invite.has_arrived();
         } else {
             invite.rings();
         }
         self.send_cancel(cx);
         if self.state == State::Ringing && response.code > 100 {
-            self.has_said_that_it_rings(response.content.sdp(), cx);
+            self.has_said_that_it_rings(response.code, response.content.sdp(), cx);
         }
     }
 
     /// It can say so as often as it likes. The exchange hears of the first time, and of each new
-    /// sound, but not without end: two in turn are new each time.
-    fn has_said_that_it_rings(&mut self, early: Option<Sdp>, cx: &mut Context<'_>) {
+    /// sound, but not without end: two in turn are new each time. After a sound it also hears of a
+    /// 180 that has none, because then the phone that calls may have to make the tone itself
+    /// (RFC 3960, 3.2).
+    fn has_said_that_it_rings(&mut self, code: u16, early: Option<Sdp>, cx: &mut Context<'_>) {
         let digest = |sdp: &Sdp| -> [u8; 32] { Sha256::digest(sdp.as_str()).into() };
         let sound = early.as_ref().map(digest);
         let is_new = sound.is_some() && sound != self.early;
         let has_room = self.sounds < limits::SOUNDS_BEFORE_ANSWER;
-        if self.has_rung && !(is_new && has_room) {
+        let only_rings = code == 180 && sound.is_none() && self.early.is_some();
+        if self.has_rung && !(is_new && has_room) && !only_rings {
             return;
         }
         self.has_rung = true;
@@ -941,7 +992,13 @@ impl Leg {
             return;
         }
         let answers = acks.count();
-        if !is_last || answers >= MOST_ANSWERS {
+        if answers >= MOST_ANSWERS {
+            return;
+        }
+        if !is_last {
+            if matches!(&self.invite, Invite::Sent(invite) if invite.was_for(response)) {
+                self.answered_unsigned(response, cx);
+            }
             return;
         }
         if let Some(id) = self.rounds.now {
@@ -970,8 +1027,17 @@ impl Leg {
         if let Invite::Sent(invite) = &mut self.invite {
             invite.finish();
         }
+        self.acknowledge(dialog, response, cx);
+    }
+
+    fn acknowledge(&mut self, dialog: &Dialog, response: &Response, cx: &mut Context<'_>) {
         let branch = self.next_branch();
         let ack = dialog.draft(&Method::Ack, &branch, response.cseq, cx.us);
+        let is_last = matches!(&self.invite, Invite::Sent(it) if it.cseq == response.cseq);
+        let ack = match is_last {
+            true => self.with_signatures(ack),
+            false => ack,
+        };
         let ack = ack.finish(None);
         self.acks.retain(|ack| cx.now < ack.until);
         if self.acks.len() >= MOST_ACKS {
@@ -994,7 +1060,7 @@ impl Leg {
         }
         // It repeats its no until it gets this, also when we are at another round already.
         let us = match &self.invite {
-            Invite::Sent(invite) if is_last => invite.us,
+            Invite::Sent(invite) if is_last || invite.was_for(response) => invite.us,
             Invite::Sent(_) | Invite::Received(_) => cx.us,
         };
         let ack = |dialog: &Dialog| dialog.draft(&Method::Ack, &response.branch, response.cseq, us);
@@ -1002,14 +1068,18 @@ impl Leg {
             Some(_) => ack(&self.dialog),
             None => ack(&self.dialog.with_tag_of(response)),
         };
-        cx.out.packets.push((self.path, ack.finish(None)));
-        let Invite::Sent(invite) = &mut self.invite else {
-            return;
+        let ack = match is_last {
+            true => self.with_signatures(ack),
+            false => ack,
         };
-        if !is_last || invite.is_done() {
+        cx.out.packets.push((self.path, ack.finish(None)));
+        let is_done = matches!(&self.invite, Invite::Sent(invite) if invite.is_done());
+        if !is_last || is_done || self.sign_invite(response, cx) {
             return;
         }
-        invite.finish();
+        if let Invite::Sent(invite) = &mut self.invite {
+            invite.finish();
+        }
         let (leg, code) = (self.id, response.code);
         match self.rounds.now {
             None => {
@@ -1111,18 +1181,55 @@ fn shows(draft: Draft, shown: Option<&Shown>, us: SocketAddr) -> Draft {
         .header("Remote-Party-ID", format_args!("{who};{more}"))
 }
 
-/// What a caller is told whom nobody has answered. Whoever calls for help always gets 503, and can
-/// try another way then. Other codes say that it is no use, or when to try again, and a phone may
-/// hold back the next call for help until then.
-pub fn code_for(why: Cause, lane: Lane) -> u16 {
-    if lane == Lane::Emergency {
+/// Who reads a refusal of ours, because each of them does something else with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whom {
+    Phone,
+    /// A phone that calls for help.
+    ForHelp,
+    /// Whoever sends us calls on a line.
+    Provider,
+}
+
+impl Whom {
+    pub fn new(lane: Lane, peer: &Caller) -> Self {
+        match (peer, lane) {
+            (Caller::Trunk(_), _) => Self::Provider,
+            (_, Lane::Emergency) => Self::ForHelp,
+            (_, Lane::Ordinary) => Self::Phone,
+        }
+    }
+}
+
+/// What a caller is told whom nobody has answered.
+///
+/// Whoever calls for help always gets 503, and can try another way then. Other codes say that it is
+/// no use, or when to try again, and a phone may hold back the next call for help until then.
+///
+/// A provider never gets a code from 500 on. It may take that for a line that does not work, and
+/// send no call for a while. What is our own fault is for whoever calls like an office in which
+/// everybody talks.
+pub fn code_for(why: Cause, whom: Whom) -> u16 {
+    if whom == Whom::ForHelp {
         return 503;
     }
+    let is_provider = whom == Whom::Provider;
     match why {
         Cause::NotFound => 404,
         Cause::Busy => 486,
-        Cause::NotAllowed | Cause::DeviceRemoved => 403,
         Cause::NoCodec => 488,
+        Cause::NotAllowed | Cause::DeviceRemoved if is_provider => 480,
+        Cause::NotAllowed | Cause::DeviceRemoved => 403,
+        Cause::Full
+        | Cause::DeviceFull
+        | Cause::NoTrunk
+        | Cause::LimitReached
+        | Cause::MadeRoom
+        | Cause::Broken
+            if is_provider =>
+        {
+            486
+        }
         Cause::Full
         | Cause::DeviceFull
         | Cause::NoTrunk

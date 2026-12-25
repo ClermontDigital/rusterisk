@@ -1,6 +1,6 @@
 use std::{thread, time::Instant};
 
-use link::{Entry, Store};
+use link::{Budget, Entry, Store};
 use sip::Home;
 use tokio::runtime::Runtime;
 use types::{Registration, Where};
@@ -156,6 +156,30 @@ fn nobody_waits_for_long_for_a_disk_that_hangs() {
     assert_eq!(found(&bench.end()), Some(3));
 }
 
+/// The network hears it with the first site, and the server with each status.
+#[test]
+fn a_start_says_whether_this_machine_is_a_copy() {
+    let runtime = crate::new_runtime().unwrap();
+    let files = with_reserve();
+    let on = |machine: &str| Machine {
+        here: crate::kept::Id::parse(machine),
+        confirmed: None,
+    };
+    for (machine, may) in [("first", true), ("second", false), ("first", true)] {
+        let (disk, opening, mut at_start) = begin(LONG);
+        let (opening, on_it) = (opening.on(on(machine)), files.clone());
+        let thread = thread::spawn(|| opening.run(|| Ok(on_it), || RELEASE.into()));
+        runtime.block_on(at_start.open()).unwrap();
+        let found = runtime.block_on(at_start.read(Clock::start(), true));
+        assert_eq!(found.unwrap().before.may_sign_in, may);
+        wait_until(|| disk.report().has_read);
+        assert_eq!(disk.report().about_machine.is_some(), !may);
+        disk.end();
+        drop(disk);
+        thread.join().unwrap().unwrap();
+    }
+}
+
 /// The main thread does not wait for ever, and what it did not wait for comes later.
 #[test]
 fn a_start_waits_only_for_a_while() {
@@ -244,6 +268,7 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
     let places = Places {
         phones: vec![was_here.clone()],
         homes: homes.clone(),
+        lines: Vec::new(),
     };
     let (journal, disk, thread) = with_journal(&files);
     journal.add(Store::Emergency, Entry::Started, now.wall);
@@ -311,16 +336,36 @@ fn the_time_of_a_phone_goes_on_while_its_place_waits() {
     let places = Places {
         phones: phones.into(),
         homes: homes.clone(),
+        lines: Vec::new(),
     };
     let attempts = Vec::new();
-    disk.comes_late(Before { places, attempts });
+    let minutes = [5, 60].map(|left| UsedUp {
+        left: Duration::from_secs(left),
+        minutes: vec![(Budget::Site, 7)],
+    });
+    disk.comes_late(Before {
+        places,
+        attempts,
+        minutes: minutes.into(),
+        may_sign_in: true,
+    });
     let waited = Duration::from_secs(10);
     disk.shared.state().late.as_mut().unwrap().0 -= waited;
-    let Places { phones, homes: at } = disk.late().unwrap().places;
+    // What the exchange says before it knows of these would take their place.
+    disk.minutes(Clock::start().now(), Vec::new());
+    assert!(disk.shared.state().wanted.minutes.is_none());
+    let Before {
+        places, minutes, ..
+    } = disk.late().unwrap();
+    let Places {
+        phones, homes: at, ..
+    } = places;
     let left: Vec<_> = phones.iter().map(|phone| phone.seconds_left).collect();
     // The test itself can take a while.
     assert!(matches!(left[..], [40..=50]), "{left:?}");
     assert_eq!(at, homes);
+    let left: Vec<_> = minutes.iter().map(|part| part.left.as_secs()).collect();
+    assert!(matches!(left[..], [40..=50]), "{left:?}");
 }
 
 /// Whenever the last engine has ended, and whichever file it could not write.
@@ -361,6 +406,7 @@ fn a_place_from_before_a_new_password_does_not_count_with_the_site_that_has_it()
             let places = Places {
                 phones: vec![desk_phone_was_here()],
                 homes: Vec::new(),
+                lines: Vec::new(),
             };
             kept.set_phones(now, places);
             kept.end(Duration::ZERO);
