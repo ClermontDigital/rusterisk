@@ -146,6 +146,8 @@ pub struct Leg {
     /// The one before that. A phone may take back an offer after the exchange has already begun the
     /// next round, and then this one counts again and not the one between them.
     earlier: Option<Round>,
+    /// The phone has begun this round, nobody can use what it offers, and no other has begun since.
+    useless: Option<OfferId>,
     named: Option<Named>,
     /// What the phone does, as far as the exchange knows.
     direction: Direction,
@@ -193,6 +195,7 @@ impl Leg {
             round: None,
             before: None,
             earlier: None,
+            useless: None,
             named: None,
             direction: Direction::BOTH,
             sound: Way::default(),
@@ -424,6 +427,20 @@ impl Leg {
         self.before = self.earlier.take();
     }
 
+    /// The same if it is because nobody can use what was said in it.
+    pub fn give_up(&mut self, id: OfferId) {
+        let round = self.round.as_ref().filter(|round| round.id == id);
+        let is_their_offer = round.is_some_and(|round| round.offer_by == Side::Them);
+        self.useless = is_their_offer.then_some(id);
+        self.withdraw(id);
+    }
+
+    /// Whether an answer in this round is not needed any more. The exchange can have asked for it
+    /// before it heard so.
+    pub fn needs_no_answer(&self, id: OfferId) -> bool {
+        self.useless == Some(id)
+    }
+
     /// Belongs behind everything that changes a round.
     pub fn follow(&mut self) {
         let named = self.current().and_then(|round| {
@@ -471,6 +488,7 @@ impl Leg {
             return Err(Problem::OutOfOrder);
         }
         *next = id.n.saturating_add(1);
+        self.useless = None;
         if let Some(open) = open {
             self.withdraw(open);
             // Signalling refuses such an offer, so it is a mistake of ours that this one is here.
