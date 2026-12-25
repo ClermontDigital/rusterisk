@@ -69,6 +69,7 @@ impl TestServer {
             web_socket: dir.path().join("web.sock"),
             trial_dir: dir.path().join("trial"),
             machine_dir: dir.path().join("machine"),
+            problem_dir: dir.path().join("problem"),
             // The kernel sees that the tests and the server are the same user.
             web_users: WebUsers {
                 front: fs::metadata(dir.path()).unwrap().uid(),

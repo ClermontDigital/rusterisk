@@ -8,14 +8,18 @@ use std::{
 use jiff::tz::TimeZone;
 
 use crate::{
+    certificates::{Front, Refusal, Trouble},
     config::Config,
     db::{Message, Removed},
-    engine::{InUse, SetAside},
+    engine::{InUse, LinkTrouble, SetAside, Sign},
     shut::{NO_FOLDER, Waits},
     time::{local_date, local_day, local_minute},
     types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
     warnings::Warning,
 };
+
+/// So many extensions are named in a mail about desk phones.
+const NAMED: usize = 20;
 
 /// The scripts for updates keep the data from before one for a week.
 const WAY_BACK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -230,8 +234,22 @@ impl Caretaker {
     }
 
     /// What only somebody on the machine can repair.
-    pub fn warning(&self, warning: Warning) -> Letter {
+    pub fn warning(&self, warning: &Warning) -> Letter {
         let (subject, mut text) = match warning {
+            Warning::Engine { since, trouble } => {
+                return self.engine(*since, trouble.as_ref());
+            }
+            Warning::EngineComesAndGoes => (
+                "The call engine keeps going away, and calls may be cut off",
+                "The server has lost the call engine three times within an hour. If the engine \
+                 starts anew each time, all calls end each time, also those to emergency services. \
+                 In an emergency, call from a mobile phone.\n\n\
+                 Somebody on the machine has to find out why. Its log is the first place to \
+                 look. No new mail does not mean that it is over: the engine can be gone by \
+                 now. It is over once an hour goes by without it.\n\n"
+                    .into(),
+            ),
+            Warning::Certificate(front, trouble) => return self.certificate(*front, trouble),
             Warning::Trial { since, .. } => (
                 "An update is still on trial",
                 format!(
@@ -241,8 +259,8 @@ impl Caretaker {
                      Somebody on the machine has to end it: keep the new release if it works, or \
                      go back to the one before. The way back goes on {}, because the copy of the \
                      data that it needs is deleted then.\n\n",
-                    local_minute(since, &self.zone),
-                    local_date(since + WAY_BACK, &self.zone),
+                    local_minute(*since, &self.zone),
+                    local_date(*since + WAY_BACK, &self.zone),
                 ),
             ),
             Warning::NoFolder => (
@@ -290,6 +308,132 @@ impl Caretaker {
         Letter {
             subject: subject.into(),
             text,
+            recording: None,
+        }
+    }
+
+    fn engine(&self, since: SystemTime, trouble: Option<&LinkTrouble>) -> Letter {
+        let since = local_minute(since, &self.zone);
+        let sign = trouble.map(|trouble| (trouble.sign(), &trouble.reason));
+        let (subject, mut text) = match sign {
+            None | Some((Sign::Nothing, _)) => (
+                "Phones may not work, because the call engine is gone",
+                format!(
+                    "The server does not reach the call engine. The trouble began on {since}. If \
+                     the engine does not run, nobody can make or take calls, also not to emergency \
+                     services. In an emergency, call from a mobile phone.\n\n\
+                     Somebody on the machine has to look whether it runs, and what its log says. \
+                     If it was just being replaced, the script has printed the command that has \
+                     to be typed after a stop.\n\n"
+                ),
+            ),
+            Some((Sign::Unsure, reason)) => (
+                "Phones may work or not. Try a call",
+                format!(
+                    "{reason} The trouble began on {since}.\n\n\
+                     The server cannot know whether phones work. Try a call from one desk phone to \
+                     another. If that does not work, nobody can call emergency services either. In \
+                     an emergency, call from a mobile phone.\n\n\
+                     Somebody on the machine has to repair that.\n\n"
+                ),
+            ),
+            Some((Sign::Runs, reason)) => (
+                "The call engine and the server do not work together",
+                format!(
+                    "{reason} The trouble began on {since}.\n\n\
+                     This alone does not stop desk phones or calls. To be sure, try a call. No \
+                     change reaches the engine, so a phone that was removed may still work, and an \
+                     app may not be woken for a call.\n\n\
+                     Somebody on the machine has to repair that.\n\n"
+                ),
+            ),
+        };
+        text += "This mail comes once a day until that is over. One more says that the engine is \
+                 back, once the server has worked with it for ten minutes without a break. After \
+                 several mails within a day, that one can come up to six hours late, and if the \
+                 engine goes again before it, there is no new mail.\n";
+        if let Some(url) = &self.url {
+            text += &format!("\nHow it is now: {url}\n");
+        }
+        Letter {
+            subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    fn certificate(&self, front: Front, trouble: &Trouble) -> Letter {
+        let name = front.name();
+        let no_pages = "nobody can open the pages. Nobody can make or take calls in the app or in \
+                        a browser, also not to emergency services. This does not stop desk phones.";
+        let (what, without, after) = match front {
+            Front::Web => ("the web pages", no_pages, no_pages),
+            Front::Phones => (
+                "desk phones over the internet",
+                "no desk phone can connect over the internet. Those outside cannot call anybody \
+                 then, not even emergency services. In an emergency, call from a mobile phone.",
+                "a desk phone that checks it cannot connect over the internet. It cannot call \
+                 anybody then, not even emergency services.",
+            ),
+        };
+        let (subject, mut text) = match trouble {
+            Trouble::Missing => (
+                format!("There is no certificate for {what}"),
+                format!(
+                    "The program in the container \"{name}\" has no certificate that it can use. \
+                     Until it has one, {without}\n\n\
+                     Somebody on the machine has to put one into the folder tls/{name}. If there \
+                     is one, the log of that container says what is wrong with it.\n\n"
+                ),
+            ),
+            Trouble::Refused => (
+                format!("The newest certificate for {what} is refused"),
+                format!(
+                    "The program in the container \"{name}\" refuses the newest certificate for \
+                     {what}, and its log says why. If the one before is still good, that one stays \
+                     in use. When it ends, {after}\n\n\
+                     Somebody on the machine has to put a good one into the folder tls/{name}.\n\n"
+                ),
+            ),
+            Trouble::Ends(at) => {
+                let is_over = *at <= SystemTime::now();
+                let (ends, then) = if is_over {
+                    ("has ended", "It has ended on")
+                } else {
+                    ("ends soon", "It ends on")
+                };
+                let at = local_minute(*at, &self.zone);
+                (
+                    format!("The certificate for {what} {ends}"),
+                    format!(
+                        "{then} {at}. After that, {after}\n\n\
+                         Somebody on the machine has to put a new one into the folder \
+                         tls/{name}.\n\n"
+                    ),
+                )
+            }
+            Trouble::RefusedByPhones { why, gone } => {
+                return refused_by_phones(why, gone);
+            }
+        };
+        text += "This mail comes once a day until then.\n";
+        Letter {
+            subject,
+            text,
+            recording: None,
+        }
+    }
+
+    /// For whoever got the mail that it was gone.
+    pub fn engine_is_back(&self, began: SystemTime, back: SystemTime) -> Letter {
+        Letter {
+            subject: "The call engine is back".into(),
+            text: format!(
+                "The server reaches the call engine again since {}. The trouble began on {}.\n\n\
+                 To be sure, let two phones call each other.\n",
+                local_minute(back, &self.zone),
+                local_minute(began, &self.zone),
+            ),
             recording: None,
         }
     }
@@ -356,6 +500,37 @@ impl Caretaker {
             text,
             recording: None,
         }
+    }
+}
+
+fn refused_by_phones(why: &[Refusal], gone: &[ExtensionNumber]) -> Letter {
+    let why: Vec<_> = why
+        .iter()
+        .map(|refusal| match refusal {
+            Refusal::UnknownRoot => "- It is not known who has signed it.\n",
+            Refusal::Ended => "- It has ended, or the clock of the phone is wrong.\n",
+            Refusal::Other => "- There is another reason, which nobody has said.\n",
+        })
+        .collect();
+    let mut numbers: Vec<_> = gone.iter().take(NAMED).map(ToString::to_string).collect();
+    if let Some(more) = gone.len().checked_sub(NAMED).filter(|more| *more > 0) {
+        numbers.push(format!("{more} more"));
+    }
+    Letter {
+        subject: "Desk phones may refuse our certificate".into(),
+        text: format!(
+            "Desk phones of these extensions were connected with encryption, and are gone now: \
+             {}.\n\n\
+             Somebody has refused the certificate for desk phones since then, for this \
+             reason:\n{}\n\
+             That can have been a stranger, and the phones can be gone for another reason. So look \
+             at one of them. While it cannot connect, it cannot call anybody, not even emergency \
+             services.\n\n\
+             This mail comes at most once a day.\n",
+            numbers.join(", "),
+            why.concat(),
+        ),
+        recording: None,
     }
 }
 
@@ -487,6 +662,120 @@ mod tests {
         let letter = without_pages.phones_back(&removed);
         let phones = format!("have done so:\n- {known} of extension 102\n- {unknown}\n\n");
         assert!(letter.text.contains(&phones), "{}", letter.text);
+    }
+
+    /// Without the engine no phone works. That calls go on is only said of one that surely runs.
+    #[test]
+    fn an_engine_that_is_not_connected() {
+        let since = UNIX_EPOCH + Duration::from_secs(1_798_065_060);
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: Some("https://pbx.example".into()),
+            zone: TimeZone::get("Australia/Melbourne").unwrap(),
+        };
+        let gone = "Phones may not work, because the call engine is gone";
+        let unsure = "Phones may work or not. Try a call";
+        let runs = "The call engine and the server do not work together";
+        for (kind, subject) in [
+            (None, gone),
+            (Some("unreachable"), gone),
+            (Some("silent"), gone),
+            (Some("wrong_user"), unsure),
+            (Some("another_server"), unsure),
+            (Some("unknown"), unsure),
+            (Some("other_version"), runs),
+            (Some("other_database"), runs),
+        ] {
+            let trouble = kind.map(|kind| LinkTrouble {
+                kind,
+                reason: "Look at the log.".into(),
+            });
+            let letter = caretaker.warning(&Warning::Engine { since, trouble });
+            let text = &letter.text;
+            assert_eq!(letter.subject, subject, "{kind:?}");
+            assert!(text.contains(" on 24 Dec 2026, 09:31."), "{text}");
+            assert!(text.contains("for ten minutes without a break"), "{text}");
+            assert!(text.contains("can come up to six hours late"), "{text}");
+            let has_reason = text.starts_with("Look at the log. ");
+            assert_eq!(has_reason, subject != gone, "{text}");
+            let goes_on = text.contains("not stop desk phones or calls. To be sure, try a call.");
+            assert_eq!(goes_on, subject == runs, "{text}");
+            let warns = text.contains("emergency, call from a mobile phone");
+            assert_eq!(warns, subject != runs, "{text}");
+            assert!(text.ends_with(" now: https://pbx.example\n"), "{text}");
+        }
+        let back = since + Duration::from_secs(60 * 60);
+        let text = caretaker.engine_is_back(since, back).text;
+        assert!(text.contains(" again since 24 Dec 2026, 10:31."), "{text}");
+        assert!(text.contains(" began on 24 Dec 2026, 09:31."), "{text}");
+        let text = caretaker.warning(&Warning::EngineComesAndGoes).text;
+        assert!(
+            text.contains("gone by now. It is over once an hour goes by without it."),
+            "{text}"
+        );
+        assert!(
+            text.contains("emergency, call from a mobile phone"),
+            "{text}"
+        );
+    }
+
+    /// Whoever reads it has to know what stops, and what to do on the machine.
+    #[test]
+    fn a_certificate_that_is_wrong() {
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: Some("https://pbx.example".into()),
+            zone: TimeZone::get("Australia/Melbourne").unwrap(),
+        };
+        let ago = Trouble::Ends(UNIX_EPOCH + Duration::from_secs(1_734_993_060));
+        // In the year 2096.
+        let later = Trouble::Ends(UNIX_EPOCH + Duration::from_secs(4_000_000_000));
+        for (trouble, words) in [
+            (Trouble::Missing, "Until it has one, "),
+            (Trouble::Refused, "that one stays in use. When it ends, "),
+            (ago, "It has ended on 24 Dec 2024, 09:31. After that, "),
+            (later, "It ends on 2 Oct 2096, 17:06. After that, "),
+        ] {
+            for (front, folder, stops) in [
+                (
+                    Front::Web,
+                    "tls/web",
+                    "in a browser, also not to emergency services",
+                ),
+                (Front::Phones, "tls/phones", "not even emergency services"),
+            ] {
+                let warning = Warning::Certificate(front, trouble.clone());
+                let text = caretaker.warning(&warning).text;
+                assert!(text.contains(words), "{words}: {text}");
+                assert!(text.contains(folder), "{folder}: {text}");
+                assert!(text.contains(stops), "{stops}: {text}");
+                // The pages do not say it yet, and may not open.
+                assert!(!text.contains("https://"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn phones_that_may_refuse_the_certificate() {
+        let numbers = |count: u32| (101..101 + count).map(|it| it.to_string());
+        let written = |count| {
+            let gone = numbers(count).map(|it| ExtensionNumber::parse(&it).unwrap());
+            refused_by_phones(
+                &[Refusal::UnknownRoot, Refusal::Ended],
+                &gone.collect::<Vec<_>>(),
+            )
+        };
+        let text = written(2).text;
+        assert!(text.contains(" are gone now: 101, 102.\n"), "{text}");
+        assert!(
+            text.contains("who has signed it.\n- It has ended"),
+            "{text}"
+        );
+        assert!(text.contains("can have been a stranger"), "{text}");
+        assert!(!written(20).text.contains(" more"));
+        // The subject of a mail has no room for a thousand, and nobody reads that many.
+        let text = written(1_000).text;
+        assert!(text.contains(", 120, 980 more.\n"), "{text}");
     }
 
     /// Whoever chooses a new password has to know what else may be known.
