@@ -78,6 +78,34 @@ impl Db {
         Ok(next)
     }
 
+    /// The engine gets a site now that lacks the password of a line, because nobody can read it. It is
+    /// known here and not only in this process: the key is read when the server starts, so there is
+    /// always a new start before it is back.
+    pub async fn passwords_are_missing(&self) -> Result<(), DbError> {
+        if !self.lacks_passwords().await? {
+            sqlx::query("UPDATE site SET sent_without_password = 1")
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Every password can be read. If the engine was sent a site without one, the next one is new,
+    /// although it says the same: the engine may have none for that line.
+    pub async fn passwords_are_there(&self) -> Result<(), DbError> {
+        if self.lacks_passwords().await? {
+            sqlx::query("UPDATE site SET content = NULL, sent_without_password = 0")
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn lacks_passwords(&self) -> Result<bool, DbError> {
+        let row = sqlx::query("SELECT sent_without_password FROM site").fetch_one(&self.pool);
+        Ok(row.await?.try_get(0)?)
+    }
+
     /// Whether this database has ever given this revision, or a later one.
     pub async fn has_given(&self, revision: u64) -> Result<bool, DbError> {
         let row = sqlx::query("SELECT revision >= ? FROM site").bind(stored(revision)?);

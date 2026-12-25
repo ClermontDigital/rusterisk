@@ -7,7 +7,10 @@
 use std::collections::{HashMap, HashSet};
 
 use ::types::{FullNumber, GroupId, OfficeId, TrunkId};
-use link::{Broken, EmergencyRoute, FORMAT, OutsideNumber, Prompt, Site, Spending, Target, check};
+use link::{
+    Broken, EmergencyRoute, FORMAT, OutsideNumber, Prompt, Site, Spending, Target, TrunkPassword,
+    TrunkSignIn, check,
+};
 
 use crate::{
     db::{
@@ -15,7 +18,8 @@ use crate::{
         Then,
     },
     push::Reach,
-    types::{AreaCode, DatabaseId, DisplayName, ExtensionId, ExtensionNumber, SecretHash},
+    signin::vault::{SealedPassword, Vault},
+    types::{AreaCode, DatabaseId, DisplayName, ExtensionId, ExtensionNumber, Host, SecretHash},
 };
 
 /// The formats of a site that this server can write, the newest first.
@@ -44,12 +48,22 @@ pub struct Facts {
 /// A site that follows the rules, and what had to be left out for that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Described {
+    /// Every line that signs in has the password `Kept`, until `open_passwords`.
     pub site: Site,
+    passwords: Vec<LinePassword>,
     /// As people know the rows.
     pub left_out: Vec<Broken>,
     /// The same for what is broken and cannot be left out. The engine would refuse this site.
     pub unusable: Vec<Broken>,
     pub names: Names,
+}
+
+/// What a line of the site signs in with, as the database has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinePassword {
+    line: TrunkId,
+    server: Host,
+    sealed: SealedPassword,
 }
 
 /// How people know what a site has. In there and in what breaks its rules, extensions, groups,
@@ -126,11 +140,20 @@ pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Describe
         stored.numbers.clear();
         stored.limits = None;
     }
+    let passwords = stored.lines.iter().filter_map(|line| {
+        Some(LinePassword {
+            line: line.id,
+            server: line.provider.server.clone(),
+            sealed: line.sign_in.as_ref()?.password.clone(),
+        })
+    });
+    let passwords = passwords.collect();
     let mut site = whole_site(database, stored, facts);
     shorten(&mut site, &mut left_out);
     let names = Names::of(&site);
     let mut described = Described {
         site,
+        passwords,
         left_out,
         unusable,
         names,
@@ -141,12 +164,47 @@ pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Describe
 
 impl Described {
     /// Says what is in the site. Two sites that differ only in their revision have the same.
+    ///
+    /// This is a fast hash, and whoever has the database knows everything else in it. So passwords
+    /// are in it only as they are stored there. That is also why it stays the same when nobody can
+    /// read them any more.
     pub fn content(&self) -> serde_json::Result<String> {
-        let site = Site {
+        let mut site = Site {
             revision: 0,
             ..self.site.clone()
         };
-        Ok(SecretHash::of(&serde_json::to_string(&site)?).to_hex())
+        for sign_in in site.trunks.iter_mut().filter_map(|it| it.sign_in.as_mut()) {
+            sign_in.password = TrunkPassword::Kept;
+        }
+        let passwords = self.passwords.iter();
+        let passwords: Vec<_> = passwords
+            .map(|it| (it.line, it.sealed.as_bytes()))
+            .collect();
+        Ok(SecretHash::of(&serde_json::to_string(&(site, passwords))?).to_hex())
+    }
+
+    /// Puts the passwords of the lines in. This comes just before the site is sent. Says whether all
+    /// of them could be read. A line whose password could not goes on with the one that the engine
+    /// has, if it has one, and nothing is held up.
+    pub fn open_passwords(&mut self, vault: Option<&Vault>) -> bool {
+        let mut has_all = true;
+        for it in &self.passwords {
+            let trunk = self
+                .site
+                .trunks
+                .iter_mut()
+                .find(|trunk| trunk.id == it.line);
+            let Some(sign_in) = trunk.and_then(|trunk| trunk.sign_in.as_mut()) else {
+                continue;
+            };
+            let opened =
+                vault.and_then(|it_is| it_is.open_password(it.line, &it.server, &it.sealed));
+            match opened {
+                Some(password) => sign_in.password = TrunkPassword::This(password),
+                None => has_all = false,
+            }
+        }
+        has_all
     }
 
     /// Without rows that the engine did not take although they follow our rules, because it is
@@ -317,7 +375,13 @@ fn line_for_engine(line: Line) -> link::Trunk {
         networks,
         our_port: line.our_port,
         inside,
-        sign_in: None,
+        // The real one is put in when the site is sent. If that were forgotten, no line would get
+        // the password of another one.
+        sign_in: line.sign_in.map(|sign_in| TrunkSignIn {
+            user: sign_in.user.as_str().into(),
+            password: TrunkPassword::Kept,
+            register: sign_in.register,
+        }),
         domain: domain.map(|domain| domain.as_str().into()),
         from_user: from_user.map(|user| user.as_str().into()),
         shown_in,

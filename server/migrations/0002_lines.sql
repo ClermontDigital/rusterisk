@@ -69,6 +69,13 @@ CREATE TABLE lines (
     -- What stands around the @ in our address, if it is not what it usually is.
     domain        TEXT,
     from_user     TEXT,
+    -- What we sign in with. All four are null for a provider that knows us by our address. The
+    -- password is sealed with the key in `totp-key`, for this ID and this server.
+    user           TEXT,
+    password       BLOB,
+    password_since INTEGER,
+    -- Whether we tell the provider where we are, or only sign our calls.
+    register       INTEGER CHECK (register IN (0, 1)),
     -- Where the provider looks for the number that we show, and how it wants numbers to be written.
     shown_in      TEXT    NOT NULL
                   CHECK (shown_in IN ('nowhere', 'from', 'asserted_identity', 'remote_party_id')),
@@ -83,7 +90,10 @@ CREATE TABLE lines (
     minutes_a_day INTEGER NOT NULL,
     -- Who is rung when emergency services call back. Null: calls to them do not go over this line
     -- before all others.
-    callback      TEXT    REFERENCES extensions (id) ON UPDATE CASCADE
+    callback      TEXT    REFERENCES extensions (id) ON UPDATE CASCADE,
+    CHECK ((user IS NULL) = (password IS NULL)),
+    CHECK ((user IS NULL) = (password_since IS NULL)),
+    CHECK ((user IS NULL) = (register IS NULL))
 ) STRICT;
 
 CREATE INDEX lines_by_callback ON lines (callback);
@@ -120,3 +130,7 @@ CREATE TABLE limits (
 
 -- The highest ID that a line has ever had.
 ALTER TABLE site ADD COLUMN last_line INTEGER NOT NULL DEFAULT 0;
+
+-- Whether the engine was sent a site without the password of a line, because nobody could read it.
+-- Once all of them can be read again, it needs a new one.
+ALTER TABLE site ADD COLUMN sent_without_password INTEGER NOT NULL DEFAULT 0;

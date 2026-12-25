@@ -1,13 +1,14 @@
 use std::time::SystemTime;
 
 use ::types::{
-    DeviceKind, NumberKind,
+    DeviceKind, NumberKind, Secret,
     limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS, GROUPS, MEMBERS_PER_GROUP},
 };
 use link::{Group as Told, NumberFormat, ShownIn};
 
 use super::*;
 use crate::{
+    db::LineSignIn,
     types::{
         ConnectionKey, DeviceId, Host, LineUser, RingSeconds, SipDigest, new_device_id,
         new_password,
@@ -584,9 +585,25 @@ fn line(id: u32, name: &str, main_number: &str, callback: Option<u32>) -> Line {
             shown_in: ShownIn::From,
             sends: NumberFormat::International,
         },
+        sign_in: None,
         calls: 4,
         minutes_a_day: 300,
         callback: callback.map(extension_id),
+    }
+}
+
+/// The same with this password, as it is sealed for it.
+fn signs_in(line: Line, vault: &Vault, password: &str) -> Line {
+    let password = Secret::parse(password).unwrap();
+    let sealed = vault.seal_password(line.id, &line.provider.server, &password);
+    Line {
+        sign_in: Some(LineSignIn {
+            user: LineUser::parse("0755501234").unwrap(),
+            password: sealed,
+            password_since: SystemTime::UNIX_EPOCH,
+            register: true,
+        }),
+        ..line
     }
 }
 
@@ -677,6 +694,67 @@ fn an_engine_that_uses_lines_gets_them() {
     let minutes = (spending.minutes_a_day, spending.extension_minutes_a_day);
     assert_eq!((minutes, spending.overseas_minutes_a_day), ((400, 100), 0));
     assert_eq!(spending.overseas, []);
+}
+
+/// Each line has its own, and one that cannot be read keeps nothing else out.
+#[test]
+fn passwords_are_put_in_when_the_site_is_sent() {
+    let vault = Vault::new([1; 32]);
+    let mut stored = with_lines();
+    let mut lines = stored.lines.into_iter();
+    let first = signs_in(lines.next().unwrap(), &vault, "example");
+    let second = signs_in(lines.next().unwrap(), &Vault::new([2; 32]), "another");
+    stored.lines = vec![first, second, line(3, "Third", "+61755500003", None)];
+    let target = NumberTarget::Closed;
+    stored.numbers.push(number("+61755500003", 3, target));
+    let described = describe(database(), stored, &facts());
+    assert_eq!(described.unusable, []);
+    let passwords = |described: &Described| {
+        let lines = described.site.trunks.iter();
+        let sign_ins = lines.map(|line| Some(line.sign_in.as_ref()?.password.clone()));
+        sign_ins.collect::<Vec<_>>()
+    };
+    let this = |password| Some(TrunkPassword::This(Secret::parse(password).unwrap()));
+    let kept = Some(TrunkPassword::Kept);
+    assert_eq!(passwords(&described), [kept.clone(), kept.clone(), None]);
+    let sign_in = described.site.trunks[0].sign_in.as_ref().unwrap();
+    assert_eq!((&*sign_in.user, sign_in.register), ("0755501234", true));
+
+    let mut opened = described.clone();
+    assert!(!opened.open_passwords(Some(&vault)));
+    assert_eq!(passwords(&opened), [this("example"), kept.clone(), None]);
+    // Nothing is new only because somebody has the key or has it not.
+    assert_eq!(opened.content().unwrap(), described.content().unwrap());
+    let mut without = described.clone();
+    assert!(!without.open_passwords(None));
+    assert_eq!(without, described);
+}
+
+/// Another password makes another site, although nobody can see it there.
+#[test]
+fn the_content_of_a_site_has_a_password_only_as_it_is_stored() {
+    let vault = Vault::new([1; 32]);
+    let with = |password: &str| {
+        let mut stored = with_lines();
+        stored.lines[0] = signs_in(stored.lines[0].clone(), &vault, password);
+        describe(database(), stored, &facts())
+    };
+    let mut one = with("example");
+    assert!(one.open_passwords(Some(&vault)));
+    let json = serde_json::to_string(&one.site).unwrap();
+    assert!(json.contains("example\""), "{json}");
+    // Whoever knows everything else in the database could try passwords, if it were only their
+    // hash. It is new each time that one is saved.
+    assert_ne!(one.content().unwrap(), with("example").content().unwrap());
+    assert_ne!(
+        one.content().unwrap(),
+        describe(database(), with_lines(), &facts())
+            .content()
+            .unwrap()
+    );
+    // Without a line that signs in, there is nothing to read.
+    let mut none = describe(database(), with_lines(), &facts());
+    assert!(none.open_passwords(None));
 }
 
 /// It would try them for each call to emergency services, and none of them works there.

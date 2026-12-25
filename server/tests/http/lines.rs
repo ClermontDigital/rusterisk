@@ -400,12 +400,35 @@ async fn whatever_is_wrong_with_a_line_is_named() {
             one("invalid_minutes", "minutes_a_day"),
         ),
         ("minutes_a_day", json!(2001), true, 409, too_many),
+        ("sign_in", json!("x"), true, 400, body()),
+        ("sign_in", json!({"user": "x"}), true, 400, body()),
         (
             "sign_in",
-            json!({"user": "x"}),
-            false,
+            json!({"user": "x", "password": "y", "register": true, "realm": "z"}),
+            true,
             400,
-            one("invalid_sign_in", "sign_in"),
+            body(),
+        ),
+        (
+            "sign_in",
+            json!({"user": "a b", "password": "y", "register": true}),
+            true,
+            400,
+            one("invalid_user", "sign_in.user"),
+        ),
+        (
+            "sign_in",
+            json!({"user": "x", "password": "", "register": true}),
+            true,
+            400,
+            one("invalid_secret", "sign_in.password"),
+        ),
+        (
+            "sign_in",
+            json!({"user": "x", "register": true}),
+            true,
+            400,
+            one("password_needed", "sign_in.password"),
         ),
         (
             "main_number",
@@ -534,6 +557,111 @@ async fn whatever_is_wrong_with_a_line_is_named() {
             assert_eq!(refused.refusal(), (404, json!({"code": "not_found"})));
         }
     }
+}
+
+/// Whoever wants to know it has to ask the provider.
+#[tokio::test]
+async fn what_a_line_signs_in_with_is_written_and_never_read() {
+    const PASSWORDS: [&str; 3] = [
+        "Not for anybody 1",
+        "Not for anybody 2",
+        "Not for anybody 3",
+    ];
+    let (mut test, mut alice) = office().await;
+    let mut line = first();
+    line["sign_in"] = json!({"user": "0755501234", "password": PASSWORDS[0], "register": true});
+    let added = confirmed(&test, &mut alice, "POST", LINES, &line).await;
+    assert_eq!(added.status, 201, "{added:?}");
+    let id = added.json()["id"].clone();
+    let path = format!("{LINES}/{id}");
+    let mut seen = added.body.clone();
+    let now = list(&test, &mut alice).await["items"][0]["sign_in"].clone();
+    let since = &now["password_since"];
+    assert!(since.is_string());
+    let expected = |user, register, password| {
+        json!({
+            "user": user, "register": register, "password": password, "password_since": since,
+        })
+    };
+    assert_eq!(now, expected("0755501234", true, "set"));
+
+    let other = json!({"server": "sip.another.example"});
+    let refused = alice.call(&test, "PATCH", &path, other.clone()).await;
+    let needed = json!({"code": "password_needed", "field": "sign_in.password"});
+    assert_eq!(refused.refusal(), (400, needed));
+    let mut other = other;
+    other["sign_in"] = json!({"user": "a", "password": PASSWORDS[1], "register": false});
+    for (body, changes) in [
+        (
+            json!({"sign_in": {"user": "0755501235", "register": false}}),
+            json!([
+                {"what": "register", "from": "yes", "to": "no"},
+                {"what": "user", "from": null, "to": null},
+            ]),
+        ),
+        (
+            json!({
+                "sign_in": {"user": "0755501235", "password": PASSWORDS[2], "register": false},
+            }),
+            json!([{"what": "password", "from": null, "to": null}]),
+        ),
+        (
+            other,
+            json!([
+                {"what": "server", "from": "sip.provider.example", "to": "sip.another.example"},
+                {"what": "user", "from": null, "to": null},
+                {"what": "password", "from": null, "to": null},
+            ]),
+        ),
+    ] {
+        let done = confirmed(&test, &mut alice, "PATCH", &path, &body).await;
+        assert_eq!((done.status, done.json()), (200, changed()), "{body}");
+        let record = alice.call(&test, "GET", "/api/v1/audit", Value::Null).await;
+        assert_eq!(record.json()["entries"][0]["changes"], changes, "{body}");
+        seen += &record.body;
+        seen += &alice.call(&test, "GET", LINES, Value::Null).await.body;
+    }
+
+    // Another key, as after the file was lost.
+    let status = "/api/v1/status";
+    let now = alice.call(&test, "GET", status, Value::Null).await.json();
+    assert_eq!(now["line_password"], json!([]));
+    let key = test.read("data/totp-key");
+    for (key, password) in [("0".repeat(64), "unreadable"), (key, "set")] {
+        test.stop().await;
+        std::fs::write(test.path("data/totp-key"), key).unwrap();
+        test.start_again().await;
+        let now = list(&test, &mut alice).await["items"][0]["sign_in"].clone();
+        assert_eq!(now["password"], password);
+        let lost = match password {
+            "set" => json!([]),
+            _ => json!([{"id": id, "name": "Reception"}]),
+        };
+        let now = alice.call(&test, "GET", status, Value::Null).await;
+        assert_eq!(now.json()["line_password"], lost);
+    }
+
+    let sql = "SELECT group_concat(subject || text, ' ') FROM mail_notices";
+    let mut database = crate::people::database(&test).await;
+    let mails: String = sqlx::query_scalar(sql)
+        .fetch_one(&mut database)
+        .await
+        .unwrap();
+    let hidden = "- Password for signing in: a new one, which is not shown here\n";
+    assert!(mails.contains(hidden), "{mails}");
+    test.stop().await;
+    for file in std::fs::read_dir(test.path("data")).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            seen += &String::from_utf8_lossy(&std::fs::read(path).unwrap());
+        }
+    }
+    seen += &mails;
+    for password in PASSWORDS {
+        assert!(!seen.contains(password), "{password}");
+    }
+    // The name is no secret for those who can sign in, but it has no business in a mail.
+    assert!(!mails.contains("0755501235"), "{mails}");
 }
 
 #[tokio::test]
