@@ -12,7 +12,7 @@ case $service in engine|phones|web|certificates) ;; *) false ;; esac
 [[ $new =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || false
 name=$(echo "$service" | tr '[:lower:]' '[:upper:]')_IMAGE; old=$(sed -n "s/^$name=//p" .env); test -n "$old"
 back="./replace $service $old"; if test "$new" = "$old"; then look="docker compose logs $service"; else look=$back; fi      # the way back to the image that .env names would be the same command
-echo "For going back: $back"
+if test "$new" = "$old"; then echo "This is the image that .env names for $service, so there is no other to go back to."; else echo "For going back: $back"; fi
 next='Nothing was changed.'
 docker image inspect "$new" > /dev/null 2>&1 || docker pull "$new"
 ask() { code=0; docker compose exec -T server rusterisk-server calls < /dev/null || code=$?; case $code in 0|9) site=0 ;; 10|11) site=11 ;; *) code=1; site=1 ;; esac; }   # 9 and 10: a call to 000 is up. 10 and 11: the engine does not have the site of this server. 1: nobody knows. Docker has numbers of its own, such as 137
