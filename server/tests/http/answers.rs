@@ -18,7 +18,7 @@ use crate::{
     fake_engine::{self, Fault},
     lines::{LINES, first, with_lines},
     people::{self, Authenticator, Browser, Person, SITE, wait_for_the_next_code},
-    support::{Message, Response, TestServer, until},
+    support::{Message, PATIENCE, Response, TestServer, until},
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/answers.json");
@@ -352,10 +352,15 @@ async fn about_lines() -> (Answers, Value) {
     people::change(&test, sql).await;
     let lost = read(&test, &mut anna, "lines").await;
     // By now the engine has said how it is, or the file would differ from time to time.
-    let mut no_password = Value::Null;
-    while !no_password["engine_status"].is_object() {
-        no_password = read(&test, &mut anna, "status").await;
-    }
+    let known = async {
+        loop {
+            let now = read(&test, &mut anna, "status").await;
+            if now["engine_status"].is_object() {
+                break now;
+            }
+        }
+    };
+    let no_password = tokio::time::timeout(PATIENCE, known).await.unwrap();
     let without = TestServer::start().await;
     let all = vec![
         ("POST lines", added),
