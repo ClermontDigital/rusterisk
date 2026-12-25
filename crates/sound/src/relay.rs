@@ -139,6 +139,7 @@ impl Sound {
                     leg.make_offer(id, like).map(Some)
                 });
             }
+            SoundOrder::MakeAnswer { leg, id, .. } if self.needs_no_answer(leg, id) => {}
             SoundOrder::MakeAnswer { leg, id, like } => {
                 self.round(leg, id, like, out, |leg, like| {
                     leg.make_answer(id, like).map(Some)
@@ -279,6 +280,11 @@ impl Sound {
         }
     }
 
+    fn needs_no_answer(&self, leg: LegId, id: OfferId) -> bool {
+        let leg = self.legs.get(&leg);
+        leg.is_some_and(|leg| leg.needs_no_answer(id))
+    }
+
     /// Does one step of offer and answer, which may give something to say. If it fails, the round
     /// is over, and what was agreed before the step stays, also in this round. A step that does not
     /// fit changes nothing.
@@ -296,7 +302,7 @@ impl Sound {
             let done = work(leg, like.as_deref());
             let has_failed = matches!(done, Err(Problem::Unusable(_) | Problem::NoNews));
             if has_failed && !is_agreed {
-                leg.withdraw(id);
+                leg.give_up(id);
             }
             leg.follow();
             (done, leg.turned())
@@ -306,7 +312,7 @@ impl Sound {
             // that has failed.
             let stays = self.step(leg, None, out, |leg, _, _| {
                 if !is_agreed {
-                    leg.withdraw(id);
+                    leg.give_up(id);
                 }
                 leg.follow();
             });
