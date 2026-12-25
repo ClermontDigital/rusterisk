@@ -56,8 +56,8 @@ impl World {
         self.help.calls_hear(self.now, event);
     }
 
-    fn address(&self) -> IpAddr {
-        [192, 168, 1, self.place].into()
+    fn address(&self) -> Where {
+        Where::Direct([192, 168, 1, self.place].into())
     }
 
     fn comes(&mut self, n: u64, from: &Caller, number: &'static str, sdp: Option<Sdp>) {
@@ -90,6 +90,7 @@ impl World {
             tried,
             more,
             more_tried: 0,
+            more_connected: 0,
             waited: 0,
         });
     }
@@ -108,9 +109,14 @@ impl World {
     }
 
     fn answers(&mut self, n: u64) {
-        let (leg, sdp) = (leg(n), sdp());
-        let answer = SignalOrder::Answer { leg, sdp };
-        self.help.calls_order(self.now, &answer);
+        self.help.calls_order(
+            self.now,
+            &SignalOrder::Answer {
+                leg: leg(n),
+                shown: None,
+                sdp: sdp(),
+            },
+        );
     }
 
     fn ends(&mut self, n: u64, why: Cause) {
@@ -147,6 +153,18 @@ impl World {
         });
     }
 
+    /// One phone calls from three addresses and has a place at two of them. Then it calls once more
+    /// from the third.
+    fn dials_again_without_a_place(&mut self) {
+        for n in 1..=3 {
+            self.place += 1;
+            self.listens(n, &phone(1));
+        }
+        self.comes(4, &phone(1), "000", Some(sdp()));
+        self.plays(4);
+        self.is_written(4, &phone(1), 0);
+    }
+
     fn all(mut self) -> Vec<String> {
         self.look();
         self.fouls.extend(self.help.left());
@@ -168,7 +186,7 @@ fn message(start: &str, number: u32) -> Message {
 /// Nobody is to blame for any of this.
 #[test]
 fn what_may_happen_to_a_call_for_help() {
-    let good: [(&str, fn(&mut World)); 13] = [
+    let good: [(&str, fn(&mut World)); 14] = [
         ("somebody hangs up", |world| {
             world.listens(1, &phone(1));
             world.wait(20 * SECOND);
@@ -243,6 +261,13 @@ fn what_may_happen_to_a_call_for_help() {
             world.plays(3);
             world.is_written(3, &phone(1), 0);
         }),
+        (
+            "a call without a place, once its phone dials again",
+            |world| {
+                world.dials_again_without_a_place();
+                world.ends(3, Cause::MadeRoom);
+            },
+        ),
         ("somebody else after the sentence was heard", |world| {
             for n in 1..=20 {
                 world.listens(n, &phone(n / 2));
@@ -290,7 +315,7 @@ fn what_may_happen_to_a_call_for_help() {
 /// Each part of the rule, broken once.
 #[test]
 fn names_whoever_breaks_a_part_of_the_rule() {
-    let bad: [(&str, fn(&mut World)); 27] = [
+    let bad: [(&str, fn(&mut World)); 29] = [
         ("calls: neither the sentence nor a 503", |world| {
             world.comes(1, &phone(1), "000", Some(sdp()));
             world.is_written(1, &phone(1), 0);
@@ -380,6 +405,15 @@ fn names_whoever_breaks_a_part_of_the_rule() {
             for n in 1..=3 {
                 world.listens(n, &phone(1));
             }
+        }),
+        ("calls: a call that was given up goes on", |world| {
+            world.dials_again_without_a_place();
+        }),
+        // That one has a place at another address.
+        ("calls: no reason to end this call", |world| {
+            world.dials_again_without_a_place();
+            world.ends(3, Cause::MadeRoom);
+            world.ends(1, Cause::MadeRoom);
         }),
         // Both, for one call.
         ("calls: no reason to end this call", |world| {
