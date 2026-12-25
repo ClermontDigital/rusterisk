@@ -1104,6 +1104,60 @@ fn our_question_goes_the_way_that_the_provider_has_named() {
     }
 }
 
+/// A provider can have several machines. Each gets the replies to what it asks, and all that we ask
+/// goes to the one that we have called.
+#[test]
+fn whatever_begins_with_us_goes_to_where_the_call_went() {
+    let mut world = world(vec![line()]);
+    let ack = talks(&mut world);
+    let leg = leg(1);
+    let we_ask = |world: &mut World| {
+        world.order(SignalOrder::Ask { leg });
+        let question = world.got_one(PROVIDER, "OPTIONS");
+        world.send(PROVIDER, &question.reply("200 OK", "", ""));
+        world.event();
+    };
+    let other = "1/203.0.113.77:6000";
+    world.send(other, &says(&ack, 1, "OPTIONS", ""));
+    world.got_one(other, "200");
+    we_ask(&mut world);
+
+    world.send(other, &says(&ack, 2, "INVITE", OFFER));
+    world.got_one(other, "100");
+    let SignalEvent::Offered { id, .. } = world.event() else {
+        panic!("no offer");
+    };
+    let yes = sdp(ANSWER);
+    world.order(SignalOrder::Accept { leg, id, sdp: yes });
+    world.got_one(other, "200");
+    // It has not heard us.
+    world.wait(0.5);
+    world.got_one(other, "200");
+    world.send(other, &says(&ack, 2, "INVITE", OFFER));
+    world.got_one(other, "200");
+    world.send(other, &says(&ack, 2, "ACK", ""));
+    we_ask(&mut world);
+
+    world.send(other, &says(&ack, 3, "INVITE", OFFER));
+    world.got_one(other, "100");
+    let SignalEvent::Offered { id, .. } = world.event() else {
+        panic!("no offer");
+    };
+    let why = types::Rejection::NotAcceptable;
+    world.order(SignalOrder::Reject { leg, id, why });
+    world.got_one(other, "488");
+    world.send(other, &says(&ack, 3, "ACK", ""));
+
+    let id = OfferId { by: Side::Us, n: 1 };
+    let sdp = sdp(OFFER);
+    world.order(SignalOrder::Offer { leg, id, sdp });
+    let invite = world.got_one(PROVIDER, "INVITE");
+    world.send(other, &invite.reply("200 OK", "", ANSWER));
+    world.got_one(PROVIDER, "ACK");
+    world.end(leg, Cause::HungUp);
+    world.got_one(PROVIDER, "BYE");
+}
+
 // A line that goes from the site.
 
 /// What takes the place of the first line: nothing, another one on the same port, and the same one

@@ -84,6 +84,8 @@ pub struct Leg {
     pub peer: Caller,
     /// Where our requests go.
     pub path: Path,
+    /// Where the last `INVITE` of the other end came from.
+    invited_from: Path,
     pub reach: Reach,
     /// With whom it counts, if a phone calls for help.
     pub whose: Option<Whose>,
@@ -242,6 +244,7 @@ impl Leg {
             record,
             peer,
             path,
+            invited_from: path,
             reach,
             whose: None,
             asks: Pace::default(),
@@ -389,16 +392,17 @@ impl Leg {
         shown: Option<&Shown>,
         cx: &mut Context<'_>,
     ) {
+        let path = self.for_replies();
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
             let draft = named(echo.reply(code, &self.tag), self.record);
             if code == 100 {
-                invite.progress(self.path, draft.finish(None), cx.out);
+                invite.progress(path, draft.finish(None), cx.out);
             } else {
                 let draft = draft.header("Contact", contact(cx.us));
                 let draft = shows(draft, shown, cx.us);
-                invite.ring(cx.now, self.path, draft.finish(sdp), cx.out);
+                invite.ring(cx.now, path, draft.finish(sdp), cx.out);
             }
         }
     }
@@ -415,6 +419,7 @@ impl Leg {
     }
 
     fn say_yes(&mut self, shown: Option<&Shown>, sdp: &Sdp, cx: &mut Context<'_>) {
+        let path = self.for_replies();
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
@@ -423,7 +428,7 @@ impl Leg {
                 .header("Contact", contact(cx.us))
                 .header("Allow", ALLOW);
             let draft = shows(draft, shown, cx.us);
-            invite.accept(cx.now, self.path, draft.finish(Some(sdp)), cx.out);
+            invite.accept(cx.now, path, draft.finish(Some(sdp)), cx.out);
             self.state = State::Talking;
         }
     }
@@ -474,11 +479,12 @@ impl Leg {
     }
 
     fn say_no(&mut self, code: u16, cx: &mut Context<'_>) {
+        let path = self.for_replies();
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
             let draft = named(echo.reply(code, &self.tag), self.record);
-            invite.refuse(cx.now, self.path, draft.finish(None), cx.out);
+            invite.refuse(cx.now, path, draft.finish(None), cx.out);
         }
     }
 
@@ -622,8 +628,26 @@ impl Leg {
         self.was_away |= self.path.sender() == path.sender();
     }
 
+    /// Our requests go to where the last one of a phone came from, because its router can change
+    /// the port at any time. On a line they go on to where the call went: a provider can have
+    /// several machines, and not every one that sends us something also takes something from us.
+    fn heard_from(&mut self, path: Path) {
+        if !self.path.is_of_a_line() {
+            self.path = path;
+        }
+    }
+
+    /// Where our replies to the last `INVITE` of the other end go. A phone may have moved since.
+    fn for_replies(&self) -> Path {
+        match self.path.is_of_a_line() {
+            true => self.invited_from,
+            false => self.path,
+        }
+    }
+
     pub fn came_again(&mut self, path: Path, cx: &mut Context<'_>) {
-        self.path = path;
+        self.heard_from(path);
+        self.invited_from = path;
         if let Invite::Received(invite) = &self.invite {
             invite.came_again(path, cx.out);
         }
@@ -657,7 +681,7 @@ impl Leg {
 
     /// An `ACK` that names the call.
     pub fn answer_arrived(&mut self, path: Path, request: &Request, cx: &mut Context<'_>) {
-        self.path = path;
+        self.heard_from(path);
         match &self.invite {
             Invite::Received(invite) if invite.cseq == request.cseq => {
                 if invite.is_accepted() {
@@ -691,7 +715,7 @@ impl Leg {
 
     /// Any request within the call but `ACK` and `CANCEL`.
     pub fn request(&mut self, path: Path, request: &Request, cx: &mut Context<'_>) {
-        self.path = path;
+        self.heard_from(path);
         match request.method {
             Method::Bye => {
                 self.reply(200, path, request, cx);
@@ -944,10 +968,11 @@ impl Leg {
     /// The time that `next_due` gave has come. `outside`: what the phone has said outside of this
     /// call since it was asked.
     pub fn due(&mut self, outside: Outside, cx: &mut Context<'_>) {
+        let for_replies = self.for_replies();
         match &mut self.invite {
             Invite::Received(invite) => {
                 let was_accepted = invite.is_accepted();
-                let is_over = invite.step(cx.now, self.path, cx.out) == Step::GiveUp;
+                let is_over = invite.step(cx.now, for_replies, cx.out) == Step::GiveUp;
                 // If the phone has hung up all the same, there is nothing more to say.
                 let has_hung_up = self.state == State::Ended { owes_bye: false };
                 if is_over && was_accepted && !has_hung_up {
