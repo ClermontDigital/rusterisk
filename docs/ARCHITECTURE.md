@@ -28,8 +28,8 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 | The journal | Works in the engine, for `Started`, `Began`, `Rings`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
 | The server | Works with the link of the new engine: phones, the journal, waking phones, the status. The tests run both programs together, and stop, kill or hold up either of them. What the engine cannot do yet, or does only after a long time, is tested against a stand-in for it: waking phones, the longer waits for a site that it goes on failing with, and a site that it tries again by itself. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificates` yet |
 | The container of the server | In `compose.yaml` for development, beside the engine. It has no port, and nothing passes browsers on to it there |
-| The front | Built and tested by itself, with an image for desk phones and one for pages. Nothing starts it yet, and the engine does not take phones from it yet |
-| Certificates from Let's Encrypt, the compose file and the guide for an installation, backups | Not there. The scripts for updates are, and are not for use yet, see "Installation, updates and backups" |
+| The front | Built and tested by itself, with an image for desk phones and one for pages. No installation runs it yet, and the engine does not take phones from it yet |
+| Certificates from Let's Encrypt, the guide for an installation, backups | Not there. The compose file for an installation and the scripts for updates are, and are not for use yet, see "Containers" and "Installation, updates and backups" |
 
 ## Principles
 
@@ -69,17 +69,19 @@ The mobile app lives in a separate repository.
 
 ## Containers
 
-**Planned:** an installation runs with `deploy/compose.yaml`. The `compose.yaml` at the top of the repository is for development. It has only `engine` and `server`, with the users, rights and sockets that stand here, and the engine behind Docker's own network.
+**Planned:** an installation runs with `deploy/compose.yaml`. The file is there and is not for use yet: it publishes no port for either front, has no `certificates`, and has never run with the real images. The `compose.yaml` at the top of the repository is for development. It has only `engine` and `server`, with the users, rights and sockets that stand here, and the engine behind Docker's own network.
 
 | Service | Network | User | Notes |
 |---|---|---|---|
 | `engine` | the host's | 10002 | Calls. The only one that providers and phones on a local network reach directly |
-| `phones` | its own, no way out | 10004 | TLS for desk phones on TCP 5061. Copies bytes to the engine |
-| `web` | its own, no way out | 10003 | TLS on TCP 443. Copies bytes to the server |
+| `phones` | its own, no answer from outside | 10004 | TLS for desk phones on TCP 5061. Copies bytes to the engine |
+| `web` | its own, no answer from outside | 10003 | TLS on TCP 443. Copies bytes to the server |
 | `server` | its own, no port | 10001 | Pages, API, database, pushes and mail |
 | `certificates` | its own, no port | 10005 | Orders certificates from Let's Encrypt. Not needed with certificates of one's own |
 
 `phones` and `web` are the same program, see "The front". They run apart, so that a fault or a crowd on 443 never touches a desk phone. The engine uses the host's network, because publishing hundreds of ports for sound through a bridge is slow and hides the addresses of callers.
+
+**Networks.** `phones`, `web` and `server` each have a network of their own, which is fixed and which no phone is on. What they have to say to each other and to the engine goes through sockets: `web` to the server, and the server to the engine. **Planned:** `phones` to the engine. The two fronts only answer: a connection that one of them opens by itself gets no answer from outside the machine. The two fronts ask no name server. The server does reach the outside, for mail and pushes.
 
 All containers run without root, with a read-only file system, without capabilities, with `no-new-privileges`, with a memory limit and no swap, and without core dumps, which would hold passwords, keys and the sound of calls. The Docker socket is never mounted. The server gets at most one processor, and a quarter of what the engine gets when all are busy, because checking passwords takes a lot.
 
@@ -937,7 +939,7 @@ For a person on the machine, and for the scripts of an update. They run in the c
 
 ### The front
 
-`rusterisk-front` ends TLS and passes each connection to a Unix socket, `phones.sock` or `web.sock`, after one line that says who the client is. It reads neither SIP nor HTTP. For pages there is TLS 1.3 only. If the engine or the server is away, a new client waits up to 5 seconds for it. **Planned:** nothing starts the front yet.
+`rusterisk-front` ends TLS and passes each connection to a Unix socket, `phones.sock` or `web.sock`, after one line that says who the client is. It reads neither SIP nor HTTP. For pages there is TLS 1.3 only. If the engine or the server is away, a new client waits up to 5 seconds for it. **Planned:** no installation runs one yet.
 
 **Places.** When all are taken, a new connection gets one from the address that holds the most. On 5061 only a connection whose handshake has not ended gives way: after it, the engine decides who stays. Each address has only so many handshakes in store, and what comes beyond that is closed.
 
@@ -1131,7 +1133,7 @@ secrets:
     file: /etc/rusterisk/fcm-key.json
 ```
 
-The settings are then `RUSTERISK_APNS_KEY_FILE=/run/secrets/apns-key` and `RUSTERISK_FCM_KEY_FILE=/run/secrets/fcm-key`. On the host, the files belong to user 10001 with mode 0400, because that is who reads them in the container. They must be regular files. Anything else is refused, and so is one that cannot be read within 5 seconds, so that a drive that does not answer cannot hold up the start.
+The compose file for an installation has these lines already, and the files are there and empty until they are used. The settings are then `RUSTERISK_APNS_KEY_FILE=/run/secrets/apns-key` and `RUSTERISK_FCM_KEY_FILE=/run/secrets/fcm-key`. On the host, the files belong to user 10001 with mode 0400, because that is who reads them in the container. They must be regular files. Anything else is refused, and so is one that cannot be read within 5 seconds, so that a drive that does not answer cannot hold up the start.
 
 - A missing or wrong push setting is reported in the log and in `GET /api/v1/status`, as `"push":{"apns","fcm"}` with `ready`, `not_configured` or `failing`. It never stops the server. The GUI says so when something is `failing`, and when a phone is paired that nothing can wake. The keys are read at the start. The server then asks Google whether it accepts the key. With Apple, only the first push shows that. `failing` is about every phone. When Apple or Google refuses only one, for example because its token belongs to another app, that is in the log and not in the status.
 - A push is worth sending only while the phone could still answer, so it expires 20 seconds after the call began, which leaves the phone 10 seconds to ring, and is tried again at most once. When there is no answer, the second attempt starts 6 seconds after the first with Apple, and 10 with Google, on a new connection.
@@ -1288,7 +1290,7 @@ On a machine without an ID both files say `none`, which is the same. A copy from
 
 **Restore onto a new machine.** Whoever puts back the database or the folder with it by hand, also on the same machine, deletes `/data/machine` first, before any server starts or is updated. Then `restored` has to run. Otherwise nobody notices if only accounts or mail addresses have changed since the copy was made, because the engine knows nothing of them: an account that was removed works again, and so does an old password. Nor is a copy noticed if the data of the engine was put back with it, or if the engine has begun without what is on its disk.
 
-**Another database than the one that the engine knows.** The engine names the database of its site. If the server has another one, it sends nothing, and the status says `other_database`. The engine goes on with its own phones, and no change on the pages counts, also not the removal of a phone. This happens when the volume of the server is lost, new or of another site. The way back is the right database from a backup. Only the server stops for that, so no call ends. If there is no backup, `RUSTERISK_START_EMPTY=yes` for one start of the server puts its database in the place of the engine's. Every phone that only the engine knew is gone then, and has to be added again with a new password. After that start the setting has to go, because while it is there, lost data takes the phones away without a question.
+**Another database than the one that the engine knows.** The engine names the database of its site. If the server has another one, it sends nothing, and the status says `other_database`. The engine goes on with its own phones, and no change on the pages counts, also not the removal of a phone. This happens when the volume of the server is lost, new or of another site. The way back is the right database from a backup. Only the server stops for that, so no call ends. If there is no backup, `RUSTERISK_START_EMPTY=yes` for one start of the server puts its database in the place of the engine's. Every phone that only the engine knew is gone then, and has to be added again with a new password. After that start the setting has to go, and the container has to be made anew, because while the setting is there, lost data takes the phones away without a question.
 
 **Planned:** once there are connections to other systems, `restored` also takes their secrets, and changes `Rusterisk-Series`.
 
