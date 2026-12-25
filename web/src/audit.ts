@@ -263,16 +263,21 @@ function aboutCall({ action, call, clock_wrong, who }: AuditEntry): string[] {
   return list;
 }
 
-/** All phones that have not signed in are counted together, so these can be the calls of others. */
+/**
+ * All phones that have not signed in are counted together. The entry has the address of only one of
+ * them, and nobody may think that all these calls came from there.
+ */
 function withoutEntry({ more, more_tried: tried }: EmergencyCall, isOnePhone: boolean): string {
+  const others = isOnePhone
+    ? ""
+    : " Phones that have not signed in are counted together, so others may have called as well.";
+  const from = isOnePhone ? " from this phone" : "";
   if (more === 1) {
-    const whose = isOnePhone ? "this phone" : "a phone that has not signed in";
     const line = tried === 0 ? "" : " A phone line was tried for it.";
-    return `1 more call from ${whose} has no entry of its own.${line}`;
+    return `1 more call${from} has no entry of its own.${line}${others}`;
   }
-  const whose = isOnePhone ? "this phone" : "phones that have not signed in";
   const lines = tried === 0 ? "" : ` For ${tried} of them a phone line was tried.`;
-  return `${more} more calls from ${whose} have no entry of their own.${lines}`;
+  return `${more} more calls${from} have no entry of their own.${lines}${others}`;
 }
 
 /** What waited to be written down when the call engine broke down is missing, so "at least". */
