@@ -4,6 +4,7 @@
 mod asking;
 mod calls;
 mod help;
+mod home;
 mod hostile;
 mod log;
 mod odd;
@@ -15,7 +16,7 @@ mod upkeep;
 use std::{
     collections::VecDeque,
     fmt::Debug,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Once},
     time::Duration,
 };
 
@@ -32,6 +33,8 @@ use crate::{Out, Path, Settings, Sip};
 const OFFICE: &str = "192.168.1.2:5060";
 const ANNA: &str = "d00000000000000a1";
 const BEN: &str = "d00000000000000b2";
+/// What the log says of both.
+const SHORT: &str = "d000... ";
 const ANNA_AT: &str = "192.168.1.11:5060";
 const BEN_AT: &str = "192.168.1.12:5060";
 const OFFER: &str = "v=0\r\no=anna 1 1 IN IP4 192.168.1.11\r\n";
@@ -172,6 +175,7 @@ impl World {
     }
 
     fn with(site: Arc<Site>) -> Self {
+        watch_the_log();
         let settings = Settings {
             office: OFFICE.parse().unwrap(),
             local: vec!["192.168.0.0/16".parse().unwrap()],
@@ -685,6 +689,14 @@ struct Log(Option<Lines>);
 
 struct Line(String);
 
+impl Line {
+    /// The whole name, of any phone that there can be.
+    fn has_the_name_of_a_phone(&self) -> bool {
+        let is_name = |part| std::str::from_utf8(part).is_ok_and(|it| DeviceId::parse(it).is_ok());
+        self.0.as_bytes().windows(BEN.len()).any(is_name)
+    }
+}
+
 impl tracing::field::Visit for Line {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
         self.0 += &format!("{field}={value:?} ");
@@ -692,14 +704,16 @@ impl tracing::field::Visit for Line {
 }
 
 impl tracing::Subscriber for Log {
-    fn enabled(&self, line: &tracing::Metadata<'_>) -> bool {
-        *line.level() <= tracing::Level::INFO
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
     }
 
     fn event(&self, event: &tracing::Event<'_>) {
-        if let Some(lines) = &self.0 {
-            let mut line = Line(String::new());
-            event.record(&mut line);
+        let mut line = Line(format!("{} ", event.metadata().level()));
+        event.record(&mut line);
+        assert!(!line.has_the_name_of_a_phone(), "{}", line.0);
+        let is_shown = *event.metadata().level() <= tracing::Level::INFO;
+        if let Some(lines) = self.0.as_ref().filter(|_| is_shown) {
             lines.lock().unwrap().push(line.0);
         }
     }
@@ -719,10 +733,18 @@ impl tracing::Subscriber for Log {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+/// Looks at every line of every test, whoever reads it.
+fn watch_the_log() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        tracing::subscriber::set_global_default(Log(None)).unwrap();
+    });
+}
+
 /// Runs this with a log that keeps its lines.
 fn with_log<T>(lines: &Lines, run: impl FnOnce() -> T) -> T {
     // While there is only one log, `tracing` asks the thread that comes to a line first whether
     // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
-    let _ = tracing::subscriber::set_global_default(Log(None));
+    watch_the_log();
     tracing::subscriber::with_default(Log(Some(Arc::clone(lines))), run)
 }

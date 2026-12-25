@@ -83,6 +83,16 @@ pub struct Referee {
 }
 
 impl Referee {
+    /// The engine has started again. Whatever it had before is over, and its legs can have the names
+    /// of older ones.
+    pub fn begin_anew(&mut self) {
+        *self = Self {
+            now: self.now,
+            fouls: std::mem::take(&mut self.fouls),
+            ..Self::default()
+        };
+    }
+
     fn need(&mut self, is_kept: bool, who: &str, what: &str, message: &str) {
         if !is_kept {
             self.fouls.push(format!("{who}: {what}: {message}"));
@@ -157,7 +167,7 @@ impl Referee {
                     "a leg in the wrong lane",
                 );
                 need(
-                    is_emergency || *from != Caller::Stranger,
+                    is_emergency || !matches!(from, Caller::Stranger(_)),
                     "a stranger may only call emergency services",
                 );
                 let leg_in = Leg {
@@ -531,7 +541,7 @@ fn foul(is_kept: bool, who: &str, what: &str, message: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use types::{Cause, Dialled, Gone};
+    use types::{Cause, Dialled, Gone, WayIn};
 
     use super::*;
 
@@ -544,8 +554,9 @@ mod tests {
         SignalEvent::Called {
             leg,
             record: RecordId::generate(&mut types::Repeatable::new(leg.n)),
-            from: Caller::Stranger,
+            from: Caller::Stranger(WayIn::LocalNetwork),
             address: [192, 168, 1, 7].into(),
+            is_at_home: false,
             dialled: Dialled::parse(number).unwrap(),
             unknown: None,
             shown: None,

@@ -602,13 +602,12 @@ impl World {
         self.act(|sip, now, out| sip.restore(now, kept, out));
     }
 
-    /// Tells `Sip` which legs there should be. Gives how many of those are not there at all.
-    fn check(&mut self, lane: Lane) -> usize {
+    /// Tells `Sip` which legs there should be.
+    fn check(&mut self, lane: Lane) {
         let legs = self.legs.iter().copied();
         let legs: Vec<LegId> = legs.filter(|leg| leg.lane == lane).collect();
         let order = SignalOrder::Check { lane, legs };
-        let out = self.act(|sip, now, out| sip.order(now, order, out));
-        out.events.len()
+        self.act(|sip, now, out| sip.order(now, order, out));
     }
 
     /// Ends every call. Some time later, nothing may be left of any of them.
@@ -622,7 +621,7 @@ impl World {
         self.phones_say_yes = false;
         self.wait(LONG);
         assert_eq!(self.sip.next_due(), None, "something stays for ever");
-        let gone = self.check(Lane::Ordinary) + self.check(Lane::Emergency);
-        assert_eq!(gone, self.legs.len(), "a leg is still there");
+        let left = self.sip.legs(Lane::Ordinary) + self.sip.legs(Lane::Emergency);
+        assert_eq!(left, 0, "a leg is still there");
     }
 }

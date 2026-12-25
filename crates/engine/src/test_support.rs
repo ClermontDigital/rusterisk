@@ -14,6 +14,7 @@ use std::{
 };
 
 use link::{Entry, Event, Order, PhoneStatus, Reader, Site, Store};
+use tracing::Level;
 use types::{DeviceId, JournalId, Lane, LegId, Maker, RecordId, Repeatable, Timestamp};
 
 use crate::{
@@ -57,6 +58,11 @@ impl<T> Diary<T> {
 
 /// What this says in the log, on this thread.
 pub fn log_of(run: impl FnOnce()) -> String {
+    log_with(Level::INFO, run)
+}
+
+/// What is said on this level and on those above it.
+pub fn log_with(level: Level, run: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
 
@@ -71,7 +77,11 @@ pub fn log_of(run: impl FnOnce()) -> String {
         }
     }
 
-    let log = || tracing_subscriber::fmt().with_ansi(false);
+    let log = || {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(level)
+    };
     // While there is only one log, `tracing` asks the thread that comes to a line first whether
     // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
     let nobody = log().with_writer(io::sink).finish();
