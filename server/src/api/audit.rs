@@ -28,6 +28,7 @@ pub struct AuditView {
 struct EntryView {
     id: i64,
     at: String,
+    clock_wrong: bool,
     refused: bool,
     action: String,
     who: WhoView,
@@ -59,6 +60,7 @@ impl From<AuditEntry> for EntryView {
         Self {
             id: entry.id,
             at: rfc3339(entry.at),
+            clock_wrong: entry.clock_wrong,
             refused: entry.refused,
             action: entry.action,
             who: WhoView {

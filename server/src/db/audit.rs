@@ -3,7 +3,10 @@
 //! An entry is written together with the change it describes, so there is never one without the
 //! other. Nothing in it is secret.
 
-use std::{net::IpAddr, time::SystemTime};
+use std::{
+    net::IpAddr,
+    time::{Duration, SystemTime},
+};
 
 use serde::Deserialize;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -310,11 +313,21 @@ pub enum Only {
     Emergencies,
 }
 
+/// If a time is further ahead than this, the clock was wrong then or is wrong now.
+const CLOCKS_DIFFER: Duration = Duration::from_secs(60);
+
+/// The latest time that an entry can have, unless a clock is wrong.
+pub(super) fn latest() -> i64 {
+    unix_seconds(SystemTime::now() + CLOCKS_DIFFER)
+}
+
 /// An entry as it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
     pub id: i64,
     pub at: SystemTime,
+    /// `at` is still to come. If this is false, nobody has noticed anything.
+    pub clock_wrong: bool,
     pub refused: bool,
     pub action: String,
     pub who_kind: String,
@@ -536,10 +549,13 @@ impl Db {
             .fetch_all(&self.pool)
             .await?;
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let latest = latest();
         let entries = rows.iter().take(limit).map(|row| {
+            let at = row.try_get("at")?;
             Ok(AuditEntry {
                 id: row.try_get("id")?,
-                at: from_unix_seconds(row.try_get("at")?),
+                at: from_unix_seconds(at),
+                clock_wrong: at > latest,
                 refused: [REFUSAL, SERIOUS_REFUSAL].contains(&row.try_get("kind")?),
                 action: row.try_get("action")?,
                 who_kind: row.try_get("who_kind")?,
@@ -640,8 +656,6 @@ impl Caller {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use sqlx::Row;
 
     use super::{
@@ -736,6 +750,48 @@ mod tests {
         assert_eq!(entries(&db, CHANGE).await.len(), 3);
         // The two newest ones, and the first one.
         assert_eq!(entries(&db, EMERGENCY).await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_entry_with_a_time_that_is_still_to_come_says_that_a_clock_is_wrong() {
+        let (_dir, db) = open().await;
+        let now = SystemTime::now();
+        for (ahead, is_wrong) in [(0, false), (30, false), (600, true)] {
+            let at = now + Duration::from_secs(ahead);
+            let call = EmergencyCall {
+                device: None,
+                address: None,
+                number: None,
+                outcome: Outcome::Failed,
+                // It comes from the same clock, so it does not count, even if it has gone by.
+                counted: Some(Counted {
+                    at: Some(now - MINUTE),
+                    more: 0,
+                    more_tried: 0,
+                }),
+            };
+            let mut tx = db.begin().await.unwrap();
+            let recorded = db.record_emergency_call(&mut tx, at, call);
+            recorded.await.unwrap();
+            tx.commit().await.unwrap();
+            let newest = db.audit(None, None, 1).await.unwrap().0.remove(0);
+            assert_eq!(newest.clock_wrong, is_wrong, "{ahead}");
+            assert_eq!(
+                unix_seconds(newest.at),
+                unix_seconds(at),
+                "it is not changed"
+            );
+        }
+
+        // What the server itself has written down, with a clock that has been set right since.
+        add(&db, "101").await.unwrap();
+        let newest = async || db.audit(None, None, 1).await.unwrap().0.remove(0);
+        assert!(!newest().await.clock_wrong);
+        sqlx::query("UPDATE audit SET at = at + 600")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(newest().await.clock_wrong);
     }
 
     #[tokio::test]
