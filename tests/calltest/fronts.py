@@ -1,10 +1,12 @@
 """What only the containers of the fronts can show: how much memory the kernel counts against each of
 them, and against the server, when every place is taken and nobody reads. That many newcomers at once
-all get an answer then. That clients wait for a server that is away. And that the front for desk
-phones is well while there is nobody behind it.
+all get an answer then. That clients wait for a server that is away, and that a new front has room
+for as many as the one before it had. And that the front for desk phones is well while there is nobody
+behind it.
 """
 
 import collections
+import contextlib
 import json
 import os
 import re
@@ -15,7 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .certificates import AUTHORITY
-from .crowd import BURST, PLACES, UNFINISHED
+from .crowd import BURST, NEXT, PLACES, UNFINISHED
 from .host import host, kill, start, stop
 from .memory import SEEN
 from .office import NAME, Office
@@ -40,6 +42,9 @@ BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
 AWAY = 5  # seconds that a front waits for whoever is behind it
 A_VISITOR_EACH = 0.25  # seconds
+# From the end of a full front until the next one is full: one until the server has its places back,
+# one until somebody counts as stuck, and the rest to come. Those are 64 from each address at once.
+FULL_AGAIN = 4  # seconds
 # What the kernel counts for a container, in this order: the memory of its program, files that were
 # read, what waits in connections over TCP, and what else it holds. What waits in a Unix socket is in
 # the last one, and counts for whoever has sent it.
@@ -212,9 +217,7 @@ def passwords_checked():
 def burst(turn):
     """All of them come once. Returns the seconds until the last one had its page."""
     wait_until_the_crowd_has(lambda has: has == [PLACES // CROWD] * CROWD, 30, "every place")
-    with open(f"{BURST}.new", "w") as f:
-        json.dump([turn, time.time() + 0.2], f)
-    os.replace(f"{BURST}.new", BURST)
+    tell(BURST, json.dumps([turn, time.time() + 0.2]))
     try:
         wait_until(lambda: len(answers(turn)) == UNFINISHED, 20, "all newcomers to be done")
         got = answers(turn)
@@ -305,6 +308,41 @@ def who_waited(visits, gone, some_too_long):
     others = f", and {len(let_go)} were let go, the first after {min(let_go):.1f} s" if let_go else ""
     return (f"the first page came {back - gone:.1f} s after the server had gone\n"
             f"{len(waited)} waited for it, for {max(waited):.1f} s at most{others}")
+
+
+def full_front_is_killed(office, again):
+    """As many people as it had come to the next one at once, and the server must have room for them.
+    If it held the places of the first ones for a second more, it would say so, and 0b would see that.
+    """
+    asset, _ = the_largest(office)
+    office.hang_up()
+    host("front", "web", "busy-front", "web")
+    try:
+        host("clients", "crowd", str(CROWD), "busy-front", asset, "0")
+        wait_until_the_crowd_has(lambda has: has == [PLACES // CROWD] * CROWD, 30, "every place")
+        tell(NEXT, "front")
+        wait_until_the_crowd_has(lambda has: has == [0] * CROWD, 5, "nobody at the next front yet")
+        kill("busy-front")
+        killed = time.monotonic()
+        took = somebody_else("front", asset)
+        wait_until_the_crowd_has(lambda has: has == [PLACES // CROWD] * CROWD, 30,
+                                 "every place of the next front")
+        full_again = time.monotonic() - killed
+    finally:
+        host("clients-go")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(NEXT)
+    check(full_again < FULL_AGAIN, f"the next front was full only after {full_again:.1f} s")
+    office.agree(again)
+    return (f"the next front had all {PLACES} after {full_again:.1f} s, and somebody else had a page "
+            f"after {took * 1000:.0f} ms")
+
+
+def tell(path, text):
+    """In one piece, because the others look all the time."""
+    with open(f"{path}.new", "w") as f:
+        f.write(text)
+    os.replace(f"{path}.new", path)
 
 
 def phones_without_engine():

@@ -56,6 +56,7 @@ BOTH = {
     "b15": "Without the engine, the front for desk phones is well, and lets phones go in 5 seconds",
     "b16": "The front is full, and 100 newcomers at once all get their page, 40 times",
     "b18": "The server is away. Whoever comes waits for it for 5 seconds, and then has the page",
+    "b20": "A full front is killed, and as many people come to the next one. It has room for all",
 }
 DISKS = {
     "0d": "All three run through this without a fault. Engine and front stop when told",
