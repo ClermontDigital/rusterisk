@@ -167,8 +167,12 @@ function emergency(entry: AuditEntry): string {
         `${from} called ${number}. No phone line was tried, so the call did not reach emergency ` +
         "services"
       );
+    case "emergency_call_unread":
+      return (
+        "Somebody called an emergency number. The server could not read who it was, or whether the " +
+        "call connected"
+      );
     default:
-      // Such as one that the server itself could not read.
       return `${from} called ${number}. It is not known here if the call connected`;
   }
 }

@@ -166,7 +166,7 @@ test("the pages can show every real answer", async () => {
       "A phone line was tried. If it answered, another entry says so.",
       "3 more calls from this phone have no entry of their own. For 1 of them a phone line",
       "An unknown phone called 000. No phone line was tried",
-      "It is not known here if the call connected",
+      "Somebody called an emergency number. The server could not read who it was",
       "The time shown is when this was written down. The call can have been earlier.",
     ],
   ];
