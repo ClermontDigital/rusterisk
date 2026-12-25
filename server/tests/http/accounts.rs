@@ -935,6 +935,8 @@ async fn the_record_says_who_changed_what() {
         "?only=Emergencies",
         "?only=",
         "?only=emergencies&only=emergencies",
+        "?Only=emergencies",
+        "?kind=emergency&limit=3",
     ] {
         let refused = page(&mut alice, bad).await;
         assert_eq!(
