@@ -445,6 +445,7 @@ impl Referee {
         let (leg, round) = match event {
             SoundEvent::Ours { leg, id, .. } | SoundEvent::NoNews { leg, id } => (leg, Some(id)),
             SoundEvent::Unusable { leg, .. }
+            | SoundEvent::Agreed { leg, .. }
             | SoundEvent::Failed { leg }
             | SoundEvent::Direction { leg, .. }
             | SoundEvent::FirstSound { leg }
