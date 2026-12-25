@@ -20,6 +20,9 @@ const LOUDNESS: f64 = 900.0;
 /// The sentence, read by a person, in A-law. As long as there is none, `NOTES` take its place.
 const RECORDING: Option<&[u8]> = None;
 
+/// Whether whoever calls for help in vain can hear what to do.
+pub const HAS_SENTENCE: bool = RECORDING.is_some();
+
 /// In Hz, all of the same length. Each is another one, so that a test can hear where it is.
 const NOTES: [f64; 8] = [500.0, 600.0, 700.0, 800.0, 900.0, 1000.0, 1100.0, 1200.0];
 
