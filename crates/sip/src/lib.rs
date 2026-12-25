@@ -391,6 +391,40 @@ impl Sip {
         }
     }
 
+    /// The exchange had no room for this event. If it is about a call for help, the exchange hears
+    /// of it within a second, as of a call that is refused here. Its leg has to end all the same.
+    pub fn not_heard(&mut self, now: Now, event: SignalEvent, out: &mut Out) {
+        self.begin(out);
+        let now = now.since_start;
+        let is_call = matches!(event, SignalEvent::Called { .. });
+        let Some(event) = event.in_vain() else { return };
+        let SignalEvent::InVain {
+            from,
+            address,
+            is_at_home,
+            ..
+        } = &event
+        else {
+            return;
+        };
+        let Some(whose) = Whose::new(from, *address, *is_at_home) else {
+            return;
+        };
+        // The others are in the log already.
+        if is_call {
+            let why = "the queue to the exchange has no room";
+            self.log_in_vain(now, why, &whose, &event);
+        }
+        self.dials.not_heard(now, whose, event);
+    }
+
+    /// The exchange hears of every call for help that it has not heard of yet. Has to be called
+    /// before it is told to stop.
+    pub fn tell_all(&mut self, now: Now, out: &mut Out) {
+        self.begin(out);
+        self.dials.tell_all(now.since_start, &mut out.events);
+    }
+
     /// Phones that are not in the new site any more, that have a new password, or that are of another
     /// kind now, are signed out and lose their calls, except those for help. If they came through a
     /// connection, it is closed.
@@ -1034,14 +1068,23 @@ impl Sip {
 
     /// A call for help that is not taken has an entry all the same, or is a number in one.
     fn in_vain(&mut self, now: Duration, why: &str, call: InVain, out: &mut Out) {
+        // If this breaks, `recover` must not do it again.
+        if let Some(begun) = &mut self.begun {
+            begun.in_vain = None;
+        }
+        self.log_in_vain(now, why, &call.whose, &call.event);
+        self.dials.in_vain(now, call, &mut out.events);
+    }
+
+    fn log_in_vain(&mut self, now: Duration, why: &str, whose: &Whose, event: &SignalEvent) {
         if let Some(unsaid) = self.not_taken.add(now) {
-            let (device, gave_name) = match &call.whose {
+            let (device, gave_name) = match whose {
                 Whose::Home(id) | Whose::Elsewhere(id) => (Some(short(id.as_str())), None),
                 Whose::Local(_) => (None, None),
                 Whose::Tls(given) => (None, Some(short(given.as_str()))),
             };
             let (device, gave_name) = (device.map(display), gave_name.map(display));
-            let address = match &call.event {
+            let address = match event {
                 SignalEvent::InVain { address, .. } => Some(display(address)),
                 _ => None,
             };
@@ -1050,7 +1093,6 @@ impl Sip {
                 device, gave_name, address, "a call to emergency services was not taken: {why}"
             );
         }
-        self.dials.in_vain(now, call, &mut out.events);
     }
 
     /// Whether one more leg fits. For help there are a few more than the exchange has places for, so
