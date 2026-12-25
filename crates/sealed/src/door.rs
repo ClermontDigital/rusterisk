@@ -140,18 +140,29 @@ struct Round {
 
 pub struct Door {
     identity: Arc<Identity>,
-    /// The last one is the newest. The one before counts until a question comes for the newest.
-    rounds: Vec<Round>,
+    /// The one before counts until a question comes for the newest.
+    before: Option<Round>,
+    newest: Round,
     places: Vec<Place>,
     handshake: Option<Handshake>,
     seals: Option<(Sealer, Opener)>,
+}
+
+impl std::fmt::Debug for Door {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut door = f.debug_struct("Door");
+        door.field("places", &self.places);
+        door.field("is_ready", &self.is_ready());
+        door.finish_non_exhaustive()
+    }
 }
 
 impl Door {
     pub fn new(identity: &Arc<Identity>, ours: Words) -> Self {
         Self {
             identity: Arc::clone(identity),
-            rounds: vec![Round { ours, theirs: None }],
+            before: None,
+            newest: Round { ours, theirs: None },
             places: Vec::new(),
             handshake: None,
             seals: None,
@@ -159,13 +170,22 @@ impl Door {
     }
 
     /// Our newest words, for an SDP.
-    pub fn ours(&self) -> Option<&Words> {
-        self.rounds.last().map(|round| &round.ours)
+    pub fn ours(&self) -> &Words {
+        &self.newest.ours
+    }
+
+    /// Of our own certificate.
+    pub fn print(&self) -> Print {
+        self.identity.print()
+    }
+
+    fn rounds(&self) -> impl Iterator<Item = &Round> {
+        self.before.iter().chain([&self.newest])
     }
 
     /// All names under which somebody can ask for this call.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.rounds.iter().map(|round| round.ours.name.as_str())
+        self.rounds().map(|round| round.ours.name.as_str())
     }
 
     pub fn addresses(&self) -> impl Iterator<Item = SocketAddr> {
@@ -175,22 +195,21 @@ impl Door {
     /// The way is looked for anew, such as after a change of network. What is there goes on until a
     /// question comes with the new words.
     pub fn restart(&mut self, ours: Words) {
-        let from = self.rounds.len().saturating_sub(1);
-        self.rounds.drain(..from);
-        self.rounds.push(Round { ours, theirs: None });
+        let new = Round { ours, theirs: None };
+        let old = std::mem::replace(&mut self.newest, new);
+        // One that nobody has used yet is not worth keeping.
+        self.before.get_or_insert(old);
     }
 
     /// Whether these words of the other side are new, so that we need new ones too.
     pub fn is_restart(&self, theirs: &Words) -> bool {
-        let known = self.rounds.iter().filter_map(|round| round.theirs.as_ref());
+        let known = self.rounds().filter_map(|round| round.theirs.as_ref());
         known.last().is_some_and(|known| known != theirs)
     }
 
     /// What the SDP of the other side says. Another certificate means another handshake.
     pub fn knows(&mut self, theirs: Words, print: Print) {
-        if let Some(round) = self.rounds.last_mut() {
-            round.theirs = Some(theirs);
-        }
+        self.newest.theirs = Some(theirs);
         let is_known = self.handshake.as_ref();
         if is_known.is_none_or(|handshake| handshake.expected() != print) {
             self.handshake = Some(Handshake::new(&self.identity, print));
@@ -202,13 +221,13 @@ impl Door {
     }
 
     /// `None` if the question is not signed as it should be. Then nothing has changed, and there is
-    /// no reply.
+    /// no reply. `fresh` is a random number for a question of ours.
     pub fn asked(
         &mut self,
         now: Duration,
         from: SocketAddr,
         packet: &[u8],
-        random: &mut dyn Random,
+        fresh: Id,
         out: &mut Vec<(SocketAddr, Vec<u8>)>,
     ) -> Option<Asked> {
         let message = Message::read(packet)?;
@@ -219,16 +238,20 @@ impl Door {
         else {
             return None;
         };
-        let at = self.rounds.iter().position(|round| {
+        let is_for = |round: &Round| {
             let is_theirs = round
                 .theirs
                 .as_ref()
                 .is_none_or(|words| words.name == theirs);
             round.ours.name == ours && is_theirs && message.is_signed(&round.ours.password)
-        })?;
-        // From here on it is somebody who knows the call. Older words are over.
-        self.rounds.drain(..at);
-        let round = self.rounds.first()?;
+        };
+        // Behind this it is somebody who knows the call.
+        if is_for(&self.newest) {
+            self.before = None;
+        } else {
+            self.before.as_ref().filter(|round| is_for(round))?;
+        }
+        let round = self.before.as_ref().unwrap_or(&self.newest);
 
         let gone = Self::put(&mut self.places, now, from);
         let place = self.places.iter_mut().find(|place| place.address == from)?;
@@ -242,11 +265,7 @@ impl Door {
         // Ours goes first, so that its answer is here before anything else comes from there.
         if let Some(words) = round.theirs.as_ref().filter(|_| !is_fresh) {
             // The same one until it is answered.
-            let id = *place.asked.get_or_insert_with(|| {
-                let mut id = Id::default();
-                random.fill(&mut id);
-                id
-            });
+            let id = *place.asked.get_or_insert(fresh);
             let names = (words.name.as_str(), round.ours.name.as_str());
             out.push((from, stun::ask(id, names, &words.password)));
         }
@@ -262,7 +281,8 @@ impl Door {
         let place = self.places.iter_mut().find(|place| {
             message.kind == Kind::Answer && place.address == from && place.asked == Some(message.id)
         });
-        let mut words = self.rounds.iter().filter_map(|round| round.theirs.as_ref());
+        let rounds = self.before.iter().chain([&self.newest]);
+        let mut words = rounds.filter_map(|round| round.theirs.as_ref());
         let is_signed = words.any(|words| message.is_signed(&words.password));
         let Some(place) = place.filter(|_| is_signed) else {
             return false;

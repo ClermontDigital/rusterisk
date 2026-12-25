@@ -8,15 +8,16 @@ use std::{
     time::Duration,
 };
 
+use sealed::{Asked, Door, Failed, Got, Identity, Words, stun};
 use types::{
     Lane, LegId, Net, Now, OfferId, Random, Sdp, SoundEvent, SoundKind, SoundOrder, Unusable,
-    limits::{EMERGENCY_LEGS, LEGS},
+    limits::{APP_SOUND_PORT, EMERGENCY_LEGS, LEGS},
 };
 
 use crate::{
     clip::{self, Playing},
     complaints::Complaints,
-    leg::{Leg, Packet, Problem, Recorded, Stray, Taken, Task},
+    leg::{Leg, Packet, Problem, Recorded, Stray, Taken, Task, from_the_door},
     rtcp,
     sdp::Direction,
     way::Peer,
@@ -36,12 +37,13 @@ const KNOWN_AFTER: Duration = Duration::from_secs(5);
 pub struct Settings {
     /// The address that desk phones send their sound to.
     pub office: IpAddr,
-    /// Where we are reached from outside, if that is another address. For lines, and for apps,
-    /// which do not work yet.
+    /// Where we are reached from outside, if that is another address. For lines and for apps.
     pub public: Option<IpAddr>,
     /// Where desk phones may be.
     pub local: Vec<Net>,
-    /// The even ones. The port after each of them is for its reports (RTCP).
+    /// The even ones. The port after each of them is for its reports (RTCP). The sound of all apps
+    /// comes to `APP_SOUND_PORT` instead. They take a place here all the same, so that there are
+    /// never more calls than this machine can have.
     pub ports: Vec<u16>,
 }
 
@@ -81,6 +83,14 @@ pub struct Sound {
     timers: BTreeSet<(Duration, LegId)>,
     /// About addresses of lines that are not in their networks.
     strays: Complaints,
+    /// What apps and browsers know us by. `None`: there are none.
+    identity: Option<Arc<Identity>>,
+    /// Which app asks for its way under which name.
+    names: HashMap<String, LegId>,
+    /// Whose packets come from an address outside. An app has shown there that it knows its call.
+    /// A router can give the same address to the next one, so there can be more of them. The first
+    /// one counts, and that is the one that was the last to answer from there.
+    places: HashMap<SocketAddr, Vec<LegId>>,
 }
 
 impl Sound {
@@ -96,7 +106,17 @@ impl Sound {
             legs: HashMap::new(),
             timers: BTreeSet::new(),
             strays: Complaints::default(),
+            identity: None,
+            names: HashMap::new(),
+            places: HashMap::new(),
         }
+    }
+
+    /// So that apps and browsers can take part as well.
+    #[must_use]
+    pub fn with_apps(mut self, identity: Arc<Identity>) -> Self {
+        self.identity = Some(identity);
+        self
     }
 
     /// How many legs of this lane can be open at once with these ports.
@@ -136,17 +156,46 @@ impl Sound {
         out: &mut Out,
     ) {
         let now = now.since_start;
+        if port == APP_SOUND_PORT {
+            return self.received_from_app(now, from, packet, out);
+        }
         // Sound comes to the even ports and reports to the odd ones.
         let is_report = port % 2 == 1;
         let Some(leg) = self.ports.leg(port & !1) else {
             return;
         };
-        if is_report {
-            self.step(leg, None, out, |leg, _, _| {
-                leg.take_report(now, from, packet);
-            });
+        // Nothing of an app comes to the port that is kept for it, and what does is not sealed.
+        if self.door_of(leg).is_some() {
             return;
         }
+        match is_report {
+            true => self.takes_report(now, leg, from, packet, out),
+            false => self.takes(now, leg, from, packet, out),
+        }
+    }
+
+    fn takes_report(
+        &mut self,
+        now: Duration,
+        leg: LegId,
+        from: SocketAddr,
+        packet: &[u8],
+        out: &mut Out,
+    ) {
+        self.step(leg, None, out, |leg, _, _| {
+            leg.take_report(now, from, packet);
+        });
+    }
+
+    /// A packet of sound.
+    fn takes(
+        &mut self,
+        now: Duration,
+        leg: LegId,
+        from: SocketAddr,
+        packet: &mut [u8],
+        out: &mut Out,
+    ) {
         let other = self.legs.get(&leg).and_then(|leg| leg.joined);
         self.step(leg, other, out, |leg, other, out| {
             let was_quiet = leg.is_quiet;
@@ -170,21 +219,146 @@ impl Sound {
         });
     }
 
+    /// Everything of all apps comes to one port. Which call it is for says the name in a question,
+    /// and after that the address.
+    fn received_from_app(
+        &mut self,
+        now: Duration,
+        from: SocketAddr,
+        packet: &mut [u8],
+        out: &mut Out,
+    ) {
+        if stun::is_stun(packet) {
+            let leg = sealed::named(packet).and_then(|name| self.names.get(name));
+            if let Some(leg) = leg.copied() {
+                self.is_asked(now, leg, from, packet, out);
+            } else if sealed::is_answer(packet) {
+                self.is_answered(now, from, packet, out);
+            }
+            return;
+        }
+        let legs = self.places.get(&from);
+        let Some(leg) = legs.and_then(|legs| legs.first()).copied() else {
+            return;
+        };
+        let got = self.step(leg, None, out, |leg, _, out| {
+            leg.opens(now, from, packet, &mut out.packets)
+        });
+        match got {
+            Some(Ok(Got::Sound(length))) => {
+                if let Some(packet) = packet.get_mut(..length) {
+                    self.takes(now, leg, from, packet, out);
+                }
+            }
+            Some(Ok(Got::Report(length))) => {
+                if let Some(packet) = packet.get(..length) {
+                    self.takes_report(now, leg, from, packet, out);
+                }
+            }
+            Some(got) => self.is_sealed(now, leg, got, out),
+            None => {}
+        }
+    }
+
+    /// An app wants to know whether it reaches us from there. If the question is not signed with
+    /// the password of this call, there is no reply.
+    fn is_asked(
+        &mut self,
+        now: Duration,
+        leg: LegId,
+        from: SocketAddr,
+        packet: &[u8],
+        out: &mut Out,
+    ) {
+        let mut fresh = stun::Id::default();
+        self.random.fill(&mut fresh);
+        let asked = self.step(leg, None, out, |leg, _, out| {
+            let mut replies = Vec::new();
+            let door = leg.door_mut()?;
+            let asked = door.asked(now, from, packet, fresh, &mut replies);
+            out.packets.extend(replies.into_iter().map(from_the_door));
+            asked
+        });
+        if let Some(Asked { gone }) = asked.flatten() {
+            let legs = self.places.entry(from).or_default();
+            if !legs.contains(&leg) {
+                legs.push(leg);
+            }
+            if let Some(gone) = gone {
+                self.is_not_at(leg, gone);
+            }
+        }
+    }
+
+    /// Somebody is at an address that we have asked. If the address was that of another call before,
+    /// it is not any more.
+    fn is_answered(&mut self, now: Duration, from: SocketAddr, packet: &[u8], out: &mut Out) {
+        let legs = self.places.get(&from).cloned().unwrap_or_default();
+        for (at, id) in legs.into_iter().enumerate() {
+            let is_there = self.step(id, None, out, |leg, _, _| {
+                let door = leg.door_mut();
+                door.is_some_and(|door| door.answered(now, from, packet))
+            });
+            if is_there == Some(true) {
+                if let Some(legs) = self.places.get_mut(&from).and_then(|it| it.get_mut(..=at)) {
+                    legs.rotate_right(1);
+                }
+                return;
+            }
+        }
+    }
+
+    fn is_not_at(&mut self, leg: LegId, address: SocketAddr) {
+        if let Some(legs) = self.places.get_mut(&address) {
+            legs.retain(|it| *it != leg);
+            if legs.is_empty() {
+                self.places.remove(&address);
+            }
+        }
+    }
+
+    /// What has come of a step of the handshake.
+    fn is_sealed(&mut self, now: Duration, leg: LegId, got: Result<Got, Failed>, out: &mut Out) {
+        match got {
+            // What it was to hear has waited for this.
+            Ok(Got::Ready) => {
+                self.begins(now, leg, out);
+            }
+            Ok(_) => {}
+            Err(why) => {
+                tracing::warn!(?leg, %why, "the sound of an app has no keys, so it ends");
+                self.ends(leg, out);
+            }
+        }
+    }
+
+    fn door_of(&self, leg: LegId) -> Option<&Door> {
+        self.legs.get(&leg)?.door()
+    }
+
+    /// An app asks for its call under the name that our SDP has told it.
+    fn learns_names(&mut self, leg: LegId) {
+        let Some(door) = self.legs.get(&leg).and_then(|leg| leg.door()) else {
+            return;
+        };
+        let is_known = |name: &str| self.names.get(name) == Some(&leg);
+        if door.names().all(is_known) {
+            return;
+        }
+        let names: Vec<_> = door.names().map(str::to_owned).collect();
+        self.names.retain(|_, it| *it != leg);
+        self.names.extend(names.into_iter().map(|name| (name, leg)));
+    }
+
     /// Orders for a leg that is closed or has failed are ignored: the exchange may not know yet.
     pub fn order(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
         let about = order.leg();
         self.carry_out(now, order, out);
         // Both may have agreed with it.
         if let Some(leg) = about {
-            let stray = self.step(leg, None, out, |leg, _, out| {
-                leg.begins_to_listen(now.since_start);
-                leg.begins_to_fill(now.since_start);
-                if leg.begins_to_play(now.since_start) {
-                    out.events.push(SoundEvent::Ready { leg: leg.id });
-                }
-                leg.stray.take()
-            });
-            if let Some(stray) = stray.flatten() {
+            self.learns_names(leg);
+            let stray = self.begins(now.since_start, leg, out);
+            if let Some(stray) = stray {
                 self.tell_of(now.since_start, leg, stray);
                 if stray.is_used {
                     let address = stray.address;
@@ -194,11 +368,24 @@ impl Sound {
         }
     }
 
+    /// Everything that waits until both have agreed, if they have.
+    fn begins(&mut self, now: Duration, leg: LegId, out: &mut Out) -> Option<Stray> {
+        let stray = self.step(leg, None, out, |leg, _, out| {
+            leg.begins_to_listen(now);
+            leg.begins_to_fill(now);
+            if leg.begins_to_play(now) {
+                out.events.push(SoundEvent::Ready { leg: leg.id });
+            }
+            leg.stray.take()
+        });
+        stray.flatten()
+    }
+
     fn carry_out(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
         match order {
             SoundOrder::Open { leg, kind, wait } => match self.peer(kind) {
                 Some((ours, peer)) => self.open(now, leg, (ours, peer, wait), out),
-                None => self.refuse(leg, "this kind does not work yet", out),
+                None => self.refuse(leg, "there are no apps here", out),
             },
             SoundOrder::MakeOffer { leg, id, like } => {
                 self.round(leg, id, like, out, |leg, like| {
@@ -212,8 +399,10 @@ impl Sound {
                 });
             }
             SoundOrder::TakeOffer { leg, id, sdp } => {
+                let is_app = self.door_of(leg).is_some();
+                let fresh = is_app.then(|| Words::new(&mut *self.random));
                 self.round(leg, id, None, out, |leg, _| {
-                    leg.take_offer(id, &sdp).map(|()| Done::Nothing)
+                    leg.take_offer(id, &sdp, fresh).map(|()| Done::Nothing)
                 });
             }
             SoundOrder::TakeAnswer { leg, id, sdp } => {
@@ -284,6 +473,7 @@ impl Sound {
         {
             // Each of them says first when it is due again, or a panic would come again at once.
             match self.legs.get(&id).map(|leg| leg.next_task().1) {
+                Some(Task::Repeat) => self.repeat(now.since_start, id, out),
                 Some(Task::Report) => self.report(now, id, out),
                 Some(Task::Play) => self.play_on(now, id, out),
                 Some(Task::Fill) => self.fill(now, id, out),
@@ -292,6 +482,20 @@ impl Sound {
                     self.timers.pop_first();
                 }
             }
+        }
+    }
+
+    fn repeat(&mut self, now: Duration, leg: LegId, out: &mut Out) {
+        let got = self.step(leg, None, out, |leg, _, out| {
+            leg.repeats(now, &mut out.packets)
+        });
+        match got {
+            Some(got) => self.is_sealed(now, leg, got, out),
+            // It has panicked, and would do so again at once.
+            None if self.legs.contains_key(&leg) => {
+                self.fail(leg, "its handshake has panicked", out);
+            }
+            None => {}
         }
     }
 
@@ -334,8 +538,8 @@ impl Sound {
         self.timers.first().map(|(at, _)| *at)
     }
 
-    /// Who that is, and which address of ours it is told. `None` for an app.
-    fn peer(&self, kind: SoundKind) -> Option<(IpAddr, Peer)> {
+    /// Who that is, and which address of ours it is told. `None` for an app if there are none.
+    fn peer(&mut self, kind: SoundKind) -> Option<(IpAddr, Peer)> {
         let (office, local) = (self.settings.office, Arc::clone(&self.local));
         let public = self.settings.public.unwrap_or(office);
         match kind {
@@ -360,7 +564,19 @@ impl Sound {
                 };
                 Some((if inside { office } else { public }, peer))
             }
-            SoundKind::App { .. } => None,
+            SoundKind::App { browser_at } => {
+                let door = Door::new(self.identity.as_ref()?, Words::new(&mut *self.random));
+                let is_here = |at: IpAddr| self.local.iter().any(|net| net.contains(at));
+                let (ours, also) = match browser_at.map(|at| at.to_canonical()) {
+                    // Its page has come to it on the same way.
+                    Some(at) if is_here(at) => (office, None),
+                    Some(_) => (public, None),
+                    // An app can be anywhere, and tries both.
+                    None => (public, (office != public).then_some(office)),
+                };
+                let door = Box::new(door);
+                Some((ours, Peer::App { door, also }))
+            }
         }
     }
 
@@ -380,6 +596,10 @@ impl Sound {
         }
         let Some(port) = self.ports.take(id, now.since_start) else {
             return self.fail(id, "no port is free", out);
+        };
+        let port = match &peer {
+            Peer::App { .. } => APP_SOUND_PORT,
+            Peer::Desk { .. } | Peer::Line { .. } => port,
         };
         let mut leg = Leg::new(now.since_start, id, (ours, port), peer, &mut *self.random);
         if waits {
@@ -507,6 +727,11 @@ impl Sound {
     fn remove(&mut self, id: LegId) {
         self.legs.remove(&id);
         self.timers.retain(|(_, leg)| *leg != id);
+        self.names.retain(|_, leg| *leg != id);
+        self.places.retain(|_, legs| {
+            legs.retain(|leg| *leg != id);
+            !legs.is_empty()
+        });
         let mut legs = self.legs.values_mut();
         if let Some(other) = legs.find(|leg| leg.joined == Some(id)) {
             other.joined = None;
@@ -532,6 +757,10 @@ impl Sound {
 
     fn fail(&mut self, leg: LegId, why: &str, out: &mut Out) {
         tracing::error!(?leg, "the sound of a phone ends: {why}");
+        self.ends(leg, out);
+    }
+
+    fn ends(&mut self, leg: LegId, out: &mut Out) {
         self.remove(leg);
         out.events.push(SoundEvent::Failed { leg });
     }

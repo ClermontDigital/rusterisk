@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
+use sealed::{Door, Words};
 use types::{Net, Private, Unusable, may_be_named};
+
+use crate::sdp::Theirs;
 
 /// A place is sure when a second is over since its first packet, and as many packets have come from
 /// there as sound needs in a second. Many can come at once, and a few say little.
@@ -32,6 +35,12 @@ pub enum Peer {
         /// Where phones are. A line can be there only if that is in `networks`.
         local: Arc<[Net]>,
     },
+    /// An app or a browser. What it names does not count at all: it shows where it is.
+    App {
+        door: Box<Door>,
+        /// Another address of ours beside the first one. An app is told both.
+        also: Option<IpAddr>,
+    },
 }
 
 impl Peer {
@@ -55,6 +64,7 @@ impl Peer {
                 let may_be = || may_be_named(*ip, ours, local, Private::Refused);
                 self.is_listed(*ip) || *is_emergency && may_be()
             }),
+            Self::App { .. } => None,
         }
     }
 
@@ -65,7 +75,7 @@ impl Peer {
     /// one that no other machine has.
     pub fn is_listed(&self, address: IpAddr) -> bool {
         match self {
-            Self::Desk { .. } => true,
+            Self::Desk { .. } | Self::App { .. } => true,
             Self::Line { networks, .. } => is_in(networks, address) && self.can_be_listed(address),
         }
     }
@@ -73,8 +83,19 @@ impl Peer {
     /// Whether it would help to write it down.
     fn can_be_listed(&self, address: IpAddr) -> bool {
         match self {
-            Self::Desk { .. } => true,
+            Self::Desk { .. } | Self::App { .. } => true,
             Self::Line { ours, .. } => may_be_named(address, ours, &[], Private::Listed),
+        }
+    }
+
+    /// What an app says about itself in its SDP. `fresh` are words of ours, in case that it looks
+    /// for the way anew.
+    pub fn is_told(&mut self, theirs: &Theirs, fresh: Option<Words>) {
+        if let (Self::App { door, .. }, Some(sealed)) = (self, &theirs.sealed) {
+            if let Some(fresh) = fresh.filter(|_| door.is_restart(&sealed.words)) {
+                door.restart(fresh);
+            }
+            door.knows(sealed.words.clone(), sealed.print);
         }
     }
 
@@ -116,6 +137,7 @@ impl Peer {
         match self {
             Self::Desk { signed_in_from, .. } => Some(*signed_in_from),
             Self::Line { .. } => named,
+            Self::App { .. } => None,
         }
     }
 
@@ -124,6 +146,8 @@ impl Peer {
         let is_known = match self {
             Self::Desk { signed_in_from, .. } => *signed_in_from == address,
             Self::Line { .. } => self.is_listed(address),
+            // The door has seen to that.
+            Self::App { .. } => true,
         };
         is_known || named == Some(address)
     }
