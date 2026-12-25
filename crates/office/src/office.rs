@@ -7,16 +7,19 @@ use std::{
 };
 
 use calls::{Earlier, Exchange, Input, Output};
-use link::{Device, Entry, Extension, Site, Store};
-use sip::{Path, Sip};
+use link::{
+    Device, EmergencyRoute, Entry, Extension, OutsideNumber, Site, Spending, Store, Target,
+};
+use sip::{LineAt, Path, Sip};
 use sound::Sound;
 use types::{
     Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane,
-    LegId, Maker, Net, Now, OfficeId, Random, Repeatable, Secret, SignalOrder, SipDigest,
-    SoundKind, SoundOrder, Timestamp, Where,
+    LegId, Maker, Net, Now, NumberKind, OfficeId, Random, Repeatable, Secret, SignalOrder,
+    SipDigest, SoundKind, SoundOrder, Timestamp, Where, limits::TRUNK_PORTS,
 };
 
 use crate::{
+    line::{Line, Provider},
     message::Message,
     network::{Network, Packet, Weather},
     phone::{Call, Login, Phone, State},
@@ -26,6 +29,8 @@ use crate::{
 const OFFICE: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 2);
 const SIP_PORT: u16 = 5060;
 const FIRST_SOUND_PORT: u16 = 10000;
+/// Phones, and providers inside. Whatever goes anywhere else passes a router, see `Setup::public`.
+const LOCAL: &str = "192.168.0.0/16";
 /// More at the same moment means that a part goes round in circles.
 const STEPS_AT_ONCE: u32 = 20_000;
 /// So long the engine still sends what has to be sent once it has to end.
@@ -39,11 +44,29 @@ const EVERYTHING_IS_OVER_IN_A_STORM: Duration = Duration::from_secs(140);
 /// Which phone, counted from 0 in the order of `Setup::extensions`.
 pub type PhoneId = usize;
 
+/// Which provider, counted from 0 in the order of `Setup::providers`.
+pub type LineId = usize;
+
+/// Somebody who can talk: at a phone of the office, or at the other end of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    Phone(PhoneId),
+    Outside(LineId),
+}
+
+impl From<PhoneId> for Who {
+    fn from(phone: PhoneId) -> Self {
+        Self::Phone(phone)
+    }
+}
+
 /// Where a message of the signalling goes, seen from the office.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
     From(PhoneId),
     To(PhoneId),
+    FromLine(LineId),
+    ToLine(LineId),
 }
 
 /// How much of everything there is right now.
@@ -69,6 +92,12 @@ pub struct Setup {
     pub luck: u64,
     /// How many legs can have sound at the same time.
     pub sound_legs: u16,
+    /// Who is at the other ends of lines. Each line has its main number, which leads to the first
+    /// extension, and a route for calls for help, before `change`.
+    pub providers: Vec<Provider>,
+    /// Where the engine is seen from outside, as behind the router of a data centre. `None`: it has
+    /// its own address there as well.
+    pub public: Option<Ipv4Addr>,
     /// Whatever a test wants otherwise in the site.
     pub change: Changes,
 }
@@ -81,6 +110,8 @@ impl Default for Setup {
             seed: 1,
             luck: 0,
             sound_legs: 20,
+            providers: Vec::new(),
+            public: None,
             change: Box::new(|site| site),
         }
     }
@@ -107,7 +138,17 @@ struct Engine {
     sound: sound::Settings,
     site: Arc<Site>,
     seeds: Repeatable,
+    /// What a name server says about the lines whose server has a name.
+    names: Vec<LineAt>,
 }
+
+/// Whoever installs the engine sets both, see `calls::Settings`.
+const MINUTES: calls::Settings = calls::Settings {
+    ring: None,
+    longest_call: types::limits::LONGEST_CALL,
+    most_minutes: 1000,
+    most_overseas_minutes: 0,
+};
 
 impl Engine {
     fn start(&mut self) -> (Sip, Exchange, Sound) {
@@ -115,7 +156,7 @@ impl Engine {
         let site = &self.site;
         (
             Sip::new(self.sip.clone(), site.clone(), random()),
-            Exchange::new(calls::Settings::default(), site.clone(), random()).with_sentence(true),
+            Exchange::new(MINUTES, site.clone(), random()).with_sentence(true),
             Sound::new(self.sound.clone(), random()),
         )
     }
@@ -137,6 +178,7 @@ pub struct Office {
     sound: Sound,
     network: Network,
     pub phones: Vec<Phone>,
+    pub lines: Vec<Line>,
     /// What happens next. The number keeps things in order that happen at the same time.
     due: BTreeMap<(Duration, u64), Event>,
     events: u64,
@@ -151,7 +193,7 @@ pub struct Office {
     trace: Vec<String>,
     /// Packets that went to nobody.
     astray: Vec<String>,
-    /// What goes out for lines. Nobody replies there yet.
+    /// What goes out for lines that have no provider here, so nobody replies.
     pub to_lines: Vec<(SocketAddr, Vec<u8>)>,
     /// Where a test sends packets of its own from, and what came back there.
     strangers: BTreeMap<SocketAddr, Vec<Vec<u8>>>,
@@ -225,13 +267,35 @@ impl Setup {
             offices: vec![place],
             ..Site::empty(database)
         };
-        let site = (self.change)(site);
+        let site = (self.change)(with_lines(site, &self.providers));
         link::check(&site).expect("a site that follows the rules");
+        let names = self.providers.iter().filter_map(whose_name);
+        let names = names.collect();
+        let lines = self.providers.into_iter().enumerate();
+        let lines = lines.map(|(n, provider)| {
+            let engine = match (provider.line.inside, self.public) {
+                (false, Some(public)) => public,
+                _ => OFFICE,
+            };
+            let numbers = site.numbers.iter();
+            let numbers = numbers.filter(|it| it.trunk == provider.line.id);
+            let numbers = numbers.map(|it| it.number.as_str().to_owned());
+            // Nobody outside learns who has which device, or how the office is built.
+            let devices = site.extensions.iter().flat_map(|it| &it.devices);
+            let secrets = devices.map(|it| it.id.as_str().to_owned());
+            let network = (engine != OFFICE).then(|| "192.168.".to_owned());
+            let secrets = secrets.chain(network).collect();
+            let engine = SocketAddr::from((engine, provider.line.our_port));
+            let seed = next_seed(&mut seeds);
+            Line::new(n, provider, engine, numbers.collect(), secrets, seed)
+        });
+        let lines = lines.collect();
         let site = Arc::new(site);
-        let local: Vec<Net> = vec!["192.168.0.0/16".parse().expect("a network")];
+        let local: Vec<Net> = vec![LOCAL.parse().expect("a network")];
+        let public = self.public.map(Into::into);
         let sip = sip::Settings {
             office,
-            public: None,
+            public,
             local: local.clone(),
             emergency_without_sign_in: true,
             signs_in: true,
@@ -241,7 +305,7 @@ impl Setup {
             .collect();
         let sound = sound::Settings {
             office: OFFICE.into(),
-            public: None,
+            public,
             local,
             ports: sound_ports.clone(),
         };
@@ -250,9 +314,10 @@ impl Setup {
             sound,
             site,
             seeds,
+            names,
         };
         let (sip, exchange, sound) = engine.start();
-        Office {
+        let mut office = Office {
             now: Duration::ZERO,
             engine,
             started: Duration::ZERO,
@@ -261,6 +326,7 @@ impl Setup {
             sound,
             network: Network::new(self.weather, chance),
             phones,
+            lines,
             due: BTreeMap::new(),
             events: 0,
             steps_now: 0,
@@ -280,8 +346,55 @@ impl Setup {
             offers_may_cross: false,
             loses: None,
             lost: BTreeSet::new(),
-        }
+        };
+        office.look_up_names();
+        office
     }
+}
+
+/// Adds the lines of these providers, and all that a site needs with them.
+fn with_lines(mut site: Site, providers: &[Provider]) -> Site {
+    let first = site.extensions.first().map(|it| it.id);
+    let Some(first) = first.filter(|_| !providers.is_empty()) else {
+        return site;
+    };
+    for Provider { line, .. } in providers {
+        // Two machines of one provider have the same line.
+        if site.trunks.iter().any(|known| known.id == line.id) {
+            continue;
+        }
+        site.trunks.push(line.clone());
+        site.numbers.push(OutsideNumber {
+            number: line.main_number.clone(),
+            name: None,
+            trunk: line.id,
+            target: Target::Extension(first),
+            if_unreachable: None,
+        });
+        site.emergency.push(EmergencyRoute {
+            trunk: line.id,
+            callback: first,
+        });
+    }
+    site.spending = Some(Spending {
+        minutes_a_day: 1000,
+        extension_minutes_a_day: 1000,
+        overseas_minutes_a_day: 0,
+        overseas: Vec::new(),
+    });
+    site.allowed = vec![NumberKind::Landline, NumberKind::Mobile, NumberKind::Free];
+    site
+}
+
+/// What a name server says about the server of this line. `None`: it has an address already.
+fn whose_name(provider: &Provider) -> Option<LineAt> {
+    let Provider { line, address, .. } = provider;
+    line.server.parse::<Ipv4Addr>().is_err().then(|| LineAt {
+        line: line.id,
+        server: line.server.clone(),
+        port: line.port,
+        addresses: vec![*address],
+    })
 }
 
 impl Office {
@@ -316,6 +429,7 @@ impl Office {
             .retain(|_, event| matches!(event, Event::Arrives(_)));
         let now = self.moment();
         let (homes, phones) = (self.sip.homes(now), self.sip.registrations(now));
+        let lines = self.sip.lines_at();
 
         self.say("the engine starts again");
         (self.sip, self.exchange, self.sound) = self.engine.start();
@@ -324,6 +438,7 @@ impl Office {
         self.with_sip(|sip, now, out| {
             sip.restore_homes(now, homes);
             sip.restore(now, phones, out);
+            sip.restore_lines(now, &lines);
         });
         let entries = self.for_help.iter().map(|(at, entry)| Earlier {
             at: *at,
@@ -372,16 +487,59 @@ impl Office {
         });
     }
 
-    pub fn answer(&mut self, phone: PhoneId) {
-        self.say(format_args!("phone {phone} answers"));
+    /// The same where a line can take the call. Until somebody answers there, all that the phone
+    /// hears comes from the engine.
+    pub fn call_for_help_on_line(&mut self, phone: PhoneId, number: &str) {
+        self.say(format_args!("phone {phone} dials {number} for help"));
+        self.do_with(phone, |phone, now| {
+            let call = phone.dial(now, number);
+            let call = phone.calls.get_mut(call).expect("the call that it makes");
+            (call.is_for_help, call.can_reach_line) = (true, true);
+        });
+    }
+
+    /// Somebody outside calls a number of the office, see `Line::call_in`.
+    pub fn call_in(&mut self, line: LineId, from: Option<&str>, number: &str) {
+        self.say(format_args!("{from:?} calls {number} on line {line}"));
+        let now = self.now;
+        let it = self.lines.get_mut(line).expect("a line");
+        it.call_in(now, from, number);
+        self.send_from_line(line);
+    }
+
+    /// A name server answers for each line whose server has a name.
+    pub fn look_up_names(&mut self) {
+        for found in self.engine.names.clone() {
+            self.with_sip(|sip, now, _| sip.line_is_at(now, &found));
+        }
+    }
+
+    pub fn line(&self, line: LineId) -> &Line {
+        self.lines.get(line).expect("a line")
+    }
+
+    /// Whether the provider of this line has signed it in.
+    pub fn is_signed_in(&self, line: LineId) -> bool {
+        self.line(line).is_signed_in(self.now)
+    }
+
+    /// What signalling says about each line.
+    pub fn looks(&self) -> Vec<sip::LineLook> {
+        self.sip.lines()
+    }
+
+    pub fn answer(&mut self, phone: impl Into<Who>) {
+        let phone = phone.into();
+        self.say(format_args!("{phone:?} answers"));
         self.do_with(phone, |phone, now| {
             let last = phone.calls.len().saturating_sub(1);
             phone.answer(now, last);
         });
     }
 
-    pub fn hang_up(&mut self, phone: PhoneId) {
-        self.say(format_args!("phone {phone} hangs up"));
+    pub fn hang_up(&mut self, phone: impl Into<Who>) {
+        let phone = phone.into();
+        self.say(format_args!("{phone:?} hangs up"));
         self.do_with(phone, |phone, now| {
             let last = phone.calls.len().saturating_sub(1);
             phone.hang_up(now, last);
@@ -390,13 +548,23 @@ impl Office {
 
     pub fn do_with<T>(
         &mut self,
-        phone: PhoneId,
+        phone: impl Into<Who>,
         work: impl FnOnce(&mut Phone, Duration) -> T,
     ) -> T {
         let now = self.now;
-        let done = work(self.phones.get_mut(phone).expect("a phone"), now);
-        self.send_from(phone);
-        done
+        match phone.into() {
+            Who::Phone(phone) => {
+                let done = work(self.phones.get_mut(phone).expect("a phone"), now);
+                self.send_from(phone);
+                done
+            }
+            Who::Outside(line) => {
+                let line_there = self.lines.get_mut(line).expect("a line");
+                let done = work(&mut line_there.people, now);
+                self.send_from_line(line);
+                done
+            }
+        }
     }
 
     /// A packet that no phone would send, or not from there. Never lost.
@@ -441,22 +609,25 @@ impl Office {
         self.loses = Some(Box::new(which));
     }
 
-    pub fn phone(&self, phone: PhoneId) -> &Phone {
-        self.phones.get(phone).expect("a phone")
+    pub fn phone(&self, phone: impl Into<Who>) -> &Phone {
+        match phone.into() {
+            Who::Phone(phone) => self.phones.get(phone).expect("a phone"),
+            Who::Outside(line) => &self.line(line).people,
+        }
     }
 
     /// The last call of a phone.
-    pub fn call(&self, phone: PhoneId) -> Option<&Call> {
+    pub fn call(&self, phone: impl Into<Who>) -> Option<&Call> {
         self.phone(phone).calls.last()
     }
 
-    pub fn state(&self, phone: PhoneId) -> Option<State> {
+    pub fn state(&self, phone: impl Into<Who>) -> Option<State> {
         self.call(phone).map(|call| call.state)
     }
 
     /// How many packets one phone has heard of another one in its last call.
-    pub fn heard(&self, listener: PhoneId, speaker: PhoneId) -> u32 {
-        let who = u16::try_from(speaker).unwrap_or_default();
+    pub fn heard(&self, listener: impl Into<Who>, speaker: impl Into<Who>) -> u32 {
+        let who = self.phone(speaker).who;
         let heard = self
             .call(listener)
             .and_then(|call| call.ear.heard.get(&who));
@@ -464,7 +635,7 @@ impl Office {
     }
 
     /// How many packets it has heard from the engine itself in its last call.
-    pub fn heard_recording(&self, listener: PhoneId) -> u32 {
+    pub fn heard_recording(&self, listener: impl Into<Who>) -> u32 {
         let call = self.call(listener);
         let heard = call.and_then(|call| call.ear.recording.as_ref());
         heard.map_or(0, |heard| heard.packets)
@@ -508,7 +679,7 @@ impl Office {
         self.look_for_leftovers();
         let mut wrong = self.wrong();
         wrong.extend(self.referee.left());
-        for phone in self.phones.iter().filter(|phone| !phone.is_idle()) {
+        for phone in self.all_phones().filter(|phone| !phone.is_idle()) {
             wrong.push(format!("{} is still busy", phone.user));
         }
         assert!(
@@ -558,12 +729,20 @@ impl Office {
         }
     }
 
+    /// Those of the office, and whoever is outside.
+    fn all_phones(&self) -> impl Iterator<Item = &Phone> {
+        let outside = self.lines.iter().map(|line| &line.people);
+        self.phones.iter().chain(outside)
+    }
+
     /// Everything that anyone has complained about so far.
     pub fn wrong(&self) -> Vec<String> {
-        let phones = self.phones.iter().flat_map(|phone| &phone.complaints);
-        let jumps = self.phones.iter().flat_map(|phone| &phone.jumps);
+        let phones = self.all_phones().flat_map(|phone| &phone.complaints);
+        let lines = self.lines.iter().flat_map(|line| &line.complaints);
+        let phones = phones.chain(lines);
+        let jumps = self.all_phones().flat_map(|phone| &phone.jumps);
         let jumps = jumps.filter(|_| !self.offers_may_cross);
-        let unheard = self.phones.iter().flat_map(|phone| &phone.unheard);
+        let unheard = self.all_phones().flat_map(|phone| &phone.unheard);
         let unheard = unheard.filter(|(which, _)| !self.lost.contains(which));
         // No test here asks for that, and to a phone it can look like an ordinary refusal.
         let caught = match self.exchange.caught() {
@@ -609,7 +788,9 @@ impl Office {
         let [sip, calls, sound] = self.parts_due();
         let parts = [next, sip, calls, sound];
         let phones = self.phones.iter().map(Phone::next_due);
-        let at = parts.into_iter().chain(phones).flatten().min();
+        let lines = self.lines.iter().map(Line::next_due);
+        let others = phones.chain(lines);
+        let at = parts.into_iter().chain(others).flatten().min();
         let Some(at) = at.filter(|at| *at <= end) else {
             self.now = end;
             self.referee.now = end;
@@ -638,11 +819,12 @@ impl Office {
         } else if is_due(sound) {
             self.with_sound(|sound, now, out| sound.due(now, out));
         } else {
-            for phone in 0..self.phones.len() {
-                if is_due(self.phone(phone).next_due()) {
-                    self.do_with(phone, Phone::due);
-                    break;
-                }
+            let mut phones = 0..self.phones.len();
+            let mut lines = self.lines.iter_mut();
+            if let Some(phone) = phones.find(|it| is_due(self.phones.get(*it)?.next_due())) {
+                self.do_with(phone, Phone::due);
+            } else if let Some(line) = lines.position(|it| is_due(it.next_due())) {
+                self.do_with_line(line, Line::due);
             }
         }
         self.referee.look();
@@ -674,9 +856,9 @@ impl Office {
     fn arrives(&mut self, mut packet: Packet) {
         let Packet { from, to, .. } = packet;
         let port = to.port();
-        if to == SocketAddr::from((OFFICE, SIP_PORT)) {
+        if let Some(socket) = socket_of(port).filter(|_| to.ip() == OFFICE) {
             let path = Path::Udp {
-                socket: 0,
+                socket,
                 remote: from,
             };
             if let Ok(message) = Message::read_any(&packet.bytes) {
@@ -692,6 +874,18 @@ impl Office {
         if let Some(came_back) = self.strangers.get_mut(&to) {
             came_back.push(packet.bytes);
             return;
+        }
+        let is_there = |line: &Line| line.address.ip() == to.ip();
+        if let Some(line) = self.lines.iter().position(is_there) {
+            let it = self.line(line);
+            return if port == it.address.port() {
+                self.do_with_line(line, |it, now| it.received(now, from, &packet.bytes));
+            } else if it.people.listens_on(port) {
+                let line = Who::Outside(line);
+                self.do_with(line, |it, now| it.heard(now, from, port, &packet.bytes));
+            } else {
+                self.lost_its_way(&packet);
+            };
         }
         let is_there = |phone: &Phone| phone.address.ip() == to.ip();
         let Some(phone) = self.phones.iter().position(is_there) else {
@@ -737,11 +931,15 @@ impl Office {
         work(&mut self.sip, now, &mut out);
         for (path, bytes) in out.packets {
             match path {
-                Path::Udp { socket: 0, remote } => {
-                    let from = SocketAddr::from((OFFICE, SIP_PORT));
-                    self.send(from, remote, bytes);
+                Path::Udp { socket, remote } => {
+                    let is_there = |line: &Line| line.address == remote;
+                    if socket == 0 || self.lines.iter().any(is_there) {
+                        let port = port_of(socket).expect("one of our sockets");
+                        self.send(SocketAddr::from((OFFICE, port)), remote, bytes);
+                    } else {
+                        self.to_lines.push((remote, bytes));
+                    }
                 }
-                Path::Udp { remote, .. } => self.to_lines.push((remote, bytes)),
                 _ => self.astray.push(format!("sip sends to {path:?}")),
             }
         }
@@ -830,6 +1028,41 @@ impl Office {
 
     // --- The network ---
 
+    fn do_with_line(&mut self, line: LineId, work: impl FnOnce(&mut Line, Duration)) {
+        let now = self.now;
+        work(self.lines.get_mut(line).expect("a line"), now);
+        self.send_from_line(line);
+    }
+
+    /// What the provider says by itself, and then what people say there.
+    fn send_from_line(&mut self, line: LineId) {
+        let Some(it) = self.lines.get_mut(line) else {
+            return;
+        };
+        let host = it.address.ip();
+        let mut out = std::mem::take(&mut it.out);
+        out.append(&mut it.people.out);
+        for (port, to, bytes) in out {
+            self.send(SocketAddr::new(host, port), to, bytes);
+        }
+    }
+
+    /// The router in front of the engine. Everybody outside sees and uses the public address, and
+    /// nothing else of the way changes.
+    fn through_router(&self, mut from: SocketAddr, mut to: SocketAddr) -> (SocketAddr, SocketAddr) {
+        let local: Net = LOCAL.parse().expect("a network");
+        let Some(public) = self.engine.sip.public else {
+            return (from, to);
+        };
+        if from.ip() == OFFICE && !local.contains(to.ip()) {
+            from.set_ip(public);
+        }
+        if to.ip() == public && !local.contains(from.ip()) {
+            to.set_ip(OFFICE.into());
+        }
+        (from, to)
+    }
+
     fn send_from(&mut self, phone: PhoneId) {
         let Some(it) = self.phones.get_mut(phone) else {
             return;
@@ -841,9 +1074,14 @@ impl Office {
     }
 
     fn send(&mut self, from: SocketAddr, to: SocketAddr, bytes: Vec<u8>) {
+        let is_from_us = from.ip() == OFFICE;
+        let (from, to) = self.through_router(from, to);
+        let is_for_us = to.ip() == OFFICE;
+        let ours = [(is_from_us, from), (is_for_us, to)];
+        let mut ours = ours.into_iter().filter(|(is_ours, _)| *is_ours);
+        let is_signal = ours.any(|(_, at)| socket_of(at.port()).is_some());
         let packet = Packet { from, to, bytes };
-        let office = SocketAddr::from((OFFICE, SIP_PORT));
-        if to == office {
+        if to == SocketAddr::from((OFFICE, SIP_PORT)) {
             self.sent.push(packet.bytes.clone());
         }
         let mut arrivals = self.network.carry(&packet);
@@ -851,8 +1089,8 @@ impl Office {
         if is_chosen {
             arrivals.clear();
         }
-        // A phone may send from any port.
-        if from == office || to == office {
+        // A phone may send from any port. A provider gets empty packets as well, see `keeps_open`.
+        if is_signal && packet.bytes != b"\r\n\r\n" {
             let message = Message::read_any(&packet.bytes);
             let is_storm = self.network.weather() == Weather::Storm;
             if arrivals.is_empty() && (is_chosen || is_storm) {
@@ -860,7 +1098,7 @@ impl Office {
                     .extend(message.iter().filter_map(Message::handshake));
             }
             if let Ok(message) = &message
-                && from.ip() == OFFICE
+                && is_from_us
             {
                 self.referee.engine_sends(message);
             }
@@ -889,10 +1127,15 @@ impl Office {
             let mut phones = self.phones.iter();
             phones.position(|phone| phone.address.ip() == at.ip())
         };
+        let line = |at: SocketAddr| self.lines.iter().position(|line| line.address == at);
         let way = match (phone(packet.from), phone(packet.to)) {
             (Some(phone), _) => Way::From(phone),
             (_, Some(phone)) => Way::To(phone),
-            _ => return false,
+            _ => match (line(packet.from), line(packet.to)) {
+                (Some(line), _) => Way::FromLine(line),
+                (_, Some(line)) => Way::ToLine(line),
+                _ => return false,
+            },
         };
         Message::read_any(&packet.bytes).is_ok_and(|message| loses(way, &message))
     }
@@ -919,9 +1162,23 @@ impl Drop for Office {
     }
 }
 
-/// `.2` for the office, `.101` for the first phone.
+/// `.2` for the office, `.101` for the first phone, `.2:5062` for the first line.
 fn place(address: SocketAddr) -> String {
     let text = address.ip().to_string();
     let last = text.rsplit('.').next().unwrap_or_default();
-    format!(".{last}")
+    match address.port() {
+        SIP_PORT => format!(".{last}"),
+        port => format!(".{last}:{port}"),
+    }
+}
+
+/// Socket 0 is for phones, and each line has one behind it. See `sip::Path`.
+fn socket_of(port: u16) -> Option<u16> {
+    let mut ports = std::iter::once(SIP_PORT).chain(TRUNK_PORTS).zip(0..);
+    ports.find_map(|(known, socket)| (known == port).then_some(socket))
+}
+
+fn port_of(socket: u16) -> Option<u16> {
+    let mut ports = std::iter::once(SIP_PORT).chain(TRUNK_PORTS);
+    ports.nth(socket.into())
 }
