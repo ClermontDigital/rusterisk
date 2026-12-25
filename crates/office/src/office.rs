@@ -608,6 +608,8 @@ impl Office {
         let at = parts.into_iter().chain(phones).flatten().min();
         let Some(at) = at.filter(|at| *at <= end) else {
             self.now = end;
+            self.referee.now = end;
+            self.referee.look();
             return false;
         };
         if at > self.now {
@@ -639,6 +641,7 @@ impl Office {
                 }
             }
         }
+        self.referee.look();
         true
     }
 
@@ -654,8 +657,10 @@ impl Office {
                 self.with_sound(|sound, now, out| sound.order(now, order, out));
             }
             Event::ToCalls(input) => {
-                if let Input::Signal(event) = &input {
-                    self.referee.calls_hear(event);
+                match &input {
+                    Input::Signal(event) => self.referee.calls_hear(event),
+                    Input::Sound(event) => self.referee.calls_hear_sound(event),
+                    _ => {}
                 }
                 self.with_calls(input);
             }
@@ -752,6 +757,9 @@ impl Office {
 
     fn with_calls(&mut self, input: Input) {
         let (now, mut out) = (self.moment(), Vec::new());
+        if matches!(input, Input::Stop) {
+            self.referee.calls_stop();
+        }
         self.exchange.handle(now, input, &mut out);
         for output in out {
             match output {
