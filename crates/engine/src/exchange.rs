@@ -283,7 +283,8 @@ mod tests {
     use link::Tried;
     use tracing::Level;
     use types::{
-        Caller, DeviceId, Dialled, FullNumber, RecordId, Repeatable, Sdp, Timestamp, TrunkId, WayIn,
+        Caller, DeviceId, Dialled, FullNumber, RecordId, Repeatable, Sdp, Timestamp, TrunkId,
+        WayIn, Where,
     };
 
     use super::*;
@@ -571,7 +572,7 @@ mod tests {
             let entry = Entry::Emergency {
                 record: record(),
                 by: Caller::Stranger(WayIn::LocalNetwork),
-                address: Ipv4Addr::LOCALHOST.into(),
+                address: Where::Direct(Ipv4Addr::LOCALHOST.into()),
                 dialled: Dialled::parse("000").unwrap(),
                 office: None,
                 tried,
@@ -616,7 +617,7 @@ mod tests {
                 leg: leg(Lane::Emergency, n),
                 record: RecordId::generate(&mut Repeatable::new(n)),
                 from: Caller::Device(phone.clone()),
-                address: [192, 168, 1, 5].into(),
+                address: Where::Direct([192, 168, 1, 5].into()),
                 is_at_home: true,
                 dialled: Dialled::parse("000").unwrap(),
                 unknown: None,
@@ -664,7 +665,7 @@ mod tests {
         let help = |tried| Entry::Emergency {
             record: record(),
             by: Caller::Device(device()),
-            address: Ipv4Addr::LOCALHOST.into(),
+            address: Where::Direct(Ipv4Addr::LOCALHOST.into()),
             dialled: Dialled::parse("000").unwrap(),
             office: None,
             tried,

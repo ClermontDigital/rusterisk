@@ -7,7 +7,7 @@
 use std::{net::IpAddr, time::Duration};
 
 use types::{
-    Caller, DeviceId, GivenName, WayIn,
+    Caller, DeviceId, GivenName, WayIn, Where,
     limits::{
         CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE,
         EMERGENCY_QUIET_BEFORE_ASKING, SENTENCE_HEARD_AFTER, SENTENCE_PROTECTED, STRANGER_CALLS,
@@ -28,12 +28,12 @@ pub enum Who {
 }
 
 impl Who {
-    pub fn new(by: &Caller, address: IpAddr, is_at_home: bool) -> Self {
+    pub fn new(by: &Caller, address: Where, is_at_home: bool) -> Self {
         match by {
             Caller::Device(id) if is_at_home => Self::Home(id.clone()),
             Caller::Device(id) => Self::Elsewhere(id.clone()),
             Caller::Stranger(WayIn::Tls(given)) => Self::OverTls(given.clone()),
-            Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => Self::Local(address),
+            Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => Self::Local(address.ip()),
         }
     }
 
@@ -53,7 +53,7 @@ impl Who {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listener {
     pub who: Who,
-    pub address: IpAddr,
+    pub address: Where,
     /// Not if others have all places that this one could have, and none of them gives way.
     pub has_place: bool,
     /// When the engine asked for the sentence.
@@ -124,7 +124,7 @@ pub enum Room {
 #[derive(Debug)]
 pub struct New {
     pub who: Who,
-    pub address: IpAddr,
+    pub address: Where,
     /// Whether some of the time is left in which their calls are protected. Nobody else's sentence
     /// is cut short for somebody without.
     pub has_time: bool,
