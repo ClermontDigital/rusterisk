@@ -79,8 +79,8 @@ impl World {
         let mut out = Vec::new();
         let mut got = Got::Nothing;
         if named(packet).is_some() {
-            self.door
-                .asked(self.now, from, packet, &mut self.random, &mut out);
+            let fresh = self.fresh();
+            self.door.asked(self.now, from, packet, fresh, &mut out);
         } else if is_answer(packet) {
             self.door.answered(self.now, from, packet);
         } else {
@@ -89,6 +89,12 @@ impl World {
         }
         let later = self.goes(out)?;
         Ok(if later == Got::Nothing { got } else { later })
+    }
+
+    fn fresh(&mut self) -> Id {
+        let mut fresh = Id::default();
+        self.random.fill(&mut fresh);
+        fresh
     }
 
     fn goes(&mut self, out: Vec<(SocketAddr, Vec<u8>)>) -> Result<Got, Failed> {
@@ -212,7 +218,7 @@ fn a_browser_can_be_early() {
 #[test]
 fn whoever_does_not_know_the_password_gets_nothing() {
     let mut world = World::ready();
-    let us = world.door.ours().unwrap().clone();
+    let us = world.door.ours().clone();
     let them = world.browser.words.clone();
     let good = (us.name.as_str(), them.name.as_str());
     let wrong = "x".repeat(24);
@@ -238,7 +244,7 @@ fn whoever_does_not_know_the_password_gets_nothing() {
 #[test]
 fn an_address_that_does_not_answer_gets_little() {
     let mut world = World::ready();
-    let us = world.door.ours().unwrap().clone();
+    let us = world.door.ours().clone();
     let theirs = world.browser.words.name.clone();
     let question = stun::question([1; 12], (&us.name, &theirs), &us.password, true);
     world.wait(1.0);
@@ -265,7 +271,7 @@ fn an_answer_needs_our_question_and_the_password() {
     let asked = world.sent[0].1.clone();
     let id = Message::read(&asked).unwrap().id;
     let password = world.browser.words.password.clone();
-    let us = world.door.ours().unwrap().password.clone();
+    let us = world.door.ours().password.clone();
     for (from, id, password) in [
         (HOME, id, us.as_str()),
         (HOME, [0; 12], password.as_str()),
@@ -335,7 +341,7 @@ fn whoever_is_silent_for_too_long_gets_nothing_any_more() {
 #[test]
 fn there_are_never_too_many_addresses() {
     let mut world = World::ready();
-    let us = world.door.ours().unwrap().clone();
+    let us = world.door.ours().clone();
     let theirs = world.browser.words.name.clone();
     let mut known = vec![at(HOME)];
     for port in 1..100 {
@@ -343,10 +349,10 @@ fn there_are_never_too_many_addresses() {
         let from = SocketAddr::from(([198, 51, 100, 9], port));
         let question = stun::question([1; 12], (&us.name, &theirs), &us.password, false);
         let mut out = Vec::new();
-        let (now, random) = (world.now, &mut world.random);
+        let (now, fresh) = (world.now, world.fresh());
         let asked = world
             .door
-            .asked(now, from, &question, random, &mut out)
+            .asked(now, from, &question, fresh, &mut out)
             .unwrap();
         known.push(from);
         known.retain(|address| Some(*address) != asked.gone);
@@ -361,13 +367,13 @@ fn there_are_never_too_many_addresses() {
 #[test]
 fn a_restart_keeps_the_sound_until_the_new_words_are_used() {
     let mut world = World::ready();
-    let old = world.door.ours().unwrap().clone();
+    let old = world.door.ours().clone();
     let new = Words::new(&mut world.random);
     let theirs = Words::new(&mut world.random);
     assert!(!world.door.is_restart(&world.browser.words));
     assert!(world.door.is_restart(&theirs));
     world.door.restart(new.clone());
-    assert_eq!(world.door.ours(), Some(&new));
+    assert_eq!(world.door.ours(), &new);
     let names: Vec<_> = world.door.names().map(str::to_owned).collect();
     assert_eq!(names, [old.name.clone(), new.name.clone()]);
     // It has not heard of it yet.

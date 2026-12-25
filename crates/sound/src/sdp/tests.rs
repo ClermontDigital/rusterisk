@@ -3,9 +3,21 @@ use proptest::prelude::*;
 use super::*;
 use crate::g711::Converter;
 
+mod apps;
+
 const PCMA: Codec = Codec::Pcma;
 const PCMU: Codec = Codec::Pcmu;
 const DIGITS: Codec = Codec::Digits;
+
+/// What a desk phone says.
+fn read(text: &str) -> Result<Theirs, Unusable> {
+    super::read(text, By::Phone)
+}
+
+/// What we say to one.
+fn write(origin: &Origin, ours: &Ours, offer: Option<&Theirs>) -> String {
+    super::write(origin, ours, offer, None)
+}
 
 /// A description with one stream of sound, and the lines that follow it.
 fn sound(rest: &str) -> String {

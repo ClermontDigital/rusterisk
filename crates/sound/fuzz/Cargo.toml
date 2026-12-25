@@ -17,6 +17,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+sealed = { path = "../../sealed" }
 sound = { path = ".." }
 types = { path = "../../types", features = ["testing"] }
 

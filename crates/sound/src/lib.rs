@@ -18,3 +18,4 @@ mod way;
 pub use clip::HAS_SENTENCE;
 pub use leg::Recorded;
 pub use relay::{Out, Settings, Sound};
+pub use sealed::{Identity, NoIdentity};

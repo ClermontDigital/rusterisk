@@ -13,7 +13,7 @@ use types::{Now, Timestamp, limits::SOUND_PACKET_BYTES};
 use crate::{
     common::{Speaker, Stream},
     rtp::{Frame, Header, Incoming, Outgoing},
-    sdp::{Codec, Direction, Formats, Origin, Ours, Theirs},
+    sdp::{By, Codec, Direction, Formats, Origin, Ours, Seal, Theirs},
 };
 
 #[allow(dead_code)]
@@ -43,7 +43,7 @@ fuzz_target!(|bytes: &[u8]| {
     };
     let mut input = Unstructured::new(bytes);
     // An error says that the input has ended in the middle of something.
-    let _ = match kind % 4 {
+    let _ = match kind % 5 {
         0 => describe(&String::from_utf8_lossy(bytes), &mut input),
         1 => common::description(&mut input, "192.168.1.20", 5004)
             .and_then(|text| describe(&text, &mut input)),
@@ -51,13 +51,15 @@ fuzz_target!(|bytes: &[u8]| {
             let _ = rtcp::read(bytes);
             Ok(())
         }
+        3 => common::description(&mut input, "192.168.1.20", 5004)
+            .and_then(|text| describe_app(&as_from_an_app(&text), &mut input)),
         _ => talk(&mut input),
     };
 });
 
 /// Answers an offer, and offers somebody else the same.
 fn describe(text: &str, input: &mut Unstructured<'_>) -> Result<()> {
-    let Ok(theirs) = sdp::read(text) else {
+    let Ok(theirs) = sdp::read(text, By::Phone) else {
         return Ok(());
     };
     assert_ne!(theirs.port, 0, "no sound can go there");
@@ -76,7 +78,7 @@ fn describe(text: &str, input: &mut Unstructured<'_>) -> Result<()> {
     let length = theirs.length;
     let write = |formats, offer| {
         let ours = Ours { formats, length };
-        let written = sdp::write(&origin, &ours, offer);
+        let written = sdp::write(&origin, &ours, offer, None);
         check_description(&written, &origin, &ours, offer);
         written
     };
@@ -92,7 +94,50 @@ fn describe(text: &str, input: &mut Unstructured<'_>) -> Result<()> {
     Ok(())
 }
 
-fn check_description(text: &str, origin: &Origin, ours: &Ours, offer: Option<&Theirs>) {
+/// The same text with what only an app says, so that not each input has to find all of it.
+fn as_from_an_app(text: &str) -> String {
+    let print = ["7F"; 32].join(":");
+    let more = format!(
+        "a=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuv\r\na=fingerprint:sha-256 {print}\r\n\
+         a=setup:actpass\r\n"
+    );
+    let text = text.replacen("RTP/AVP", "UDP/TLS/RTP/SAVPF", 1);
+    let at = text.find("m=").unwrap_or(text.len());
+    let (before, after) = text.split_at(at);
+    format!("{before}{more}{after}a=rtcp-mux\r\n")
+}
+
+/// Answers an app. That one says who it is and what it can do, or it gets no answer.
+fn describe_app(text: &str, input: &mut Unstructured<'_>) -> Result<()> {
+    let Ok(theirs) = sdp::read(text, By::App) else {
+        return Ok(());
+    };
+    let sealed = theirs.sealed.as_ref().expect("it can encrypt");
+    let words = sealed.words.clone();
+    assert!(words.name.len() >= 4 && words.password.len() >= 22);
+    let origin = Origin {
+        address: IpAddr::from([203, 0, 113, 1]),
+        port: 3478,
+        session: input.arbitrary()?,
+        version: input.arbitrary()?,
+    };
+    let also = Some(IpAddr::from([192, 168, 1, 10])).filter(|_| words.name.len() % 2 == 0);
+    let seal = Seal {
+        words: &words,
+        print: sealed.print,
+        also,
+    };
+    let formats = Formats::to_answer(&theirs.formats, None, None).expect("it has a codec");
+    let length = theirs.length;
+    let ours = Ours { formats, length };
+    let answer = sdp::write(&origin, &ours, Some(&theirs), Some(seal));
+    check_lines(&answer);
+    assert!(answer.contains("a=setup:passive\r\n"));
+    assert_eq!(streams(text).count(), streams(&answer).count());
+    Ok(())
+}
+
+fn check_lines(text: &str) {
     let lines = text.strip_suffix("\r\n").expect("the last line ends");
     for line in lines.split("\r\n") {
         assert!(!line.contains(['\r', '\n']), "half of a line end: {line:?}");
@@ -100,8 +145,11 @@ fn check_description(text: &str, origin: &Origin, ours: &Ours, offer: Option<&Th
     }
     let taken = streams(text).filter(|(_, port)| *port != "0").count();
     assert_eq!(taken, 1, "we have one port");
+}
 
-    let said = sdp::read(text).expect("we can read what we write");
+fn check_description(text: &str, origin: &Origin, ours: &Ours, offer: Option<&Theirs>) {
+    check_lines(text);
+    let said = sdp::read(text, By::Phone).expect("we can read what we write");
     assert_eq!(said.formats, ours.formats);
     assert_eq!(said.length, ours.length);
     assert_eq!(said.address, Some(origin.address));

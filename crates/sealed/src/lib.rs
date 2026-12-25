@@ -15,4 +15,4 @@ pub mod srtp;
 pub mod stun;
 
 pub use door::{Asked, Door, Got, Words, is_answer, named};
-pub use handshake::{Failed, Identity, Print};
+pub use handshake::{Failed, Identity, NoIdentity, Print};
