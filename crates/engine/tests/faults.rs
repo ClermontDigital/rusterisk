@@ -63,6 +63,9 @@ fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
     dial("*991", 1);
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
+    // Or else nobody would know that such an engine got into an office.
+    let warns = |line: &&str| line.contains(" WARN ") && line.contains("built for tests");
+    assert_eq!(said.lines().filter(warns).count(), 1, "{said}");
     let count = |thread| {
         let start = format!("thread '{thread}'");
         let is_one = |line: &&str| line.starts_with(&start) && line.contains(" panicked at ");

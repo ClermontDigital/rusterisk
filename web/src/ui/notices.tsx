@@ -23,14 +23,14 @@ export function Notices({ list }: { list: Notice[] }) {
   return (
     <>
       <div aria-live="polite" className="notices">
-        {list.map(({ id, title, text, items = [], canTryAgain }) => (
+        {list.map(({ id, title, text, items = [], areRestless, canTryAgain }) => (
           <section key={id} className="notice">
             <WarningIcon />
             <div>
               <h2>{title}</h2>
               <p>{text}</p>
               {items.length > 0 && (
-                <ul>
+                <ul aria-live={areRestless ? "off" : undefined}>
                   {items.map((item) => (
                     <li key={item}>{item}</li>
                   ))}

@@ -14,6 +14,9 @@ const SAMPLES: u32 = 160;
 pub const EVERY: Duration = Duration::from_millis(20);
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 const MARK: &[u8; 4] = b"talk";
+/// Two packets can be so much further apart, in samples, than they were sent. In a storm each of
+/// them takes up to 40 ms.
+const LATE: i64 = 40 * 8;
 /// The mark, who has sent it, how many before it, and when.
 const HEAD: usize = 14;
 pub const ULAW: u8 = 0;
@@ -281,6 +284,15 @@ fn read_payload(codec: u8, sound: &[u8]) -> Option<(u16, u32, u32)> {
     (sound == payload(codec, who, sent, passed)).then_some((who, sent, passed))
 }
 
+/// Whether a phone has said this, in either kind of G.711.
+fn is_of_a_phone(sound: &[u8]) -> bool {
+    [ULAW, ALAW].into_iter().any(|codec| {
+        let said = payload(codec, 0, 0, 0);
+        let mut mark = sound.iter().zip(&said).take(2 * MARK.len());
+        mark.all(|(heard, said)| heard == said)
+    })
+}
+
 /// What a phone heard of one other phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heard {
@@ -300,29 +312,30 @@ pub struct Heard {
     timestamp: u32,
 }
 
+/// What a phone heard of the engine itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recording {
+    pub packets: u32,
+    source: u32,
+    /// The first one that came.
+    sequence: u16,
+    timestamp: u32,
+    at: Duration,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Ear {
     pub heard: BTreeMap<u16, Heard>,
+    pub recording: Option<Recording>,
 }
 
 impl Ear {
     pub fn packet(&mut self, now: Duration, codec: u8, packet: &[u8]) -> Result<(), String> {
-        let (head, sound) = packet.split_at_checked(12).ok_or("shorter than a header")?;
-        let [first, kind, s1, s2, t1, t2, t3, t4, a, b, c, d] = *head else {
-            return Err("no header".into());
-        };
-        if first != 0x80 {
-            return Err(format!("begins with {first:#x}"));
-        }
-        if kind & 0x7f != codec {
-            return Err(format!("codec {}, agreed was {codec}", kind & 0x7f));
-        }
+        let (sequence, timestamp, source, sound) = parts(codec, packet)?;
         let content = read_payload(codec, sound);
         let (who, sent, passed) = content.ok_or("the sound was changed on the way")?;
-        let source = u32::from_be_bytes([a, b, c, d]);
-        let sequence = u16::from_be_bytes([s1, s2]).wrapping_sub((sent & 0xffff) as u16);
-        let timestamp =
-            u32::from_be_bytes([t1, t2, t3, t4]).wrapping_sub(passed.wrapping_mul(SAMPLES));
+        let sequence = sequence.wrapping_sub((sent & 0xffff) as u16);
+        let timestamp = timestamp.wrapping_sub(passed.wrapping_mul(SAMPLES));
         let heard = self.heard.entry(who).or_insert(Heard {
             packets: 0,
             missed_at_first: sent,
@@ -341,6 +354,34 @@ impl Ear {
             Ok(())
         } else {
             Err("source, number or time of the sound jumped".into())
+        }
+    }
+
+    /// Something that the engine plays. What it is, `crates/sound` tests. Here it has to be one
+    /// stream that goes on with the time, also after the phone was on hold.
+    pub fn recording(&mut self, now: Duration, codec: u8, packet: &[u8]) -> Result<(), String> {
+        let (sequence, timestamp, source, sound) = parts(codec, packet)?;
+        if sound.len() != SAMPLES as usize || is_of_a_phone(sound) {
+            return Err("nothing that the engine plays".into());
+        }
+        let heard = self.recording.get_or_insert(Recording {
+            packets: 0,
+            source,
+            sequence,
+            timestamp,
+            at: now,
+        });
+        heard.packets += 1;
+        // Either can be below zero, because packets overtake each other.
+        let number = i64::from(sequence.wrapping_sub(heard.sequence).cast_signed());
+        let ticks = i64::from(timestamp.wrapping_sub(heard.timestamp).cast_signed());
+        let passed = (now - heard.at).as_millis() as i64 * 8;
+        let is_in_time = (ticks - passed).abs() <= LATE;
+        let is_in_order = ticks.abs() >= number.abs() * i64::from(SAMPLES);
+        if heard.source == source && is_in_time && is_in_order {
+            Ok(())
+        } else {
+            Err("source, number or time of what the engine plays jumped".into())
         }
     }
 
@@ -372,6 +413,23 @@ impl Ear {
         }
         Ok(())
     }
+}
+
+/// Sequence number, timestamp, source, and the sound.
+fn parts(codec: u8, packet: &[u8]) -> Result<(u16, u32, u32, &[u8]), String> {
+    let (head, sound) = packet.split_at_checked(12).ok_or("shorter than a header")?;
+    let [first, kind, s1, s2, t1, t2, t3, t4, a, b, c, d] = *head else {
+        return Err("no header".into());
+    };
+    if first != 0x80 {
+        return Err(format!("begins with {first:#x}"));
+    }
+    if kind & 0x7f != codec {
+        return Err(format!("codec {}, agreed was {codec}", kind & 0x7f));
+    }
+    let timestamp = u32::from_be_bytes([t1, t2, t3, t4]);
+    let source = u32::from_be_bytes([a, b, c, d]);
+    Ok((u16::from_be_bytes([s1, s2]), timestamp, source, sound))
 }
 
 /// A report has to be one from top to bottom (RFC 3550, 6.4).
@@ -421,6 +479,9 @@ mod tests {
         }
     }
 
+    /// More than two packets can be apart.
+    const LATER: Duration = Duration::from_millis(50);
+
     fn voice() -> Voice {
         let wanted = Wanted {
             to: "192.168.1.2:10000".parse().unwrap(),
@@ -456,6 +517,45 @@ mod tests {
         }
         assert!(ear.packet(EVERY, ULAW, &packets[20]).is_err());
         assert!(ear.packet(EVERY, ALAW, &packets[20][..171]).is_err());
+    }
+
+    /// Packets get lost, come twice or overtake each other. While a phone is on hold there are none,
+    /// and the time goes on.
+    #[test]
+    fn what_the_engine_plays_is_one_stream() {
+        let packet = |number: u16, time: u32| {
+            let mut packet = vec![0x80, ALAW];
+            packet.extend(0xfff0_u16.wrapping_add(number).to_be_bytes());
+            packet.extend(0xffff_ff00_u32.wrapping_add(time * SAMPLES).to_be_bytes());
+            packet.extend([1, 2, 3, 4]);
+            packet.extend([0xd5; SAMPLES as usize]);
+            packet
+        };
+        let mut ear = Ear::default();
+        let good = [(0, 0), (1, 1), (3, 3), (2, 2), (2, 2), (4, 100), (6, 102)];
+        for (number, time) in good {
+            let heard = ear.recording(EVERY * time, ALAW, &packet(number, time));
+            assert_eq!(heard, Ok(()), "{number}");
+        }
+        assert_eq!(ear.recording.as_ref().unwrap().packets, 7);
+
+        let (now, good) = (EVERY * 103, packet(7, 103));
+        for place in [0, 1, 2, 4, 5, 8, 11] {
+            let mut wrong = good.clone();
+            wrong[place] ^= 1;
+            assert!(ear.recording(now, ALAW, &wrong).is_err(), "byte {place}");
+        }
+        assert!(ear.recording(now + LATER, ALAW, &good).is_err());
+        assert!(ear.recording(now, ULAW, &good).is_err());
+        assert!(ear.recording(now, ALAW, &good[..171]).is_err());
+        // Another phone cannot be heard there, whichever kind its sound comes in.
+        for codec in [ALAW, ULAW] {
+            let mut of_a_phone = good.clone();
+            of_a_phone.truncate(12);
+            of_a_phone.extend(payload(codec, 7, 0, 0));
+            let why = ear.recording(now, ALAW, &of_a_phone).unwrap_err();
+            assert_eq!(why, "nothing that the engine plays");
+        }
     }
 
     /// The other side may exchange the two kinds of G.711, but then the sound has to be the same.

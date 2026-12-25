@@ -17,10 +17,11 @@ use std::{
 use link::{Broken, Site};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use socket2::SockRef;
+use sound::Sound;
 use thiserror::Error;
 use tracing::warn;
 use tracing_subscriber::filter::{LevelFilter, Targets};
-use types::{Net, limits};
+use types::{Lane, Net, limits};
 
 use crate::complaints::Discreet;
 
@@ -109,6 +110,11 @@ impl StartError {
             Self::Port { error, .. } => error.kind() == io::ErrorKind::AddrNotAvailable,
             _ => false,
         }
+    }
+
+    /// Whether somebody else has a port, perhaps only for a moment.
+    pub fn is_taken(&self) -> bool {
+        matches!(self, Self::Port { error, .. } if error.kind() == io::ErrorKind::AddrInUse)
     }
 }
 
@@ -251,18 +257,46 @@ impl Settings {
         Ok(settings)
     }
 
-    /// For the log and for the status. A call that ends after a minute is hard to explain
-    /// otherwise.
+    /// A call that ends after a minute is hard to explain otherwise, and so is one that finds no
+    /// port.
     pub fn warning(&self) -> Option<Box<str>> {
+        let has_other_ports = self.for_tests.contains(&SOUND_PORTS);
+        let ports = has_other_ports.then(|| format!(", with ports for {}", self.room()));
+        let ports = ports.unwrap_or_default();
+        let start = format!("Settings are used that are only for tests{ports}, and an office");
         let names = self.for_tests.join(", ");
-        let text = "Settings are used that are only for tests, and an office must not have them:";
-        (!names.is_empty()).then(|| format!("{text} {names}").into())
+        (!names.is_empty()).then(|| format!("{start} must not have them: {names}").into())
+    }
+
+    /// One for each leg. The port after it is for its reports.
+    pub fn ports_of_legs(&self) -> Vec<u16> {
+        self.sound_ports.clone().step_by(2).collect()
+    }
+
+    /// How many legs can be open at once, for the log and for the status.
+    pub fn room(&self) -> String {
+        let ports = self.ports_of_legs();
+        let lanes = [Lane::Ordinary, Lane::Emergency];
+        let [ordinary, emergency] = lanes.map(|lane| Sound::room(&ports, lane));
+        if ordinary == ports.len() {
+            // Only tests have so few that nothing is kept for 000.
+            return format!("{ordinary} legs in all");
+        }
+        format!("{ordinary} ordinary legs and {emergency} about 000")
     }
 
     /// No desk phone can be in one of the local networks. While the engine opens only IPv4 ports,
     /// none calls from an IPv6 one.
     pub fn is_shut(&self) -> bool {
         !self.local.iter().any(|net| net.address.is_ipv4())
+    }
+
+    /// Where a phone can be that may call for help without a sign-in.
+    pub fn without_sign_in(&self) -> Vec<Net> {
+        match self.emergency_without_sign_in {
+            true => self.local.clone(),
+            false => Vec::new(),
+        }
     }
 
     /// The same for the local networks, once the office address is known. `route` is the address of
@@ -566,6 +600,14 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_that_may_call_for_help_without_a_sign_in_is_in_a_local_network() {
+        let mut settings = settings(&[(LOCAL_NETS, "10.1.0.0/16")]).unwrap();
+        assert_eq!(settings.without_sign_in(), settings.local);
+        settings.emergency_without_sign_in = false;
+        assert_eq!(settings.without_sign_in(), []);
+    }
+
+    #[test]
     fn a_list_with_this_machine_in_it_is_told_only_in_a_data_centre() {
         let office = IpAddr::from([10, 1, 2, 3]);
         let route = Some(Ipv4Addr::new(10, 2, 0, 1));
@@ -633,6 +675,29 @@ mod tests {
         let said = warning(&[(LOG, "debug"), (DATA, "/tmp"), (RING_SECONDS, "3")]).unwrap();
         let end = "them: RUSTERISK_TEST_DATA, RUSTERISK_TEST_RING_SECONDS";
         assert!(said.ends_with(end), "{said}");
+    }
+
+    /// Two ports for each leg, and those for 60 legs are for calls to emergency services.
+    #[test]
+    fn the_log_and_the_status_say_for_how_many_legs_the_ports_are_enough() {
+        let usual = settings(&[]).unwrap();
+        assert_eq!(usual.room(), "200 ordinary legs and 60 about 000");
+        for (ports, room) in [
+            ("10000-10519", "200 ordinary legs and 60 about 000"),
+            ("10000-10139", "10 ordinary legs and 60 about 000"),
+            ("10000-10121", "1 ordinary legs and 60 about 000"),
+            ("10000-10119", "60 legs in all"),
+            ("10000-10039", "20 legs in all"),
+        ] {
+            let settings = settings(&[(PHONE_PORT, "5070"), (SOUND_PORTS, ports)]).unwrap();
+            assert_eq!(settings.room(), room);
+            let said = settings.warning().unwrap();
+            // Near its start, because the status cuts off what is too long.
+            assert!(
+                said.contains(&format!(" for tests, with ports for {room}, and")),
+                "{said}"
+            );
+        }
     }
 
     #[test]

@@ -2,20 +2,21 @@
 
 use std::{
     io::{self, ErrorKind, Read, Write},
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
-    ops::RangeInclusive,
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    ops::{Range, RangeInclusive},
     os::unix::net::UnixStream,
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use link::{Entry, Event, Order, PhoneStatus, Reader, Site, Store};
+use sip::Sip;
 use tracing::Level;
-use types::{DeviceId, JournalId, Lane, LegId, Maker, RecordId, Repeatable, Timestamp};
+use types::{
+    DeviceId, DigestSum, JournalId, Lane, LegId, Maker, RecordId, Registration, Repeatable,
+    SipDigest, Timestamp,
+};
 
 use crate::{
     disk::Disk,
@@ -127,6 +128,29 @@ pub fn site() -> Site {
     serde_json::from_str(include_str!("../../link/testdata/site.json")).unwrap()
 }
 
+/// Where the desk phone of that site was, signed in with its password.
+pub fn desk_phone_was_here() -> Registration {
+    let digest = SipDigest::parse("4448482b460c0d39e4aeb9cf9c69898a").unwrap();
+    Registration {
+        device: DeviceId::parse("d3f9c2a81b7e4d605").unwrap(),
+        contact: "sip:phone@192.168.1.5".into(),
+        address: ([192, 168, 1, 5], 5060).into(),
+        seconds_left: 60,
+        signed_with: Some(DigestSum::of(&digest)),
+    }
+}
+
+/// The real signalling, with 192.168.1.0/24 as the local network.
+pub fn new_sip(site: Arc<Site>) -> Sip {
+    let settings = sip::Settings {
+        office: SocketAddr::from((HERE, 5060)),
+        public: None,
+        local: vec!["192.168.1.0/24".parse().unwrap()],
+        emergency_without_sign_in: true,
+    };
+    Sip::new(settings, site, Box::new(Repeatable::new(1)))
+}
+
 /// As it is when it has just come from the server.
 pub fn sent(site: Arc<Site>) -> Chosen {
     Chosen::new(site).unwrap()
@@ -146,19 +170,33 @@ pub fn hear(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
     (bytes[..length].into(), from)
 }
 
-/// Ports for sound that nobody else on this machine has. The first one is even.
+/// Ports that nobody else on this machine is given, also once the test has closed them and before it
+/// opens them again. The first one is even.
+///
+/// They are below those that the system gives to whoever asks for any. Each process has blocks of
+/// its own: it listens at the first TCP port of each until it ends.
 pub fn free_ports(count: u16) -> (Ports, RangeInclusive<u16>) {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = u16::try_from(std::process::id() % 1000).unwrap() * 20;
-    for _ in 0..1000 {
-        let step = NEXT.fetch_add(count.next_multiple_of(2), Ordering::SeqCst);
-        let first = 20_000 + (start + step) % 40_000;
+    const BLOCK: u16 = 128;
+    static OURS: Mutex<(Range<u16>, Vec<TcpListener>)> = Mutex::new((0..0, Vec::new()));
+    let mut ours = OURS.lock().unwrap_or_else(PoisonError::into_inner);
+    let (left, claims) = &mut *ours;
+    let takes = count.next_multiple_of(2);
+    assert!(takes <= BLOCK);
+    loop {
+        if left.len() < usize::from(takes) {
+            let mut blocks = (20_000..32_000).step_by(BLOCK.into());
+            let claim = |first: u16| Some((first, TcpListener::bind((HERE, first)).ok()?));
+            let (first, claim) = blocks.find_map(claim).unwrap();
+            claims.push(claim);
+            *left = first..first + BLOCK;
+        }
+        let first = left.start;
+        left.start += takes;
         let ports = first..=first + (count - 1);
         if let Ok(open) = Ports::open(HERE, ports.clone()) {
             return (open, ports);
         }
     }
-    panic!("no free ports");
 }
 
 /// Whoever runs these tests, as the kernel sees it.

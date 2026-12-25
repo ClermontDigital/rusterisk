@@ -19,8 +19,8 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
     let number = |name, usual| std::env::var(name).map_or(usual, |n| n.parse::<u64>().unwrap());
     let (times, luck) = (number("OFFICE_TIMES", 1), number("OFFICE_LUCK", 0));
     // With each test at least 93 of 100 storms go well. Any change of the engine can draw others,
-    // and then fewer than 90 may do so by chance. In a long run with 2,000 that cannot happen.
-    let enough = if times == 1 { 85 } else { 90 };
+    // and then fewer than 90 may do so by chance. From 1,000 on that practically never happens.
+    let enough = if times < 10 { 85 } else { 90 };
     for (weather, seeds, percent) in [
         (Weather::Fine, 5 * times, 100),
         (Weather::EveryThird, 40 * times, 100),
@@ -100,6 +100,45 @@ pub fn connect(office: &mut Office, caller: PhoneId, number: &str, callee: Phone
         both_talk(o, caller, callee) || has_ended(o, caller) || has_ended(o, callee)
     });
     both_talk(office, caller, callee)
+}
+
+/// This phone calls for help with this SIP address, and a voice says that no line can take the call.
+/// `false` if a storm was in the way.
+pub fn hears_that_there_is_no_line(
+    office: &mut Office,
+    phone: PhoneId,
+    uri: &str,
+    weather: Weather,
+) -> bool {
+    let patience = office.patience();
+    office.call_for_help(phone, uri);
+    office.wait("the voice, or the end of the call", patience, |o| {
+        o.heard_recording(phone) > 0 || has_ended(o, phone)
+    });
+    is(office, phone, State::Talking) && hears_the_engine(office, phone, weather)
+}
+
+/// A phone hears what the engine plays, without gaps apart from those that the network makes.
+/// `false` if a storm has ended the call meanwhile.
+pub fn hears_the_engine(office: &mut Office, phone: PhoneId, weather: Weather) -> bool {
+    let before = office.heard_recording(phone);
+    office.run(5 * SECOND);
+    let heard = office.heard_recording(phone) - before;
+    if !is(office, phone, State::Talking) {
+        assert_eq!(weather, Weather::Storm, "the call has ended");
+        return false;
+    }
+    // Each of the 250 packets passes the network once.
+    let enough = match weather {
+        Weather::Fine => 248..=252,
+        Weather::EveryThird => 160..=175,
+        Weather::Storm => 120..=250,
+    };
+    assert!(
+        enough.contains(&heard),
+        "{heard} of 250 packets came, not {enough:?}"
+    );
+    true
 }
 
 /// Everyone who is still in a call hangs up, and nothing may be left.

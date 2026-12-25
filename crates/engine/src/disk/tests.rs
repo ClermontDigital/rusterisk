@@ -3,12 +3,14 @@ use std::{thread, time::Instant};
 use link::{Entry, Store};
 use sip::Home;
 use tokio::runtime::Runtime;
+use types::Registration;
 
 use super::*;
 use crate::{
     files::made_up::MadeUp,
     journal::{Each, Journal},
-    test_support::{LONG, RELEASE, sent, site},
+    network::Signalling,
+    test_support::{LONG, RELEASE, desk_phone_was_here, new_sip, sent, site},
 };
 
 struct Bench {
@@ -201,6 +203,33 @@ fn a_start_waits_only_for_a_while() {
     assert_eq!(found(&files), Some(1));
 }
 
+/// Whoever calls meanwhile waits for both.
+#[test]
+fn a_start_waits_for_two_answers_no_longer_than_for_one() {
+    let runtime = crate::new_runtime().unwrap();
+    let patience = Duration::from_secs(2);
+    let files = with_reserve();
+    let hangs = files.hang();
+    let (disk, opening, mut at_start) = begin(patience);
+    let on_it = files.clone();
+    let thread = thread::spawn(move || {
+        let open = || {
+            thread::sleep(patience * 3 / 4);
+            Ok(on_it)
+        };
+        opening.run(open, || RELEASE.into())
+    });
+    let start = Instant::now();
+    runtime.block_on(at_start.open()).unwrap();
+    assert!(start.elapsed() < patience, "it answers too late");
+    let found = runtime.block_on(at_start.read(Clock::start(), true));
+    let time = start.elapsed();
+    assert!(found.is_none());
+    assert!((patience..patience * 3 / 2).contains(&time), "{time:?}");
+    drop((hangs, disk));
+    thread.join().unwrap().unwrap();
+}
+
 /// The network does not know it before that, and what it says would take the place of the homes.
 #[test]
 fn what_comes_too_late_stays_until_somebody_has_it() {
@@ -211,14 +240,9 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
         missing: Duration::from_secs(7),
     }];
     let now = Clock::start().now();
-    let was_here = types::Registration {
-        device: homes[0].device.clone(),
-        contact: "sip:phone@192.168.1.5".into(),
-        address: ([192, 168, 1, 5], 5060).into(),
-        seconds_left: 60,
-    };
-    let with_them = Places {
-        phones: vec![was_here],
+    let was_here = desk_phone_was_here();
+    let places = Places {
+        phones: vec![was_here.clone()],
         homes: homes.clone(),
     };
     let (journal, disk, thread) = with_journal(&files);
@@ -227,7 +251,7 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
     thread.run();
     let mut kept = Kept::open_somewhere(files.clone());
     kept.uses(Duration::ZERO, sent(numbered(1)));
-    kept.set_phones(now, with_them);
+    kept.set_phones(now, places.clone());
     kept.end(Duration::ZERO);
 
     let hangs = files.hang();
@@ -245,25 +269,125 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
     // Not a start. The third one that nobody ends would leave the phones out.
     let known = || {
         let kept = Kept::open_uncounted(files.clone(), now);
-        kept.read_phones(now.wall).homes
+        kept.read_phones(now.wall)
     };
     wait_until(|| is_idle(&disk));
-    assert_eq!(known(), homes);
+    assert_eq!(known(), places);
     disk.phones(now, Places::default());
     wait_until(|| is_idle(&disk));
-    assert_eq!(known(), homes);
+    assert_eq!(known(), places);
 
     let late = disk.late().unwrap();
     assert_eq!(late.places.homes, homes);
-    // The phones sign in again, as whoever has their password now.
-    assert_eq!(late.places.phones, []);
+    // Its time has gone on meanwhile.
+    let seconds_left = late.places.phones[0].seconds_left;
+    let is_here = Registration {
+        seconds_left,
+        ..was_here
+    };
+    assert_eq!(late.places.phones, [is_here]);
     assert_eq!(late.attempts, [(now.wall, Entry::Started)]);
     assert_eq!(disk.late(), None);
     disk.phones(now, Places::default());
     wait_until(|| is_idle(&disk));
-    assert_eq!(known(), []);
+    assert_eq!(known(), Places::default());
     drop(disk);
     thread.join().unwrap().unwrap();
+}
+
+/// The first site can come hours later, and then somebody else can be at that address.
+#[test]
+fn the_time_of_a_phone_goes_on_while_its_place_waits() {
+    let (disk, _thread) = disk(Kept::open_somewhere(MadeUp::default()), Clock::start());
+    let phones = [1, 60].map(|seconds_left| Registration {
+        seconds_left,
+        ..desk_phone_was_here()
+    });
+    let homes = vec![Home {
+        device: phones[0].device.clone(),
+        address: phones[0].address.ip(),
+        missing: Duration::from_secs(7),
+    }];
+    let places = Places {
+        phones: phones.into(),
+        homes: homes.clone(),
+    };
+    let attempts = Vec::new();
+    disk.comes_late(Before { places, attempts });
+    let waited = Duration::from_secs(10);
+    disk.shared.state().late.as_mut().unwrap().0 -= waited;
+    let Places { phones, homes: at } = disk.late().unwrap().places;
+    let left: Vec<_> = phones.iter().map(|phone| phone.seconds_left).collect();
+    // The test itself can take a while.
+    assert!(matches!(left[..], [40..=50]), "{left:?}");
+    assert_eq!(at, homes);
+}
+
+/// Whenever the last engine has ended, and whichever file it could not write.
+#[test]
+fn a_place_from_before_a_new_password_does_not_count_with_the_site_that_has_it() {
+    let now = Clock::start().now();
+    let old = Site {
+        revision: 1,
+        ..site()
+    };
+    let mut new = Site {
+        revision: 2,
+        ..site()
+    };
+    let password = types::SipDigest::parse(&"0".repeat(32)).ok();
+    new.extensions[0].devices[0].digest.clone_from(&password);
+    let [old, new] = [old, new].map(Arc::new);
+    // Whether the next start has the new site, and the phones: in the file, and those it calls.
+    let look = |files: &MadeUp| {
+        let copy = files.power_cut(&mut types::Repeatable::new(1));
+        let mut kept = Kept::open_somewhere(copy);
+        let site = kept.choose().unwrap();
+        let places = kept.read_phones(now.wall);
+        let mut devices = site.extensions.iter().flat_map(|it| &it.devices);
+        let is_new = devices.any(|device| device.digest == password);
+        let in_the_file = places.phones.len();
+        let mut sip = new_sip(site);
+        Signalling::restore(&mut sip, now, places, &mut sip::Out::default());
+        (is_new, in_the_file, sip.phones(now).len())
+    };
+    // Nothing goes well from this step on, or everything but this step.
+    for (is_over, is_late) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut seen = Vec::new();
+        for step in 0..100 {
+            let files = with_reserve();
+            let mut kept = Kept::open_somewhere(files.clone());
+            kept.uses(Duration::ZERO, sent(Arc::clone(&old)));
+            let places = Places {
+                phones: vec![desk_phone_was_here()],
+                homes: Vec::new(),
+            };
+            kept.set_phones(now, places);
+            kept.end(Duration::ZERO);
+            assert_eq!(look(&files), (false, 1, 1));
+
+            let mut kept = Kept::open_somewhere(files.clone());
+            kept.choose().unwrap();
+            if is_late {
+                kept.came_too_late(Duration::ZERO);
+            }
+            let (_disk, mut thread) = disk(kept, Clock::start());
+            let end = if is_over { usize::MAX } else { step + 1 };
+            files.fail(step..end);
+            let (say, _answer) = oneshot::channel();
+            thread.work(Wanted {
+                uses: Some((sent(Arc::clone(&new)), say)),
+                phones: Some((now, Places::default())),
+                ..Wanted::default()
+            });
+            seen.push(look(&files));
+        }
+        assert!(!seen.contains(&(true, 1, 1)), "{seen:?}");
+        // If the disk took nothing of the new site, the next start has the old one with the old
+        // password, until the server sends the new one. Some have the new site beside the old place.
+        assert!(seen.contains(&(true, 1, 0)), "{seen:?}");
+        assert_eq!(seen[99], (true, 0, 0));
+    }
 }
 
 /// The engine has begun another one, and the next start still has to find this one.
