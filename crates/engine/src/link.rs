@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeSet, HashSet},
     convert::Infallible,
-    fs::{self, Permissions},
+    fs::{self, File, Permissions},
     io, mem,
     net::IpAddr,
     os::unix::fs::{FileTypeExt, PermissionsExt},
@@ -106,6 +106,8 @@ impl Message for Task {
 
 pub struct Link {
     pub path: PathBuf,
+    /// Keeps other engines away from it. See `files::lock_beside`.
+    pub alone: Option<File>,
     /// The kernel says who connects, and it has to be this one: `limits::SERVER_USER`, except in
     /// tests.
     pub user: u32,
@@ -131,6 +133,7 @@ impl LinkThread {
     pub fn run(self, runtime: &Runtime, end: oneshot::Receiver<()>, pulse: &Pulse) {
         let Link {
             path,
+            alone: _alone,
             user,
             site,
             settings,

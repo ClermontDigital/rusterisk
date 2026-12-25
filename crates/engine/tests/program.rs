@@ -431,11 +431,16 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     let said = String::from_utf8(stdout).unwrap();
     let expected = format!("another engine uses {} already", site.data().display());
     assert!(said.contains(&expected), "{said}");
-    // Also if its ports are the same, as when somebody starts the same thing twice.
-    let Output { status, stdout, .. } = site.command().output().unwrap();
-    assert_eq!(status.code(), Some(3));
-    let said = String::from_utf8(stdout).unwrap();
-    assert!(said.contains(&expected), "{said}");
+    // It has the socket as well. With the same ports, somebody has started the same thing twice.
+    let mut with_its_socket = other.command();
+    with_its_socket.env("RUSTERISK_TEST_SOCKET", site.socket());
+    let expected = format!("another engine uses {} already", site.socket().display());
+    for mut third in [with_its_socket, site.command()] {
+        let Output { status, stdout, .. } = third.output().unwrap();
+        assert_eq!(status.code(), Some(3));
+        let said = String::from_utf8(stdout).unwrap();
+        assert!(said.contains(&expected), "{said}");
+    }
     // The first one still has the socket for its server.
     UnixStream::connect(site.socket()).unwrap();
 
