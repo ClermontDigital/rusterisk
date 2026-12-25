@@ -1,12 +1,19 @@
 // The audit record in plain words.
 
-import type { AuditEntry } from "./api.ts";
+import type { AuditEntry, EmergencyCall } from "./api.ts";
 
 export type Kind = "change" | "refused" | "emergency";
 
 export interface Line {
   kind: Kind;
   text: string;
+  /** What else there is to know about a call to an emergency number, in whole sentences. */
+  notes: string[];
+}
+
+/** When it happened, as far as anybody knows. */
+export function timeOf({ at, call }: AuditEntry): string {
+  return call?.at ?? at;
 }
 
 function who({ who }: AuditEntry): string {
@@ -32,9 +39,11 @@ function who({ who }: AuditEntry): string {
 
 /** Every entry can be read on its own, so nothing here depends on the one before it. */
 export function describe(entry: AuditEntry): Line {
-  if (entry.refused) return { kind: "refused", text: refusal(entry) };
-  if (entry.action.startsWith("emergency_")) return { kind: "emergency", text: emergency(entry) };
-  return { kind: "change", text: change(entry) };
+  if (entry.refused) return { kind: "refused", text: refusal(entry), notes: [] };
+  if (entry.action.startsWith("emergency_")) {
+    return { kind: "emergency", text: emergency(entry), notes: notes(entry) };
+  }
+  return { kind: "change", text: change(entry), notes: [] };
 }
 
 function change(entry: AuditEntry): string {
@@ -134,12 +143,16 @@ function refusal(entry: AuditEntry): string {
   }
 }
 
+function caller({ who, extension, device }: AuditEntry): string {
+  const name = extension ? `extension ${extension}` : device ? `the phone ${device}` : null;
+  if (name === null) return "An unknown phone";
+  // Without a sign-in nobody has proved the name, and it can be that of somebody else.
+  if (who.kind !== "device") return `Somebody who gave the name of ${name}`;
+  return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+}
+
 function emergency(entry: AuditEntry): string {
-  const from = entry.extension
-    ? `Extension ${entry.extension}`
-    : entry.device
-      ? `The phone ${entry.device}`
-      : "An unknown phone";
+  const from = caller(entry);
   const number = entry.number ?? "an emergency number";
   switch (entry.action) {
     case "emergency_call":
@@ -150,9 +163,31 @@ function emergency(entry: AuditEntry): string {
         "so. Without one, the call did not connect"
       );
     case "emergency_call_failed":
-      return `${from} called ${number}. There was no phone line to try, so the call did not connect`;
+      return (
+        `${from} called ${number}. No phone line was tried, so the call did not reach emergency ` +
+        "services"
+      );
     default:
       // Such as one that the server itself could not read.
       return `${from} called ${number}. It is not known here if the call connected`;
   }
+}
+
+function notes({ call, who }: AuditEntry): string[] {
+  const list: string[] = [];
+  if (call && call.more > 0) list.push(withoutEntry(call, who.kind === "device"));
+  if (!call?.at) list.push("This is when it was written down. The call can have been earlier.");
+  return list;
+}
+
+/** All phones that have not signed in are counted together, so these can be the calls of others. */
+function withoutEntry({ more, more_tried: tried }: EmergencyCall, isOnePhone: boolean): string {
+  if (more === 1) {
+    const whose = isOnePhone ? "this phone" : "a phone that has not signed in";
+    const line = tried === 0 ? "" : " A phone line was tried for it.";
+    return `1 more call from ${whose} has no entry of its own.${line}`;
+  }
+  const whose = isOnePhone ? "this phone" : "phones that have not signed in";
+  const lines = tried === 0 ? "" : ` For ${tried} of them a phone line was tried.`;
+  return `${more} more calls from ${whose} have no entry of their own.${lines}`;
 }
