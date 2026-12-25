@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     fs,
     os::unix::fs::PermissionsExt,
+    time::Instant,
 };
 
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD, Engine};
@@ -29,7 +30,7 @@ struct Site {
     authority: StandIn,
     clock: Cell<Timestamp>,
     said: RefCell<Vec<String>>,
-    shown: Duration,
+    patience: Patience,
 }
 
 impl Site {
@@ -46,7 +47,13 @@ impl Site {
             authority,
             clock: Cell::new(Timestamp::from_second(start).unwrap()),
             said: RefCell::default(),
-            shown: Duration::ZERO,
+            patience: Patience {
+                order: Duration::from_secs(60),
+                question: Duration::from_secs(5),
+                shown: Duration::ZERO,
+                again: Duration::from_millis(1),
+                done: Duration::from_millis(500),
+            },
         }
     }
 
@@ -89,12 +96,7 @@ impl Site {
             authority: Authority {
                 directory: self.authority.directory.clone(),
                 roots,
-                patience: Patience {
-                    question: Duration::from_secs(5),
-                    shown: self.shown,
-                    again: Duration::from_millis(1),
-                    done: Duration::from_millis(500),
-                },
+                patience: self.patience,
             },
             clock: &clock,
             say: &say,
@@ -186,6 +188,7 @@ fn a_third_of_its_life_later_the_next_one_takes_its_place() {
         site.lives(days * DAY);
         site.look();
         let first = site.text("front/current.pem").unwrap();
+        let account = site.text("account/account.pem");
         // It has lived for an hour.
         let left = days * DAY / 3 - 60 * MINUTE;
         assert_eq!(site.look(), left, "{days}");
@@ -205,7 +208,7 @@ fn a_third_of_its_life_later_the_next_one_takes_its_place() {
         assert_eq!(site.look(), left, "{days}");
         assert_eq!(site.orders(), 2, "{days}");
         // And the account is the same.
-        assert_eq!(site.names("account"), [ACCOUNT]);
+        assert_eq!(site.text("account/account.pem"), account, "{days}");
     }
 }
 
@@ -432,7 +435,7 @@ fn an_authority_that_remembers_a_proof_is_shown_none() {
 #[test]
 fn the_authority_looks_only_when_the_front_has_seen_the_proof() {
     let mut site = Site::new();
-    site.shown = Duration::from_millis(400);
+    site.patience.shown = Duration::from_millis(400);
     site.look();
     let ages = &site.authority.seen().ages;
     assert_eq!(ages.len(), 1);
@@ -442,16 +445,24 @@ fn the_authority_looks_only_when_the_front_has_seen_the_proof() {
 
 #[test]
 fn an_order_that_never_ends_is_given_up() {
-    let site = Site::new();
+    let mut site = Site::new();
     // It says that it is still at work, however often it is asked.
     let state = serde_json::json!({
         "status": "processing", "authorizations": [], "finalize": "",
     });
     let state = Instead::Says(200, String::new(), state.to_string());
-    site.authority.instead("state", state);
-    assert_eq!(site.look(), MINUTE);
-    assert!(site.last().contains("not done in time"), "{}", site.last());
-    assert_eq!(site.names("front"), Vec::<String>::new());
+    let start = Instant::now();
+    for (instead, pause) in [(state, MINUTE), (Instead::Nothing, 10 * MINUTE)] {
+        site.authority.instead("state", instead);
+        assert_eq!(site.look(), pause);
+        assert!(site.last().contains("not done in time"), "{}", site.last());
+        assert_eq!(site.names("front"), Vec::<String>::new());
+        site.pass(pause);
+        // And now it says nothing at all, and each question could take for ever.
+        site.patience.question = Duration::from_secs(60 * 60);
+        site.patience.order = Duration::from_millis(500);
+    }
+    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 /// Whatever goes well or wrong, a reader of the log finds no key there, and no word that somebody

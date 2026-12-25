@@ -59,6 +59,11 @@ pub fn main() -> ExitCode {
     }
 }
 
+/// How long the program sleeps before it looks again.
+fn sane(next: Duration) -> Duration {
+    next.clamp(limits::PAUSE, limits::LOOK)
+}
+
 fn run(settings: Settings, begun: &Begun) -> Result<(), StartError> {
     if settings.for_tests {
         begun.say("runs with a setting that is only for tests, which no installed program has");
@@ -111,11 +116,28 @@ fn run(settings: Settings, begun: &Begun) -> Result<(), StartError> {
         // back at once and do the same again. The order is counted by then.
         match catch_unwind(AssertUnwindSafe(|| runtime.block_on(round))) {
             Ok(None) => break,
-            Ok(Some(next)) => pause = next.clamp(limits::PAUSE, limits::LOOK),
+            Ok(Some(next)) => pause = sane(next),
             Err(_) => pause = limits::LOOK,
         }
     }
     // Somebody may still wait for the answer to a name, and nobody waits for them.
     runtime.shutdown_background();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_never_sleeps_for_long_and_never_not_at_all() {
+        let minute = Duration::from_secs(60);
+        for (next, pause) in [
+            (Duration::ZERO, Duration::from_secs(1)),
+            (minute, minute),
+            (Duration::MAX, 10 * minute),
+        ] {
+            assert_eq!(sane(next), pause);
+        }
+    }
 }
