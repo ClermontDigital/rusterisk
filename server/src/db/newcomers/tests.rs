@@ -227,7 +227,7 @@ async fn a_mistake_is_said_first() {
         most: 5_000,
     };
     let refused = ask(extension("103", Some(Some(5_001)))).await;
-    assert_eq!(why(Err(refused)), too_many);
+    assert_eq!(why(Err::<(), _>(refused)), too_many);
 
     let missing = vec!["RUSTERISK_WARNING_MAIL"];
     let db = db.clone().with_line_rules(LineRules {
@@ -238,7 +238,7 @@ async fn a_mistake_is_said_first() {
         let change = Change::Newcomer(extension("103", Some(minutes)));
         let refused = db.make_unconfirmed(&by, &change).await.unwrap_err();
         let expected = LineError::SettingMissing(missing.clone());
-        assert_eq!(why(Err(refused)), expected);
+        assert_eq!(why(Err::<(), _>(refused)), expected);
     }
     assert!(comes(&db, &by, extension("103", None)).await);
 }
