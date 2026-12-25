@@ -452,13 +452,15 @@ fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
     let challenges = [(); 5].map(|()| stranger.challenge("000"));
     let before = looks();
     let everybody = crowd("100", &made_up);
-    stranger.waits(soon);
+    // The engine repeats this answer after half a second, and only the first one counts.
+    let at_once = Duration::from_millis(400);
+    stranger.waits(at_once);
     for (n, challenge) in challenges.iter().enumerate() {
         let start = Instant::now();
         let call = stranger.call_with("000", challenge);
         let refused = stranger.expect("SIP/2.0 503");
         stranger.accept_refusal(&call, &refused);
-        assert!(start.elapsed() < soon, "call {n}: {:?}", start.elapsed());
+        assert!(start.elapsed() < at_once, "call {n}: {:?}", start.elapsed());
         std::thread::sleep(Duration::from_millis(1500));
     }
     had_no_room(before);
