@@ -419,12 +419,13 @@ is_healthy() {
 }
 
 # The smallest machine for an office has two processors, and here half of their time goes to somebody
-# else. What is left is about a quarter of the machine that GitHub gives us, and the front and the
-# server share it. Whatever starts anew has a whole processor again.
+# else. What is left is a quarter of the machine that GitHub gives us, and the front and the server
+# share it. On a larger one, each of them has half a processor all the same. Whatever starts anew has
+# a whole one again.
 slow() {
   local all share
   all=$(docker info --format '{{.NCPU}}') || return 1
-  share=$(awk -v all="$all" 'BEGIN { printf "%.2f", all / 4 / 2 }')
+  share=$(awk -v all="$all" 'BEGIN { share = all / 8; printf "%.2f", (share < 0.5 ? share : 0.5) }')
   docker update --cpus "$share" "$run-$1" >/dev/null && echo "$share of $all processors"
 }
 
