@@ -33,7 +33,8 @@ that it is on trial, and the commands `calls`, `check-database` and `restored`.
 `deploy/compose.yaml` is the compose file of an installation, and `deploy/example.env` names every
 line of the `.env` beside it. It has four services: `engine`, `phones`, `web` and `server`. The
 scripts change the image lines of `.env`, and never the compose file. Neither front publishes its
-port yet.
+port yet. **It is not for use yet,** and says so in its first line, until it has run with the real
+images.
 
 `deploy/compose.jq` is the list of what the file says: for each service its user, its network, its
 limits, its mounts and its settings. A key or a setting that the list does not name is a mistake,
