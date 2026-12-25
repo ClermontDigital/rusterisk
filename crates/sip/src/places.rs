@@ -222,14 +222,15 @@ mod tests {
     }
 
     #[test]
-    fn phones_that_come_back_twice_within_an_hour_are_two() {
+    fn phones_that_come_back_twice_within_a_day_are_two() {
         let start = [(0, HOME, "a"), (0, THERE, "b")];
         let then = |more: &[Signed<'static>]| [&start[..], more].concat();
         check(&then(&[(5, HOME, "a")]), None);
         check(&then(&[(5, HOME, "a"), (6, HOME, "a")]), None);
         check(&then(&[(5, HOME, "a"), (7, THERE, "b")]), Some(HOME));
-        check(&then(&[(60, HOME, "a"), (120, THERE, "b")]), Some(HOME));
-        check(&then(&[(60, HOME, "a"), (121, THERE, "b")]), None);
+        let and_after = |time| then(&[(5, HOME, "a"), (5 + time, THERE, "b")]);
+        check(&and_after(DAY), Some(HOME));
+        check(&and_after(DAY + 1), None);
         // Or three.
         check(
             &then(&[(2, FURTHER, "c"), (3, HOME, "a"), (4, THERE, "b")]),
