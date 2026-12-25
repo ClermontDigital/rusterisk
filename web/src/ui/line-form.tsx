@@ -253,7 +253,8 @@ export function LimitFields(props: LimitsProps) {
       <fieldset>
         <legend>What people can call</legend>
         <p className="hint">
-          Calls to emergency services always go out. Nobody can call other countries or 190 numbers.
+          Calls to emergency services need no tick here. Nobody can call other countries or 190
+          numbers.
         </p>
         <div>
           {Object.entries(KINDS).map(([kind, name]) => (

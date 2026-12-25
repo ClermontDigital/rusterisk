@@ -15,6 +15,9 @@ export type Route =
   | { page: "voicemail" }
   | { page: "unknown" };
 
+/** The addresses of the pages about phone lines. */
+export type LineRoute = Extract<Route, { page: "lines" | "line" | "add-line" }>;
+
 export const ADD_LINE = "/lines/add";
 
 export function parseRoute(path: string): Route {
