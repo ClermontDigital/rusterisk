@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use types::{Net, Private, may_be_named};
+use types::{Net, Private, Unusable, may_be_named};
 
 /// A place is sure when a second is over since its first packet, and as many packets have come from
 /// there as sound needs in a second. Many can come at once, and a few say little.
@@ -66,24 +66,42 @@ impl Peer {
     pub fn is_listed(&self, address: IpAddr) -> bool {
         match self {
             Self::Desk { .. } => true,
-            Self::Line { networks, ours, .. } => {
-                is_in(networks, address) && may_be_named(address, ours, &[], Private::Listed)
-            }
+            Self::Line { networks, .. } => is_in(networks, address) && self.can_be_listed(address),
         }
     }
 
-    /// Whether this can stand in an SDP as its address. A phone can write anything.
+    /// Whether it would help to write it down.
+    fn can_be_listed(&self, address: IpAddr) -> bool {
+        match self {
+            Self::Desk { .. } => true,
+            Self::Line { ours, .. } => may_be_named(address, ours, &[], Private::Listed),
+        }
+    }
+
+    /// Whether this can stand in an SDP as its address, and what is wrong with it if not. A phone
+    /// can write anything.
     ///
     /// With 0.0.0.0 a line puts the call on hold, so it has to be up. In a call to 000 it can also
     /// be any other address that does not count, if we know where the line is all the same.
-    pub fn may_say(&self, address: Option<IpAddr>, is_up: bool, is_found: bool) -> bool {
+    pub fn may_say(
+        &self,
+        address: Option<IpAddr>,
+        is_up: bool,
+        is_found: bool,
+    ) -> Result<(), Unusable> {
         let Self::Line { is_emergency, .. } = self else {
-            return true;
+            return Ok(());
         };
-        if address.is_some_and(|address| address.is_unspecified()) {
-            return is_up;
+        let is_hold = address.is_some_and(|address| address.is_unspecified());
+        let is_good = match is_hold {
+            true => is_up,
+            false => self.named(address).is_some() || *is_emergency && is_found,
+        };
+        if is_good {
+            return Ok(());
         }
-        self.named(address).is_some() || *is_emergency && is_found
+        let unlisted = address.filter(|address| self.can_be_listed(*address));
+        Err(unlisted.map_or(Unusable::Malformed, Unusable::Unlisted))
     }
 
     /// Where its sound goes as long as none has come from it. `named` is what `named` has given.
