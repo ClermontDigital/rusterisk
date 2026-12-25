@@ -704,6 +704,40 @@ test("a call from before midnight is under its own day, and each day is there on
   assert.equal(new Set(headings).size, 3, headings.join());
 });
 
+test("a call whose time puts it far down is named above the list", async () => {
+  const at = (day: number) => new Date(2026, 0, day, 12).toISOString();
+  const entry = (id: number, time: string, isCall: boolean): AuditEntry => ({
+    id,
+    at: time,
+    refused: false,
+    action: isCall ? "emergency_call_failed" : "delete_extension",
+    who: isCall ? { kind: "device", name: "d1" } : { kind: "account", name: "anna" },
+    address: null,
+    extension: "101",
+    device: isCall ? "d1" : null,
+    account: null,
+    number: isCall ? "000" : null,
+    call: isCall ? { at: time, more: 0, more_tried: 0 } : null,
+  });
+  const SAYS = "written down later than entries that stand above";
+  const openWith = (entries: AuditEntry[]) =>
+    open("/activity", server({ "GET audit": () => ({ entries, more: false }) }));
+  let page = openWith([entry(2, at(31), true), entry(1, at(20), false)]);
+  await page.sees("called 000");
+  assert.ok(!page.says(SAYS), "it is at the top");
+
+  page = openWith([entry(2, at(20), true), entry(1, at(31), false)]);
+  await page.sees(`A call to an emergency number was ${SAYS} it.`);
+  /** The names of the days, from the top. */
+  const days = () => [...document.querySelectorAll(".day h2")].map((title) => words(title));
+  assert.ok(page.says(`Look under ${days()[1]}. Its time may be wrong,`));
+
+  const calls = [entry(4, at(20), true), entry(3, at(20), true), entry(2, at(10), true)];
+  page = openWith([...calls, entry(1, at(31), false)]);
+  await page.sees(`3 calls to emergency numbers were ${SAYS} them.`);
+  assert.ok(page.says(`Look under ${days()[1]} and ${days()[2]}. Their times may be wrong,`));
+});
+
 test("the page Activity can show only the calls to emergency numbers", async () => {
   const isCall = (id: number) => [5, 3, 2].includes(id);
   const entry = (id: number): AuditEntry => ({
