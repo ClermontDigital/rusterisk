@@ -16,7 +16,7 @@ use super::{
     to_the_end,
 };
 use crate::{
-    db::{Caller, Db, DbError, Device, Extension, Line, Office, Removed},
+    db::{Caller, Db, DbError, Device, Extension, Line, NobodyRings, Office, Removed},
     time::rfc3339,
     types::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -55,6 +55,9 @@ pub struct StatusView {
     ignored_settings: Vec<&'static str>,
     /// The lines with a password that nobody can read any more. Null while nobody knows.
     line_password: Option<Vec<LineNameView>>,
+    /// The lines on which nobody can be rung when emergency services call back, because the
+    /// extension for that has no phone. Null while nobody knows.
+    callback_without_phone: Option<Vec<NobodyRingsView>>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,
 }
@@ -136,6 +139,23 @@ impl From<Line> for LineNameView {
         Self {
             id: line.id.0,
             name: line.name.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct NobodyRingsView {
+    id: u32,
+    name: String,
+    extension: String,
+}
+
+impl From<NobodyRings> for NobodyRingsView {
+    fn from(it: NobodyRings) -> Self {
+        Self {
+            id: it.line.0,
+            name: it.name,
+            extension: it.extension,
         }
     }
 }
@@ -287,6 +307,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     let offices = state.db.offices().await.unwrap_or_default();
     let lines = state.db.lines_without_password().await.ok();
     let line_password = lines.map(|lines| lines.into_iter().map(LineNameView::from).collect());
+    let nobody_rings = state.db.callbacks_without_phone().await.ok();
+    let callback_without_phone =
+        nobody_rings.map(|lines| lines.into_iter().map(NobodyRingsView::from).collect());
     let voicemail = state.voicemail.health();
     let problems = state.engine.problems().into_iter();
     let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
@@ -324,6 +347,7 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         },
         ignored_settings: state.ignored_settings.clone(),
         line_password,
+        callback_without_phone,
         problems: problems.collect(),
     }))
 }

@@ -147,12 +147,21 @@ pub async fn add_new(db: &Db, line: NewLine) -> Result<Made, DbError> {
 }
 
 async fn change_to(db: &Db, line: TrunkId, to: LineChange) -> Result<Changed, DbError> {
-    let to = Box::new(to);
-    make(db, &Change::ChangeLine { line, to }).await
+    let change = Change::ChangeLine {
+        line,
+        to: Box::new(to),
+        without_emergency: false,
+    };
+    make(db, &change).await
 }
 
 pub async fn remove(db: &Db, line: TrunkId, with_numbers: bool) -> Result<Changed, DbError> {
-    make(db, &Change::RemoveLine { line, with_numbers }).await
+    let change = Change::RemoveLine {
+        line,
+        with_numbers,
+        without_emergency: true,
+    };
+    make(db, &change).await
 }
 
 pub fn why<T: std::fmt::Debug>(refused: Result<T, DbError>) -> LineError {
@@ -789,6 +798,7 @@ async fn a_password_stays_until_there_is_another_one() {
     let later = Change::ChangeLine {
         line: id,
         to: Box::new(user.clone()),
+        without_emergency: false,
     };
     let changed = make_at(&db, &later, at(60)).await.unwrap();
     assert_eq!(
@@ -811,8 +821,12 @@ async fn a_password_stays_until_there_is_another_one() {
             register: false,
             ..sign_in("0755501235", Some(new))
         }));
-        let to = Box::new(to);
-        let changed = make_at(&db, &Change::ChangeLine { line: id, to }, at(90)).await;
+        let change = Change::ChangeLine {
+            line: id,
+            to: Box::new(to),
+            without_emergency: false,
+        };
+        let changed = make_at(&db, &change, at(90)).await;
         let changed = changed.unwrap();
         assert_eq!(fields(&changed), [(What::Password, None, None)], "{new}");
         assert_eq!(password(&db).await, Some(secret(new)));

@@ -3,7 +3,7 @@
 //! fails when the server says something that it should not.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -12,12 +12,12 @@ use std::{
 };
 
 use ::types::{
-    CallId, DeviceId, ExtensionId, JournalId, PhoneModel, Timestamp, Where,
+    CallId, DeviceId, ExtensionId, JournalId, OfficeId, PhoneModel, Timestamp, Where,
     limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
 };
 use link::{
     Allow, Broken, EmergencyState, EngineStatus, Entry, Event, FORMAT, OfficeStatus, Order,
-    PROTOCOL, PhoneStatus, Reader, Site, Store, check,
+    PROTOCOL, PhoneStatus, Reader, Site, Store, Trunk, check,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -798,8 +798,21 @@ impl State {
         if phones(old) > 0 && phones(new) == 0 && !allow.remove_all_phones {
             problems.push(problem("site", "This would remove every phone."));
         }
+        if !allow.remove_emergency {
+            for office in with_route(old).difference(&with_route(new)) {
+                let what = "the last route to emergency services of office";
+                let rule = format!("This would remove {what} {office}.");
+                problems.push(problem("site", &rule));
+            }
+        }
         problems
     }
+}
+
+fn with_route(site: &Site) -> BTreeSet<OfficeId> {
+    let has_one = |line: &&Trunk| site.emergency.iter().any(|it| it.trunk == line.id);
+    let lines = site.trunks.iter().filter(has_one);
+    lines.map(|line| line.office).collect()
 }
 
 /// Where a phone is that is signed in.

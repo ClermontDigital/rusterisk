@@ -15,8 +15,13 @@ use super::{
     mail::insert_line_notice,
     numbers::{NewNumbers, NumbersChange, add_numbers, change_numbers, remove_numbers},
     offices::office,
+    routes::{Emergency, Routes, WhyNoRoute, change_callback},
+    sent::ROUTE_REMOVED,
 };
-use crate::{mail::Caretaker, types::AreaCode};
+use crate::{
+    mail::Caretaker,
+    types::{AreaCode, ExtensionNumber},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
@@ -28,11 +33,26 @@ pub enum Change {
     ChangeLine {
         line: TrunkId,
         to: Box<LineChange>,
+        /// It may be the last one with a route to emergency services in an office, and go to
+        /// another one.
+        without_emergency: bool,
     },
     RemoveLine {
         line: TrunkId,
         /// Its numbers go too. Without this, it can only have its main number.
         with_numbers: bool,
+        /// It may be the last one with a route to emergency services in its office.
+        without_emergency: bool,
+    },
+    /// Who is rung when emergency services call back. So calls to them try this line first.
+    SetRoute {
+        line: TrunkId,
+        callback: ExtensionNumber,
+    },
+    RemoveRoute {
+        line: TrunkId,
+        /// It may be the last one of an office.
+        without_emergency: bool,
     },
     /// All lines, in the order in which calls try them.
     OrderLines(Vec<TrunkId>),
@@ -54,6 +74,8 @@ pub struct Changed {
     pub fields: Vec<Field>,
     /// How many extensions and phones can call outside with the first line, once it is used.
     pub can_call_outside: Option<(i64, i64)>,
+    /// What it means for calls to emergency services, if anything.
+    pub emergency: Option<Emergency>,
     pub made: Option<Made>,
 }
 
@@ -101,6 +123,8 @@ pub enum What {
     Calls,
     MinutesADay,
     Callback,
+    /// Those that have a line with a route to emergency services. Only if one has lost it.
+    EmergencyOffices,
     /// Of the main number.
     Target,
     /// Of the numbers that this is about.
@@ -134,6 +158,7 @@ impl What {
             Self::Calls => "calls",
             Self::MinutesADay => "minutes_a_day",
             Self::Callback => "callback",
+            Self::EmergencyOffices => "emergency_offices",
             Self::Target | Self::Targets => "target",
             Self::Line => "line",
             Self::Numbers => "numbers",
@@ -165,6 +190,7 @@ impl What {
             Self::Calls => "Calls at once",
             Self::MinutesADay => "Minutes a day on this line",
             Self::Callback => "Rung when emergency services call back",
+            Self::EmergencyOffices => "Offices with a line for calls to emergency services",
             Self::Target => "Calls to the main number go to",
             Self::Targets => "Calls to them go to",
             Self::Line => "Line",
@@ -186,6 +212,7 @@ impl Changed {
             numbers: Vec::new(),
             fields: Vec::new(),
             can_call_outside: None,
+            emergency: None,
             made: None,
         }
     }
@@ -238,6 +265,7 @@ impl DbError {
             | Self::NoSuchMember(_)
             | Self::NoSuchTarget
             | Self::InUse(_)
+            | Self::LastRoute { .. }
             | Self::Line(_)
             | Self::TooManyDevices
             | Self::LastAccount
@@ -258,7 +286,63 @@ impl DbError {
 }
 
 impl Change {
+    /// Makes it, unless an office would lose its last route to emergency services and nobody has
+    /// said that this is meant.
     pub(super) async fn make(
+        &self,
+        connection: &mut SqliteConnection,
+        given: &Given<'_>,
+    ) -> Result<Changed, DbError> {
+        let before = Routes::read(connection).await?;
+        let mut changed = self.make_alone(connection, given).await?;
+        let after = Routes::read(connection).await?;
+        changed.emergency = before.until(&after);
+        let lost = changed.emergency.iter().flat_map(|it| &it.offices);
+        let lost: Vec<_> = lost.cloned().collect();
+        if lost.is_empty() {
+            return Ok(changed);
+        }
+        let (why, is_meant) = self.may_end_routes();
+        if !is_meant {
+            return Err(DbError::LastRoute { why, offices: lost });
+        }
+        // The engine hears with the next site that this is no accident.
+        sqlx::query(ROUTE_REMOVED).execute(connection).await?;
+        let names = |routes: &Routes| {
+            let offices = routes.offices().into_iter();
+            let names: Vec<_> = offices.map(|(_, name)| name).collect();
+            (!names.is_empty()).then(|| names.join(", "))
+        };
+        changed.note(What::EmergencyOffices, names(&before), names(&after));
+        Ok(changed)
+    }
+
+    /// How this can take the last route away from an office, and whether somebody has said that it
+    /// may.
+    fn may_end_routes(&self) -> (WhyNoRoute, bool) {
+        match self {
+            Self::ChangeLine {
+                without_emergency, ..
+            } => (WhyNoRoute::LineMoved, *without_emergency),
+            Self::RemoveLine {
+                without_emergency, ..
+            } => (WhyNoRoute::LineRemoved, *without_emergency),
+            Self::RemoveRoute {
+                without_emergency, ..
+            } => (WhyNoRoute::RouteRemoved, *without_emergency),
+            // None of these can do that.
+            Self::AreaCode { .. }
+            | Self::AddLine(_)
+            | Self::SetRoute { .. }
+            | Self::OrderLines(_)
+            | Self::Limits(_)
+            | Self::AddNumbers(_)
+            | Self::ChangeNumbers(_)
+            | Self::RemoveNumbers(_) => (WhyNoRoute::RouteRemoved, false),
+        }
+    }
+
+    async fn make_alone(
         &self,
         connection: &mut SqliteConnection,
         given: &Given<'_>,
@@ -266,10 +350,14 @@ impl Change {
         match self {
             Self::AreaCode { office, to } => change_area_code(connection, *office, *to).await,
             Self::AddLine(new) => add_line(connection, given, new).await,
-            Self::ChangeLine { line, to } => change_line(connection, given, *line, to).await,
-            Self::RemoveLine { line, with_numbers } => {
-                remove_line(connection, *line, *with_numbers).await
+            Self::ChangeLine { line, to, .. } => change_line(connection, given, *line, to).await,
+            Self::RemoveLine {
+                line, with_numbers, ..
+            } => remove_line(connection, *line, *with_numbers).await,
+            Self::SetRoute { line, callback } => {
+                change_callback(connection, *line, Some(callback)).await
             }
+            Self::RemoveRoute { line, .. } => change_callback(connection, *line, None).await,
             Self::OrderLines(order) => order_lines(connection, order).await,
             Self::Limits(to) => change_limits(connection, given.rules, to).await,
             Self::AddNumbers(new) => add_numbers(connection, given, new).await,

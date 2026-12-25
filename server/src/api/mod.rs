@@ -334,6 +334,18 @@ fn routes() -> Routes {
             lines::delete,
         )
         .add(Admin, Method::PUT, "/api/v1/lines/{id}/name", lines::rename)
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/lines/{id}/emergency",
+            lines::set_route,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/lines/{id}/emergency",
+            lines::remove_route,
+        )
         .add(Admin, Method::GET, "/api/v1/numbers", numbers::list)
         .add(Confirmed, Method::POST, "/api/v1/numbers", numbers::create)
         .add(Confirmed, Method::PATCH, "/api/v1/numbers", numbers::change)
@@ -405,6 +417,7 @@ fn routes() -> Routes {
         .add(Anyone, Method::GET, "/numbers", web::page)
         .add(Anyone, Method::GET, "/lines", web::page)
         .add(Anyone, Method::GET, "/lines/{line}", web::page)
+        .add(Anyone, Method::GET, "/emergency", web::page)
         .add(Anyone, Method::GET, "/activity", web::page)
         .add(Anyone, Method::GET, "/account", web::page)
         .add(Anyone, Method::GET, "/pair", web::page)

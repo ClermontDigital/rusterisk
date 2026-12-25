@@ -24,7 +24,9 @@ use tracing::{error, warn};
 
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{
-    db::{Changed, DbError, LineError, Place, Taken, Use, User, Why},
+    db::{
+        Changed, DbError, Emergency, LineError, NoRoute, Place, Taken, Use, User, Why, WhyNoRoute,
+    },
     mail::MailTrouble,
     signin::passwords::HashError,
     types::Invalid,
@@ -257,6 +259,13 @@ impl ApiError {
         StatusCode::CONFLICT,
         "in_use",
         "Something else still needs this. Change that first.",
+    );
+    /// Whoever means it says so with `without_emergency`.
+    pub const LAST_ROUTE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "last_route",
+        "This takes away the last route for calls to emergency services of an office. Nothing was \
+         changed.",
     );
     pub const TOO_MANY_DEVICES: Self = Self::new(
         StatusCode::CONFLICT,
@@ -545,6 +554,7 @@ impl From<DbError> for ApiError {
             DbError::NoSuchMember(_) => Self::INVALID_MEMBER,
             DbError::NoSuchTarget => Self::INVALID_TARGET,
             DbError::InUse(_) => Self::IN_USE,
+            DbError::LastRoute { .. } => Self::LAST_ROUTE,
             DbError::Line(error) => refused_line(error).error,
             DbError::LastAccount => Self::LAST_ACCOUNT,
             DbError::NotLetIn => Self::UNAUTHORIZED,
@@ -633,14 +643,17 @@ impl Detailed {
 
     /// Everything is right, and this is what would happen.
     pub fn confirm_needed(changed: &Changed) -> Self {
-        let error = Self::from(ApiError::CONFIRM_NEEDED);
-        match changed.can_call_outside {
-            Some((extensions, phones)) => {
-                let who = json!({ "extensions": extensions, "phones": phones });
-                error.with("can_call_outside", who)
-            }
-            None => error,
+        let mut error = Self::from(ApiError::CONFIRM_NEEDED);
+        if let Some((extensions, phones)) = changed.can_call_outside {
+            let who = json!({ "extensions": extensions, "phones": phones });
+            error = error.with("can_call_outside", who);
         }
+        if let Some(Emergency { lines, offices }) = &changed.emergency {
+            let offices: Vec<_> = offices.iter().map(without_route).collect();
+            let what = json!({ "lines": lines, "offices": offices });
+            error = error.with("emergency", what);
+        }
+        error
     }
 
     /// Where in the body it is, as that calls it. A place in a list is counted from 0.
@@ -691,6 +704,20 @@ impl From<DbError> for Detailed {
                     .with("used_by", by)
                     .with("more", uses.more)
             }
+            DbError::LastRoute { why, offices } => {
+                let why = match why {
+                    WhyNoRoute::RouteRemoved => "route_removed",
+                    WhyNoRoute::LineRemoved => "line_removed",
+                    WhyNoRoute::LineMoved => "line_moved",
+                };
+                let offices = offices.iter().map(|office| {
+                    let mut office = without_route(office);
+                    office["kind"] = json!("office");
+                    office["why"] = json!(why);
+                    office
+                });
+                Self::from(ApiError::LAST_ROUTE).with("offices", offices.collect::<Vec<_>>())
+            }
             DbError::Line(error) => refused_line(error),
             error => ApiError::from(error).into(),
         }
@@ -737,6 +764,16 @@ fn refused_line(error: LineError) -> Detailed {
         LineError::Limits => field(ApiError::INVALID_LIMIT, "limits"),
         LineError::Order => field(ApiError::INVALID_ORDER, "lines"),
     }
+}
+
+fn named(id: u32, name: &str) -> Value {
+    json!({ "id": id, "name": name })
+}
+
+/// An office, and the one whose number emergency services see from now on. Null: there is no line.
+fn without_route(NoRoute { id, name, shown }: &NoRoute) -> Value {
+    let shown = shown.as_ref().map(|(id, name)| named(id.0, name));
+    json!({ "id": id.0, "name": name, "shown": shown })
 }
 
 fn in_use_by(used: &Use) -> Value {

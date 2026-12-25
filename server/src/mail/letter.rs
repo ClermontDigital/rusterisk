@@ -11,7 +11,7 @@ use jiff::tz::TimeZone;
 use crate::{
     certificates::{Front, Refusal, Trouble},
     config::Config,
-    db::{Action, Changed, Field, Message, Removed, What},
+    db::{Action, Changed, Emergency, Field, Message, NoRoute, NobodyRings, Removed, What},
     engine::{InUse, LinkTrouble, SetAside, Sign},
     shut::{NO_FOLDER, Waits},
     time::{local_date, local_day, local_minute},
@@ -322,6 +322,20 @@ impl Caretaker {
                     ),
                 )
             }
+            Warning::CallbackWithoutPhone(lines) => {
+                let line =
+                    |it: &NobodyRings| format!("- {}: extension {}\n", it.name, it.extension);
+                let lines: String = lines.iter().map(line).collect();
+                (
+                    "No phone rings when emergency services call back",
+                    format!(
+                        "On these phone lines, the extension that is to be rung when emergency \
+                         services call back has no phone:\n\n{lines}\n\
+                         Its last phone was removed, or it never had one. Add a phone to it, or \
+                         choose another extension on the page \"Calls to 000\".\n\n"
+                    ),
+                )
+            }
         };
         text += "This mail comes once a day until then.\n";
         Letter {
@@ -544,10 +558,11 @@ impl Caretaker {
             )
         });
         let who = who.unwrap_or_default();
+        let emergency = about_emergency(changed);
         let mut text = format!(
             "The account {by} has {what} on {now}, from the address {address}. {introduced}\n\n\
              {numbers}{fields}\n\
-             {which}{who}\
+             {which}{emergency}{who}\
              It was confirmed with the password and a code. If you did not expect this, ask the \
              person with this account. If it was not them, somebody else can sign in as them. Then \
              somebody on the machine runs the command \"rusterisk-server reset-account {by}\", \
@@ -584,9 +599,58 @@ impl Caretaker {
     }
 }
 
+/// What it means for calls to emergency services.
+fn about_emergency(changed: &Changed) -> String {
+    let Some(Emergency { lines, offices }) = &changed.emergency else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for NoRoute { id, name, shown } in offices {
+        text += &match shown {
+            None => format!(
+                "There is no phone line any more for calls to emergency services from {name}. In \
+                 an emergency, call from a mobile phone.\n\n"
+            ),
+            Some((line_of, _)) if line_of == id => format!(
+                "{name} still has a phone line, but none that says who is rung when emergency \
+                 services call back.\n\n"
+            ),
+            Some((_, other)) => format!(
+                "{name} has no phone line of its own any more. When somebody there calls emergency \
+                 services, they see a number of {other}, and may go to that address.\n\n"
+            ),
+        };
+    }
+    let is_gone = matches!(
+        changed.action,
+        Action::RemoveLine | Action::RemoveEmergencyRoute
+    );
+    if !lines.is_empty() && !is_gone {
+        text += &format!(
+            "Calls to emergency services are to go over these phone lines first: {}. Nobody has \
+             seen whether they get through after this change. Never try it by calling them.\n\n",
+            lines.join(", ")
+        );
+    }
+    text
+}
+
 /// The subject of the mail about it, and what somebody has done. What can cost more than before has
 /// a subject of its own.
 fn what_changed(changed: &Changed) -> (String, String) {
+    let (subject, what) = what_was_done(changed);
+    let lost = changed.emergency.iter().flat_map(|it| &it.offices);
+    let lost: Vec<_> = lost.map(|office| office.name.as_str()).collect();
+    if lost.is_empty() {
+        return (subject, what);
+    }
+    // Whatever else is new, this comes first.
+    let names = lost.join(", ");
+    let subject = format!("An office has no route for calls to emergency services: {names}");
+    (subject, what)
+}
+
+fn what_was_done(changed: &Changed) -> (String, String) {
     let line = changed.line.as_ref().map_or("", |line| &line.name);
     let office = changed.office.as_ref().map_or("", |(_, name)| name);
     let is_new = |what| changed.fields.iter().any(|field| field.what == what);
@@ -614,6 +678,14 @@ fn what_changed(changed: &Changed) -> (String, String) {
             };
             (subject, format!("changed the phone line {line}"))
         }
+        Action::SetEmergencyRoute => (
+            format!("Who is rung when emergency services call back is new: {line}"),
+            format!("said who is rung when emergency services call back on the phone line {line}"),
+        ),
+        Action::RemoveEmergencyRoute => (
+            format!("A route for calls to emergency services was removed: {line}"),
+            format!("removed the route for calls to emergency services of the phone line {line}"),
+        ),
         Action::OrderLines => (
             "The order of the phone lines was changed".into(),
             "changed the order in which calls to the outside try the phone lines".into(),
@@ -696,6 +768,8 @@ fn caller(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use std::time::UNIX_EPOCH;
+
+    use ::types::TrunkId;
 
     use super::*;
     use crate::{
@@ -883,6 +957,29 @@ mod tests {
             "calls to emergency services may not get through",
             "emergency, call from a mobile phone",
             "Put the file back",
+            "once a day",
+        ] {
+            assert!(letter.text.contains(part), "{part:?}: {}", letter.text);
+        }
+    }
+
+    #[test]
+    fn nobody_is_there_when_emergency_services_call_back() {
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: None,
+            zone: TimeZone::UTC,
+        };
+        let line = |id, name: &str, extension: &str| NobodyRings {
+            line: TrunkId(id),
+            name: name.into(),
+            extension: extension.into(),
+        };
+        let lines = vec![line(1, "Reception", "101"), line(2, "Sales", "102")];
+        let letter = caretaker.warning(&Warning::CallbackWithoutPhone(lines));
+        for part in [
+            "\n- Reception: extension 101\n- Sales: extension 102\n",
+            "Add a phone to it, or choose another extension",
             "once a day",
         ] {
             assert!(letter.text.contains(part), "{part:?}: {}", letter.text);

@@ -120,8 +120,11 @@ async fn a_line_is_added_changed_and_removed() {
 
     // Without a confirmation, it only says what would happen.
     let asked = alice.call(&test, "POST", LINES, first()).await;
-    let who = json!({"extensions": 2, "phones": 2});
-    let expected = json!({"code": "confirm_needed", "can_call_outside": who});
+    let expected = json!({
+        "code": "confirm_needed",
+        "can_call_outside": {"extensions": 2, "phones": 2},
+        "emergency": {"lines": ["Reception"], "offices": []},
+    });
     assert_eq!(asked.refusal(), (403, expected));
     assert_eq!(list(&test, &mut alice).await, empty);
 
@@ -192,7 +195,8 @@ async fn a_line_is_added_changed_and_removed() {
     line["name"] = json!("Front desk");
     assert_eq!(list(&test, &mut alice).await["items"], json!([line]));
 
-    let done = confirmed(&test, &mut alice, "DELETE", &path, &json!({})).await;
+    let meant = json!({"without_emergency": true});
+    let done = confirmed(&test, &mut alice, "DELETE", &path, &meant).await;
     assert_eq!((done.status, done.json()), (200, changed()));
     assert_eq!(list(&test, &mut alice).await, empty);
 
@@ -548,6 +552,16 @@ async fn whatever_is_wrong_with_a_line_is_named() {
             ("DELETE", format!("{LINES}/{unknown}"), nothing()),
             (
                 "PUT",
+                format!("{LINES}/{unknown}/emergency"),
+                json!({"callback": "101"}),
+            ),
+            (
+                "DELETE",
+                format!("{LINES}/{unknown}/emergency"),
+                json!({"without_emergency": true}),
+            ),
+            (
+                "PUT",
                 format!("{LINES}/{unknown}/name"),
                 json!({"name": "x"}),
             ),
@@ -722,6 +736,142 @@ async fn lines_have_an_order_and_the_site_has_limits() {
     assert_eq!(gone.refusal(), (409, expected));
 }
 
+/// Nobody ever hears here that such a call gets through.
+#[tokio::test]
+async fn somebody_is_rung_when_emergency_services_call_back() {
+    let (test, mut alice) = office().await;
+    let mut line = first();
+    line["callback"] = Value::Null;
+    let id = confirmed(&test, &mut alice, "POST", LINES, &line)
+        .await
+        .json()["id"]
+        .clone();
+    let line = format!("{LINES}/{id}");
+    let route = format!("{line}/emergency");
+    let now = async |alice: &mut Person| {
+        let item = list(&test, alice).await["items"][0].clone();
+        (item["callback"].clone(), item["emergency_missing"].clone())
+    };
+    let status = async |alice: &mut Person| {
+        let status = alice.call(&test, "GET", "/api/v1/status", Value::Null);
+        status.await.json()["callback_without_phone"].clone()
+    };
+    let missing = |what: &[&str]| json!([&["not_used_yet"], what, &["proof"]].concat());
+    assert_eq!(now(&mut alice).await, (Value::Null, missing(&["route"])));
+
+    let unknown = json!({"code": "invalid_callback", "field": "callback"});
+    let body = || json!({"code": "invalid_body"});
+    for (method, sent, expected) in [
+        ("PUT", json!({"callback": "999"}), unknown.clone()),
+        ("PUT", json!({"callback": "x"}), unknown),
+        ("PUT", json!({"callback": null}), body()),
+        ("PUT", json!({}), body()),
+        ("PUT", json!({"callback": "101", "name": "x"}), body()),
+        ("DELETE", json!({"without_emergency": "yes"}), body()),
+        ("DELETE", json!({"callback": "101"}), body()),
+    ] {
+        let refused = alice.call(&test, method, &route, sent.clone()).await;
+        assert_eq!(refused.refusal(), (400, expected), "{method} {sent}");
+    }
+
+    let to = |callback: &str| json!({"callback": callback});
+    let asked = alice.call(&test, "PUT", &route, to("102")).await;
+    let expected = json!({
+        "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": []},
+    });
+    assert_eq!(asked.refusal(), (403, expected));
+    assert_eq!(now(&mut alice).await.0, Value::Null);
+    let done = confirmed(&test, &mut alice, "PUT", &route, &to("102")).await;
+    assert_eq!((done.status, done.json()), (200, changed()));
+    assert_eq!(now(&mut alice).await, (json!("102"), missing(&[])));
+
+    // It may be stolen, so it can go all the same.
+    assert_eq!(status(&mut alice).await, json!([]));
+    let extensions = alice
+        .call(&test, "GET", "/api/v1/extensions", Value::Null)
+        .await;
+    let phone = extensions.json()[1]["devices"][0]["username"].clone();
+    let phone = format!("/api/v1/devices/{}", phone.as_str().unwrap());
+    let gone = alice.call(&test, "DELETE", &phone, Value::Null).await;
+    assert!(gone.applied());
+    let expected = (json!("102"), missing(&["callback_has_no_phone"]));
+    assert_eq!(now(&mut alice).await, expected);
+    let nobody = json!([{"id": id, "name": "Reception", "extension": "102"}]);
+    assert_eq!(status(&mut alice).await, nobody);
+    let done = confirmed(&test, &mut alice, "PUT", &route, &to("101")).await;
+    assert_eq!(done.status, 200, "{done:?}");
+    assert_eq!(status(&mut alice).await, json!([]));
+
+    let home = json!({"id": 1, "name": "Office"});
+    let lost = |why: &str, shown: &Value| {
+        json!({
+            "code": "last_route",
+            "offices": [
+                {"kind": "office", "id": 1, "name": "Office", "why": why, "shown": shown},
+            ],
+        })
+    };
+    for (path, why, shown) in [
+        (&route, "route_removed", &home),
+        (&line, "line_removed", &Value::Null),
+    ] {
+        for sent in [json!({}), json!({"without_emergency": false})] {
+            let refused = alice.call(&test, "DELETE", path, sent).await;
+            assert_eq!(refused.refusal(), (409, lost(why, shown)));
+        }
+        let meant = json!({"without_emergency": true});
+        let asked = alice.call(&test, "DELETE", path, meant).await;
+        let offices = json!([{"id": 1, "name": "Office", "shown": shown}]);
+        let expected = json!({
+            "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": offices},
+        });
+        assert_eq!(asked.refusal(), (403, expected));
+    }
+    let meant = json!({"without_emergency": true});
+    let done = confirmed(&test, &mut alice, "DELETE", &route, &meant).await;
+    assert_eq!((done.status, done.json()), (200, changed()));
+    assert_eq!(now(&mut alice).await, (Value::Null, missing(&["route"])));
+    // Now there is no route left that the line could take with it.
+    let done = confirmed(&test, &mut alice, "DELETE", &line, &json!({})).await;
+    assert_eq!(done.status, 200, "{done:?}");
+
+    let record = alice.call(&test, "GET", "/api/v1/audit", Value::Null).await;
+    let record = record.json()["entries"].clone();
+    let entry = |n: usize| ["action", "line", "office", "changes"].map(|it| record[n][it].clone());
+    let callback = |from: Value, to: Value| json!({"what": "callback", "from": from, "to": to});
+    let without = json!({"what": "emergency_offices", "from": "Office", "to": null});
+    let expected = [
+        json!("remove_emergency_route"),
+        json!("Reception"),
+        json!("Office"),
+        json!([callback(json!("101"), Value::Null), without]),
+    ];
+    assert_eq!(entry(1), expected);
+    let expected = [
+        json!("set_emergency_route"),
+        json!("Reception"),
+        json!("Office"),
+        json!([callback(json!("102"), json!("101"))]),
+    ];
+    assert_eq!(entry(2), expected);
+
+    let sql = "SELECT subject FROM mail_notices WHERE about_lines = 1 ORDER BY id";
+    let mut database = crate::people::database(&test).await;
+    let subjects: Vec<String> = sqlx::query_scalar(sql)
+        .fetch_all(&mut database)
+        .await
+        .unwrap();
+    assert_eq!(
+        subjects[1..],
+        [
+            "Who is rung when emergency services call back is new: Reception",
+            "Who is rung when emergency services call back is new: Reception",
+            "An office has no route for calls to emergency services: Office",
+            "A phone line was removed: Reception",
+        ]
+    );
+}
+
 /// Whoever has only a session, or the token of the first day, opens nothing.
 #[tokio::test]
 async fn nobody_adds_a_line_without_the_settings_or_without_an_account() {
@@ -736,6 +886,8 @@ async fn nobody_adds_a_line_without_the_settings_or_without_an_account() {
         ("POST", LINES),
         ("PATCH", "/api/v1/lines/1"),
         ("DELETE", "/api/v1/lines/1"),
+        ("PUT", "/api/v1/lines/1/emergency"),
+        ("DELETE", "/api/v1/lines/1/emergency"),
         ("PUT", "/api/v1/lines/order"),
         ("PUT", LIMITS),
     ] {
@@ -782,7 +934,8 @@ async fn whoever_looks_after_the_site_reads_of_a_line() {
             200
         );
     }
-    confirmed(&test, &mut alice, "DELETE", &path, &json!({})).await;
+    let meant = json!({"without_emergency": true});
+    confirmed(&test, &mut alice, "DELETE", &path, &meant).await;
 
     let sql = "SELECT subject, text FROM mail_notices WHERE about_lines = 1 ORDER BY id";
     let mut database = crate::people::database(&test).await;
@@ -797,7 +950,7 @@ async fn whoever_looks_after_the_site_reads_of_a_line() {
             "A phone line has a new provider: Reception",
             "Calls to the outside can take more minutes",
             "The limits for calls to the outside were changed",
-            "A phone line was removed: Reception",
+            "An office has no route for calls to emergency services: Office",
         ]
     );
     for (mail, parts) in [
@@ -809,6 +962,7 @@ async fn whoever_looks_after_the_site_reads_of_a_line() {
                 "- Minutes a day on this line: 500\n",
                 "- Calls to the main number go to: extension 101\n",
                 "extensions: 2, phones: 2",
+                "Calls to emergency services are to go over these phone lines first: Reception.",
             ][..],
         ),
         (
@@ -824,7 +978,11 @@ async fn whoever_looks_after_the_site_reads_of_a_line() {
         ),
         (
             6,
-            &["This is gone:\n\n- Server of the provider: sip.another.example\n"],
+            &[
+                "alice has removed the phone line Reception on ",
+                "This is gone:\n\n- Server of the provider: sip.another.example\n",
+                "There is no phone line any more for calls to emergency services from Office.",
+            ],
         ),
     ] {
         for part in parts {

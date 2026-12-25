@@ -7,6 +7,7 @@ use sqlx::Row;
 use super::{
     Action, Db, DbError,
     mail::insert_notice,
+    sent::ROUTE_REMOVED,
     unix_seconds,
     voicemail::{address_from, name_from},
 };
@@ -17,7 +18,7 @@ use crate::{
 
 /// Everything that lets somebody in, apart from what is asked about. Whoever adds a table decides
 /// in the test below whether it belongs here.
-const LETS_IN: [&str; 11] = [
+const LETS_IN: [&str; 12] = [
     "DELETE FROM devices WHERE kind <> 'desk'",
     "DELETE FROM pairing_codes",
     "DELETE FROM recovery_codes",
@@ -31,6 +32,8 @@ const LETS_IN: [&str; 11] = [
     "UPDATE accounts SET password_hash = NULL, totp_secret = NULL, totp_step = 0",
     // What the engine has said is settled with this, and it gets everything anew.
     "UPDATE site SET older_since = NULL, content = NULL",
+    // The copy can have fewer routes to emergency services than the engine, which may be away now.
+    ROUTE_REMOVED,
 ];
 
 /// Who gets the mail about the voicemail of an extension.
@@ -317,6 +320,7 @@ mod tests {
                     "last_group",
                     "last_line",
                     "sent_without_password",
+                    "route_removed",
                 ],
             ),
         ),

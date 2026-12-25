@@ -767,6 +767,72 @@ async fn routes_go_only_from_an_engine_that_uses_no_lines() {
     }
 }
 
+/// A site that has lost one by accident is refused, and the engine keeps its own.
+#[tokio::test]
+async fn an_office_loses_its_last_route_only_when_somebody_has_said_so() {
+    const NOBODY: &str = "UPDATE lines SET callback = NULL";
+    const SOMEBODY: &str =
+        "UPDATE lines SET callback = (SELECT id FROM extensions WHERE number = '101')";
+    const REFUSED: &str = "the last route to emergency services of office 1";
+    let mut setup = Setup::with(QUICK, false).await;
+    setup.fake.uses_lines(true);
+    setup.fake.start_again();
+    setup.store("101").await;
+    setup.store_line(&Vault::new([1; 32])).await;
+    setup
+        .sql(
+            "UPDATE lines SET user = NULL, password = NULL, password_since = NULL, register = NULL",
+        )
+        .await;
+    setup.sql(SOMEBODY).await;
+    assert!(setup.engine.apply().await);
+    let with_route = setup.fake.site().unwrap();
+    let routes = |setup: &Setup| setup.fake.site().unwrap().emergency.len();
+    let allowed = |setup: &Setup| setup.fake.asked().pop().unwrap().1;
+    assert_eq!((routes(&setup), allowed(&setup)), (1, Allow::default()));
+
+    setup.sql(NOBODY).await;
+    setup.engine.update();
+    setup.until_reason(REFUSED).await;
+    assert_eq!((routes(&setup), allowed(&setup)), (1, Allow::default()));
+    // That the data waits says nothing about routes.
+    setup.starts_anew(Some(Waits::NoMachine));
+    setup.until_reason(REFUSED).await;
+    assert!(!allowed(&setup).remove_emergency);
+    assert_eq!(routes(&setup), 1);
+
+    setup.starts_anew(None);
+    setup.sql(SOMEBODY).await;
+    assert!(setup.engine.apply().await);
+    let mark = "UPDATE site SET route_removed = -1";
+    setup.sql(&format!("{NOBODY}; {mark}")).await;
+    assert!(setup.engine.apply().await);
+    let meant = Allow {
+        remove_emergency: true,
+        ..Allow::default()
+    };
+    assert_eq!((routes(&setup), allowed(&setup)), (0, meant));
+    // The engine has it now, so whatever comes next is an accident again.
+    assert!(setup.add("102").await);
+    assert_eq!(allowed(&setup), Allow::default());
+
+    // It goes back to an older site, while this server is away as well.
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.has(Some(with_route));
+    setup.starts_anew(None);
+    setup.fake.start_again();
+    until(|| async { (routes(&setup) == 0).then_some(()) }).await;
+    assert_eq!(allowed(&setup), meant);
+
+    setup.sql(SOMEBODY).await;
+    assert!(setup.engine.apply().await);
+    setup.sql(NOBODY).await;
+    setup.engine.update();
+    setup.until_reason(REFUSED).await;
+    assert_eq!((routes(&setup), allowed(&setup)), (1, Allow::default()));
+}
+
 /// The key is read when this server starts. While it is gone, everything else goes on, and once it
 /// is back, the engine gets the password without a change that somebody makes.
 #[tokio::test]

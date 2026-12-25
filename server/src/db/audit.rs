@@ -123,6 +123,9 @@ pub enum Action {
     /// Nobody has to confirm that.
     RenameLine,
     RemoveLine,
+    /// Who is rung when emergency services call back.
+    SetEmergencyRoute,
+    RemoveEmergencyRoute,
     OrderLines,
     /// What can be called, and for how long.
     ChangeLimits,
@@ -173,6 +176,8 @@ impl Action {
             Self::ChangeLine => "change_line",
             Self::RenameLine => "rename_line",
             Self::RemoveLine => "remove_line",
+            Self::SetEmergencyRoute => "set_emergency_route",
+            Self::RemoveEmergencyRoute => "remove_emergency_route",
             Self::OrderLines => "order_lines",
             Self::ChangeLimits => "change_limits",
             Self::AddNumbers => "add_numbers",
@@ -196,6 +201,8 @@ impl Action {
             | Self::AddLine
             | Self::ChangeLine
             | Self::RemoveLine
+            | Self::SetEmergencyRoute
+            | Self::RemoveEmergencyRoute
             | Self::OrderLines
             | Self::ChangeLimits
             | Self::AddNumbers
