@@ -36,7 +36,7 @@ async fn the_web_pages_are_tested_with_what_this_server_answers() {
     }
 }
 
-const NAMED_BY_TIME: [&str; 5] = ["id", "group", "group_id", "lines", "line_id"];
+const NAMED_BY_TIME: [&str; 6] = ["id", "group", "group_id", "line", "lines", "line_id"];
 
 /// Everything that differs each time becomes the same.
 fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
@@ -102,6 +102,7 @@ async fn answers() -> Value {
     all.extend(about_groups().await);
     let (lines, no_password) = about_lines().await;
     all.extend(lines);
+    all.extend(about_numbers().await);
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
     statuses.push(("held", about_a_held_database().await));
@@ -383,6 +384,64 @@ async fn about_lines() -> (Answers, Value) {
         ),
     ];
     (all, no_password)
+}
+
+/// Three numbers of one line, what is refused about one, and what is written down about them.
+async fn about_numbers() -> Answers {
+    const NUMBERS: &str = "/api/v1/numbers";
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    let line = confirmed(&test, &mut anna, "POST", LINES, first()).await["id"].clone();
+    let to = |extension: &str| json!({"kind": "extension", "extension": extension});
+    let messages = json!({"kind": "messages", "extension": "102"});
+    let number = |number: &str, name: Option<&str>, target: &Value| json!({"number": number, "name": name, "target": target});
+    let add = |numbers: &[Value]| json!({"line": line, "numbers": numbers});
+    let main = json!(["+61755501234"]);
+
+    let mut refused = Vec::new();
+    for (method, body) in [
+        ("POST", add(&[])),
+        ("POST", add(&[number("12", None, &to("101"))])),
+        ("POST", add(&[number("07 5550 1234", None, &to("101"))])),
+        ("POST", add(&[number("07 5550 1235", None, &to("999"))])),
+        ("PATCH", json!({"numbers": ["+61755501299"]})),
+        ("DELETE", json!({"numbers": main})),
+    ] {
+        let answer = anna.call(&test, method, NUMBERS, body).await;
+        assert!(matches!(answer.status, 400 | 404 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+
+    let two = add(&[
+        number("07 5550 1235", Some("Repairs"), &messages),
+        number("1300 975 707", None, &json!({"kind": "closed"})),
+    ]);
+    let added = confirmed(&test, &mut anna, "POST", NUMBERS, two).await;
+    let all = read(&test, &mut anna, "numbers").await;
+    let mut entries = vec![newest_entry(&test, &mut anna).await];
+    let both = json!(["+61755501235", "+611300975707"]);
+    let closed = json!({"numbers": both, "target": {"kind": "not_in_use"}});
+    let changed = confirmed(&test, &mut anna, "PATCH", NUMBERS, closed).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let path = format!("{NUMBERS}/+61755501235/name");
+    let name = json!({"name": null});
+    let renamed = good(anna.call(&test, "PUT", &path, name).await);
+    entries.push(newest_entry(&test, &mut anna).await);
+    let gone = json!({"numbers": both});
+    let removed = confirmed(&test, &mut anna, "DELETE", NUMBERS, gone).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    vec![
+        ("GET numbers", all),
+        ("POST numbers", added),
+        ("PATCH numbers", changed),
+        ("PUT numbers/+61755501235/name", renamed),
+        ("DELETE numbers", removed),
+        ("errors about numbers", refused.into()),
+        ("audit entries of numbers", entries.into()),
+    ]
 }
 
 /// Every way in which a call to emergency services can end, one from a time that is still to come,
