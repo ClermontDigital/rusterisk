@@ -15,6 +15,7 @@ mod connections;
 mod extensions;
 mod groups;
 mod hostile;
+mod lines;
 mod log;
 mod offices;
 mod pairing;

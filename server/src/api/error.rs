@@ -24,7 +24,7 @@ use tracing::{error, warn};
 
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{
-    db::{DbError, Taken, Use, User, Why},
+    db::{Changed, DbError, LineError, Place, Taken, Use, User, Why},
     mail::MailTrouble,
     signin::passwords::HashError,
     types::Invalid,
@@ -120,6 +120,117 @@ impl ApiError {
         StatusCode::BAD_REQUEST,
         "invalid_target",
         "A call that nobody takes can go to an extension or to a group that exists, or it ends.",
+    );
+    /// The same for a number of the public network, which can also lead to a sentence.
+    pub const INVALID_NUMBER_TARGET: Self = Self {
+        message: "A call to a number can go to an extension, to its messages or to a group, if that \
+                  exists, or the number is closed or not in use.",
+        ..Self::INVALID_TARGET
+    };
+    pub const SETTING_MISSING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "setting_missing",
+        "A setting on the machine is missing, and without it nothing can be added or raised that \
+         can cost money. Whoever runs the server has to set it.",
+    );
+    pub const TOO_MANY_MINUTES: Self = Self::new(
+        StatusCode::CONFLICT,
+        "too_many_minutes",
+        "This is more than RUSTERISK_MOST_MINUTES_A_DAY allows on this machine.",
+    );
+    pub const LINES_FULL: Self = Self::new(
+        StatusCode::CONFLICT,
+        "lines_full",
+        "This site has as many lines as it can have. Remove one first.",
+    );
+    pub const NUMBERS_FULL: Self = Self::new(
+        StatusCode::CONFLICT,
+        "numbers_full",
+        "This site has as many numbers as it can have. Remove one first.",
+    );
+    pub const LINE_NAME_EXISTS: Self = Self {
+        message: "There already is a line with this name.",
+        ..Self::NAME_EXISTS
+    };
+    pub const OFFICE_NAME_EXISTS: Self = Self {
+        message: "There already is an office with this name.",
+        ..Self::NAME_EXISTS
+    };
+    pub const LINE_NUMBER_EXISTS: Self = Self {
+        message: "This number is on a line already.",
+        ..Self::NUMBER_EXISTS
+    };
+    pub const INVALID_OFFICE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_office",
+        "There is no such office.",
+    );
+    pub const INVALID_CALLBACK: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_callback",
+        "Emergency services can only call back to an extension that exists.",
+    );
+    pub const NO_AREA_CODE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "no_area_code",
+        "An office with a line needs an area code. Without one, nobody knows where a number with \
+         eight digits is.",
+    );
+    pub const OTHER_AREA_CODE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_area_code",
+        "The office has another area code already.",
+    );
+    pub const INVALID_OUTSIDE_NUMBER: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_number",
+        "This is not a number that a line can have.",
+    );
+    pub const NOT_SHOWABLE: Self = Self {
+        message: "People who are called see the main number, so it cannot begin with 13, 1300, 1800 \
+                  or 190.",
+        ..Self::INVALID_OUTSIDE_NUMBER
+    };
+    pub const NOT_ON_THIS_LINE: Self = Self {
+        message: "The main number has to be one of the numbers on this line.",
+        ..Self::INVALID_OUTSIDE_NUMBER
+    };
+    pub const INVALID_NETWORK: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_network",
+        "No provider can be there.",
+    );
+    pub const INVALID_HOST: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_host",
+        "No provider can be there.",
+    );
+    pub const NEEDS_ADDRESS: Self = Self {
+        message: "A box of the provider in the office needs its address here, and not a name.",
+        ..Self::INVALID_HOST
+    };
+    pub const PRIVATE_NETWORK: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "private_network",
+        "This is in a private network, such as that of an office. Only a provider whose box stands \
+         in the office can be there, and then \"inside\" has to say so.",
+    );
+    pub const TOO_MANY_PRIVATE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "too_many_private",
+        "A box of the provider in the office has 4 addresses at most. Enter those, and not the \
+         whole network.",
+    );
+    pub const INVALID_LIMIT: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_limit",
+        "The first line brings the limits for calls to the outside. Without a line there are none, \
+         and later lines have to leave them out.",
+    );
+    pub const INVALID_ORDER: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_order",
+        "The order has to name each line once.",
     );
     pub const IN_USE: Self = Self::new(
         StatusCode::CONFLICT,
@@ -407,11 +518,13 @@ impl From<DbError> for ApiError {
             DbError::NotFound => Self::NOT_FOUND,
             DbError::TooManyDevices => Self::TOO_MANY_DEVICES,
             DbError::Taken(Taken::Name) => Self::NAME_EXISTS,
+            DbError::Taken(Taken::OfficeName) => Self::OFFICE_NAME_EXISTS,
             DbError::Taken(Taken::ByGroup) => Self::NUMBER_EXISTS,
             DbError::Taken(Taken::ByExtension) => Self::EXTENSION_EXISTS,
             DbError::NoSuchMember(_) => Self::INVALID_MEMBER,
             DbError::NoSuchTarget => Self::INVALID_TARGET,
             DbError::InUse(_) => Self::IN_USE,
+            DbError::Line(error) => refused_line(error).error,
             DbError::LastAccount => Self::LAST_ACCOUNT,
             DbError::NotLetIn => Self::UNAUTHORIZED,
             DbError::InvalidLink => Self::INVALID_LINK,
@@ -492,6 +605,32 @@ impl Detailed {
         Self::from(ApiError::INVALID_TARGET).with("field", "next")
     }
 
+    /// The same for where calls to a number of the public network go.
+    pub fn no_such_number_target(place: Place) -> Self {
+        Self::from(ApiError::INVALID_NUMBER_TARGET).at(place)
+    }
+
+    /// Everything is right, and this is what would happen.
+    pub fn confirm_needed(changed: &Changed) -> Self {
+        let error = Self::from(ApiError::CONFIRM_NEEDED);
+        match changed.can_call_outside {
+            Some((extensions, phones)) => {
+                let who = json!({ "extensions": extensions, "phones": phones });
+                error.with("can_call_outside", who)
+            }
+            None => error,
+        }
+    }
+
+    /// Where in the body it is, as that calls it. A place in a list is counted from 0.
+    pub fn at(self, Place { field, at }: Place) -> Self {
+        let error = self.with("field", field);
+        match at {
+            Some(at) => error.with("at", at),
+            None => error,
+        }
+    }
+
     fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
         self.details.insert(name.into(), value.into());
         self
@@ -518,7 +657,7 @@ impl From<DbError> for Detailed {
             .with("rule", &*rule),
             DbError::Taken(taken) => {
                 let field = match taken {
-                    Taken::Name => "name",
+                    Taken::Name | Taken::OfficeName => "name",
                     Taken::ByGroup | Taken::ByExtension => "number",
                 };
                 Self::from(ApiError::from(DbError::Taken(taken))).with("field", field)
@@ -531,8 +670,46 @@ impl From<DbError> for Detailed {
                     .with("used_by", by)
                     .with("more", uses.more)
             }
+            DbError::Line(error) => refused_line(error),
             error => ApiError::from(error).into(),
         }
+    }
+}
+
+/// Why a line, or what it needs, cannot be like this.
+fn refused_line(error: LineError) -> Detailed {
+    let field = |error: ApiError, field| Detailed::from(error).at(Place::field(field));
+    match error {
+        LineError::SettingMissing(settings) => {
+            Detailed::from(ApiError::SETTING_MISSING).with("settings", settings)
+        }
+        LineError::TooManyMinutes { field, most } => Detailed::from(ApiError::TOO_MANY_MINUTES)
+            .with("field", field)
+            .with("most", most),
+        LineError::LinesFull => ApiError::LINES_FULL.into(),
+        LineError::NumbersFull => ApiError::NUMBERS_FULL.into(),
+        LineError::NameExists => field(ApiError::LINE_NAME_EXISTS, "name"),
+        LineError::NumberExists(place) => Detailed::from(ApiError::LINE_NUMBER_EXISTS).at(place),
+        LineError::NoSuchOffice => field(ApiError::INVALID_OFFICE, "office"),
+        LineError::NoSuchTarget(place) => Detailed::no_such_number_target(place),
+        LineError::NoSuchCallback => field(ApiError::INVALID_CALLBACK, "callback"),
+        LineError::NoAreaCode => field(ApiError::NO_AREA_CODE, "area_code"),
+        LineError::OtherAreaCode => field(ApiError::OTHER_AREA_CODE, "area_code"),
+        LineError::NotANumber(place) => Detailed::from(ApiError::INVALID_OUTSIDE_NUMBER).at(place),
+        LineError::NotShowable => field(ApiError::NOT_SHOWABLE, "main_number"),
+        LineError::NotOnThisLine => field(ApiError::NOT_ON_THIS_LINE, "main_number"),
+        LineError::Nobody(place) => {
+            let error = match place.at {
+                Some(_) => ApiError::INVALID_NETWORK,
+                None => ApiError::INVALID_HOST,
+            };
+            Detailed::from(error).at(place)
+        }
+        LineError::Private(place) => Detailed::from(ApiError::PRIVATE_NETWORK).at(place),
+        LineError::NeedsAddress => field(ApiError::NEEDS_ADDRESS, "server"),
+        LineError::TooManyPrivate => field(ApiError::TOO_MANY_PRIVATE, "networks"),
+        LineError::Limits => field(ApiError::INVALID_LIMIT, "limits"),
+        LineError::Order => field(ApiError::INVALID_ORDER, "lines"),
     }
 }
 
@@ -540,10 +717,15 @@ fn in_use_by(used: &Use) -> Value {
     let (kind, id) = match &used.user {
         User::Extension(number) => ("extension", json!(number)),
         User::Group(id) => ("group", json!(id)),
+        User::Line(id) => ("line", json!(id)),
+        User::Number(number) => ("number", json!(number)),
     };
     let why = match used.why {
         Why::Member => "member",
         Why::Then => "next",
+        Why::Target => "target",
+        Why::Callback => "callback",
+        Why::Line => "line",
     };
     json!({ "kind": kind, "id": id, "name": used.name, "why": why })
 }

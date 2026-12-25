@@ -18,7 +18,9 @@ use super::{
     error::{ApiError, Detailed},
 };
 use crate::{
-    db::{Caller, Change, Proof, Refusal, Saved, SecondFactor, Session, StoredAccount},
+    db::{
+        Caller, Change, Changed, Made, Proof, Refusal, Saved, SecondFactor, Session, StoredAccount,
+    },
     signin::{
         Checks,
         passwords::Place,
@@ -255,11 +257,13 @@ impl<F: DeserializeOwned> FromRequest<AppState> for Asked<F> {
 }
 
 impl Confirmation {
-    /// Makes this change, once the person has proved again who they are.
-    pub async fn save(self, state: &AppState, change: &Change) -> Result<(), Detailed> {
+    /// Makes this change, once the person has proved again who they are. Gives what a new line was
+    /// given.
+    pub async fn save(self, state: &AppState, change: &Change) -> Result<Option<Made>, Detailed> {
         // First, so that a mistake costs no code, and says nothing about one that is wrong.
-        self.try_out(state, change).await?;
-        let presented = self.presented.as_ref().ok_or(ApiError::CONFIRM_NEEDED)?;
+        let changed = self.try_out(state, change).await?;
+        let presented = self.presented.as_ref();
+        let presented = presented.ok_or_else(|| Detailed::confirm_needed(&changed))?;
         let (session, caller) = (&self.session, &self.caller);
         let (signed_in, name) = (Some(session), Some(&session.name));
         let (address, headers) = (caller.address, &self.headers);
@@ -270,10 +274,10 @@ impl Confirmation {
             None => Saved::NotConfirmed,
         };
         match saved {
-            Saved::Done => {
+            Saved::Done(made) => {
                 attempt.settle(true, Refusal::Confirm);
                 state.mailer.look_soon();
-                Ok(())
+                Ok(made)
             }
             Saved::NotConfirmed => {
                 attempt.settle(false, Refusal::Confirm);
@@ -286,11 +290,10 @@ impl Confirmation {
         }
     }
 
-    async fn try_out(&self, state: &AppState, change: &Change) -> Result<(), Detailed> {
+    async fn try_out(&self, state: &AppState, change: &Change) -> Result<Changed, Detailed> {
         let trial = state.trials.one_more(self.session.id.to_hex());
         let _trial = trial.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
-        state.db.try_out(&self.caller, change).await?;
-        Ok(())
+        Ok(state.db.try_out(&self.caller, change).await?)
     }
 }
 

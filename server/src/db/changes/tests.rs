@@ -88,7 +88,7 @@ async fn one_that_is_only_tried_leaves_everything_as_it_was() {
 async fn one_that_is_saved_is_in_the_record_and_in_a_mail() {
     let (_dir, db, by, proof) = setup().await;
     let saved = db.save(&by, &to("07"), &proof, Some(&caretaker())).await;
-    assert!(matches!(saved, Ok(Saved::Done)), "{saved:?}");
+    assert!(matches!(saved, Ok(Saved::Done(_))), "{saved:?}");
     assert_eq!(area_code(&db).await, Some("07"));
 
     let entry = sqlx::query("SELECT * FROM audit WHERE kind = 'line'");
@@ -130,7 +130,7 @@ async fn one_that_changes_nothing_is_no_news() {
         to: None,
     };
     let saved = db.save(&by, &change, &proof, Some(&caretaker())).await;
-    assert!(matches!(saved, Ok(Saved::Done)), "{saved:?}");
+    assert!(matches!(saved, Ok(Saved::Done(_))), "{saved:?}");
     assert_eq!(count(&db, "SELECT count(*) FROM mail_notices").await, 0);
     let entries = "SELECT count(*) FROM audit WHERE kind = 'line'";
     assert_eq!(count(&db, entries).await, 0);
@@ -148,7 +148,7 @@ async fn one_proof_is_good_for_one_change() {
         db.save(&by, &second, &proof, None),
     );
     let is_done = |saved: &Result<Saved, DbError>| match saved {
-        Ok(Saved::Done) => true,
+        Ok(Saved::Done(_)) => true,
         Ok(Saved::NotConfirmed) => false,
         other => panic!("{other:?}"),
     };
@@ -192,7 +192,7 @@ async fn one_that_cannot_be_made_any_more_costs_no_proof() {
     assert!(matches!(saved, Ok(Saved::NotConfirmed)), "{saved:?}");
     for proof in [&proof, &recovery] {
         let saved = db.save(&by, &to("07"), proof, None).await;
-        assert!(matches!(saved, Ok(Saved::Done)), "{saved:?}");
+        assert!(matches!(saved, Ok(Saved::Done(_))), "{saved:?}");
     }
     let wrong = "SELECT wrong_confirmations FROM sessions";
     assert_eq!(count(&db, wrong).await, 0);
@@ -227,7 +227,7 @@ async fn nothing_else_pushes_a_confirmed_change_out_of_the_record_or_the_mail() 
     db.keep.changes = 2;
     let caretaker = caretaker();
     let saved = db.save(&by, &to("07"), &proof, Some(&caretaker)).await;
-    assert!(matches!(saved, Ok(Saved::Done)), "{saved:?}");
+    assert!(matches!(saved, Ok(Saved::Done(_))), "{saved:?}");
     for number in 101..=110 {
         let number = ExtensionNumber::parse(&number.to_string()).unwrap();
         let name = DisplayName::parse("Reception").unwrap();
