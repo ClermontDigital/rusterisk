@@ -254,11 +254,9 @@ impl Message for Input {
             Self::Sound(event) => event.lane(),
             // Nothing that waits is worth beginning any more.
             Self::Stop => Lane::Emergency,
-            Self::Due
-            | Self::Site(_)
-            | Self::ServerHere(_)
-            | Self::Attempts(_)
-            | Self::Drain(_) => Lane::Ordinary,
+            // The next call for help counts after these.
+            Self::Attempts(_) => Lane::Emergency,
+            Self::Due | Self::Site(_) | Self::ServerHere(_) | Self::Drain(_) => Lane::Ordinary,
         }
     }
 }
@@ -384,6 +382,19 @@ mod tests {
         let lane = |lane| (0..3).map(move |n| ready(lane, n));
         let expected: Vec<_> = lane(Lane::Emergency).chain(lane(Lane::Ordinary)).collect();
         assert_eq!(all, expected);
+    }
+
+    #[test]
+    fn calls_for_help_from_before_the_start_count_before_the_next_one() {
+        let (sender, receiver) = queue(&Crowd::default(), || {});
+        let (leg, why) = (leg(Lane::Emergency, 1), Gone::HungUp);
+        let next = Input::Signal(SignalEvent::Gone { leg, why });
+        for input in [Input::Attempts(Vec::new()), next.clone()] {
+            sender.send(input).unwrap();
+        }
+        let first = receiver.next_urgent();
+        assert_eq!(first, Some(Input::Attempts(Vec::new())));
+        assert_eq!(receiver.next_urgent(), Some(next));
     }
 
     /// One thread sends an urgent message and then an ordinary one, while another looks all the time.

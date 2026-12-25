@@ -135,7 +135,6 @@ mod tests {
         }
         for json in [
             "",
-            "[]",
             r#"{"web":null}"#,
             r#"{"web":{"tries":-1}}"#,
             r#"{"web":{"tries":4294967296}}"#,

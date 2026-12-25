@@ -41,7 +41,7 @@ use std::{
 };
 
 use crate::{
-    disk::{AtStart, Disk, Found},
+    disk::{AtStart, Before, Disk, Found},
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
     journal::{Book, Journal},
@@ -69,7 +69,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use types::{DatabaseId, Registration, limits::SERVER_USER};
+use types::{DatabaseId, limits::SERVER_USER};
 
 /// How the program ends if nobody knows what it was asked for.
 const WRONG_USE: u8 = 2;
@@ -333,7 +333,7 @@ struct Engine<R, S, B> {
     socket: UdpSocket,
     ports: Ports,
     link: Link,
-    phones: Vec<Registration>,
+    before: Before,
     disk: Disk,
     journal: Journal,
     used: Used,
@@ -416,7 +416,7 @@ impl Engine<Exchange, Sip, Sound> {
                     .collect(),
                 is_shut,
             },
-            phones: found.phones,
+            before: found.before,
             journal: Journal::new(book, disk.clone()),
             disk,
             used: memory::used,
@@ -478,7 +478,8 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_exchange,
             crowd: crowd.clone(),
             goodbye,
-            were_here: self.phones,
+            before: self.before,
+            has_site: self.link.site.is_some(),
             disk: self.disk.clone(),
             state: network::State::default(),
         };
