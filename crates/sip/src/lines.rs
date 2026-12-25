@@ -144,6 +144,7 @@ pub struct Words {
 pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
     let written = |number: &FullNumber| match line.sends {
         NumberFormat::National => number.national(),
+        NumberFormat::NationalWithoutZero => number.national_without_zero(),
         NumberFormat::International => number.as_str().trim_start_matches('+').to_owned(),
         NumberFormat::InternationalWithPlus => number.as_str().to_owned(),
     };
