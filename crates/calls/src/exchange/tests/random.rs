@@ -968,7 +968,10 @@ impl Town {
             .filter(|(leg, known)| is_theirs(leg, known));
         let has_enough =
             lane == Lane::Ordinary && calls.count() == limits::CALLS_STARTED_PER_DEVICE;
-        if has_enough || self.free(lane) == 0 {
+        if has_enough {
+            return Err(Must::Refuse(Cause::DeviceFull));
+        }
+        if self.free(lane) == 0 {
             return Err(Must::Refuse(Cause::Full));
         }
         Ok(target)
