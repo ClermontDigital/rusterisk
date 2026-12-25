@@ -64,6 +64,9 @@ pub const EMERGENCY_LEGS: usize = 60;
 pub const EMERGENCY_CALLS: usize = 20;
 pub const LEG_BYTES: usize = 512 * KB;
 pub const ROUNDS_WAITING: usize = 20;
+/// How many new sounds of a leg that rings the exchange hears of. The one of the answer always
+/// counts.
+pub const SOUNDS_BEFORE_ANSWER: usize = 8;
 /// Of a device, and of a leg that has none. `BYE` and `CANCEL` are not counted.
 pub const REQUESTS_PER_SECOND: usize = 20;
 pub const PHONES_PER_CALL: usize = 32;
