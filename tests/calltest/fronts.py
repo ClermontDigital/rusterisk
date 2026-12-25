@@ -23,6 +23,9 @@ from .results import WORK, Failed, check, wait_until
 CROWD = 4
 SHARE = [PLACES // CROWD, UNFINISHED // CROWD]
 FULL_FOR = 2  # seconds
+# Then the server lets go of whoever reads nothing, and it is not full any more.
+FULL_WITHIN = 30  # seconds
+LOOKED_WITHIN = 3  # seconds. The one who watches the memory looks several times in each
 # Of the 128 MB that it may have. Outside a container it was 43, with what the kernel holds for it.
 FRONT_MB = 64
 NEWCOMER_WAITS = 1  # seconds
@@ -41,28 +44,43 @@ def every_place_is_taken(office, again):
     office.agree(again)
     asset, size = the_largest(office)
     office.hang_up()  # or it would have one of the places
-    host("watch")
-    host("clients", "crowd", str(CROWD), "front", asset, str(UNFINISHED))
+    began = states()
     try:
-        wait_until(lambda: taken()[0] >= FULL_FOR, 40, "every place to be taken")
-    except Failed as e:
-        last = [them[-1]["holds"] for them in crowd() if them]
-        raise Failed(f"{e}. Each should hold {SHARE}, and they hold {last}") from e
-    else:
+        host("watch")
+        host("clients", "crowd", str(CROWD), "front", asset, str(UNFINISHED))
+        wait_until_every_place_is_taken()
         newcomer, started = Office(), time.monotonic()
         status, _ = newcomer.ask("GET", asset)
         took = time.monotonic() - started
         check(status == 200, f"somebody else gets {status}")
         check(took < NEWCOMER_WAITS, f"somebody else waits {took:.1f} s for a page")
         host("healthcheck", "server")
+        ended, ended_at = states(), time.time()
     finally:
         host("clients-go")
+    # The kernel counts anew for a program that was started again, so only Docker knows of that.
+    check(ended == began, f"first Docker says {began}, and then {ended}")
     seconds, since, until = taken()
-    detail = memory(since, until)
+    detail = memory(since, until, ended_at)
     office.agree(again)
     return (f"all {PLACES} and {UNFINISHED} were taken for {seconds:.1f} s, by clients that ask for "
             f"{size} bytes again and again\nsomebody else had a page after {took * 1000:.0f} ms\n"
             f"{detail}")
+
+
+def states():
+    """Whether each of them runs and since when, how often Docker had to start it again, and whether
+    it was killed for want of memory.
+    """
+    return {who: host("state", who) for who in ("front", "server")}
+
+
+def wait_until_every_place_is_taken():
+    try:
+        wait_until(lambda: taken()[0] >= FULL_FOR, FULL_WITHIN, "every place to be taken")
+    except Failed as e:
+        last = [them[-1]["holds"] for them in crowd() if them]
+        raise Failed(f"{e}. Each should hold {SHARE}, and they hold {last}") from e
 
 
 def the_largest(office):
@@ -103,8 +121,10 @@ def taken():
     return longest
 
 
-def memory(since, until):
+def memory(since, until, ended_at):
     seen = lines(SEEN)
+    ago = ended_at - seen[-1]["at"] if seen else float("inf")
+    check(ago < LOOKED_WITHIN, f"nobody has looked at the memory for the last {ago:.1f} s")
     full = [each for each in seen if since <= each["at"] <= until]
     check(len(full) > 3, f"the kernel was asked only {len(full)} times while all were there")
     text = []
