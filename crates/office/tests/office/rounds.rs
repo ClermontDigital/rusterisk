@@ -516,8 +516,8 @@ fn keys_work_again_after_a_hold_without_them() {
         }
         // Whatever the other phone has pressed before went to nobody.
         assert_eq!([0, 1].map(|phone| heard(&office, phone)), [[4], [4]]);
-        // Whoever wants our offer takes keys, and the one that has none hears of it.
-        let mut expected = [u32::from(again == Change::Ask); 2];
+        // The phone that leaves them out hears of nothing while it holds the call.
+        let mut expected = [0; 2];
         expected[1 - who] = u32::from(is_longer);
         assert_eq!(asked(&office), expected);
         assert!(hears(&mut office, Weather::Fine, [true, true]));

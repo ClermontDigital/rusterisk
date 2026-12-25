@@ -425,20 +425,38 @@ fn leaves_keys_out(bench: &mut Bench, (one, other): (Place, Place), late: bool, 
         } else {
             assert_eq!(bench.order(take_offer(other.0, their(n), &agrees)), []);
         }
-        if late && arrives.is_none() {
-            // It takes keys, and the first one has none. So that one is asked, and wants none.
-            names(&bench.ours(one.0, our(n), Some(other.0)), "8 0 101");
-            assert_eq!(bench.order(take_answer(one.0, our(n), &says)), []);
-        } else {
-            let asked = bench.order(make(one.0, our(n), Some(other.0)));
-            assert_eq!(asked, no_news(one.0, our(n)), "{what}");
-        }
+        let asked = bench.order(make(one.0, our(n), Some(other.0)));
+        assert_eq!(asked, no_news(one.0, our(n)), "{what}");
         if !late {
             names(&bench.ours(other.0, their(n), Some(one.0)), "8 101");
         }
         assert_eq!(key(bench, other), arrives, "{what}");
     }
     assert_eq!(key(bench, one), Some(101));
+}
+
+/// B has no keys at first, so our offer to A names none. When B takes them, A hears of it, but only
+/// until it has said no. If it wants them later, it says so itself.
+#[test]
+fn a_phone_hears_once_that_the_other_one_takes_keys() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8 101", "8");
+    let agrees = sdp(A_IP, 5004, "8");
+    let offer = bench.late_offer(A, their(1), B);
+    assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 8 0");
+    assert_eq!(bench.order(take_answer(A, their(1), &agrees)), []);
+    for n in 1..4 {
+        bench.ours(B, our(n), None);
+        let takes_keys = sdp(B_IP, 6000, "8 101");
+        assert_eq!(bench.order(take_answer(B, our(n), &takes_keys)), []);
+        if n == 1 {
+            let offer = bench.ours(A, our(n), Some(B));
+            assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 8 0 101");
+            assert_eq!(bench.order(take_answer(A, our(n), &agrees)), []);
+        } else {
+            assert_eq!(bench.order(make(A, our(n), Some(B))), no_news(A, our(n)));
+        }
+    }
 }
 
 /// A holds the call while B offers less, and wants longer packets. Until A has agreed to that it can
