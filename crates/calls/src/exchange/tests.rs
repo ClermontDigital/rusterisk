@@ -1891,7 +1891,7 @@ fn the_exchange_itself_says_nothing_about_calls_for_help() {
 #[test]
 fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
     for (number, says) in [
-        ("*994", "the site gives no answer"),
+        ("*994", "has no answer"),
         ("*990", "the call ends"),
         ("000", "begins anew"),
     ] {
