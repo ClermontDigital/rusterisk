@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     db::{Caller, ListedAccount, Session, StoredAccount},
-    signin::{SETUP_CODE_LIFE, passwords::Place},
+    signin::SETUP_CODE_LIFE,
     time::rfc3339,
     types::{AccountName, Password, SetupCode},
 };
@@ -105,7 +105,7 @@ pub async fn change_password(
     Confirmed(ChangePassword(password)): Confirmed<ChangePassword>,
 ) -> Result<StatusCode, ApiError> {
     let passwords = &state.checks()?.passwords;
-    let hash = passwords.hash(Place::Confirmation, &password).await?;
+    let hash = passwords.hash(&password).await?;
     state.db.set_password(&caller, &session, &hash).await?;
     Ok(StatusCode::NO_CONTENT)
 }

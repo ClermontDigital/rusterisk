@@ -103,7 +103,7 @@ impl SignIn {
         if let Err(problem) = sign_in.prepare(config, db).await {
             error!(
                 "nobody can sign in to the web GUI until this is repaired and the server started \
-                 again: {problem}. Phones and calls carry on"
+                 again: {problem}. This does not stop phones or calls"
             );
         }
         sign_in

@@ -10,7 +10,8 @@ lie in `/etc/rusterisk` beside `compose.yaml` and `.env`, and root types them.
 
 Each stops at the first line that fails, says which line that was, and what to type next. An image
 is always a name with its digest, without a port in the name. Each waits until Docker calls the new
-container healthy, so the image of every service that they replace needs a health check.
+container healthy, and then asks Docker itself whether it is. So the images of the server, `engine`,
+`phones` and `web` need a health check.
 
 **They are not for use yet,** and each says so in its second line. That line stays until both of
 these are done:
@@ -43,10 +44,10 @@ authors expect of `docker`.
 everywhere but on a runner that GitHub hosts, where it runs with every change.
 
 There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
-and so is the compose file: three services without a network, each with the health check of the
-server's image, and none of them waits for another. The run builds the images from `deploy/real/`:
-a small program that keeps a text file where the server has its database, and that answers `calls`
-and `check-database` as the run tells it. They come from a registry of the run's own, because the
+and so is the compose file: three services without a network, `server`, `engine` and `phones`, each
+with the health check of the server's image, and none of them waits for another. The run builds
+the images from `deploy/real/`: a small program that keeps a text file where the server has its
+database, and that answers `calls` and `check-database` as the run tells it. They come from a registry of the run's own, because the
 scripts take only a name with its digest.
 
 Each script is ended with KILL after every line, between that line and the next. Each of its

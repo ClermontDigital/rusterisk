@@ -6,10 +6,11 @@ use std::net::IpAddr;
 use link::{Device, Extension, Site, Target};
 use types::{Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, OfficeId, Shown};
 
-/// A type of its own, so that nothing made for ordinary calls can be applied to it by mistake.
-#[derive(Debug, PartialEq, Eq)]
-pub struct EmergencyPlan {
-    pub number: EmergencyNumber,
+/// A call that is not for help. Only `emergency` makes one, so nobody can forget to ask it first.
+#[derive(Debug, Clone, Copy)]
+pub struct Ordinary<'a> {
+    from: &'a Caller,
+    dialled: &'a Dialled,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,18 +38,20 @@ pub enum Step {
 /// is wrong there can matter to whoever calls for help.
 ///
 /// Only phones call for help. A call on a line comes in, whatever number it is for.
-pub fn emergency(from: &Caller, dialled: &Dialled) -> Option<EmergencyPlan> {
-    match from {
-        Caller::Device(_) | Caller::Stranger => {
-            let number = dialled.emergency()?;
-            Some(EmergencyPlan { number })
-        }
+pub fn emergency<'a>(
+    from: &'a Caller,
+    dialled: &'a Dialled,
+) -> Result<EmergencyNumber, Ordinary<'a>> {
+    let number = match from {
+        Caller::Device(_) | Caller::Stranger => dialled.emergency(),
         Caller::Trunk(_) => None,
-    }
+    };
+    number.ok_or(Ordinary { from, dialled })
 }
 
-/// For every call that is not for help. The error is why nobody rings.
-pub fn plan(site: &Site, from: &Caller, dialled: &Dialled) -> Result<OrdinaryPlan, Cause> {
+/// The error is why nobody rings.
+pub fn plan(site: &Site, call: Ordinary<'_>) -> Result<OrdinaryPlan, Cause> {
+    let Ordinary { from, dialled } = call;
     let Caller::Device(id) = from else {
         return Err(Cause::NotAllowed);
     };
