@@ -21,7 +21,7 @@ if [ "${1:-}" = breaks ]; then
     sed -e "$3" "$here/$2" > "$c/$2"
     if cmp -s "$here/$2" "$c/$2"; then echo "WRONG  nothing was broken: $1"; bad=1; return; fi
     case $2 in   # what is left has to be a script, a YAML file or a list still: a break that is found only because nothing can read the file shows nothing
-      *.yaml) ruby -ryaml -e 'YAML.safe_load(STDIN.read, aliases: true)' < "$c/$2" > /dev/null 2>&1 ;; *.jq) jq -n --arg by file --arg keys no -f "$c/$2" > /dev/null 2>&1 ;; *.env) ;; *) "$BASH" -n "$c/$2" ;;
+      *.yaml) ruby -ryaml -e 'YAML.safe_load(STDIN.read, aliases: true)' < "$c/$2" > /dev/null 2>&1 ;; *.jq) jq -n --arg by file -f "$c/$2" > /dev/null 2>&1 ;; *.env) ;; *) "$BASH" -n "$c/$2" ;;
     esac || { echo "WRONG  does not run: $1"; bad=1; return; }
     if first=$(FROM=$c QUICK=1 ONLY=$2 "$BASH" "$here/try.sh"); then echo "WRONG  not noticed: $2: $1"; bad=1
     else echo "noticed  $2: $1   <- $(echo "$first" | sed -n 's/^WRONG *//p' | head -1 | cut -c1-90)"; fi
@@ -275,8 +275,9 @@ if [ "${1:-}" = breaks ]; then
   broken 'a part of the file comes from another file' $y "s/^name: rusterisk\$/&${nl}include: [more.yaml]/"
   broken 'the project has another name' $y 's/^name: rusterisk$/name: pbx/'
   broken 'a part of the file is taken from another place in it' $y "${engine}s/^    cap_drop: \[ALL\]\$/    cap_drop: \&drop [ALL]/;${web}s/^    cap_drop: \[ALL\]\$/    cap_drop: *drop/"
-  broken 'the lines of a key name the folder of the scripts' $y 's/^#     file: \/etc\/rusterisk\/apns-key.p8$/#     file: \/etc\/rusterisk/'
-  broken 'the lines of a key name one that the list does not have' $y 's/^    # secrets: \[apns-key, /    # secrets: [other-key, apns-key, /'
+  broken 'a key is the folder of the scripts' $y 's/^    file: \/etc\/rusterisk\/apns-key.p8$/    file: \/etc\/rusterisk/'
+  broken 'the server has a key that the list does not have' $y 's/^    secrets: \[apns-key, /    secrets: [other-key, apns-key, /'
+  broken 'the server gets no key until a person changes the file' $y 's/^    secrets: \[apns-key, /    # secrets: [apns-key, /'
   y=compose.jq
   broken 'a key that the list does not name passes' $y 's/select(\$ought | has(\$key) | not)$/select(false)/'
   broken 'a value that differs passes' $y 's/select(\$is\[\$key\] != \.value)$/select(false)/'
@@ -288,7 +289,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the name that Compose gives a volume counts as a key of its own' $y 's/ then del(\.name) else \. end));$/ then . else . end));/'
   broken 'what Compose prints for nothing counts as a key' $y 's/^def without_nothing: .*/def without_nothing: .;/'
   broken 'the lines of .env are not filled in for what Compose prints' $y 's/ | (if \$by == "compose" then filled else \. end) | flat) as \$ought$/ | flat) as $ought/'
-  broken 'the lines of a key count before they have lost their "#"' $y 's/(if \$keys == "yes" then with_keys else \. end)/with_keys/'
+  broken 'the place that Compose prints for a key counts as a key of its own' $y 's/^  | (if (\.secrets | type) == "array" then \.secrets |= map(as_a_name) else \. end);$/  ;/'
   broken 'the list names no network for a bridge' $y 's/^def bridge(\$net): .*/def bridge($net): {driver: "bridge"};/'
   broken 'what stands below the name of a network at a service passes' $y 's/ and all(\.networks\[\]; \. == null or \. == {})//'
   broken 'the list does not say that nothing of a container can be written' $y '/^  read_only: true,$/d'
@@ -676,8 +677,8 @@ if only compose.yaml compose.jq example.env; then
 # What Docker reads from the same file, and what it starts from it, is the part "compose" of real/run.sh. These checks need ruby and jq.
 f=$from/compose.yaml
 as_written() { ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(STDIN.read, aliases: false))' 2>&1; }       # a YAML file as JSON. A file that takes a part from another place in it is not read
-list() { local by=$1 keys=$2; shift 2; env -i PATH="$PATH" "$@" jq -r --arg by "$by" --arg keys "$keys" -f "$from/compose.jq" 2>&1; }   # file|compose yes|no [LINES OF .env]: one line for each thing that is not as the list has it
-with() { sed -e "$1" "$f" | as_written | list file "${2:-no}"; }                                                   # SED [yes]: the same for the file with one thing changed
+list() { local by=$1; shift; env -i PATH="$PATH" "$@" jq -r --arg by "$by" -f "$from/compose.jq" 2>&1; }           # file|compose [LINES OF .env]: one line for each thing that is not as the list has it
+with() { sed -e "$1" "$f" | as_written | list file; }                                                              # SED: the same for the file with one thing changed
 want 'the checks of the compose file have ruby and jq' "$(command -v ruby > /dev/null && command -v jq > /dev/null && echo yes)" yes
 want 'the compose file says in its first line that it is not for use yet' "$(sed -n 1p "$f")" '# NOT FOR USE YET: it has never run with the real images.'
 want 'the compose file has four services' "$(sed -n '/^services:$/,/^networks:$/s/^  \([a-z-]*\):$/\1/p' "$f" | tr '\n' ' ')" 'engine phones web server '
@@ -702,14 +703,12 @@ want 'the engine names the ranges that are inside an office or a machine' "$insi
 want 'no phone is on the network of a bridge, and no two bridges share one' "$(touching $nets $inside | tr '\n' ' ')" ''
 want 'nothing in it sets a health check, a time to end, an order between services or another first process' "$(grep -cE '^ *(healthcheck|stop_grace_period|stop_signal|depends_on|init|pid):' "$f")" 0
 want 'nothing in it is a setting for tests or for development' "$(grep -cE 'RUSTERISK_(TEST_|DEV_LISTEN|SITE_FILE)' "$f")" 0
-want 'no container has the folder of the scripts, the one of the copies or the socket of Docker' "$(grep -cE '^ *source: (/|/etc|/etc/rusterisk|/run|/var/run|/var/lib/rusterisk|/var/lib/rusterisk/copies|.*docker\.sock)$' "$f")" 0
+want 'no container has the folder of the scripts, the one of the copies or the socket of Docker' "$(grep -cE '^ *(source|file): (/|/etc|/etc/rusterisk|/run|/var/run|/var/lib/rusterisk|/var/lib/rusterisk/copies|.*docker\.sock)$' "$f")" 0
 want 'the server has the folder that the scripts copy the database from, and only reads the one with the file of a trial' "$(cat "$from/update-server" "$from/back-server" | grep -c '^top=/var/lib/rusterisk; data=\$top/server; copies=\$top/copies; trial=\$top/trial/trial$') $(as_written < "$f" | jq -c '.services.server.volumes | map(select(.target == "/data" or .target == "/trial") | [.source, .target, .read_only])' 2>&1)" '2 [["/var/lib/rusterisk/server","/data",null],["/var/lib/rusterisk/trial","/trial",true]]'
 want 'example.env names every line that the compose file reads, and no other' "$(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$from/example.env" | sort | tr '\n' ' ')" "$(grep -o '\${[A-Z_]*' "$f" | tr -d '${' | sort -u | tr '\n' ' ')"
 want 'and gives none of them a value' "$(grep -cvE '^(#.*|[A-Z_]+=)?$' "$from/example.env")" 0
 want 'the compose file at the top of the repository says that it is for development' "$(sed -n 1p "$here/../compose.yaml" | cut -c1-17) $(grep -c '^# The compose file of an installation is deploy/compose.yaml\.$' "$here/../compose.yaml")" '# For development 1'
-want 'the compose file says what the list has, and nothing else' "$(as_written < "$f" | list file no)" ''
-want 'and so it does with the lines of a key, once they have lost their "#"' "$(with '/^    # secrets: \[/s/# //;/^# secrets:$/,$s/^# \{0,1\}//' yes)" ''
-want 'and those lines are no part of it before' "$(with '/^    # secrets: \[/s/# //;/^# secrets:$/,$s/^# \{0,1\}//' | wc -l | tr -d ' ')" 5
+want 'the compose file says what the list has, and nothing else' "$(as_written < "$f" | list file)" ''
 # What the list finds, whatever it is: a key or a setting that it does not name, one that is missing, and one that differs.
 engine='/^  engine:$/,/^  phones:$/'; phones='/^  phones:$/,/^  web:$/'; web='/^  web:$/,/^  server:$/'
 want 'a key that the list does not name is found' "$(with "${web}s/^    user: \"10003:10003\"\$/&${nl}    privileged: true/")" 'services > web > privileged is true, and the list does not name it'
@@ -732,12 +731,13 @@ printed() {   # older|newer [JQ]: the file as that release of Compose prints it,
     | .services |= with_entries(.value |= (. + {command: null, entrypoint: null}
         | .mem_limit |= (rtrimstr("m") | tonumber * 1048576 | tostring) | .memswap_limit |= (rtrimstr("m") | tonumber * 1048576 | tostring) | .ulimits.core = {}
         | (if has("networks") then .networks |= (map({(.): null}) | add) else . end)
+        | (if has("secrets") then .secrets |= map(if $release == "older" then {source: .} else {source: ., target: "/run/secrets/\(.)"} end) else . end)
         | .volumes |= map(if .type == "volume" then .volume //= {} elif .bind.create_host_path == ($release == "older") then . else .bind = {} end)))
-    | .networks |= with_entries(.key as $own | .value |= ({ipam: {}} + . + {name: "rusterisk_\($own)"})) | .volumes |= with_entries(.value += {name: "rusterisk_\(.key)"})' | jq "${2:-.}"
+    | .networks |= with_entries(.key as $own | .value |= ({ipam: {}} + . + {name: "rusterisk_\($own)"})) | .volumes |= with_entries(.value += {name: "rusterisk_\(.key)"}) | .secrets |= with_entries(.value += {name: "rusterisk_\(.key)"})' | jq "${2:-.}"
 }
-want 'what Compose prints for the same file is taken for the same, in the forms of its older releases and of its newer ones' "$(printed older | list compose no "${made_up[@]}")$(printed newer | list compose no "${made_up[@]}")" ''
-want 'and in it a key that the list does not name is found' "$(printed older '.services.web.privileged = true' | list compose no "${made_up[@]}")" 'services > web > privileged is true, and the list does not name it'
-want 'a value that Compose has from another place than .env is found' "$(printed newer | list compose no "${made_up[@]}" RUSTERISK_NAME=other.example | tr '\n' ' ')" 'services > web > environment > RUSTERISK_NAME is "pbx.example", and the list has "other.example" services > server > environment > RUSTERISK_NAME is "pbx.example", and the list has "other.example" '
-want 'a folder that Docker would make, and that the list keeps it from making, is found' "$(printed older '.services.server.volumes |= map(if .target == "/data" then .bind.create_host_path = true else . end)' | list compose no "${made_up[@]}")" 'services > server > volumes > /data > bind > create_host_path is true, and the list has false'
+want 'what Compose prints for the same file is taken for the same, in the forms of its older releases and of its newer ones' "$(printed older | list compose "${made_up[@]}")$(printed newer | list compose "${made_up[@]}")" ''
+want 'and in it a key that the list does not name is found' "$(printed older '.services.web.privileged = true' | list compose "${made_up[@]}")" 'services > web > privileged is true, and the list does not name it'
+want 'a value that Compose has from another place than .env is found' "$(printed newer | list compose "${made_up[@]}" RUSTERISK_NAME=other.example | tr '\n' ' ')" 'services > web > environment > RUSTERISK_NAME is "pbx.example", and the list has "other.example" services > server > environment > RUSTERISK_NAME is "pbx.example", and the list has "other.example" '
+want 'a folder that Docker would make, and that the list keeps it from making, is found' "$(printed older '.services.server.volumes |= map(if .target == "/data" then .bind.create_host_path = true else . end)' | list compose "${made_up[@]}")" 'services > server > volumes > /data > bind > create_host_path is true, and the list has false'
 fi
 echo "$ok checks right, $([ $bad = 0 ] && echo none || echo some) wrong, bash $BASH_VERSION"; exit $bad
