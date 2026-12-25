@@ -21,6 +21,7 @@ use crate::{
     exchange::STALL,
     files::made_up::MadeUp,
     kept::Kept,
+    link::ComesFrom,
     test_support::{self, HERE, LONG, RELEASE, free_ports, hear, leg, own_user, phone, record},
     watchdog::WATCHED,
 };
@@ -102,17 +103,17 @@ impl Signalling for StandIn {
         None
     }
 
-    fn site(&mut self, _: Now, _: Arc<Site>, _: &mut sip::Out) {}
+    fn site(&mut self, _: Now, _: Arc<Site>, _: ComesFrom, _: &mut sip::Out) {}
 
     fn phones(&self, _: Now) -> Vec<::link::PhoneStatus> {
         Vec::new()
     }
 
-    fn registrations(&self, _: Now) -> Vec<Registration> {
-        Vec::new()
+    fn places(&self, _: Now) -> Places {
+        Places::default()
     }
 
-    fn restore(&mut self, _: Now, _: Vec<Registration>, _: &mut sip::Out) {}
+    fn restore(&mut self, _: Now, _: Places, _: &mut sip::Out) {}
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
         Vec::new()
@@ -218,7 +219,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             settings: Vec::new(),
             is_shut: false,
         },
-        phones: Vec::new(),
+        phones: Places::default(),
         journal: test_support::journal(&disk),
         disk,
         used,

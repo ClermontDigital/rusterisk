@@ -63,12 +63,20 @@ pub const WARNING_CHARACTERS: usize = 200;
 /// The exchange and the network each say when they use a new site.
 const USERS_OF_A_SITE: usize = 2;
 
+/// Who has a site for the engine. Only the server says for sure which phones there are now: one
+/// from the disk can be older.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComesFrom {
+    Server,
+    Disk,
+}
+
 /// What the server wants of the other threads.
 #[derive(Debug)]
 pub enum Task {
     ServerHere(bool),
     /// Whoever uses it now says so. If one of them drops this without a word, the old one stays.
-    Site(Arc<Site>, mpsc::Sender<()>),
+    Site(Arc<Site>, ComesFrom, mpsc::Sender<()>),
     Look(oneshot::Sender<Seen>),
 }
 
@@ -528,7 +536,7 @@ impl Desk {
             return self.refuse(revision, vec![rule(IS_A_REST)]);
         };
         self.disk.announce(site.clone()).await;
-        if !self.hand_over(site.site()).await {
+        if !self.hand_over(site.site(), ComesFrom::Server).await {
             self.disk.take_back();
             let why = "The engine has too much to do to take it now. Send it again.";
             return self.refuse(revision, vec![rule(why)]);
@@ -548,9 +556,9 @@ impl Desk {
     }
 
     /// Whether all threads use it now.
-    async fn hand_over(&self, site: &Arc<Site>) -> bool {
+    async fn hand_over(&self, site: &Arc<Site>, from: ComesFrom) -> bool {
         let (use_it, mut in_use) = mpsc::channel(USERS_OF_A_SITE);
-        self.ask(Task::Site(Arc::clone(site), use_it));
+        self.ask(Task::Site(Arc::clone(site), from, use_it));
         // Without a deadline, here and in `look`. A thread that hangs ends the engine, and a "no"
         // would be wrong if the others used the site a moment later.
         for _ in 0..USERS_OF_A_SITE {
@@ -583,7 +591,7 @@ impl Desk {
             let Some(site) = self.disk.try_again().await else {
                 continue;
             };
-            if self.hand_over(site.site()).await {
+            if self.hand_over(site.site(), ComesFrom::Disk).await {
                 self.disk.uses(site).await;
             } else {
                 self.disk.take_back();

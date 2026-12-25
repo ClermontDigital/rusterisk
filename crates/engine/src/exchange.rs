@@ -167,10 +167,10 @@ impl<R: Rules> ExchangeThread<R> {
                 let input = Input::ServerHere(is_here);
                 self.rules.handle(self.clock.now(), input, out);
             }
-            Task::Site(site, use_it) => {
+            Task::Site(site, from, use_it) => {
                 // First for the network. If that has no room, the old one stays here as well. And
                 // what it says when it uses the new one comes only after this.
-                let order = network::Order::Site(Arc::clone(&site), use_it.clone());
+                let order = network::Order::Site(Arc::clone(&site), from, use_it.clone());
                 if self.to_network.send(order).is_ok() {
                     self.rules.handle(self.clock.now(), Input::Site(site), out);
                     let _ = use_it.try_send(());
@@ -279,6 +279,7 @@ mod tests {
     use super::*;
     use crate::{
         disk,
+        link::ComesFrom,
         memory::Meter,
         queue::{Crowd, queue},
         test_support::{self, Diary, LANES, leg, log_of, record},
@@ -558,7 +559,8 @@ mod tests {
 
     #[test]
     fn a_new_site_is_used_by_both_or_by_neither() {
-        for has_room in [true, false] {
+        let [server, disk] = [ComesFrom::Server, ComesFrom::Disk];
+        for (has_room, from) in [(true, server), (true, disk), (false, server)] {
             let mut bench = Bench::new(usize::MAX, None);
             if !has_room {
                 let leg = leg(Lane::Ordinary, 0);
@@ -567,7 +569,7 @@ mod tests {
             }
             let site = Arc::new(crate::test_support::site());
             let (use_it, mut in_use) = tokio::sync::mpsc::channel(2);
-            let task = Task::Site(Arc::clone(&site), use_it);
+            let task = Task::Site(Arc::clone(&site), from, use_it);
             bench.thread.work_on(task, &mut Vec::new());
             let told = bench.thread.rules.told.take();
             let told: Vec<_> = told.into_iter().map(|(input, _)| input).collect();
@@ -575,13 +577,13 @@ mod tests {
             let says = [in_use.try_recv().is_ok(), in_use.is_closed()];
             let passed_on = std::iter::from_fn(|| bench.network.next());
             let passed_on = passed_on.filter_map(|order| match order {
-                network::Order::Site(site, _) => Some(site),
+                network::Order::Site(site, from, _) => Some((site, from)),
                 _ => None,
             });
             let passed_on: Vec<_> = passed_on.collect();
             if has_room {
                 assert_eq!(told, [Input::Site(Arc::clone(&site))]);
-                assert_eq!((says, passed_on), ([true, false], vec![site]));
+                assert_eq!((says, passed_on), ([true, false], vec![(site, from)]));
             } else {
                 assert_eq!(told, []);
                 assert_eq!((says, passed_on), ([false, true], vec![]));

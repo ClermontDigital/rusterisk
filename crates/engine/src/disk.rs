@@ -12,14 +12,15 @@ use std::{
 };
 
 use link::{Renumbered, Site};
+use sip::Home;
 use tokio::{sync::oneshot, time};
 use tracing::info;
-use types::{Now, Registration, Timestamp};
+use types::{Now, Timestamp};
 
 use crate::{
     files::{Files, InUse, reserve::Reserve},
     journal::{Book, Past, shelf::Shelf},
-    kept::{Chosen, Kept},
+    kept::{Chosen, Kept, Places},
     world::{self, Clock, SystemRandom},
 };
 
@@ -37,7 +38,7 @@ struct Wanted {
     uses: Option<(Chosen, oneshot::Sender<bool>)>,
     takes_back: bool,
     next: Option<Next>,
-    phones: Option<(Now, Vec<Registration>)>,
+    phones: Option<(Now, Places)>,
     /// It has something for the disk.
     journal: Option<Arc<Mutex<Book>>>,
 }
@@ -88,6 +89,8 @@ pub struct Report {
 struct State {
     wanted: Wanted,
     report: Report,
+    /// What the engine has begun without, because the disk was so slow.
+    late_homes: Option<Vec<Home>>,
     /// Since when the thread waits for the disk. `None`: it waits for something to do.
     busy_since: Option<Instant>,
     /// Nobody can want anything any more.
@@ -104,6 +107,12 @@ impl Shared {
     /// Nobody holds it while something is written.
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the network has said until now, it has said without them.
+    fn homes_come_late(&self, homes: Vec<Home>) {
+        let mut state = self.state();
+        (state.late_homes, state.wanted.phones) = (Some(homes), None);
     }
 }
 
@@ -156,9 +165,24 @@ impl Disk {
         self.ask(uses).await.unwrap_or_default()
     }
 
-    /// Where the phones are now.
-    pub fn phones(&self, now: Now, phones: Vec<Registration>) {
-        self.want(|wanted| wanted.phones = Some((now, phones)));
+    /// Where the phones are now. This does not count as long as nobody has asked for `late_homes`,
+    /// because it would take their place.
+    pub fn phones(&self, now: Now, phones: Places) {
+        let mut state = self.shared.state();
+        if state.late_homes.is_none() {
+            state.wanted.phones = Some((now, phones));
+            self.shared.changed.notify_all();
+        }
+    }
+
+    /// Where the phones are at home, if the disk has said so only after the engine has begun.
+    pub fn late_homes(&self) -> Option<Vec<Home>> {
+        self.shared.state().late_homes.take()
+    }
+
+    #[cfg(test)]
+    pub fn homes_come_late(&self, homes: Vec<Home>) {
+        self.shared.homes_come_late(homes);
     }
 
     /// There is something new in it.
@@ -198,7 +222,7 @@ impl Disk {
 #[derive(Default)]
 pub struct Found {
     pub site: Option<Arc<Site>>,
-    pub phones: Vec<Registration>,
+    pub phones: Places,
     /// `None`: whatever happens is only in memory.
     pub journal: Option<Past>,
 }
@@ -290,7 +314,8 @@ impl Opening {
             phones,
             journal,
         };
-        if self.found.send(found).is_err() {
+        if let Err(found) = self.found.send(found) {
+            thread.shared.homes_come_late(found.phones.homes);
             thread.kept.came_too_late(clock.now().since_start);
             // The journal has begun without it, and its numbers have nothing to do with those.
             thread.shelf = None;
