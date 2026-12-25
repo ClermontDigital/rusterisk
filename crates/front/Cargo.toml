@@ -1,0 +1,36 @@
+[package]
+name = "front"
+description = "Ends TLS for desk phones and for web pages, and passes the bytes on"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rusterisk-front"
+path = "src/main.rs"
+
+# Lets the program in fuzz/ reach the reader of certificate files. Nothing else turns it on.
+[features]
+fuzz = []
+
+# Each name here is a decision, and crates.txt lists what comes with it. tokio is named without
+# its macros, and nothing here brings tracing or a crate of ours that has others behind it.
+[dependencies]
+preface = { path = "../preface" }
+# `event` is the one question to the kernel whether the other end of a socket has closed it.
+rustix = { workspace = true, features = ["event"] }
+# The queue of the log and the watchdog. It uses nothing but the standard library.
+steady.workspace = true
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio = { version = "1.55", features = ["io-util", "net", "rt", "signal", "time"] }
+tokio-rustls = { version = "0.26", default-features = false }
+
+[dev-dependencies]
+# Makes the certificates of the tests, so that no key is ever kept in a file.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile.workspace = true

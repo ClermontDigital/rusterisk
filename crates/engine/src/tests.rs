@@ -10,6 +10,7 @@ use std::{
 
 use calls::{Input, Output};
 use sip::Path;
+use tempfile::TempDir;
 use types::{
     Caller, Cause, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
     SoundEvent, SoundOrder,
@@ -21,6 +22,7 @@ use crate::{
     files::made_up::MadeUp,
     kept::Kept,
     test_support::{self, HERE, LONG, RELEASE, free_ports, hear, leg, own_user, phone, record},
+    watchdog::WATCHED,
 };
 
 /// Who fails when a message comes by.
@@ -192,11 +194,13 @@ fn start(fault: Fault) -> Running {
     start_with(StandIn::new(fault), Clock::start(), || None)
 }
 
-fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
+type MadeUpEngine = Engine<StandIn, StandIn, StandIn>;
+
+/// Everything that is there before the threads start, but for the one of the disk.
+fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runtime, MadeUpEngine) {
     let runtime = new_runtime().unwrap();
     let socket = runtime.block_on(UdpSocket::bind((HERE, 0))).unwrap();
-    let address = socket.local_addr().unwrap();
-    let folder = tempfile::TempDir::new().unwrap();
+    let folder = TempDir::new().unwrap();
     let mut threads = Threads::default();
     let (disk, at_start) = threads.start_disk(folder.path().into()).unwrap();
     assert!(runtime.block_on(at_start.read(clock, true)).is_some());
@@ -204,7 +208,7 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
         clock,
         rules: stand_in.clone(),
         signalling: stand_in.clone(),
-        bridge: stand_in.clone(),
+        bridge: stand_in,
         socket,
         ports: free_ports(2).0,
         link: Link {
@@ -219,6 +223,12 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
         disk,
         used,
     };
+    (folder, threads, runtime, engine)
+}
+
+fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
+    let (folder, threads, runtime, engine) = open(stand_in.clone(), clock, used);
+    let address = engine.socket.local_addr().unwrap();
     let (ask, asked) = mpsc::channel(2);
     let engine = thread::spawn(move || {
         let _folder = folder;
@@ -247,6 +257,26 @@ impl Running {
         }
         (self.engine.join().unwrap(), start.elapsed())
     }
+}
+
+/// The health check goes by both.
+#[test]
+fn everything_is_open_before_the_threads_start_and_the_network_is_the_last_one() {
+    let stand_in = StandIn::new(Fault::None);
+    let (_folder, threads, runtime, engine) = open(stand_in, Clock::start(), || None);
+    let names = |threads: &Threads| threads.all.iter().map(|it| it.0).collect::<Vec<_>>();
+    assert_eq!(names(&threads), ["disk"]);
+    let port = engine.socket.local_addr().unwrap();
+    assert!(net::UdpSocket::bind(port).is_err(), "it is not open");
+    let work = engine.start(threads, runtime, LONG).unwrap();
+    let all = names(&work.threads);
+    assert_eq!(all, ["disk", "exchange", "link", "sound", "network"]);
+    assert_eq!(all[1..], WATCHED);
+
+    let (ask, asked) = mpsc::channel(2);
+    ask.try_send(()).unwrap();
+    let runtime = new_runtime().unwrap();
+    runtime.block_on(work.watch(asked, PATIENCE)).unwrap();
 }
 
 #[test]
