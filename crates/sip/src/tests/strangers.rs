@@ -367,7 +367,8 @@ fn so_many_calls_of_strangers_get_through() {
                 world.packets.clear();
                 world.events.clear();
                 phone.invite(&mut world, "000");
-                let is_taken = matches!(world.events[0], SignalEvent::Called { .. });
+                let first = world.events.front();
+                let is_taken = matches!(first, Some(SignalEvent::Called { .. }));
                 world.got_one(&phone.at, if is_taken { "100" } else { "503" });
                 own += usize::from(is_taken);
             }
