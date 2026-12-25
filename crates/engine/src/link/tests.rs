@@ -4,9 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::{EmergencyRoute, Entry, LineStatus, Office, Renumbered, Store};
+use link::{EmergencyRoute, Entry, Office, Renumbered, Store, TrunkPassword};
 use tempfile::TempDir;
-use types::{DeviceId, Lane, TrunkId, Where, limits};
+use types::{DeviceId, Lane, Where, limits};
 
 use super::*;
 use crate::{
@@ -603,12 +603,16 @@ fn the_status_says_how_things_are() {
         };
         let phones = vec![signed_in(DeviceId::parse("d3f9c2a81b7e4d605").unwrap())];
         let dropped = vec![("203.0.113.9".parse().unwrap(), 7)];
+        // As long as there is no site here, signalling still has one.
+        let lines = vec![line(1, TrunkState::NoReply)];
+        let has_site = revision > 0;
         say.send(Seen {
             legs: 4,
             emergency_legs: 2,
             phones: phones.clone(),
+            lines: lines.clone(),
             dropped: dropped.clone(),
-            strangers_may_call_anyway: revision == 0,
+            strangers_may_call_anyway: !has_site,
         })
         .unwrap();
         let Some(Event::Status(status)) = server.hear() else {
@@ -629,7 +633,7 @@ fn the_status_says_how_things_are() {
                 memory_kb: status.memory_kb,
                 processor_ms: status.processor_ms,
                 phones,
-                lines: vec![],
+                lines: if has_site { lines } else { vec![] },
                 offices,
                 minutes: 0,
                 overseas_minutes: 0,
@@ -638,6 +642,102 @@ fn the_status_says_how_things_are() {
             }
         );
     }
+}
+
+fn line(n: u32, state: TrunkState) -> LineStatus {
+    LineStatus {
+        trunk: TrunkId(n),
+        state,
+        since: Timestamp::UNIX_EPOCH,
+        calls: 0,
+        minutes: 0,
+        seen_at: None,
+        seen_port: None,
+        unlisted: Vec::new(),
+        unknown: Vec::new(),
+        lacks_password: false,
+        signed_in_elsewhere: false,
+        held_back: false,
+        why_failed: None,
+    }
+}
+
+/// Only signalling knows how a line is, and only the site what it lacks.
+#[test]
+fn the_status_has_the_lines_of_the_site() {
+    let mut site = with_three_lines([4; 3], [&[]; 3]);
+    site.trunks[1].sign_in.as_mut().unwrap().password = TrunkPassword::Kept;
+    site.trunks[2].sign_in = None;
+    // The last one was removed a moment ago.
+    let lines = [1, 2, 3, 4].map(|n| line(n, TrunkState::Ready));
+    let of_site = of_site(&site, lines.clone().into());
+    let mut expected = lines;
+    expected[1].lacks_password = true;
+    assert_eq!(of_site, expected[..3]);
+}
+
+#[test]
+fn the_status_says_whether_a_line_for_help_answers() {
+    use EmergencyState::{LineAnswers, NoRoute, NoTrunkAnswers, OtherOffice};
+    use TrunkState::{NoAddress, NoReply, Ready, SignInFailed};
+    // The first line belongs to the first office, and the others to the second one. The third has no
+    // route.
+    let mut site = with_three_lines([4; 3], [&[]; 3]);
+    let second = Office {
+        id: OfficeId(2),
+        ..site.offices[0].clone()
+    };
+    site.offices.push(second);
+    for line in &mut site.trunks[1..] {
+        line.office = OfficeId(2);
+    }
+    let of = |site: &Site, states: &[TrunkState]| {
+        let lines = (1..).zip(states).map(|(n, state)| line(n, *state));
+        let offices = offices(site, &lines.collect::<Vec<_>>()).into_iter();
+        offices.map(|it| (it.office.0, it.emergency)).collect()
+    };
+    let is = |first, second| vec![(1, first), (2, second)];
+    for (states, expected) in [
+        (&[Ready, Ready, Ready][..], is(LineAnswers, LineAnswers)),
+        (&[Ready, NoReply, Ready], is(LineAnswers, OtherOffice)),
+        (&[SignInFailed, Ready], is(OtherOffice, LineAnswers)),
+        (
+            &[NoAddress, NoReply, Ready],
+            is(NoTrunkAnswers, NoTrunkAnswers),
+        ),
+        // Nobody knows anything of them yet.
+        (&[], is(NoTrunkAnswers, NoTrunkAnswers)),
+    ] {
+        let offices: Vec<_> = of(&site, states);
+        assert_eq!(offices, expected, "{states:?}");
+    }
+    site.emergency.clear();
+    let offices: Vec<_> = of(&site, &[Ready, Ready]);
+    assert_eq!(offices, is(NoRoute, NoRoute));
+}
+
+/// Without a line that signs in, a copy does no harm.
+#[test]
+fn the_status_says_that_this_machine_is_a_copy_if_a_line_signs_in() {
+    let disk = disk::Report {
+        about_machine: Some("This is a copy."),
+        ..disk::Report::default()
+    };
+    let warnings = |site: &Site| {
+        let facts = Facts {
+            site: Some(site),
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    let mut site = site();
+    assert_eq!(*warnings(&site), ["This is a copy.".into()]);
+    site.trunks[0].sign_in.as_mut().unwrap().register = false;
+    assert_eq!(*warnings(&site), []);
+    site.trunks[0].sign_in = None;
+    assert_eq!(*warnings(&site), []);
+    site.trunks.clear();
+    assert_eq!(*warnings(&site), []);
 }
 
 #[test]
@@ -919,6 +1019,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     for trunk in &mut site.trunks {
         trunk.name = DisplayName::parse(&line).unwrap();
         trunk.calls = 1;
+        trunk.sign_in.as_mut().unwrap().register = true;
     }
     let everywhere: [Net; 2] = ["0.0.0.0/0", "::/0"].map(|net| net.parse().unwrap());
     let anywhere: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
@@ -955,6 +1056,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_full: true,
         is_behind: true,
         is_slow: true,
+        about_machine: Some("This is a copy."),
     };
     // Two about tests, one about the list of networks and one about the room for what waits to
     // leave. A list cannot hold this machine and be missing as well.
@@ -982,14 +1084,14 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         now: Timestamp::UNIX_EPOCH,
     };
     // Everything but that there is no site, or one in which nobody can sign in.
-    assert_eq!(with_list.warnings().len(), 22);
+    assert_eq!(with_list.warnings().len(), 23);
     let without_list = Facts {
         settings: &settings[..3],
         is_shut: true,
         ..with_list
     };
     let warnings = without_list.warnings();
-    assert_eq!(warnings.len(), 22);
+    assert_eq!(warnings.len(), 23);
     assert!(warnings.len() <= limits::WARNINGS_TOLD);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
@@ -1004,6 +1106,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         SERVER_IS_WRONG,
         ONLY_IN_MEMORY,
         LEAVES_SOME,
+        "This is a copy.",
     ] {
         assert!(warnings.contains(&whole.into()), "{whole}");
     }
@@ -1023,7 +1126,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
 
     let line = |n| LineStatus {
         trunk: TrunkId(u32::MAX - n),
-        state: types::TrunkState::NoReply,
+        state: TrunkState::NoReply,
         since: Timestamp::UNIX_EPOCH,
         calls: u16::MAX,
         minutes: u32::MAX,
@@ -1051,7 +1154,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         processor_ms: u64::MAX,
         phones,
         lines: lines.map(line).collect(),
-        offices: offices(&site),
+        offices: offices(&site, &[]),
         minutes: u32::MAX,
         overseas_minutes: u32::MAX,
         dropped: vec![(anywhere, u32::MAX); limits::DROPPED_SENDERS_TOLD],
