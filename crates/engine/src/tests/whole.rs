@@ -529,31 +529,36 @@ fn it_says_what_should_not_be_in_the_list_of_local_networks() {
 }
 
 #[test]
-fn it_says_in_a_data_centre_without_a_list_that_no_desk_phone_can_connect() {
-    let settings = Settings {
-        place: Place::Cloud,
-        local: Vec::new(),
-        ..settings()
-    };
-    let office = Office::open_with(settings, None, |exchange| exchange);
-    let mut server = office.server().0;
-    let is_told = |server: &mut Server| {
-        let warnings = ask(server).warnings;
-        let start = "No desk phone can connect, and none can call 000:";
-        warnings.iter().any(|it| it.starts_with(start))
-    };
-    assert!(!is_told(&mut server));
-    let answer = apply(&mut server, site(1, &["101"]), Allow::default());
-    assert_eq!(answer, applied(1));
-    assert!(is_told(&mut server));
-    let allow = Allow {
-        remove_all_phones: true,
-        ..Allow::default()
-    };
-    assert_eq!(apply(&mut server, site(2, &[]), allow), applied(2));
-    assert!(!is_told(&mut server));
-    drop(server);
-    office.close();
+fn it_says_without_an_ipv4_network_that_no_desk_phone_can_connect() {
+    for (place, local) in [
+        (Place::Cloud, vec![]),
+        (Place::Office, vec!["fd00::/8".parse().unwrap()]),
+    ] {
+        let settings = Settings {
+            place,
+            local,
+            ..settings()
+        };
+        let office = Office::open_with(settings, None, |exchange| exchange);
+        let mut server = office.server().0;
+        let is_told = |server: &mut Server| {
+            let warnings = ask(server).warnings;
+            let start = "No desk phone can connect, and none can call 000:";
+            warnings.iter().any(|it| it.starts_with(start))
+        };
+        assert!(!is_told(&mut server));
+        let answer = apply(&mut server, site(1, &["101"]), Allow::default());
+        assert_eq!(answer, applied(1));
+        assert!(is_told(&mut server));
+        let allow = Allow {
+            remove_all_phones: true,
+            ..Allow::default()
+        };
+        assert_eq!(apply(&mut server, site(2, &[]), allow), applied(2));
+        assert!(!is_told(&mut server));
+        drop(server);
+        office.close();
+    }
 }
 
 /// It was kept by a release with other rules. Every part has to live with that.

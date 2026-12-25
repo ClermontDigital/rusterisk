@@ -1,0 +1,767 @@
+use std::net::Ipv4Addr;
+
+use link::Tried;
+use proptest::{prelude::*, sample::Index};
+use types::{Dialled, FullNumber, OfficeId, limits::TRUNKS};
+
+use super::*;
+
+const SECOND: Duration = Duration::from_secs(1);
+/// Where every phone has signed in, and another place.
+const HOME: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
+const AWAY: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+
+fn device(n: usize) -> DeviceId {
+    DeviceId::parse(&format!("d{n:016}")).unwrap()
+}
+
+fn phone(n: usize) -> Caller {
+    Caller::Device(device(n))
+}
+
+/// Each of them has an address of its own.
+fn stranger(n: usize) -> IpAddr {
+    let [_, a, b, c] = u32::try_from(n).unwrap().to_be_bytes();
+    IpAddr::from([10, a, b, c])
+}
+
+/// The name of a call, counted from 1.
+fn name(n: u32) -> RecordId {
+    RecordId::parse(&format!("{n:032x}")).unwrap()
+}
+
+#[derive(Debug, Clone)]
+struct Call {
+    record: RecordId,
+    by: Caller,
+    address: IpAddr,
+    whose: Whose,
+}
+
+/// Who counts together: a device where it is signed in, the same one elsewhere, or all strangers.
+type Who = (Option<DeviceId>, bool);
+
+fn who(whose: &Whose) -> Who {
+    match whose {
+        Whose::Here(id) => (Some(id.clone()), true),
+        Whose::Elsewhere(id) => (Some(id.clone()), false),
+        Whose::Address(_) | Whose::Nobody => (None, false),
+    }
+}
+
+/// Somebody who calls for help again and again, and what is written of that.
+struct Diary {
+    crowd: Crowd,
+    now: Duration,
+    /// When the program has started.
+    started: Duration,
+    home: Option<IpAddr>,
+    calls: u32,
+    calls_of: BTreeMap<Who, u32>,
+    who: BTreeMap<RecordId, Who>,
+    /// Those that have reached a line.
+    on_line: BTreeSet<RecordId>,
+    /// When those who count together have tried each line last.
+    tried: BTreeMap<(Who, Option<u32>), Duration>,
+    /// When there was something new about each call.
+    heard: BTreeMap<RecordId, Duration>,
+    written: Vec<(Duration, Entry)>,
+}
+
+/// What matters here about an entry: the call, whether it was answered, and how many others it
+/// speaks for.
+fn parts(entry: &Entry) -> (RecordId, bool, u32, u32) {
+    match entry {
+        Entry::Emergency {
+            record,
+            connected,
+            more,
+            more_tried,
+            ..
+        } => (*record, *connected, *more, *more_tried),
+        other => panic!("{other:?}"),
+    }
+}
+
+impl Diary {
+    fn new() -> Self {
+        Self {
+            crowd: Crowd::default(),
+            now: Duration::ZERO,
+            started: Duration::ZERO,
+            home: Some(HOME),
+            calls: 0,
+            calls_of: BTreeMap::new(),
+            who: BTreeMap::new(),
+            on_line: BTreeSet::new(),
+            tried: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            written: Vec::new(),
+        }
+    }
+
+    fn since_start(&self) -> Duration {
+        self.now - self.started
+    }
+
+    /// Each entry says how long ago it was that somebody called.
+    fn write(&mut self, entries: Vec<Entry>) {
+        for entry in entries {
+            let Entry::Emergency { record, waited, .. } = &entry else {
+                panic!("{entry:?}");
+            };
+            let time = self.now - self.heard[record];
+            assert_eq!(u64::from(*waited), time.as_secs(), "{entry:?}");
+            self.written.push((self.now, entry));
+        }
+    }
+
+    /// Lets time pass, and does what has to be done meanwhile.
+    fn wait(&mut self, time: Duration) {
+        let end = self.now + time;
+        while let Some(due) = self.crowd.next_due().map(|due| self.started + due) {
+            if due > end {
+                break;
+            }
+            self.now = self.now.max(due);
+            let entries = self.crowd.due(self.since_start());
+            self.write(entries);
+            let next = self.crowd.next_due();
+            assert!(
+                next.is_none_or(|next| next > self.since_start()),
+                "due again at once"
+            );
+        }
+        self.now = end;
+    }
+
+    fn begin(&mut self, by: &Caller, address: IpAddr) -> Call {
+        self.calls += 1;
+        let home = self.home.filter(|_| matches!(by, Caller::Device(_)));
+        Call {
+            record: name(self.calls),
+            by: by.clone(),
+            address,
+            whose: self.crowd.whose(self.since_start(), by, address, home),
+        }
+    }
+
+    /// Something about a call, which also stands for so many others. Says whether it was written
+    /// at once.
+    fn hear(&mut self, call: &Call, line: Option<u32>, connected: bool, more: u32) -> bool {
+        let dialled = Dialled::parse("000").unwrap();
+        let now = self.since_start();
+        let (by, address) = (call.by.clone(), call.address);
+        let mut attempt = Attempt::new(now, call.record, by, address, dialled);
+        let who = who(&call.whose);
+        let is_new = self.heard.insert(call.record, self.now).is_none();
+        *self.calls_of.entry(who.clone()).or_default() += u32::from(is_new) + more;
+        self.who.insert(call.record, who.clone());
+        attempt.office = Some(OfficeId(1));
+        attempt.tried = line.map(|line| Tried {
+            trunk: TrunkId(line),
+            shown: FullNumber::parse("+61733334444").unwrap(),
+        });
+        attempt.connected = connected;
+        attempt.more = more;
+        self.on_line.extend(line.map(|_| call.record));
+        self.calls += more;
+        let expected = attempt.clone();
+        let entry = self.crowd.hear(now, &call.whose, attempt);
+        if let Some(entry) = &entry {
+            // Nothing of it has changed but the numbers.
+            let (_, _, more, more_tried) = parts(entry);
+            let expected = Attempt {
+                more,
+                more_tried,
+                ..expected
+            };
+            assert_eq!(*entry, expected.entry(now));
+        }
+        let is_written = entry.is_some();
+        self.write(entry.into_iter().collect());
+
+        // Whatever else there was, the first attempt on a line in 24 hours does not wait. After a
+        // restart, such an attempt counts from its entry, and that can have waited.
+        let last = self.tried.insert((who, line), self.now);
+        let is_first = last.is_none_or(|last| last + RECORD_DAY + 2 * RECORD_SELDOM <= self.now);
+        assert!(is_written || !is_first, "{call:?} {line:?}");
+        is_written
+    }
+
+    fn over(&mut self, call: &Call) {
+        self.crowd.over(&call.whose, call.record);
+    }
+
+    /// A whole call that tries these lines, and somebody answers on the last one. Says whether all
+    /// of it was written at once.
+    fn call(&mut self, by: &Caller, address: IpAddr, lines: &[u32]) -> bool {
+        let call = self.begin(by, address);
+        let mut is_whole = true;
+        for line in lines {
+            is_whole &= self.hear(&call, Some(*line), false, 0);
+        }
+        let last = lines.last().copied();
+        is_whole &= self.hear(&call, last, last.is_some(), 0);
+        self.over(&call);
+        is_whole
+    }
+
+    /// So many calls from the same place, with this between them.
+    fn flood(&mut self, by: &Caller, address: IpAddr, lines: &[u32], count: u32, pause: Duration) {
+        for _ in 0..count {
+            self.call(by, address, lines);
+            self.wait(pause);
+        }
+    }
+
+    fn stop(&mut self) {
+        let entries = self.crowd.flush(self.since_start());
+        self.write(entries);
+        assert_eq!(self.crowd.next_due(), None);
+    }
+
+    /// The program ends. It starts again after so long, with what is on the disk.
+    fn restart(&mut self, after: Duration, clock_is_right: bool) {
+        self.stop();
+        self.now += after;
+        self.started = self.now - 5 * SECOND;
+        let time = |at: Duration| {
+            let milliseconds = i64::try_from(at.as_millis()).unwrap();
+            Timestamp::from_millisecond(milliseconds).unwrap()
+        };
+        let entries = self.written.iter();
+        let entries = entries.map(|(at, entry)| (time(*at), entry.clone()));
+        let entries = entries.collect();
+        let wall = if clock_is_right {
+            time(self.now)
+        } else {
+            Timestamp::UNIX_EPOCH
+        };
+        self.crowd = Crowd::default();
+        self.crowd.remember(self.since_start(), wall, entries);
+    }
+
+    /// Each call is in entries of its own, or in one `more` of those with whom it counts.
+    #[track_caller]
+    fn check(&self) {
+        for (who, calls) in &self.calls_of {
+            let entries = self.written.iter().map(|(_, entry)| parts(entry));
+            let entries = entries.filter(|entry| self.who[&entry.0] == *who);
+            let entries: Vec<_> = entries.collect();
+            let written: BTreeSet<_> = entries.iter().map(|entry| entry.0).collect();
+            let more: usize = entries.iter().map(|entry| entry.2 as usize).sum();
+            assert_eq!(written.len() + more, *calls as usize, "{who:?}");
+            let more_tried: usize = entries.iter().map(|entry| entry.3 as usize).sum();
+            let left_out = self.on_line.difference(&written);
+            let left_out = left_out.filter(|record| self.who[*record] == *who);
+            assert_eq!(more_tried, left_out.count(), "{who:?}");
+        }
+    }
+}
+
+#[test]
+fn the_first_calls_are_written_at_once_and_then_one_in_a_minute() {
+    let device = (phone(1), RECORD_WHOLE_OF_DEVICE);
+    let address = (Caller::Stranger, RECORD_WHOLE_OF_ADDRESS);
+    // Each of these calls once.
+    let addresses = (Caller::Stranger, RECORD_WHOLE_OF_STRANGERS);
+    let forms: [(_, &[u32]); 6] = [
+        (&device, &[]),
+        (&device, &[1]),
+        (&device, &[1, 2]),
+        (&address, &[]),
+        (&address, &[1]),
+        (&addresses, &[]),
+    ];
+    for ((by, whole), lines) in forms {
+        let (whole, mut diary) = (*whole, Diary::new());
+        for n in 0..600 {
+            let is_new = whole == addresses.1;
+            let from = if is_new { stranger(n) } else { HOME };
+            assert_eq!(diary.call(by, from, lines), n < whole, "{by:?} {n}");
+            diary.wait(SECOND);
+        }
+        let later = diary.written.iter().skip(whole * (lines.len() + 1));
+        let later = later.map(|(at, entry)| (at.as_secs() as usize, parts(entry).2));
+        let later: Vec<_> = later.collect();
+        if lines.len() < 2 {
+            // Once a minute, about the newest call. The others are counted.
+            let expected = (1..10).map(|n| (whole - 1 + 60 * n, if n == 1 { 58 } else { 59 }));
+            assert_eq!(later, expected.collect::<Vec<_>>());
+        } else {
+            // There were too many entries for that. The next one comes when it begins anew.
+            assert_eq!(later, [(600, 579)]);
+        }
+        assert!(diary.call(by, HOME, lines), "it has begun anew");
+        diary.check();
+    }
+}
+
+/// The 10 minutes and the day begin with a call, and are over to the second.
+#[test]
+fn it_begins_anew_neither_too_early_nor_too_late() {
+    let phone = &phone(1);
+    for (count, pause, time) in [
+        (RECORD_WHOLE_OF_DEVICE, Duration::ZERO, RECORD_WITHIN),
+        (RECORD_A_DAY, RECORD_THEN_EVERY, RECORD_DAY),
+    ] {
+        for (time, is_over) in [(time - SECOND, false), (time, true)] {
+            let mut diary = Diary::new();
+            diary.wait(5 * SECOND);
+            let end = diary.now + time;
+            diary.flood(phone, HOME, &[], count as u32, pause);
+            assert_eq!(diary.written.len(), count);
+            diary.wait(end - diary.now);
+            // The last entry is so long ago that there can be one again, but not two.
+            assert!(diary.call(phone, HOME, &[]));
+            assert_eq!(diary.call(phone, HOME, &[]), is_over, "{time:?}");
+        }
+    }
+}
+
+#[test]
+fn a_day_of_dialling_is_a_short_record() {
+    let later = RECORD_DAY.as_secs() / RECORD_SELDOM.as_secs();
+    let most = RECORD_A_DAY + later as usize;
+    for by in [phone(1), Caller::Stranger] {
+        for lines in [&[] as &[u32], &[1], &[1, 2, 3, 4]] {
+            let mut diary = Diary::new();
+            diary.flood(&by, HOME, lines, 43_200, 2 * SECOND);
+            let count = diary.written.len();
+            assert!((RECORD_A_DAY..=most).contains(&count), "{count}");
+            for n in 0..later {
+                let times = diary.written.iter().map(|(at, _)| at.as_secs());
+                let times = times.filter(|at| at / RECORD_WITHIN.as_secs() == n);
+                assert!(times.count() <= RECORD_MOST, "{by:?} {lines:?} {n}");
+            }
+            diary.stop();
+            diary.check();
+        }
+    }
+}
+
+/// Somebody makes 20,000 calls, and somebody else calls once in the middle.
+#[test]
+fn nobody_hides_the_call_of_anybody_else() {
+    let one = &phone(1);
+    let nobody = &Caller::Stranger;
+    for (floods, calls) in [
+        ((one, HOME), (&phone(2), HOME)),
+        // They have the same password.
+        ((one, AWAY), (one, HOME)),
+        ((one, HOME), (one, AWAY)),
+        ((nobody, HOME), (one, HOME)),
+        ((one, HOME), (nobody, HOME)),
+        ((nobody, HOME), (nobody, AWAY)),
+    ] {
+        for lines in [&[] as &[u32], &[1]] {
+            let mut diary = Diary::new();
+            // So the one in the middle is not the first of the day.
+            assert!(diary.call(calls.0, calls.1, lines));
+            diary.flood(floods.0, floods.1, lines, 10_000, SECOND / 10);
+            assert!(diary.call(calls.0, calls.1, lines), "{floods:?} {calls:?}");
+            diary.flood(floods.0, floods.1, lines, 10_000, SECOND / 10);
+            assert!(diary.written.len() < 300, "{}", diary.written.len());
+            diary.wait(2 * RECORD_SELDOM);
+            assert_eq!(diary.crowd.next_due(), None);
+            diary.check();
+            assert_eq!(diary.calls, 20_002);
+            // The very last one is there.
+            let mut written = diary.written.iter();
+            assert!(written.any(|(_, entry)| parts(entry).0 == name(20_002)));
+        }
+    }
+}
+
+/// Strangers call from more addresses than there are places for.
+#[test]
+fn a_full_table_takes_nothing_from_anybody_else() {
+    let nobody = &Caller::Stranger;
+    let mut diary = Diary::new();
+    let one = diary.begin(nobody, stranger(0));
+    diary.hear(&one, None, false, 0);
+    diary.over(&one);
+    for n in 0..20_000 {
+        if n == 10_000 {
+            assert!(diary.call(&phone(1), HOME, &[]));
+        }
+        diary.call(nobody, stranger(n % 2000), &[]);
+        diary.wait(SECOND / 10);
+    }
+    // They are counted together: in each 10 minutes the first 50, and then one a minute.
+    assert!(diary.written.len() < 300, "{}", diary.written.len());
+    assert_eq!(diary.crowd.strangers.addresses.len(), STRANGERS_COUNTED);
+    // Whoever had a place has it still, and nobody has pushed it out.
+    assert_eq!(diary.begin(nobody, stranger(0)).whose, one.whose);
+    assert_eq!(diary.begin(nobody, stranger(1500)).whose, Whose::Nobody);
+    diary.wait(2 * RECORD_SELDOM);
+    assert_eq!(diary.crowd.next_due(), None);
+    diary.check();
+
+    // A day after its last call, a place is free. One of them has called since.
+    diary.call(nobody, stranger(7), &[]);
+    diary.wait(RECORD_DAY - SECOND);
+    diary.call(nobody, stranger(1500), &[]);
+    let addresses = &diary.crowd.strangers.addresses;
+    assert_eq!(addresses.len(), 2, "all others are gone");
+    assert!(addresses.contains_key(&stranger(7)));
+}
+
+/// As much as `limits.rs` says, also while something of each address waits.
+#[test]
+fn a_full_table_of_addresses_is_small() {
+    let mut diary = Diary::new();
+    let calls = RECORD_WHOLE_OF_ADDRESS as u32 + 1;
+    for n in 0..2 * STRANGERS_COUNTED {
+        diary.flood(&Caller::Stranger, stranger(n), &[], calls, Duration::ZERO);
+    }
+    let addresses = diary.crowd.strangers.addresses.values();
+    assert_eq!(addresses.len(), STRANGERS_COUNTED);
+    // The tree has room for 11 in each piece, and at least 5 are in it.
+    let places = STRANGERS_COUNTED * size_of::<(IpAddr, Count)>() * 11 / 5;
+    let calls = addresses.map(|count| {
+        assert!(count.last_over.is_some());
+        count.open.capacity() + 1
+    });
+    let calls: usize = calls.sum();
+    let held = places + calls * (size_of::<Open>() + "000".len());
+    assert!(held < 700 * STRANGERS_COUNTED, "{held} bytes");
+}
+
+/// The same for phones that have all called from two places and on every line.
+#[test]
+fn a_full_table_of_devices_is_small() {
+    let mut diary = Diary::new();
+    let lines: Vec<_> = (1..=TRUNKS as u32).collect();
+    // The first entry of each line and those about the answers, until there are too many.
+    let calls = (RECORD_MOST / TRUNKS) as u32 + 1;
+    for n in 0..DEVICES {
+        for address in [HOME, AWAY] {
+            diary.call(&phone(n), address, &[]);
+            diary.flood(&phone(n), address, &lines, calls, Duration::ZERO);
+        }
+    }
+    assert_eq!(diary.crowd.devices.len(), DEVICES);
+    let name = device(0).as_str().len();
+    let mut held = DEVICES * (size_of::<(DeviceId, Device)>() * 11 / 5 + name);
+    for group in diary.crowd.groups().take(2 * DEVICES) {
+        assert_eq!(group.lines.len(), TRUNKS + 1);
+        held += group.lines.len() * size_of::<(Option<TrunkId>, Duration)>() * 11 / 5;
+        assert!(group.count.last_over.is_some());
+        let calls = group.count.open.capacity() + 1;
+        held += calls * (size_of::<Open>() + "000".len() + name);
+    }
+    assert!(held < 4096 * DEVICES, "{held} bytes");
+}
+
+#[test]
+fn the_first_attempt_on_each_line_in_a_day_is_written_at_once() {
+    let nobody = Caller::Stranger;
+    for (by, address) in [(phone(1), HOME), (phone(1), AWAY), (nobody, HOME)] {
+        let mut diary = Diary::new();
+        for _ in 0..2 {
+            diary.flood(&by, address, &[1], 1000, SECOND / 10);
+            for line in [2, 3] {
+                for is_first in [true, false] {
+                    let call = diary.begin(&by, address);
+                    let is_written = diary.hear(&call, Some(line), false, 0);
+                    assert_eq!(is_written, is_first, "{by:?} {address} {line}");
+                    diary.over(&call);
+                }
+            }
+            // No line was free, for the first time.
+            assert!(diary.call(&by, address, &[]));
+            diary.wait(RECORD_DAY);
+        }
+        diary.check();
+    }
+}
+
+/// The last call of somebody who has dialled again and again waits, but not for long.
+#[test]
+fn the_last_call_is_always_written() {
+    for (by, most) in [
+        (phone(1), RECORD_SELDOM),
+        (Caller::Stranger, 2 * RECORD_SELDOM),
+    ] {
+        for (count, pause) in [(100, SECOND / 10), (10_000, 5 * SECOND)] {
+            let mut diary = Diary::new();
+            diary.flood(&by, HOME, &[1], count, pause);
+            diary.call(&by, HOME, &[1]);
+            let called = diary.now;
+            diary.wait(RECORD_DAY);
+            let (at, entry) = diary.written.last().unwrap();
+            assert_eq!(parts(entry).0, name(count + 1));
+            assert!(*at <= called + most, "{at:?} {called:?}");
+            diary.check();
+        }
+    }
+}
+
+/// The call of a stranger is written for its first line. For the next one it waits, and that is not
+/// written, because others have called since. Still it has an entry, so nobody counts it.
+#[test]
+fn a_call_that_has_an_entry_is_not_counted_as_well() {
+    let nobody = &Caller::Stranger;
+    let mut diary = Diary::new();
+    assert!(diary.call(nobody, HOME, &[1]));
+    for n in 1..RECORD_WHOLE_OF_STRANGERS {
+        let is_here = n < RECORD_WHOLE_OF_ADDRESS;
+        let address = if is_here { HOME } else { stranger(n) };
+        assert!(diary.call(nobody, address, &[]));
+    }
+    // From now on, only the first attempt on a line is written at once.
+    let call = diary.begin(nobody, HOME);
+    assert!(diary.hear(&call, Some(2), false, 0));
+    assert!(!diary.hear(&call, Some(1), false, 0));
+    diary.over(&call);
+    diary.wait(30 * SECOND);
+    let call = diary.begin(nobody, AWAY);
+    assert!(diary.hear(&call, Some(3), false, 0));
+    diary.over(&call);
+    diary.wait(45 * SECOND);
+    assert!(!diary.call(nobody, stranger(0), &[]));
+    diary.wait(2 * RECORD_SELDOM);
+    diary.check();
+}
+
+/// Two calls of a phone at once.
+#[test]
+fn a_call_counts_once_however_many_entries_it_has() {
+    let mut diary = Diary::new();
+    diary.flood(&phone(1), HOME, &[1], 20, Duration::ZERO);
+    let [first, second] = [(); 2].map(|()| diary.begin(&phone(1), HOME));
+    for line in [1, 2] {
+        // Line 2 is new.
+        assert_eq!(diary.hear(&first, Some(line), false, 0), line == 2);
+        assert!(!diary.hear(&second, Some(1), false, 0));
+    }
+    assert!(!diary.hear(&first, Some(2), true, 0));
+    diary.over(&first);
+    diary.over(&second);
+    diary.call(&phone(1), HOME, &[1]);
+    diary.wait(60 * SECOND);
+    // The first one has an entry already, so only the second one counts.
+    let (_, entry) = diary.written.last().unwrap();
+    assert_eq!(parts(entry), (name(23), true, 1, 1));
+    diary.check();
+}
+
+/// Signalling says in one message that it could not take several calls.
+#[test]
+fn an_entry_can_speak_for_several_calls() {
+    let mut diary = Diary::new();
+    let call = diary.begin(&phone(1), HOME);
+    let more = RECORD_WHOLE_OF_DEVICE as u32;
+    assert!(diary.hear(&call, None, false, more));
+    diary.over(&call);
+    // Those were all that are written whole.
+    let call = diary.begin(&phone(1), HOME);
+    assert!(!diary.hear(&call, None, false, 6));
+    diary.over(&call);
+    assert!(!diary.call(&phone(1), HOME, &[]));
+    diary.wait(60 * SECOND);
+    let written = diary.written.iter().map(|(_, entry)| parts(entry).2);
+    assert_eq!(written.collect::<Vec<_>>(), [more, 7]);
+    diary.check();
+}
+
+#[test]
+fn whoever_leaves_the_site_gives_the_place_back() {
+    let (stays, leaves) = (phone(1), phone(2));
+    let mut diary = Diary::new();
+    for by in [&stays, &leaves] {
+        for address in [HOME, AWAY] {
+            diary.flood(by, address, &[1, 2], 30, Duration::ZERO);
+        }
+    }
+    let written = diary.written.len();
+    let id = device(1);
+    let entries = diary.crowd.keep_only(
+        diary.now,
+        &BTreeSet::from([&id]),
+        &BTreeSet::from([TrunkId(1)]),
+    );
+    // What waited of the other phone, at both places.
+    assert_eq!(entries.len(), 2);
+    diary.write(entries);
+    assert_eq!(diary.written.len(), written + 2);
+    assert!(diary.crowd.devices.keys().eq([&id]));
+    let is_one = |group: &mut Group| group.lines.keys().all(|line| *line == Some(TrunkId(1)));
+    assert!(diary.crowd.groups().all(is_one));
+
+    // Whoever calls just now stays until the end of that call.
+    let call = diary.begin(&leaves, HOME);
+    diary.hear(&call, Some(1), false, 0);
+    let places = |diary: &mut Diary| {
+        let devices = BTreeSet::from([&id]);
+        let entries = diary.crowd.keep_only(diary.now, &devices, &BTreeSet::new());
+        assert_eq!(entries, []);
+        diary.crowd.devices.len()
+    };
+    assert_eq!(places(&mut diary), 2);
+    diary.over(&call);
+    assert_eq!(places(&mut diary), 1);
+    diary.stop();
+    diary.check();
+}
+
+/// After a restart nobody begins with a clean sheet, and nobody has what others have used up.
+#[test]
+fn the_counts_go_on_after_a_restart() {
+    for (by, address, is_signed_in) in [
+        (phone(1), HOME, true),
+        (phone(1), HOME, false),
+        (phone(1), AWAY, true),
+        (Caller::Stranger, HOME, true),
+    ] {
+        for clock_is_right in [true, false] {
+            let mut diary = Diary::new();
+            diary.home = diary.home.filter(|_| is_signed_in);
+            // So many that there is only one entry in 10 minutes.
+            diary.flood(&by, address, &[1], 300, 60 * SECOND);
+            diary.restart(10 * SECOND, clock_is_right);
+            let written = diary.written.len();
+            assert!(diary.call(&phone(2), HOME, &[1]));
+            if by == phone(1) && is_signed_in {
+                let other = if address == HOME { AWAY } else { HOME };
+                assert!(diary.call(&by, other, &[1]));
+            }
+            assert!(!diary.call(&by, address, &[1]));
+            diary.flood(&by, address, &[1], 1000, SECOND);
+            diary.stop();
+            let count = diary.written.len() - written;
+            assert!(count < 10, "{count}");
+            diary.check();
+
+            // The next day.
+            diary.restart(RECORD_DAY, true);
+            assert!(diary.call(&by, address, &[1]));
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Action {
+    /// So many calls, one after the other.
+    Flood {
+        who: Index,
+        lines: Vec<u32>,
+        count: u32,
+        seconds: u64,
+    },
+    /// One call from each of so many addresses.
+    Crowd {
+        line: Option<u32>,
+        count: usize,
+    },
+    /// A call that goes on for a while. Its first entry can speak for others too.
+    Begin {
+        who: Index,
+        line: Option<u32>,
+        more: u32,
+    },
+    GoesOn {
+        call: Index,
+        line: u32,
+        connected: bool,
+    },
+    Over {
+        call: Index,
+    },
+    Wait {
+        seconds: u64,
+    },
+    /// Only one of the phones and one of the lines are left.
+    Site,
+    Restart {
+        seconds: u64,
+    },
+}
+
+fn action() -> impl Strategy<Value = Action> {
+    let index = any::<Index>;
+    let lines = || prop::collection::vec(1..4_u32, 0..4);
+    prop_oneof![
+        4 => (index(), lines(), 1..60_u32, 0..30_u64).prop_map(|(who, lines, count, seconds)| {
+            Action::Flood { who, lines, count, seconds }
+        }),
+        2 => (prop::option::of(1..4_u32), 1..100_usize)
+            .prop_map(|(line, count)| Action::Crowd { line, count }),
+        6 => (index(), prop::option::of(1..4_u32), 0..4_u32)
+            .prop_map(|(who, line, more)| Action::Begin { who, line, more }),
+        8 => (index(), 1..4_u32, any::<bool>())
+            .prop_map(|(call, line, connected)| Action::GoesOn { call, line, connected }),
+        6 => index().prop_map(|call| Action::Over { call }),
+        4 => (0..100_u64).prop_map(|seconds| Action::Wait { seconds }),
+        1 => (0..100_000_u64).prop_map(|seconds| Action::Wait { seconds }),
+        1 => Just(Action::Site),
+        1 => (0..100_000_u64).prop_map(|seconds| Action::Restart { seconds }),
+    ]
+}
+
+/// Two phones, one of them at two places, and strangers.
+fn anybody(who: Index) -> (Caller, IpAddr) {
+    let phones = [(phone(1), HOME), (phone(1), AWAY), (phone(2), HOME)];
+    let strangers = [HOME, AWAY, stranger(1)].map(|address| (Caller::Stranger, address));
+    who.get(&[phones, strangers].concat()).clone()
+}
+
+proptest! {
+    /// Whatever happens in whatever order, each call is written down or counted, and nothing waits
+    /// for longer than it may.
+    #[test]
+    fn no_call_for_help_is_lost(actions in prop::collection::vec(action(), 1..60)) {
+        let mut diary = Diary::new();
+        let mut open: Vec<Call> = Vec::new();
+        for action in actions {
+            match action {
+                Action::Flood { who, lines, count, seconds } => {
+                    let (by, address) = anybody(who);
+                    diary.flood(&by, address, &lines, count, Duration::from_secs(seconds));
+                }
+                Action::Crowd { line, count } => {
+                    for n in 0..count {
+                        diary.call(&Caller::Stranger, stranger(n), line.as_slice());
+                    }
+                }
+                Action::Begin { who, line, more } => {
+                    let (by, address) = anybody(who);
+                    let call = diary.begin(&by, address);
+                    diary.hear(&call, line, false, more);
+                    open.push(call);
+                }
+                Action::GoesOn { call, line, connected } if !open.is_empty() => {
+                    diary.hear(call.get(&open), Some(line), connected, 0);
+                }
+                Action::Over { call } if !open.is_empty() => {
+                    let call = open.swap_remove(call.index(open.len()));
+                    diary.over(&call);
+                }
+                Action::GoesOn { .. } | Action::Over { .. } => {}
+                Action::Wait { seconds } => diary.wait(Duration::from_secs(seconds)),
+                Action::Site => {
+                    let now = diary.since_start();
+                    let (id, line) = (device(1), TrunkId(1));
+                    let (devices, lines) = (BTreeSet::from([&id]), BTreeSet::from([line]));
+                    let entries = diary.crowd.keep_only(now, &devices, &lines);
+                    diary.write(entries);
+                }
+                Action::Restart { seconds } => {
+                    open.clear();
+                    diary.restart(Duration::from_secs(seconds), true);
+                }
+            }
+            let next = diary.crowd.next_due();
+            let latest = diary.since_start() + RECORD_SELDOM;
+            prop_assert!(next.is_none_or(|next| next <= latest));
+        }
+        for call in open {
+            diary.over(&call);
+        }
+        diary.wait(2 * RECORD_SELDOM);
+        prop_assert_eq!(diary.crowd.next_due(), None);
+        diary.check();
+    }
+}
