@@ -11,7 +11,7 @@ use crate::{
     certificates::{Front, Refusal, Trouble},
     config::Config,
     db::{Message, Removed},
-    engine::{InUse, LinkTrouble, SetAside},
+    engine::{InUse, LinkTrouble, SetAside, Sign},
     shut::{NO_FOLDER, Waits},
     time::{local_date, local_day, local_minute},
     types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
@@ -237,7 +237,7 @@ impl Caretaker {
     pub fn warning(&self, warning: &Warning) -> Letter {
         let (subject, mut text) = match warning {
             Warning::Engine { since, trouble } => {
-                return self.engine_is_gone(*since, trouble.as_ref());
+                return self.engine(*since, trouble.as_ref());
             }
             Warning::Certificate(front, trouble) => return self.certificate(*front, trouble),
             Warning::Trial { since, .. } => (
@@ -302,29 +302,39 @@ impl Caretaker {
         }
     }
 
-    fn engine_is_gone(&self, since: SystemTime, trouble: Option<&LinkTrouble>) -> Letter {
+    fn engine(&self, since: SystemTime, trouble: Option<&LinkTrouble>) -> Letter {
         let since = local_minute(since, &self.zone);
-        let (subject, mut text) = match trouble {
-            Some(trouble) if trouble.engine_runs() => (
-                "The call engine and the server do not work together",
-                format!(
-                    "{} That is so since {since}.\n\n\
-                     The call engine runs, so this does not stop desk phones or calls. But no \
-                     change reaches it, so a phone that was removed may still work, and no app is \
-                     woken for a call.\n\n\
-                     Somebody on the machine has to repair that.\n\n",
-                    trouble.reason
-                ),
-            ),
-            _ => (
+        let sign = trouble.map(|trouble| (trouble.sign(), &trouble.reason));
+        let (subject, mut text) = match sign {
+            None | Some((Sign::Nothing, _)) => (
                 "Phones may not work, because the call engine is gone",
                 format!(
-                    "The server has not reached the call engine since {since}. If that does not \
-                     run, nobody can make or take calls, also not to emergency services. In an \
-                     emergency, call from a mobile phone.\n\n\
+                    "The server does not reach the call engine. The trouble began on {since}. If \
+                     the engine does not run, nobody can make or take calls, also not to emergency \
+                     services. In an emergency, call from a mobile phone.\n\n\
                      Somebody on the machine has to look whether it runs, and what its log says. \
                      If it was just being replaced, the script has printed the command that has \
                      to be typed after a stop.\n\n"
+                ),
+            ),
+            Some((Sign::Unsure, reason)) => (
+                "Phones may work or not. Try a call",
+                format!(
+                    "{reason} The trouble began on {since}.\n\n\
+                     The server cannot know whether phones work. Try a call from one desk phone to \
+                     another. If that does not work, nobody can call emergency services either. In \
+                     an emergency, call from a mobile phone.\n\n\
+                     Somebody on the machine has to repair that.\n\n"
+                ),
+            ),
+            Some((Sign::Runs, reason)) => (
+                "The call engine and the server do not work together",
+                format!(
+                    "{reason} The trouble began on {since}.\n\n\
+                     The call engine runs, so this does not stop desk phones or calls. But no \
+                     change reaches it, so a phone that was removed may still work, and an app may \
+                     not be woken for a call.\n\n\
+                     Somebody on the machine has to repair that.\n\n"
                 ),
             ),
         };
@@ -403,14 +413,14 @@ impl Caretaker {
     }
 
     /// For whoever got the mail that it was gone.
-    pub fn engine_is_back(&self, gone: SystemTime, back: SystemTime) -> Letter {
+    pub fn engine_is_back(&self, began: SystemTime, back: SystemTime) -> Letter {
         Letter {
             subject: "The call engine is back".into(),
             text: format!(
-                "The server reaches the call engine again since {}. It had not reached it since \
-                 {}.\n\nTo be sure, let two phones call each other.\n",
+                "The server reaches the call engine again since {}. The trouble began on {}.\n\n\
+                 To be sure, let two phones call each other.\n",
                 local_minute(back, &self.zone),
-                local_minute(gone, &self.zone),
+                local_minute(began, &self.zone),
             ),
             recording: None,
         }
@@ -642,10 +652,9 @@ mod tests {
         assert!(letter.text.contains(&phones), "{}", letter.text);
     }
 
-    /// Without the engine no phone works. One that runs, and only does not get on with this server,
-    /// stops nothing.
+    /// Without the engine no phone works. That calls go on is only said of one that surely runs.
     #[test]
-    fn an_engine_that_is_gone() {
+    fn an_engine_that_is_not_connected() {
         let since = UNIX_EPOCH + Duration::from_secs(1_798_065_060);
         let caretaker = Caretaker {
             address: MailAddress::parse("sam@office.example").unwrap(),
@@ -653,34 +662,38 @@ mod tests {
             zone: TimeZone::get("Australia/Melbourne").unwrap(),
         };
         let gone = "Phones may not work, because the call engine is gone";
-        let apart = "The call engine and the server do not work together";
+        let unsure = "Phones may work or not. Try a call";
+        let runs = "The call engine and the server do not work together";
         for (kind, subject) in [
             (None, gone),
             (Some("unreachable"), gone),
             (Some("silent"), gone),
-            (Some("wrong_user"), apart),
-            (Some("another_server"), apart),
-            (Some("other_version"), apart),
-            (Some("unknown"), apart),
+            (Some("wrong_user"), unsure),
+            (Some("another_server"), unsure),
+            (Some("unknown"), unsure),
+            (Some("other_version"), runs),
+            (Some("other_database"), runs),
         ] {
             let trouble = kind.map(|kind| LinkTrouble {
                 kind,
-                reason: "Update both.".into(),
+                reason: "Look at the log.".into(),
             });
             let letter = caretaker.warning(&Warning::Engine { since, trouble });
             let text = &letter.text;
             assert_eq!(letter.subject, subject, "{kind:?}");
-            assert!(text.contains(" since 24 Dec 2026, 09:31."), "{text}");
-            let is_gone = subject == gone;
-            assert_eq!(text.contains("call from a mobile phone"), is_gone, "{text}");
-            assert_eq!(text.starts_with("Update both. "), !is_gone, "{text}");
-            assert_eq!(text.contains("does not stop"), !is_gone, "{text}");
+            assert!(text.contains(" on 24 Dec 2026, 09:31."), "{text}");
+            let has_reason = text.starts_with("Look at the log. ");
+            assert_eq!(has_reason, subject != gone, "{text}");
+            let goes_on = text.contains("does not stop desk phones or calls");
+            assert_eq!(goes_on, subject == runs, "{text}");
+            let warns = text.contains("emergency, call from a mobile phone");
+            assert_eq!(warns, subject != runs, "{text}");
             assert!(text.ends_with(" now: https://pbx.example\n"), "{text}");
         }
         let back = since + Duration::from_secs(60 * 60);
         let text = caretaker.engine_is_back(since, back).text;
         assert!(text.contains(" again since 24 Dec 2026, 10:31."), "{text}");
-        assert!(text.contains(" it since 24 Dec 2026, 09:31."), "{text}");
+        assert!(text.contains(" began on 24 Dec 2026, 09:31."), "{text}");
     }
 
     /// Whoever reads it has to know what stops, and what to do on the machine.

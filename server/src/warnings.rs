@@ -18,14 +18,20 @@ use tracing::{debug, warn};
 use crate::{
     certificates::{Front, Fronts, Trouble},
     db::{Db, from_unix_seconds, unix_seconds},
-    engine::{Engine, LinkTrouble},
+    engine::{Engine, LinkTrouble, Sign},
     files,
     mail::{Caretaker, Letter, Mailer},
     shut::{Gate, Shut, Trial, Waits},
     time::rfc3339,
 };
 
-const ENGINE: &str = "engine";
+/// The words about an engine that is not there. All of them are over once it is back.
+const ENGINE: [&str; 3] = [GONE, UNSURE, APART];
+const GONE: &str = "engine";
+const UNSURE: &str = "engine_unsure";
+const APART: &str = "engine_apart";
+/// This one is never in the database.
+const BACK: &str = "engine_back";
 
 /// Between two tries for the same mail.
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
@@ -63,7 +69,8 @@ impl Default for WarningRules {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warning {
-    /// This server does not reach the engine since then.
+    /// This server does not work with the engine since then. If there is a trouble, it shows that
+    /// something is there all the same.
     Engine {
         since: SystemTime,
         trouble: Option<LinkTrouble>,
@@ -83,7 +90,12 @@ pub enum Warning {
 impl Warning {
     fn word(&self) -> &'static str {
         match self {
-            Self::Engine { .. } => ENGINE,
+            // Each says something else about calls, so none of them stands for another one.
+            Self::Engine { trouble, .. } => match trouble.as_ref().map(LinkTrouble::sign) {
+                None | Some(Sign::Nothing) => GONE,
+                Some(Sign::Unsure) => UNSURE,
+                Some(Sign::Runs) => APART,
+            },
             Self::Trial { .. } => "trial",
             Self::NoFolder => "no_folder",
             Self::Waits(Waits::NoMachine) => "no_machine",
@@ -135,15 +147,42 @@ struct Known {
     failing: Option<(Duration, Instant)>,
 }
 
+/// What the engine has shown of itself last. One that ends again and again shows something else at
+/// each try, so the best of the last minute counts. Nor does it count as gone at once when somebody
+/// puts another release in its place.
+#[derive(Default)]
+struct Signs {
+    unsure: Option<(LinkTrouble, Instant)>,
+    runs: Option<(LinkTrouble, Instant)>,
+}
+
+impl Signs {
+    fn add(&mut self, trouble: LinkTrouble) {
+        let sign = match trouble.sign() {
+            Sign::Nothing => return,
+            Sign::Unsure => &mut self.unsure,
+            Sign::Runs => &mut self.runs,
+        };
+        *sign = Some((trouble, Instant::now()));
+    }
+
+    fn best(&self, within: Duration) -> Option<LinkTrouble> {
+        let mut signs = [&self.runs, &self.unsure].into_iter().flatten();
+        let recent = signs.find(|(_, at)| at.elapsed() < within);
+        recent.map(|(trouble, _)| trouble.clone())
+    }
+}
+
 impl Warnings {
     /// Runs until it is stopped from outside.
     pub async fn run(mut self) {
         let mut known = HashMap::new();
+        let mut signs = Signs::default();
         loop {
             // First, so that a server which ends again and again does not mail each time.
             sleep(self.rules.look_every).await;
             // Without it no phone works, so it does not wait for the others.
-            if let Some(gone) = self.engine_is_gone() {
+            if let Some(gone) = self.engine_is_gone(&mut signs) {
                 self.tell(gone, &mut known).await;
             }
             for warning in self.look(SystemTime::now()).await {
@@ -151,8 +190,7 @@ impl Warnings {
             }
             let link = self.engine.link();
             if link.is_up && link.lasts() >= self.rules.back_after {
-                let known = self.known(ENGINE, &mut known).await;
-                self.engine_is_back(link.since, known).await;
+                self.engine_is_back(link.since, &mut known).await;
             }
         }
     }
@@ -176,12 +214,18 @@ impl Warnings {
         }
     }
 
-    fn engine_is_gone(&self) -> Option<Warning> {
+    fn engine_is_gone(&self, signs: &mut Signs) -> Option<Warning> {
         let link = self.engine.link();
-        let is_gone = !link.is_up && link.lasts() >= self.rules.gone_after;
-        is_gone.then(|| Warning::Engine {
+        if link.is_up {
+            return None;
+        }
+        if let Some(trouble) = self.engine.link_trouble() {
+            signs.add(trouble);
+        }
+        let gone_after = self.rules.gone_after;
+        (link.lasts() >= gone_after).then(|| Warning::Engine {
             since: link.since,
-            trouble: self.engine.link_trouble(),
+            trouble: signs.best(gone_after),
         })
     }
 
@@ -254,20 +298,29 @@ impl Warnings {
 
     /// Whoever knows that the engine was gone hears that it is back. The next time is something new
     /// then, also on the same day.
-    async fn engine_is_back(&self, since: SystemTime, known: &mut Known) {
-        if let (Some((gone, _)), Some(caretaker)) = (known.said, &self.caretaker) {
-            let letter = caretaker.engine_is_back(from_unix_seconds(gone), since);
+    async fn engine_is_back(&self, since: SystemTime, known: &mut HashMap<&'static str, Known>) {
+        let mut said = Vec::new();
+        for word in ENGINE {
+            said.extend(self.known(word, known).await.said);
+        }
+        let began = said.into_iter().map(|(began, _)| began).min();
+        if let (Some(began), Some(caretaker)) = (began, &self.caretaker) {
+            let letter = caretaker.engine_is_back(from_unix_seconds(began), since);
+            let known = known.entry(BACK).or_default();
             if !self.send(caretaker, letter, known).await {
                 return;
             }
         }
-        *known = Known {
-            is_saved: known.is_saved,
-            ..Known::default()
-        };
-        if known.is_saved {
-            // If this fails, it is tried again at the next look.
-            known.is_saved = self.db.forget_warned(ENGINE).await.is_err();
+        for word in ENGINE {
+            let known = self.known(word, known).await;
+            *known = Known {
+                is_saved: known.is_saved,
+                ..Known::default()
+            };
+            if known.is_saved {
+                // If this fails, it is tried again at the next look.
+                known.is_saved = self.db.forget_warned(word).await.is_err();
+            }
         }
     }
 
@@ -457,8 +510,10 @@ mod tests {
     const OLDER: &str = "The server waits, because its data may be an older copy";
     const TRIAL: &str = "An update is still on trial";
     const DISK: &str = "The disk with the server's data is nearly full";
-    const GONE: &str = "Phones may not work, because the call engine is gone";
-    const BACK: &str = "The call engine is back";
+    const NO_ENGINE: &str = "Phones may not work, because the call engine is gone";
+    const NO_ENTRY: &str = "Phones may work or not. Try a call";
+    const NO_CHANGES: &str = "The call engine and the server do not work together";
+    const IS_BACK: &str = "The call engine is back";
     const ENDS: &str = "The certificate for the web pages ends soon";
 
     /// Long enough to look many times.
@@ -647,34 +702,85 @@ mod tests {
         site.engine.has_link(false, MINUTE / 2);
         assert_eq!(after(0, &[]).await, [""; 0], "it may only start anew");
         site.engine.has_link(false, MINUTE);
-        assert_eq!(after(1, &["engine"]).await, [GONE]);
-        assert_eq!(after(1, &[]).await, [GONE], "after a new start");
+        assert_eq!(after(1, &["engine"]).await, [NO_ENGINE]);
+        assert_eq!(after(1, &[]).await, [NO_ENGINE], "after a new start");
         site.engine.has_link(true, 5 * MINUTE);
-        assert_eq!(after(1, &[]).await, [GONE], "it may soon be gone again");
+        assert_eq!(
+            after(1, &[]).await,
+            [NO_ENGINE],
+            "it may soon be gone again"
+        );
         site.engine.has_link(false, 2 * MINUTE);
-        assert_eq!(after(1, &[]).await, [GONE], "this is still the same");
+        assert_eq!(after(1, &[]).await, [NO_ENGINE], "this is still the same");
 
         site.engine.has_link(true, 10 * MINUTE);
-        assert_eq!(after(2, &[]).await, [GONE, BACK]);
+        assert_eq!(after(2, &[]).await, [NO_ENGINE, IS_BACK]);
         assert_eq!(site.db.warned("engine").await.unwrap(), None);
         // The next time is something new, on the same day.
         site.engine.has_link(false, MINUTE);
-        assert_eq!(after(3, &["engine"]).await, [GONE, BACK, GONE]);
+        assert_eq!(after(3, &["engine"]).await, [NO_ENGINE, IS_BACK, NO_ENGINE]);
     }
 
+    /// Whoever has read that calls go on has to hear when they do not, and not only the next day.
     #[tokio::test]
-    async fn an_engine_that_only_does_not_work_with_this_server_is_not_called_gone() {
+    async fn whatever_an_engine_can_be_has_its_own_mail_within_one_outage() {
         let site = Site::new().await;
+        let rules = WarningRules {
+            gone_after: Duration::from_millis(300),
+            ..QUICK
+        };
         site.engine.has_link(false, MINUTE);
         site.engine.has_trouble("other_version");
-        let subjects = site.after(site.warnings(None, QUICK), 1, &[]).await;
-        assert_eq!(
-            subjects,
-            ["The call engine and the server do not work together"]
-        );
-        let mail = site.mails.received().remove(0);
-        let begins = "Something is wrong. That is so since";
-        assert!(mail.text.contains(begins), "{}", mail.text);
+        let running = tokio::spawn(site.warnings(None, rules).run());
+        let mut expected = Vec::new();
+        for (kind, subject) in [
+            ("other_version", NO_CHANGES),
+            ("another_server", NO_ENTRY),
+            ("unreachable", NO_ENGINE),
+        ] {
+            site.engine.has_trouble(kind);
+            expected.push(subject);
+            site.until_mails(expected.len()).await;
+            a_while().await;
+            assert_eq!(site.mails.subjects(), expected);
+        }
+        for kind in ["other_version", "silent", "wrong_user", "unreachable"] {
+            site.engine.has_trouble(kind);
+            sleep(Duration::from_millis(400)).await;
+        }
+        assert_eq!(site.mails.subjects(), expected, "each of them once");
+
+        // One mail ends them all, and the next outage is something new.
+        site.engine.has_link(true, 10 * MINUTE);
+        site.until_mails(4).await;
+        a_while().await;
+        assert_eq!(site.mails.subjects()[3..], [IS_BACK]);
+        for word in ENGINE {
+            assert_eq!(site.db.warned(word).await.unwrap(), None, "{word}");
+        }
+        site.engine.has_link(false, MINUTE);
+        site.until_mails(5).await;
+        running.abort();
+        assert_eq!(site.mails.subjects()[4..], [NO_ENGINE]);
+    }
+
+    #[test]
+    fn the_best_sign_of_the_last_minute_counts() {
+        let trouble = |kind| LinkTrouble {
+            kind,
+            reason: "Something is wrong.".into(),
+        };
+        let mut signs = Signs::default();
+        signs.add(trouble("unreachable"));
+        assert_eq!(signs.best(MINUTE), None);
+        signs.add(trouble("another_server"));
+        signs.add(trouble("silent"));
+        assert_eq!(signs.best(MINUTE), Some(trouble("another_server")));
+        signs.add(trouble("other_version"));
+        signs.add(trouble("wrong_user"));
+        signs.add(trouble("unreachable"));
+        assert_eq!(signs.best(MINUTE), Some(trouble("other_version")));
+        assert_eq!(signs.best(Duration::ZERO), None);
     }
 
     #[tokio::test]
@@ -683,10 +789,10 @@ mod tests {
         let running = tokio::spawn(site.warnings(None, QUICK).run());
         let mut expected = Vec::new();
         for (is_up, lasts, subject) in [
-            (false, MINUTE, GONE),
-            (true, 10 * MINUTE, BACK),
-            (false, MINUTE, GONE),
-            (true, 10 * MINUTE, BACK),
+            (false, MINUTE, NO_ENGINE),
+            (true, 10 * MINUTE, IS_BACK),
+            (false, MINUTE, NO_ENGINE),
+            (true, 10 * MINUTE, IS_BACK),
         ] {
             site.engine.has_link(is_up, lasts);
             expected.push(subject);
@@ -710,14 +816,14 @@ mod tests {
         site.after(site.warnings(None, QUICK), 1, &["engine"]).await;
         let first = local_minute(first, &TimeZone::UTC);
         let mail = text(0);
-        assert!(mail.contains(&format!("engine since {first}.")), "{mail}");
+        assert!(mail.contains(&format!("began on {first}.")), "{mail}");
 
         site.engine.has_link(true, 10 * MINUTE);
         let back = local_minute(site.engine.link().since, &TimeZone::UTC);
         site.after(site.warnings(None, QUICK), 2, &[]).await;
         let mail = text(1);
         assert!(mail.contains(&format!("again since {back}.")), "{mail}");
-        assert!(mail.contains(&format!("it since {first}.")), "{mail}");
+        assert!(mail.contains(&format!("began on {first}.")), "{mail}");
     }
 
     #[tokio::test]
@@ -751,7 +857,7 @@ mod tests {
         site.until_mails(2).await;
         a_while().await;
         running.abort();
-        assert_eq!(site.mails.subjects(), [GONE, BACK]);
+        assert_eq!(site.mails.subjects(), [NO_ENGINE, IS_BACK]);
     }
 
     /// Or the next time would bring no mail after a new start of the server.
@@ -760,7 +866,7 @@ mod tests {
         let site = Site::new().await;
         site.engine.has_link(false, MINUTE);
         let warnings = site.warnings(None, QUICK);
-        assert_eq!(site.after(warnings, 1, &["engine"]).await, [GONE]);
+        assert_eq!(site.after(warnings, 1, &["engine"]).await, [NO_ENGINE]);
         site.sql(
             "CREATE TRIGGER full BEFORE DELETE ON warned \
              BEGIN SELECT RAISE(ABORT, 'no room'); END",
@@ -778,7 +884,7 @@ mod tests {
         };
         until(forgotten).await;
         running.abort();
-        assert_eq!(site.mails.subjects(), [GONE, BACK]);
+        assert_eq!(site.mails.subjects(), [NO_ENGINE, IS_BACK]);
     }
 
     /// Then this mail is what somebody needs most.

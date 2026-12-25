@@ -332,10 +332,23 @@ pub struct LinkTrouble {
     pub reason: Cow<'static, str>,
 }
 
+/// What a try to reach the engine has shown of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    Nothing,
+    /// Something is there. It can also be an engine that ends while it starts.
+    Unsure,
+    /// It has greeted, so it is only this server that it does not work with.
+    Runs,
+}
+
 impl LinkTrouble {
-    /// It has said something, so it is only this server that it does not work with.
-    pub fn engine_runs(&self) -> bool {
-        !matches!(self.kind, "unreachable" | "silent")
+    pub fn sign(&self) -> Sign {
+        match self.kind {
+            "unreachable" | "silent" => Sign::Nothing,
+            "other_version" | "other_database" => Sign::Runs,
+            _ => Sign::Unsure,
+        }
     }
 }
 
