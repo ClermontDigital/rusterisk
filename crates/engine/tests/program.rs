@@ -5,6 +5,7 @@
 mod support;
 
 use std::{
+    fs::DirEntry,
     io::Read,
     net::{Ipv4Addr, UdpSocket},
     os::unix::net::UnixStream,
@@ -417,6 +418,29 @@ fn it_stops_when_asked_although_nobody_reads_the_log() {
     let (running, _) = with_a_full_log(&site);
     let (is_well, _) = running.stop(Signal::TERM);
     assert!(is_well);
+}
+
+/// Somebody ends it by force, or the machine breaks down. The next engine still has to know whom to
+/// ring when emergency services call back.
+#[test]
+fn a_call_for_help_is_on_the_disk_within_a_second() {
+    let site = small_site();
+    let running = Running::start(&site);
+    let [mut first, _] = phones(&site);
+    let help = first.call("000");
+    let refused = first.expect("SIP/2.0 503");
+    first.accept_refusal(&help, &refused);
+    std::thread::sleep(Duration::from_secs(1));
+    running.signal(Signal::KILL);
+    running.end();
+    let files = std::fs::read_dir(site.data().join("emergency")).unwrap();
+    let read = |file: std::io::Result<DirEntry>| std::fs::read_to_string(file.unwrap().path());
+    let entries: String = files.map(|file| read(file).unwrap()).collect();
+    assert_eq!(
+        entries.matches("\"dialled\":\"000\"").count(),
+        1,
+        "{entries}"
+    );
 }
 
 /// Both would write into the same files.
