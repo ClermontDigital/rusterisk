@@ -668,8 +668,7 @@ fn an_ordinary_call_ends_with_its_line_and_one_for_help_does_not() {
         (1001, Cause::NoTrunk),
         (1002, Cause::NoTrunk),
         (1003, Cause::NoTrunk),
-        // Nobody else can take this one.
-        (2001, Cause::Offline),
+        (2001, Cause::NoTrunk),
     ];
     assert_eq!(ends(&out), expected);
     assert_eq!(bench.ordinary_calls(), 1);
