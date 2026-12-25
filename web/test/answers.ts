@@ -5,6 +5,7 @@ import real from "../../server/tests/answers.json" with { type: "json" };
 import type {
   Account,
   AddedLine,
+  AddedOffice,
   Applied,
   AuditEntry,
   AuditPage,
@@ -27,7 +28,7 @@ import type {
   Status,
   Voicemail,
 } from "../src/api.ts";
-import type { NoRoute } from "../src/help.ts";
+import type { Elsewhere, NoRoute } from "../src/help.ts";
 
 /** The same with any text where only some are right, because a file cannot say which those are. */
 type Written<T> = T extends string
@@ -74,7 +75,8 @@ interface Details {
   row?: string;
   rule?: string;
   offices?: (Lost & { kind: string; why: string })[];
-  emergency?: { lines: string[]; offices: Lost[] };
+  emergency?: { lines: string[]; offices: Lost[]; phones: Written<Elsewhere>[] };
+  office?: { id: number; name: string };
 }
 
 /** An office without a route for calls to 000. */
@@ -129,6 +131,12 @@ interface Answers {
   "audit entries of phones that call outside": Written<AuditEntry[]>;
   "errors about calls to the outside": { error: { code: string; message: string } & Details }[];
   "GET offices, one with a line": Written<Office[]>;
+  "GET offices, several": Written<Office[]>;
+  "GET extensions, one in another office": Written<Extension[]>;
+  "POST offices": Written<AddedOffice>;
+  "PUT desk-phones/office": Written<LinesApplied>;
+  "audit entries of offices": Written<AuditEntry[]>;
+  "errors about offices": { error: { code: string; message: string } & Details }[];
   "audit entry of lines/1": Written<AuditEntry>;
   "audit entry of lines/1, which signs in now": Written<AuditEntry>;
   "audit entry of lines/1, with another password": Written<AuditEntry>;
