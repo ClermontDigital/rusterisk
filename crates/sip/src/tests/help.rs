@@ -1,7 +1,7 @@
 //! Calls to 000 whose messages are odd. Nobody who calls for help is refused because of that. An
 //! ordinary call with the same oddity is.
 
-use types::{OfferId, Side};
+use types::{OfferId, Presence, Rejection, Side};
 
 use super::*;
 
@@ -372,4 +372,92 @@ fn a_call_that_is_over_shows_nothing_more() {
     let not_connected = Some(shows("000", "NOT CONNECTED"));
     answer_with(&mut world, caller.leg, not_connected);
     world.nothing_went_out();
+}
+
+// A call that is connected goes on, whatever a phone leaves undone.
+
+/// For five minutes nothing is said, and then the phone hangs up.
+#[track_caller]
+fn goes_on(world: &mut World, caller: &Caller, ok: &Got) {
+    world.wait(300.0);
+    world.nothing_went_out();
+    world.no_event();
+    assert_eq!(world.sip.open(), [caller.leg]);
+    let (number, _) = ok.header("CSeq").split_once(' ').unwrap();
+    let last: u32 = number.parse().unwrap();
+    let bye = caller.within("BYE", ok, "");
+    let numbers = [last + 1, last + 2].map(|n| format!("CSeq: {n} BYE"));
+    world.send(ANNA_AT, &bye.replace(&numbers[0], &numbers[1]));
+    world.got_one(ANNA_AT, "200");
+    assert_eq!(world.event(), gone(caller.leg, Gone::HungUp));
+}
+
+#[test]
+fn a_call_for_help_goes_on_although_the_phone_never_confirms_it() {
+    let with_offer = format!("{CONTACT}{}", with_body(OFFER));
+    for more in [&*with_offer, CONTACT] {
+        let (mut world, caller, _) = calls(NUMBER, more);
+        let leg = caller.leg;
+        answer(&mut world, leg);
+        let ok = world.got_one(ANNA_AT, "200");
+        assert_eq!(world.repeats(31.9, ANNA_AT), each(&OFTEN, "200"));
+        // A question waits until it is clear that nothing comes.
+        world.order(SignalOrder::Ask { leg });
+        world.nothing_went_out();
+        world.no_event();
+        world.wait(0.1);
+        if more == CONTACT {
+            let (by, n, why) = (Side::Them, 0, Rejection::NoReply);
+            let id = OfferId { by, n };
+            assert_eq!(world.event(), SignalEvent::Rejected { leg, id, why });
+        }
+        let question = world.got_one(ANNA_AT, "OPTIONS");
+        world.send(ANNA_AT, &question.reply("200 OK", "", ""));
+        let phone = Presence::Replied;
+        assert_eq!(world.event(), SignalEvent::Asked { leg, phone });
+        goes_on(&mut world, &caller, &ok);
+    }
+}
+
+#[test]
+fn a_change_that_is_never_confirmed_ends_no_call_for_help() {
+    let more = format!("{CONTACT}{}", with_body(OFFER));
+    for body in [OFFER, ""] {
+        let (mut world, caller, _) = calls(NUMBER, &more);
+        let leg = caller.leg;
+        let ok = talks(&mut world, &caller);
+        world.send(ANNA_AT, &caller.within("INVITE", &ok, &with_body(body)));
+        world.got_one(ANNA_AT, "100");
+        let SignalEvent::Offered { id, .. } = world.event() else {
+            panic!("no offer");
+        };
+        let sdp = sdp(ANSWER);
+        world.order(SignalOrder::Accept { leg, id, sdp });
+        world.got_one(ANNA_AT, "200");
+        assert_eq!(world.repeats(32.0, ANNA_AT), each(&OFTEN, "200"));
+        if body.is_empty() {
+            let why = Rejection::NoReply;
+            assert_eq!(world.event(), SignalEvent::Rejected { leg, id, why });
+        }
+        goes_on(&mut world, &caller, &ok);
+    }
+}
+
+#[test]
+fn a_call_for_help_goes_on_although_the_phone_does_not_know_it() {
+    let more = format!("{CONTACT}{}", with_body(OFFER));
+    let (mut world, caller, _) = calls(NUMBER, &more);
+    let leg = caller.leg;
+    let ok = talks(&mut world, &caller);
+    let ours = [1, 2].map(|n| OfferId { by: Side::Us, n });
+    for id in ours {
+        let sdp = sdp(OFFER);
+        world.order(SignalOrder::Offer { leg, id, sdp });
+    }
+    let invite = world.got_one(ANNA_AT, "INVITE");
+    world.send(ANNA_AT, &invite.reply("481 Gone", "", ""));
+    world.got_one(ANNA_AT, "ACK");
+    let why = Rejection::NoReply;
+    world.events(&ours.map(|id| SignalEvent::Rejected { leg, id, why }));
+    goes_on(&mut world, &caller, &ok);
 }
