@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 # Numbers that make the engine fail on purpose. Never in a release.
-faults = []
+faults = ["types/faults"]
 
 [dependencies]
 link.workspace = true

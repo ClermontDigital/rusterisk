@@ -382,6 +382,7 @@ fn every_cause_has_a_reply_before_the_answer() {
         (Cause::NoAnswer, "480"),
         (Cause::Offline, "480"),
         (Cause::Full, "503"),
+        (Cause::DeviceFull, "503"),
         (Cause::NotAllowed, "403"),
         (Cause::NoCodec, "488"),
         (Cause::AnsweredElsewhere, "480"),
@@ -1520,6 +1521,8 @@ fn emergency_calls_have_a_lane_and_room_of_their_own() {
         };
         assert_eq!(leg.lane, Lane::Emergency, "{number}");
         assert!(dialled.emergency().is_some());
+        world.end(leg, Cause::NoTrunk);
+        world.got_one(ANNA_AT, "503");
     }
 }
 

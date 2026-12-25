@@ -7,6 +7,8 @@ use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 use types::{DeviceId, SipDigest, limits};
 
+use crate::places::Places;
+
 /// What is kept for a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Home {
@@ -28,6 +30,8 @@ struct Known {
     other: Option<(IpAddr, Duration)>,
     /// A new password ends the home. `None` as long as no site has said it.
     digest: Option<SipDigest>,
+    /// Ends with the home, so also with a new password. Not kept.
+    places: Places,
 }
 
 impl Known {
@@ -75,6 +79,32 @@ impl Homes {
             self.begin(now, device, Some(digest), address);
         }
         moves
+    }
+
+    /// The device has signed a request at this address: a sign-in with this Call-ID and this
+    /// number, or a call.
+    pub fn saw(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        address: IpAddr,
+        sign_in: Option<(&str, u32)>,
+    ) {
+        if let Some(home) = self.0.get_mut(device) {
+            let address = address.to_canonical();
+            home.places.signed(now, home.address, address, sign_in);
+        }
+    }
+
+    /// Where another phone signs in as this device, which is at `address`, and when that was seen
+    /// last.
+    pub fn second_place(
+        &self,
+        now: Duration,
+        device: &DeviceId,
+        address: IpAddr,
+    ) -> Option<(Duration, IpAddr)> {
+        self.0.get(device)?.places.second(now, address)
     }
 
     /// It is signed out, wherever it was.
@@ -151,12 +181,14 @@ impl Homes {
         if self.0.len() >= limits::PHONES_SIGNED_IN && !self.0.contains_key(device) {
             return;
         }
+        let known = self.0.remove(device);
         let home = Known {
             address,
             missing: Duration::ZERO,
             since: now,
             other: None,
             digest: digest.cloned(),
+            places: known.map(|known| known.places).unwrap_or_default(),
         };
         self.0.insert(device.clone(), home);
     }
@@ -260,6 +292,41 @@ mod tests {
         // And there it counts from the start.
         world.stays(HERE, 30 * DAY - 1);
         assert!(world.is_home(THERE));
+    }
+
+    #[test]
+    fn a_home_that_moves_or_comes_late_changes_nothing_about_a_second_place() {
+        for moves in [true, false] {
+            let mut world = World::new();
+            world.now = 30 * DAY;
+            for (how, cseq) in [("", 1), ("::ffff:", 2)] {
+                for (at, call_id) in [(FURTHER, "a"), (THERE, "b")] {
+                    let at = format!("{how}{at}");
+                    world.signs_in(&at);
+                    let now = Duration::from_secs(world.now);
+                    let (at, sign_in) = (at.parse().unwrap(), Some((call_id, cseq)));
+                    world.homes.saw(now, &ben(), at, sign_in);
+                }
+            }
+            if moves {
+                world.stays(THERE, HOUR);
+            } else {
+                let kept = Home {
+                    device: ben(),
+                    address: THERE.parse().unwrap(),
+                    missing: Duration::ZERO,
+                };
+                let now = Duration::from_secs(world.now);
+                world.homes.restore(now, kept, None);
+            }
+            assert!(world.is_home(THERE));
+            let now = Duration::from_secs(world.now);
+            let second = world
+                .homes
+                .second_place(now, &ben(), THERE.parse().unwrap());
+            let second = second.map(|(_, at)| at);
+            assert_eq!(second, Some(FURTHER.parse().unwrap()), "{moves}");
+        }
     }
 
     #[test]
