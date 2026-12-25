@@ -20,8 +20,10 @@ use types::limits;
 pub struct Places {
     /// The last one comes first, and no address comes twice.
     lately: [Option<Place>; 4],
+    /// When a phone has come back the last time, to an address that another one had left.
     came_back: Option<Duration>,
-    second: Option<Second>,
+    /// Where it came back to then, and where the other phone was, if that was the second time.
+    second: Option<[IpAddr; 2]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -36,14 +38,6 @@ struct Place {
     is_another: bool,
     /// Where another phone has signed since the last sign-in from here.
     other: Option<IpAddr>,
-}
-
-/// A phone has come back twice, the last time then, to the first of these. The other phone was at
-/// the second one.
-#[derive(Debug, Clone, Copy)]
-struct Second {
-    places: [IpAddr; 2],
-    seen: Duration,
 }
 
 impl Places {
@@ -71,14 +65,10 @@ impl Places {
         if sign_in.is_none() {
             return;
         }
-        let is_recent = |at| now.saturating_sub(at) <= limits::SECOND_PLACE_WITHIN;
-        if let Some(other) = here.other.take()
-            && self.came_back.replace(now).is_some_and(is_recent)
-        {
-            self.second = Some(Second {
-                places: [address, other],
-                seen: now,
-            });
+        if let Some(other) = here.other.take() {
+            let before = self.came_back.replace(now);
+            let is_second = before.is_some_and(|before| is_recent(now, before));
+            self.second = is_second.then_some([address, other]);
         }
     }
 
@@ -111,12 +101,14 @@ impl Places {
 
     /// The other place of a phone that is signed in at this address, and when it was seen last.
     pub fn second(&self, now: Duration, address: IpAddr) -> Option<(Duration, IpAddr)> {
-        let Second { places, seen } = self.second?;
-        let [one, other] = places;
+        let (seen, [one, other]) = self.came_back.zip(self.second)?;
         let other = if one == address { other } else { one };
-        let is_over = now.saturating_sub(seen) >= limits::SECOND_PLACE_TOLD_FOR;
-        (!is_over).then_some((seen, other))
+        is_recent(now, seen).then_some((seen, other))
     }
+}
+
+fn is_recent(now: Duration, at: Duration) -> bool {
+    now.saturating_sub(at) <= limits::SECOND_PLACE_WITHIN
 }
 
 impl Place {
@@ -360,13 +352,13 @@ mod tests {
         for signed in all {
             sign(&mut places, signed, signed.0);
         }
-        assert_eq!(other(&places, 6 + DAY, THERE), Some(ip(HOME)));
-        assert_eq!(other(&places, 7 + DAY, THERE), None);
+        assert_eq!(other(&places, 7 + DAY, THERE), Some(ip(HOME)));
+        assert_eq!(other(&places, 8 + DAY, THERE), None);
         // It comes back once more. The other place is always the one where it is not.
         sign(&mut places, (20, HOME, "a"), 20);
-        assert_eq!(other(&places, 19 + DAY, HOME), Some(ip(THERE)));
-        assert_eq!(other(&places, 19 + DAY, THERE), Some(ip(HOME)));
-        assert_eq!(other(&places, 20 + DAY, HOME), None);
+        assert_eq!(other(&places, 20 + DAY, HOME), Some(ip(THERE)));
+        assert_eq!(other(&places, 20 + DAY, THERE), Some(ip(HOME)));
+        assert_eq!(other(&places, 21 + DAY, HOME), None);
         // After that it begins again.
         sign(&mut places, (30 + DAY, THERE, "b"), 30);
         assert_eq!(other(&places, 30 + DAY, THERE), None);
