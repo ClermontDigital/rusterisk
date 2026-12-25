@@ -433,7 +433,7 @@ impl Hall {
         let came = Heard::Came {
             connection,
             device: device.clone(),
-            address: visitor.preface.client.ip(),
+            address: IpAddr::V4(*visitor.preface.client.ip()),
             way,
             may,
         };

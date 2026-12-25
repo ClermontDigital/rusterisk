@@ -96,7 +96,7 @@ impl Bench {
         assert_eq!(self.order(SoundOrder::Open { leg, kind, wait }), []);
     }
 
-    fn from_page(&mut self, at: SocketAddr, mut packet: Vec<u8>) {
+    fn page_sends(&mut self, at: SocketAddr, mut packet: Vec<u8>) {
         let now = self.now();
         let port = APP_SOUND_PORT;
         self.sound
@@ -126,7 +126,7 @@ impl Bench {
                 return std::mem::take(&mut self.out.events);
             }
             for (from, packet) in back {
-                self.from_page(from, packet);
+                self.page_sends(from, packet);
             }
         }
     }
@@ -134,7 +134,7 @@ impl Bench {
     /// It finds the way to us.
     fn finds(&mut self, page: &mut Page) -> Vec<SoundEvent> {
         let question = page.browser.ask();
-        self.from_page(page.at(), question);
+        self.page_sends(page.at(), question);
         self.carry(&mut [page])
     }
 
@@ -144,7 +144,7 @@ impl Bench {
         let mut out = Vec::new();
         page.browser.due(self.now, &mut out).unwrap();
         for packet in out {
-            self.from_page(page.at(), packet);
+            self.page_sends(page.at(), packet);
         }
         events.extend(self.carry(&mut [page]));
         assert!(page.browser.is_ready());
@@ -179,7 +179,7 @@ impl Bench {
         assert_eq!(page.hears(), [vec![7; 160]]);
 
         let (sealed, sound) = page.speaks();
-        self.from_page(page.at(), sealed);
+        self.page_sends(page.at(), sealed);
         self.out.events.clear();
         let packets = std::mem::take(&mut self.out.packets);
         let [packet] = &packets[..] else {
@@ -251,28 +251,28 @@ fn strangers_get_nothing() {
     for text in [right, unknown] {
         other.reads(&text);
         let question = other.browser.ask();
-        bench.from_page(stranger, question);
+        bench.page_sends(stranger, question);
     }
     let mut hello = Vec::new();
     other.browser.due(bench.now, &mut hello).unwrap();
     for packet in hello {
-        bench.from_page(stranger, packet);
+        bench.page_sends(stranger, packet);
     }
     let plain = rtp(8, 1, 0, 1, b"1");
-    bench.from_page(stranger, plain.clone());
+    bench.page_sends(stranger, plain.clone());
     assert_eq!(bench.out, Out::default());
     assert!(bench.sound.places.is_empty());
 
     // Neither where the page is nor at the port that is kept for it, nothing counts that is not
     // sealed.
     bench.connects(&mut page);
-    bench.from_page(page.at(), plain.clone());
+    bench.page_sends(page.at(), plain.clone());
     for (port, from) in [(10000, HOME), (10000, CAFE), (10001, HOME)] {
         assert_eq!(bench.packet(port, from, &plain), []);
     }
     let (sealed, _) = page.speaks();
     assert_eq!(bench.packet(10000, HOME, &sealed), []);
-    bench.from_page(stranger, sealed);
+    bench.page_sends(stranger, sealed);
     assert_eq!(bench.out, Out::default());
     bench.hear_page_and_phone(&mut page);
 }
@@ -327,8 +327,8 @@ fn two_browsers_talk() {
         bench.now += PACKET;
         let (from_one, says) = one.speaks();
         let (from_other, replies) = other.speaks();
-        bench.from_page(one.at(), from_one);
-        bench.from_page(other.at(), from_other);
+        bench.page_sends(one.at(), from_one);
+        bench.page_sends(other.at(), from_other);
         bench.carry(&mut [&mut *one, &mut *other]);
         assert_eq!(one.hears(), [replies]);
         assert_eq!(other.hears(), [says]);
@@ -367,7 +367,7 @@ fn a_browser_changes_its_network() {
     assert_eq!(bench.sound.places.len(), 2);
     // Whoever has its old place now cannot be heard, and hears nothing.
     let plain = rtp(8, 1, 0, 1, b"1");
-    bench.from_page(HOME.parse().unwrap(), plain);
+    bench.page_sends(HOME.parse().unwrap(), plain);
     assert_eq!(bench.out, Out::default());
     bench.close(A);
     assert!(bench.sound.names.is_empty() && bench.sound.places.is_empty());
@@ -420,7 +420,7 @@ fn a_wrong_certificate_ends_the_call() {
     let mut out = Vec::new();
     page.browser.due(bench.now, &mut out).unwrap();
     for packet in out {
-        bench.from_page(page.at(), packet);
+        bench.page_sends(page.at(), packet);
     }
     assert_eq!(
         bench.carry(&mut [&mut page]),
@@ -445,7 +445,7 @@ fn a_handshake_that_nobody_ends() {
     let mut out = Vec::new();
     page.browser.due(bench.now, &mut out).unwrap();
     for packet in out {
-        bench.from_page(page.at(), packet);
+        bench.page_sends(page.at(), packet);
     }
     let mut sent = bench.out.packets.len();
     bench.out.packets.clear();
@@ -481,7 +481,7 @@ fn a_place_that_somebody_else_has_now() {
     let place = HOME.parse().unwrap();
     assert_eq!(bench.sound.places[&place], [c, A]);
     let (sealed, _) = new.speaks();
-    bench.from_page(place, sealed);
+    bench.page_sends(place, sealed);
     let first = [SoundEvent::FirstSound { leg: c }];
     assert_eq!(std::mem::take(&mut bench.out.events), first);
     // The older one is heard again when this one has gone.
@@ -502,7 +502,7 @@ fn a_browser_is_called() {
     page.reads(&offer);
     // It can look for us as soon as it has our offer, and before we have its answer.
     let question = page.browser.ask();
-    bench.from_page(page.at(), question);
+    bench.page_sends(page.at(), question);
     bench.carry(&mut [&mut page]);
     bench.take_answer(A, &page.sdp("active"));
     bench.make_answer(B, A);
