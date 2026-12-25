@@ -204,6 +204,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -256,6 +257,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": {
         "again_at": null,
         "in_use": "emergency_only",
@@ -308,6 +310,7 @@
         "fcm": "failing"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -354,6 +357,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -404,6 +408,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": {
         "again_at": "2026-01-31T09:30:00Z",
         "in_use": "previous",
@@ -458,6 +463,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -509,6 +515,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -555,6 +562,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -589,6 +597,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": null,
+      "second_places": null,
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -620,6 +629,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": null,
+      "second_places": null,
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -675,6 +685,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -723,6 +734,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -776,6 +788,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -826,6 +839,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -887,11 +901,78 @@
           "username": "d5"
         }
       ],
+      "second_places": [],
       "set_aside": {
         "again_at": null,
         "in_use": "previous",
         "since": "2026-01-31T09:30:00Z"
       },
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "second_places": {
+      "disk": {
+        "free_percent": 50
+      },
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
+        "takes_apps": false,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "older_copy": null,
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "second_places": [
+        {
+          "address": "203.0.113.9",
+          "also_at": "198.51.100.7",
+          "extension": "101",
+          "username": "d6"
+        },
+        {
+          "address": "198.51.100.7",
+          "also_at": "203.0.113.9",
+          "extension": "102",
+          "username": "d7"
+        },
+        {
+          "address": "192.0.2.20",
+          "also_at": "2001:db8::7",
+          "extension": "103",
+          "username": "d8"
+        }
+      ],
+      "set_aside": null,
       "voicemail": {
         "bytes": 0,
         "limit": 2000000000,
@@ -925,6 +1006,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": null,
+      "second_places": null,
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -959,6 +1041,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": null,
+      "second_places": null,
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -1005,6 +1088,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -1057,6 +1141,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "second_places": [],
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -1091,6 +1176,7 @@
         "fcm": "not_configured"
       },
       "removed_phones": null,
+      "second_places": null,
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
@@ -1164,7 +1250,7 @@
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d6"
+      "username": "d9"
     }
   },
   "POST extensions/101/new-person": {
