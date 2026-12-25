@@ -19,6 +19,7 @@
         "action": "emergency_call_unread",
         "address": null,
         "at": "2026-01-31T09:30:00Z",
+        "call": null,
         "device": null,
         "extension": null,
         "id": 5,
@@ -34,6 +35,11 @@
         "action": "emergency_call_failed",
         "address": "192.0.2.7",
         "at": "2026-01-31T09:30:00Z",
+        "call": {
+          "at": "2026-01-31T09:30:00Z",
+          "more": 0,
+          "more_tried": 0
+        },
         "device": null,
         "extension": null,
         "id": 4,
@@ -49,6 +55,11 @@
         "action": "emergency_call",
         "address": "192.0.2.7",
         "at": "2026-01-31T09:30:00Z",
+        "call": {
+          "at": "2026-01-31T09:30:00Z",
+          "more": 0,
+          "more_tried": 0
+        },
         "device": "d1",
         "extension": "101",
         "id": 3,
@@ -64,6 +75,11 @@
         "action": "emergency_call_tried",
         "address": "192.0.2.7",
         "at": "2026-01-31T09:30:00Z",
+        "call": {
+          "at": "2026-01-31T09:30:00Z",
+          "more": 3,
+          "more_tried": 1
+        },
         "device": "d1",
         "extension": "101",
         "id": 2,
@@ -79,6 +95,7 @@
         "action": "create_extension",
         "address": "127.0.0.1",
         "at": "2026-01-31T09:30:00Z",
+        "call": null,
         "device": "d1",
         "extension": "101",
         "id": 1,
