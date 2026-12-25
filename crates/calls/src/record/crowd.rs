@@ -5,9 +5,11 @@
 //! or later one in 10 minutes. It says how many calls came before it that have none. So each call
 //! is in an entry of its own, or in one of these numbers.
 //!
-//! What has to wait is only here, and the last call of a phone always is written. If the engine
-//! breaks down before that, the journal lacks what waits: of each phone the last entry of each call
-//! that goes on and of the last one that is over, and the number of calls before it that have none.
+//! What has to wait is only here, and the last call of a phone always is written. Nothing waits for
+//! longer than 10 minutes, or 20 if it is from a stranger, however many others call meanwhile. If
+//! the engine breaks down before that, the journal lacks what waits: of each phone the last entry of
+//! each call that goes on and of the last one that is over, and the number of calls before it that
+//! have none.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,7 +28,7 @@ use types::{
     },
 };
 
-use super::{Attempt, Earlier};
+use super::{Attempt, Earlier, seconds};
 
 /// With whom a call counts. That stays so to its end, wherever its phone signs in meanwhile.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -138,6 +140,8 @@ struct Open {
     is_whole: bool,
     /// It has an entry already.
     is_written: bool,
+    /// Since when something of it waits here, in seconds of `clock`. More would need more room.
+    since: u32,
     waits: Option<Attempt>,
 }
 
@@ -481,18 +485,24 @@ impl Count {
     ) -> Result<Attempt, Duration> {
         self.begin_anew(now);
         self.last_heard = now;
-        let mut call = match self.take(attempt.record) {
-            Some(call) => call,
-            None => self.begin(kind, &attempt),
-        };
+        let known = self.take(attempt.record);
+        let is_new = known.is_none();
+        let mut call = known.unwrap_or_else(|| self.begin(kind, &attempt));
         // Of one call, only the newest waits.
         if let Some(older) = call.waits.take() {
             attempt.more = attempt.more.saturating_add(older.more);
             attempt.more_tried = attempt.more_tried.saturating_add(older.more_tried);
+        } else {
+            call.since = seconds(Duration::ZERO, now);
         }
-        let until = self.until(call.is_whole);
+        let until = self.until(&call);
         let result = if at_once || until <= now {
             call.is_written = true;
+            // So the one that is over is not the last one any more. A call that has gone on all the
+            // time says nothing about that.
+            if is_new && let Some(older) = self.last_over.take() {
+                self.leave_out(*older);
+            }
             Ok(self.write(now, attempt))
         } else {
             call.waits = Some(attempt);
@@ -515,6 +525,7 @@ impl Count {
             record: attempt.record,
             is_whole,
             is_written: false,
+            since: 0,
             waits: None,
         }
     }
@@ -540,14 +551,16 @@ impl Count {
 
     /// Something that has waited long enough, or `any`, and whether its call is over.
     fn due(&mut self, now: Duration, any: bool) -> Option<(Attempt, bool)> {
-        if self.next_due()? > now && !any {
+        let (until, _, place) = self.first()?;
+        if until > now && !any {
             return None;
         }
         self.begin_anew(now);
-        if let Some(call) = self.last_over.take() {
+        let Some(place) = place else {
+            let call = self.last_over.take()?;
             return Some((self.write(now, call.waits?), true));
-        }
-        let call = self.open.iter_mut().find(|call| call.waits.is_some())?;
+        };
+        let call = self.open.get_mut(place)?;
         call.is_written = true;
         let attempt = call.waits.take()?;
         Some((self.write(now, attempt), false))
@@ -568,33 +581,41 @@ impl Count {
     }
 
     fn next_due(&self) -> Option<Duration> {
-        let calls = self.open.iter().chain(self.last_over.as_deref());
-        let calls = calls.filter(|call| call.waits.is_some());
-        calls.map(|call| self.until(call.is_whole)).min()
+        self.first().map(|(until, ..)| until)
     }
 
-    /// When the next entry about such a call can be written.
-    fn until(&self, is_whole: bool) -> Duration {
+    /// Of all that waits here, what is written first: when that is, since when it waits, and the
+    /// place of its call in `open`. `None` in there: the call is over. If several can be written at
+    /// the same time, the one that has waited longest comes first.
+    fn first(&self) -> Option<(Duration, u32, Option<usize>)> {
+        let open = self.open.iter().enumerate();
+        let open = open.map(|(place, call)| (Some(place), call));
+        let over = self.last_over.as_deref().map(|call| (None, call));
+        let calls = open.chain(over).filter(|(_, call)| call.waits.is_some());
+        let calls = calls.map(|(place, call)| (self.until(call), call.since, place));
+        calls.min()
+    }
+
+    /// When the next entry about this call can be written.
+    fn until(&self, call: &Open) -> Duration {
         let pause = if self.entries_of_day >= RECORD_A_DAY {
             RECORD_SELDOM
-        } else if is_whole {
+        } else if call.is_whole {
             Duration::ZERO
         } else {
             RECORD_THEN_EVERY
         };
-        let until = self.last_written.saturating_add(pause);
-        if self.entries < RECORD_MOST {
-            until
-        } else {
-            until.max(self.began.saturating_add(RECORD_WITHIN))
+        let mut until = self.last_written.saturating_add(pause);
+        if self.entries >= RECORD_MOST {
+            until = until.max(self.began.saturating_add(RECORD_WITHIN));
         }
+        // Each entry about others makes the pause begin anew, but never for longer than this.
+        let since = Duration::from_secs(call.since.into());
+        until.min(since.saturating_add(RECORD_SELDOM))
     }
 
     /// With this goes the number of calls that have no entry.
     fn write(&mut self, now: Duration, mut attempt: Attempt) -> Attempt {
-        if let Some(older) = self.last_over.take() {
-            self.leave_out(*older);
-        }
         attempt.more = attempt.more.saturating_add(mem::take(&mut self.more));
         let tried = mem::take(&mut self.more_tried);
         attempt.more_tried = attempt.more_tried.saturating_add(tried);
