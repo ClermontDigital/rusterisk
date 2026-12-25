@@ -761,6 +761,7 @@ impl Help {
                 emergency: true,
                 inside: line.inside,
             },
+            pays: Vec::new(),
         };
         let caller = self.caller.leg.id;
         let mut party = Party::new(Leg::of_called(caller.lane, office), end, 1);

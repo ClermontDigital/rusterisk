@@ -314,6 +314,14 @@ pub const OUTSIDE_RINGS: Duration = Duration::from_secs(2 * 60);
 /// What an answered call counts at least, however short it is. A call to a 13 number costs the same
 /// after a second.
 pub const LEAST_MINUTES: u32 = 2;
+/// Whoever has used up their minutes can call again when the first of them are older than this.
+pub const MINUTES_COUNT_FOR: Duration = DAY;
+/// Minutes that begin within this time are kept as one number, and are forgotten together.
+/// Estimated, not measured.
+pub const MINUTES_TOGETHER: Duration = Duration::from_secs(15 * 60);
+/// How many lines a call to the outside tries. With `GIVE_UP_LINE` for each, whoever has dialled
+/// knows after 12 seconds that none of them takes it.
+pub const LINES_PER_CALL: usize = 3;
 /// Of a call that we begin on a line. A larger one would arrive in pieces, and some networks lose
 /// those. A call to emergency services goes out all the same, and nothing holds our later requests
 /// in a call to this. Not measured, the network decides.
