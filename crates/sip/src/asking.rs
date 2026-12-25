@@ -41,7 +41,7 @@ enum Habit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum News {
     Nothing,
-    /// The phone has not replied yet, although it has been asked several times.
+    /// The phone replied before, and not yet to this question, although it was sent several times.
     Late,
     /// The phone replied before, and does not any more.
     Gone,
@@ -175,7 +175,7 @@ impl Asking {
                 open.step(now, path, out);
                 open.is_late()
             });
-            return match is_late {
+            return match is_late && self.replies() {
                 true => News::Late,
                 false => News::Nothing,
             };
