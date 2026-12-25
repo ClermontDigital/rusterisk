@@ -269,6 +269,22 @@ fn an_address_that_does_not_answer_gets_little() {
     assert_eq!(went.last(), Some(&at(HOME)));
 }
 
+/// Keys alone do not say that somebody hears us. An address has to have answered as well, and
+/// not too long ago.
+#[test]
+fn nobody_hears_us_before_an_address_has_answered() {
+    let mut world = World::new();
+    world.browser.answers = false;
+    world.ask();
+    assert_eq!(world.shake(), Ok(Got::Ready));
+    assert!(world.door.is_ready() && !world.door.is_heard(world.now));
+    world.browser.answers = true;
+    world.ask();
+    assert!(world.door.is_heard(world.now));
+    world.wait(APP_ADDRESS_GOOD_FOR.as_secs_f64());
+    assert!(world.door.is_ready() && !world.door.is_heard(world.now));
+}
+
 /// An answer that it could not have has to be made up.
 #[test]
 fn an_answer_needs_our_question_and_the_password() {
@@ -321,7 +337,7 @@ fn our_question_goes_again_until_it_is_answered() {
         let mut out = Vec::new();
         assert_eq!(world.door.due(world.now, &mut out), Ok(Got::Nothing));
         // The same one, so that an answer to any of them counts.
-        assert_eq!(out, [asked.clone()]);
+        assert_eq!(out, std::slice::from_ref(&asked));
         after.push((world.now - begun).as_millis());
     }
     assert_eq!(after, [250, 500, 1000, 1500, 2500, 3500]);

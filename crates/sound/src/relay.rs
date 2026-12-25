@@ -305,6 +305,8 @@ impl Sound {
                 if let Some(legs) = self.places.get_mut(&from).and_then(|it| it.get_mut(..=at)) {
                     legs.rotate_right(1);
                 }
+                // What it was to hear has waited for this.
+                self.begins(now, id, out);
                 return;
             }
         }

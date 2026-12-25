@@ -359,9 +359,10 @@ impl Leg {
     }
 
     /// Begins with the clip as soon as the phone can hear it, and says so. If what both had agreed
-    /// on is gone, the clip waits where it is, and no part of it is lost.
+    /// on is gone, the clip waits where it is, and no part of it is lost. An app or a page can hear
+    /// it when it has the keys and has shown where it is.
     pub fn begins_to_play(&mut self, now: Duration) -> bool {
-        let is_closed = self.door().is_some_and(|door| !door.is_ready());
+        let is_closed = self.door().is_some_and(|door| !door.is_heard(now));
         if self.waits || is_closed || self.clip_format().is_none() {
             (self.play_at, self.is_ready) = (None, false);
             return false;
