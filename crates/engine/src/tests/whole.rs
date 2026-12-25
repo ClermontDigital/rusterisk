@@ -305,7 +305,12 @@ fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     let (mut server, _) = office.server();
     assert_eq!(status(&mut server), (vec![], 1));
     let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
-    first.is_refused();
+    // After a refusal some phones wait for long. Without a reply they soon ask again.
+    first.register();
+    for _ in 0..2 {
+        status(&mut server);
+    }
+    first.hears_nothing();
 
     // Everyone begins with a site without phones.
     for (revision, numbers) in [(1, &[][..]), (2, &["101", "102"])] {
@@ -1114,7 +1119,8 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_hangs() {
     // Nobody has noticed it by then, so this call is taken in, and nobody hears of it.
     thread::sleep(Duration::from_secs(2));
     fourth.call("000");
-    fourth.expect("SIP/2.0 500");
+    // With any other code, some phones hold back the next call for help.
+    fourth.expect("SIP/2.0 503");
     third.expect("SIP/2.0 500");
     first.is_hung_up();
     second.is_hung_up();

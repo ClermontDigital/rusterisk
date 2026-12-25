@@ -1622,7 +1622,8 @@ mod tests {
             assert_eq!(without_a_site, [Told::Received(path, 1)]);
             assert_eq!(bench.told.take(), [comes, Told::Restored(1, 1)]);
             let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
-            assert_eq!(events.last(), Some(&Input::Attempts(expected)));
+            // It is urgent, so it comes before what the phone has said in the meantime.
+            assert_eq!(events.first(), Some(&Input::Attempts(expected)));
         }
     }
 
