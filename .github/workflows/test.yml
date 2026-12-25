@@ -51,7 +51,8 @@ jobs:
           }
           for part in "calls:link tracing types" \
             "sip:hmac link md5 sha2 subtle tracing types" \
-            "sound:tracing types" "names:" "preface:" "steady:"; do
+            "sound:tracing types" "messages:serde serde_json types" \
+            "names:" "preface:" "steady:"; do
             found=$(uses "${part%%:*}")
             if [ "$found" != "${part#*:}" ]; then
               echo "::error::crates/${part%%:*} uses: $found"

@@ -9,7 +9,10 @@ use types::{
     limits::{SENTENCE_LENGTH, SENTENCE_PAUSE, SILENCE_BEFORE_SENTENCE},
 };
 
-use crate::rtp::{CLOCK, ticks};
+use crate::{
+    music::music,
+    rtp::{CLOCK, ticks},
+};
 
 /// The smallest sample above zero.
 const SILENCE: u8 = 0xd5;
@@ -57,11 +60,14 @@ static RINGING: LazyLock<Vec<u8>> = LazyLock::new(|| {
 
 static BEFORE_MESSAGE: LazyLock<Vec<u8>> = LazyLock::new(|| tone(&[TONE], TONE_LENGTH));
 
-/// Makes them, so that the first call to emergency services does not wait for that.
+static HOLD: LazyLock<Vec<u8>> = LazyLock::new(music);
+
+/// Makes them, so that no call waits for that, and least of all one to emergency services.
 pub fn prepare() {
     LazyLock::force(&SENTENCE);
     LazyLock::force(&RINGING);
     LazyLock::force(&BEFORE_MESSAGE);
+    LazyLock::force(&HOLD);
 }
 
 pub fn silence(time: Duration) -> Vec<u8> {
@@ -90,12 +96,10 @@ pub fn recording(clip: Clip) -> Option<(&'static [u8], usize)> {
         Clip::NoEmergency => Some((SENTENCE.as_slice(), bytes(SENTENCE_PAUSE))),
         Clip::Ringing => Some((RINGING.as_slice(), 0)),
         Clip::Tone => Some((BEFORE_MESSAGE.as_slice(), 0)),
-        Clip::Hold
-        | Clip::LimitReached
-        | Clip::Closed
-        | Clip::NotInUse
-        | Clip::Check
-        | Clip::LeaveMessage => None,
+        Clip::Hold => Some((HOLD.as_slice(), 0)),
+        Clip::LimitReached | Clip::Closed | Clip::NotInUse | Clip::Check | Clip::LeaveMessage => {
+            None
+        }
     }
 }
 
@@ -168,7 +172,7 @@ impl Playing {
 }
 
 /// Table 1 of G.711.
-fn to_a_law(sample: i32) -> u8 {
+pub fn to_a_law(sample: i32) -> u8 {
     let size = sample.unsigned_abs().min(0x0fff);
     // The place of the highest bit, and the four bits behind it.
     let segment = (size >> 4).checked_ilog2().unwrap_or(0);

@@ -985,6 +985,8 @@ impl Call {
             None => office.now.saturating_add(office.settings.longest_call),
         };
         self.stop_ringing(Cause::AnsweredElsewhere, office);
+        // One of them can hold the call from the beginning.
+        self.play_music(office);
         self.agree(office)
     }
 
@@ -1229,6 +1231,26 @@ impl Call {
         }
         while self.caller.go_on(Some(party), office) | party.go_on(Some(&self.caller), office) {}
         Ok(())
+    }
+
+    /// What a phone does with its sound from now on.
+    pub fn turned(&mut self, leg: LegId, sends: bool, hears: bool, office: &mut Office) {
+        if let Some(party) = self.party(leg) {
+            party.turned(sends, hears);
+            self.play_music(office);
+        }
+    }
+
+    /// If one of two who talk holds the call, the other one hears music.
+    fn play_music(&mut self, office: &mut Office) {
+        // In that lane, nothing is done to the sound that does not have to be.
+        if self.lane() == Lane::Emergency {
+            return;
+        }
+        if let Some(Called { party, .. }) = self.first.as_mut().filter(|_| self.is_joined) {
+            self.caller.hears_music(party, office);
+            party.hears_music(&self.caller, office);
+        }
     }
 
     /// One that rings, or whose answer has to wait.
