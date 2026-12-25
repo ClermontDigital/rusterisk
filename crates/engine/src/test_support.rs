@@ -6,10 +6,7 @@ use std::{
     ops::RangeInclusive,
     os::unix::net::UnixStream,
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -18,7 +15,7 @@ use sip::Sip;
 use tracing::Level;
 use types::{
     DeviceId, DigestSum, JournalId, Lane, LegId, Maker, RecordId, Registration, Repeatable,
-    SipDigest, Timestamp,
+    SipDigest, Timestamp, Where,
 };
 
 use crate::{
@@ -27,6 +24,8 @@ use crate::{
     kept::Chosen,
     sound::Ports,
 };
+
+mod claims;
 
 pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Far longer than anything here takes. Reached only when a test fails.
@@ -110,10 +109,9 @@ pub fn record() -> RecordId {
 pub fn signed_in(device: DeviceId) -> PhoneStatus {
     PhoneStatus {
         device,
-        address: HERE.into(),
+        address: Where::Direct(HERE.into()),
         also_at: None,
         since: Timestamp::UNIX_EPOCH,
-        encrypted: false,
         model: None,
         replies: None,
     }
@@ -173,19 +171,16 @@ pub fn hear(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
     (bytes[..length].into(), from)
 }
 
-/// Ports for sound that nobody else on this machine has. The first one is even.
+/// Ports that nobody else on this machine is given, also once the test has closed them and before it
+/// opens them again. The first one is even.
 pub fn free_ports(count: u16) -> (Ports, RangeInclusive<u16>) {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = u16::try_from(std::process::id() % 1000).unwrap() * 20;
-    for _ in 0..1000 {
-        let step = NEXT.fetch_add(count.next_multiple_of(2), Ordering::SeqCst);
-        let first = 20_000 + (start + step) % 40_000;
+    loop {
+        let first = claims::claim(count);
         let ports = first..=first + (count - 1);
         if let Ok(open) = Ports::open(HERE, ports.clone()) {
             return (open, ports);
         }
     }
-    panic!("no free ports");
 }
 
 /// Whoever runs these tests, as the kernel sees it.

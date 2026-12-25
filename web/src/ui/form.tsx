@@ -6,7 +6,6 @@ import {
   type ReactNode,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -15,7 +14,7 @@ import { ApiError, type Confirmation, NOT_BEGUN, type SecondFactor } from "../ap
 import { explain, isStillThere } from "../errors.ts";
 import type { Action, Loaded } from "./hooks.ts";
 import { WarningIcon } from "./icons.tsx";
-import { focusTitle } from "./navigation.tsx";
+import { useFocusTitleAfter } from "./navigation.tsx";
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   look?: "main" | "plain" | "quiet";
@@ -94,13 +93,7 @@ interface TryAgainProps {
 
 /** It goes when it is pressed, and also when there is nothing to try again any more. */
 export function TryAgain({ onAgain, children = "Try again" }: TryAgainProps) {
-  const buttons = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const element = buttons.current;
-    return () => {
-      if (element?.contains(document.activeElement)) focusTitle();
-    };
-  }, []);
+  const buttons = useFocusTitleAfter<HTMLDivElement>();
   return (
     <div className="buttons" ref={buttons}>
       <Button onClick={onAgain}>{children}</Button>

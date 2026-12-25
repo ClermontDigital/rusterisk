@@ -1,11 +1,12 @@
 //! Where each desk phone is at home: the address where it has signed in first. What a device may do
 //! at emergency services is counted once for its home and once for all other addresses together.
 //!
-//! Nothing else goes by it. A phone rings where it is signed in now.
+//! The same address over TLS and without it are two. Nothing else goes by it. A phone rings where it
+//! is signed in now.
 
-use std::{collections::BTreeMap, net::IpAddr, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
-use types::{DeviceId, SipDigest, limits};
+use types::{DeviceId, SipDigest, Where, limits};
 
 use crate::places::Places;
 
@@ -13,7 +14,7 @@ use crate::places::Places;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Home {
     pub device: DeviceId,
-    pub address: IpAddr,
+    pub address: Where,
     /// For how long the device has not signed in from there while we were running. If other time
     /// counted as well, an office that was closed for weeks would begin without any home.
     pub missing: Duration,
@@ -21,13 +22,13 @@ pub struct Home {
 
 #[derive(Debug)]
 struct Known {
-    address: IpAddr,
+    address: Where,
     /// How long the device was missing there at `since`.
     missing: Duration,
     since: Duration,
     /// The other address where it is signed in, and since when. Not kept, so an hour begins anew
     /// with each start.
-    other: Option<(IpAddr, Duration)>,
+    other: Option<(Where, Duration)>,
     /// A new password ends the home. `None` as long as no site has said it.
     digest: Option<SipDigest>,
     /// Ends with the home, so also with a new password. Not kept.
@@ -45,7 +46,7 @@ impl Known {
 pub struct Homes(BTreeMap<DeviceId, Known>);
 
 impl Homes {
-    pub fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+    pub fn is_at_home(&self, device: &DeviceId, address: Where) -> bool {
         let home = self.0.get(device);
         home.is_some_and(|home| home.address == address.to_canonical())
     }
@@ -57,7 +58,7 @@ impl Homes {
         now: Duration,
         device: &DeviceId,
         digest: &SipDigest,
-        address: IpAddr,
+        address: Where,
         is_here: bool,
     ) -> bool {
         let address = address.to_canonical();
@@ -87,7 +88,7 @@ impl Homes {
         &mut self,
         now: Duration,
         device: &DeviceId,
-        address: IpAddr,
+        address: Where,
         sign_in: Option<(&str, u32)>,
     ) {
         if let Some(home) = self.0.get_mut(device) {
@@ -97,7 +98,7 @@ impl Homes {
     }
 
     /// A `REGISTER` in the name of this device has got a challenge.
-    pub fn asked(&mut self, device: &DeviceId, address: IpAddr, call_id: &str, cseq: u32) {
+    pub fn asked(&mut self, device: &DeviceId, address: Where, call_id: &str, cseq: u32) {
         if let Some(home) = self.0.get_mut(device) {
             home.places.asked(address.to_canonical(), call_id, cseq);
         }
@@ -109,8 +110,8 @@ impl Homes {
         &self,
         now: Duration,
         device: &DeviceId,
-        address: IpAddr,
-    ) -> Option<(Duration, IpAddr)> {
+        address: Where,
+    ) -> Option<(Duration, Where)> {
         self.0.get(device)?.places.second(now, address)
     }
 
@@ -171,7 +172,7 @@ impl Homes {
         now: Duration,
         device: &DeviceId,
         digest: &SipDigest,
-        address: IpAddr,
+        address: Where,
     ) {
         if !self.0.contains_key(device) {
             self.begin(now, device, Some(digest), address.to_canonical());
@@ -183,7 +184,7 @@ impl Homes {
         now: Duration,
         device: &DeviceId,
         digest: Option<&SipDigest>,
-        address: IpAddr,
+        address: Where,
     ) {
         if self.0.len() >= limits::PHONES_SIGNED_IN && !self.0.contains_key(device) {
             return;
@@ -213,6 +214,10 @@ mod tests {
     const HOUR: u64 = 60 * 60;
     const DAY: u64 = 24 * HOUR;
 
+    fn direct(at: &str) -> Where {
+        Where::Direct(at.parse().unwrap())
+    }
+
     fn ben() -> DeviceId {
         DeviceId::parse("d00000000000000b2").unwrap()
     }
@@ -238,7 +243,7 @@ mod tests {
         }
 
         fn signed(&mut self, at: &str, is_here: bool) -> bool {
-            let (now, at) = (Duration::from_secs(self.now), at.parse().unwrap());
+            let (now, at) = (Duration::from_secs(self.now), direct(at));
             let digest = digest("ben's");
             self.homes.signed(now, &ben(), &digest, at, is_here)
         }
@@ -258,7 +263,7 @@ mod tests {
         }
 
         fn is_home(&self, at: &str) -> bool {
-            self.homes.is_at_home(&ben(), at.parse().unwrap())
+            self.homes.is_at_home(&ben(), direct(at))
         }
 
         /// Another start, some time later.
@@ -311,7 +316,7 @@ mod tests {
                     let at = format!("{how}{at}");
                     world.signs_in(&at);
                     let now = Duration::from_secs(world.now);
-                    let (at, sign_in) = (at.parse().unwrap(), Some((call_id, cseq)));
+                    let (at, sign_in) = (direct(&at), Some((call_id, cseq)));
                     world.homes.saw(now, &ben(), at, sign_in);
                 }
             }
@@ -320,7 +325,7 @@ mod tests {
             } else {
                 let kept = Home {
                     device: ben(),
-                    address: THERE.parse().unwrap(),
+                    address: direct(THERE),
                     missing: Duration::ZERO,
                 };
                 let now = Duration::from_secs(world.now);
@@ -328,11 +333,9 @@ mod tests {
             }
             assert!(world.is_home(THERE));
             let now = Duration::from_secs(world.now);
-            let second = world
-                .homes
-                .second_place(now, &ben(), THERE.parse().unwrap());
+            let second = world.homes.second_place(now, &ben(), direct(THERE));
             let second = second.map(|(_, at)| at);
-            assert_eq!(second, Some(FURTHER.parse().unwrap()), "{moves}");
+            assert_eq!(second, Some(direct(FURTHER)), "{moves}");
         }
     }
 
@@ -389,7 +392,7 @@ mod tests {
     fn what_was_kept_is_the_home_however_late_it_comes() {
         let kept = Home {
             device: ben(),
-            address: HERE.parse().unwrap(),
+            address: direct(HERE),
             missing: limits::HOME_MISSING,
         };
         // Where it has signed in since the start, and whether an hour elsewhere moves its home.
@@ -414,7 +417,7 @@ mod tests {
             if let Some(home) = home {
                 world.signs_in(home);
             }
-            let at = THERE.parse().unwrap();
+            let at = direct(THERE);
             let digest = digest("ben's");
             world
                 .homes
@@ -457,13 +460,39 @@ mod tests {
         }
     }
 
+    /// Somebody else can be there who comes over TLS, and the other way round.
+    #[test]
+    fn the_same_address_by_another_way_is_not_the_home() {
+        for (home, other) in [
+            (direct(HERE), Where::Front(direct(HERE).ip())),
+            (Where::Front(direct(HERE).ip()), direct(HERE)),
+        ] {
+            let mut homes = Homes::default();
+            let digest = digest("ben's");
+            homes.signed(Duration::ZERO, &ben(), &digest, home, true);
+            assert!(homes.is_at_home(&ben(), home) && !homes.is_at_home(&ben(), other));
+            // It moves there like to any other address.
+            let now = limits::HOME_MISSING;
+            assert!(!homes.signed(now, &ben(), &digest, other, true));
+            assert!(homes.signed(now + limits::HOME_STAYS, &ben(), &digest, other, true));
+            assert!(homes.is_at_home(&ben(), other) && !homes.is_at_home(&ben(), home));
+            // And it is still that one after a start.
+            let kept = homes.to_keep(now);
+            let mut homes = Homes::default();
+            for kept in kept {
+                homes.restore(Duration::ZERO, kept, None);
+            }
+            assert!(homes.is_at_home(&ben(), other) && !homes.is_at_home(&ben(), home));
+        }
+    }
+
     #[test]
     fn there_are_only_so_many_homes() {
         let mut homes = Homes::default();
         for n in 0..limits::PHONES_SIGNED_IN + 1 {
             let kept = Home {
                 device: DeviceId::parse(&format!("d{n:016x}")).unwrap(),
-                address: HERE.parse().unwrap(),
+                address: direct(HERE),
                 missing: Duration::ZERO,
             };
             homes.restore(Duration::ZERO, kept, None);

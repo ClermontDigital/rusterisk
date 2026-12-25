@@ -4,33 +4,25 @@ use super::*;
 
 const SECOND: usize = 8000;
 
-/// The tone in Tables 5 and 6 of G.711, with which each device can be compared: 1,000 Hz.
+/// The tone in Table 5 of G.711, with which each device can be compared: 1,000 Hz.
 #[test]
-fn the_test_tone_of_g711_is_the_same_in_both_laws() {
+fn the_test_tone_of_g711_has_these_bytes() {
     let a_law = [0x34, 0x21, 0x21, 0x34, 0xb4, 0xa1, 0xa1, 0xb4];
-    let u_law = [0x1e, 0x0b, 0x0b, 0x1e, 0x9e, 0x8b, 0x8b, 0x9e];
     // It is 3.14 dB below the loudest tone that there can be.
     let sample = |n: i32| {
         let wave = (TAU * (f64::from(n) + 0.5) / 8.0).sin();
         to_a_law((-2854.0 * wave) as i32)
     };
     assert_eq!([0, 1, 2, 3, 4, 5, 6, 7].map(sample), a_law);
-    let convert = |codec| converter(codec).unwrap();
-    assert_eq!(a_law.map(convert(Codec::Pcmu)), u_law);
-    assert_eq!(a_law.map(convert(Codec::Pcma)), a_law);
-    assert!(converter(Codec::Digits).is_none());
 }
 
 #[test]
 fn what_is_louder_stays_louder() {
-    // In A-law every second bit is turned around, and in the other one all of them.
-    let louder: Vec<u8> = (0..128).map(|n| !to_u_law((n | 0x80) ^ 0x55)).collect();
+    // Every second bit is turned around.
+    let mut louder: Vec<u8> = (0..4096).map(|sample| to_a_law(sample) ^ 0x55).collect();
     assert!(louder.is_sorted());
-    assert_eq!((louder[0], louder[7], louder[8]), (1, 15, 16));
-    assert_eq!(louder[127], 127);
-    for byte in 0..=u8::MAX {
-        assert_eq!(to_u_law(byte ^ 0x80), to_u_law(byte) ^ 0x80);
-    }
+    louder.dedup();
+    assert_eq!(louder, (0x80..=0xff).collect::<Vec<u8>>());
     assert_eq!((to_a_law(0), to_a_law(-1)), (SILENCE, SILENCE ^ 0x80));
     assert_eq!(to_a_law(i32::MAX), to_a_law(4095));
 }

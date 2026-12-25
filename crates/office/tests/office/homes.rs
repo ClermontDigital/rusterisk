@@ -7,7 +7,7 @@ use std::time::Duration;
 use link::{Entry, Store};
 use office::{End, Office, PhoneId, Setup, State};
 use types::{
-    Caller,
+    Caller, Where,
     limits::{HOME_MISSING, HOME_STAYS, RECORD_WHOLE_OF_DEVICE},
 };
 
@@ -98,7 +98,7 @@ fn whole(office: &mut Office, phone: PhoneId) -> usize {
             } => {
                 assert_eq!(*store, Store::Emergency);
                 assert_eq!(device.as_str(), phone.user);
-                assert_eq!(*address, phone.address.ip());
+                assert_eq!(*address, Where::Direct(phone.address.ip()));
                 true
             }
             other => panic!("{other:?}"),

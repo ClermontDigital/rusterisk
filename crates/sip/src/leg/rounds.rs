@@ -79,7 +79,7 @@ impl Leg {
 
     pub fn accept(&mut self, id: OfferId, sdp: &Sdp, cx: &mut Context<'_>) {
         if self.is_open() && self.rounds.now == Some(id) {
-            self.say_yes(sdp, cx);
+            self.say_yes(None, sdp, cx);
         }
     }
 
@@ -122,8 +122,8 @@ impl Leg {
         let (cseq, branch) = (self.dialog.cseq, self.next_branch());
         let draft = self
             .dialog
-            .draft(&Method::Invite, &branch, cseq, cx.office)
-            .header("Contact", contact(cx.office))
+            .draft(&Method::Invite, &branch, cseq, cx.us)
+            .header("Contact", contact(cx.us))
             .header("Allow", ALLOW);
         let request = named(draft, self.record).finish(Some(&sdp));
         let invite = InviteSent::new(cx.now, branch, cseq, self.path, request, cx.out);
@@ -135,9 +135,7 @@ impl Leg {
     fn send_question(&mut self, cx: &mut Context<'_>) {
         self.dialog.cseq = self.dialog.cseq.saturating_add(1);
         let (cseq, branch) = (self.dialog.cseq, self.next_branch());
-        let draft = self
-            .dialog
-            .draft(&Method::Options, &branch, cseq, cx.office);
+        let draft = self.dialog.draft(&Method::Options, &branch, cseq, cx.us);
         self.send(branch, Method::Options, draft, cx);
     }
 

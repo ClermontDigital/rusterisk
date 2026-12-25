@@ -1,7 +1,8 @@
-//! What phones want during a call: to hold it, to go on, another place or another codec for their
-//! sound. The office answers for itself, because all sound goes through it. So a phone that holds
+//! What phones want during a call: to hold it, to go on, another place, another codec or longer
+//! packets for their sound. The office answers for itself, because all sound goes through it. So a phone that holds
 //! the call says so to the office only, and the other phone hears nothing of it. That one is asked
-//! only if a codec that it may send is to go.
+//! only if its packets need another length, because nobody cuts them or puts them together on the
+//! way. The two kinds of G.711 are exchanged, so a phone changes from one to the other alone.
 
 use std::time::Duration;
 
@@ -32,9 +33,15 @@ fn talking(setup: Setup, change: impl FnOnce(&mut Office)) -> Option<Office> {
     None
 }
 
-/// Then the two agree on both codecs when the call begins, and each phone can give up one later.
-fn answers_all(office: &mut Office) {
-    office.phones[1].habits.answers_all = true;
+/// With its next offer. Then the other phone has to agree as well.
+fn wants_longer_packets(office: &mut Office, who: PhoneId) {
+    office.phones[who].habits.length = 40;
+}
+
+/// How many milliseconds each of them hears in a packet.
+fn lengths(office: &Office) -> [u32; 2] {
+    let ear = |phone| &office.call(phone).unwrap().ear;
+    [0, 1].map(|phone| ear(phone).heard[&(1 - phone as u16)].length)
 }
 
 fn wants(office: &mut Office, who: PhoneId, change: Change) {
@@ -66,6 +73,12 @@ fn ways(office: &Office) -> [Direction; 2] {
     [0, 1].map(|phone| office.call(phone).unwrap().terms.way)
 }
 
+/// How often each of them has agreed to an INVITE during the call.
+fn asked(office: &Office) -> [u32; 2] {
+    [0, 1].map(|phone| office.call(phone).unwrap().changes)
+}
+
+/// What each of them sends.
 fn codecs(office: &Office) -> [u8; 2] {
     [0, 1].map(|phone| office.call(phone).unwrap().voice.as_ref().unwrap().codec)
 }
@@ -83,7 +96,8 @@ fn hears(office: &mut Office, weather: Weather, expected: [bool; 2]) -> bool {
         assert_eq!(weather, Weather::Storm, "the call has ended");
         return false;
     }
-    // A storm lets about 51 of 100 packets through, and fewer than 12 once in 10^13 times.
+    // A storm lets about 51 of 100 packets through, and fewer than 12 once in 10^13 times. With
+    // packets of 40 ms it is once in 10^9 times.
     let least = if weather == Weather::Storm { 12 } else { 25 };
     let hears = [0, 1].map(|phone| match after[phone] - before[phone] {
         0 => false,
@@ -111,8 +125,7 @@ fn go_well(office: &mut Office, weather: Weather, steps: &[Step]) -> bool {
         if !hears(office, weather, *to_hear) {
             return false;
         }
-        let asked = [0, 1].map(|phone| office.call(phone).unwrap().changes);
-        assert_eq!(asked, [0, 0], "{change:?} of phone {who}");
+        assert_eq!(asked(office), [0, 0], "{change:?} of phone {who}");
     }
     true
 }
@@ -203,14 +216,14 @@ fn both_want_something_at_once() {
         // They meet in another place each time.
         let delay = Duration::from_millis([0, 1, 2, 4, 7][seed % 5]);
         let holds = seed % 2;
-        // Who can do less than before. Then the other one gets an offer of ours as well.
-        let fewer = [Some(0), Some(1), None][seed % 3];
-        let Some(mut office) = talking(setup, answers_all) else {
+        // Who wants longer packets. Then the other one gets an offer of ours as well.
+        let longer = [Some(0), Some(1), None][seed % 3];
+        let Some(mut office) = talking(setup, |_| {}) else {
             return false;
         };
         office.offers_may_cross = true;
-        if let Some(phone) = fewer {
-            office.phones[phone].habits.codecs = vec![ULAW];
+        if let Some(phone) = longer {
+            wants_longer_packets(&mut office, phone);
         }
         let mut changes = [Change::Move; 2];
         changes[holds] = Change::Hold;
@@ -228,19 +241,22 @@ fn both_want_something_at_once() {
             expected[holds] = SENDS;
             assert_eq!(ways(&office), expected);
             is_good = hears(&mut office, weather, [holds != 0, holds != 1]);
-            assert!(!is_good || fewer.is_none() || codecs(&office) == [ULAW, ULAW]);
+            // Also if nobody hears that, because the one that wants them holds the call.
+            if let Some(phone) = longer.filter(|_| is_good) {
+                let voice = office.call(1 - phone).unwrap().voice.as_ref();
+                assert_eq!(voice.unwrap().length, 40);
+            }
         }
         close(office);
         is_good
     });
 }
 
-/// In the moment in which one phone holds the call, the other one gives up the codec of its music.
-/// Nobody converts sound, so the music has to go on in the other codec. If the two offers meet on
-/// the way, the first phone hears of that only after the next try, two seconds later at the latest.
-/// Until then the other one hears nothing, which is better than something that it cannot read.
+/// In the moment in which one phone holds the call, the other one wants longer packets of its music.
+/// If the two offers meet on the way, the first phone hears of that only after the next try, two
+/// seconds later at the latest. Until then the music goes on as before.
 #[test]
-fn one_holds_and_the_other_gives_up_a_codec() {
+fn one_holds_and_the_other_wants_longer_packets() {
     let mut crossed = 0;
     for who in [0, 1] {
         // The first phone is up to 4 ms ahead, or up to 12 behind. Our offer to it leaves in that
@@ -250,13 +266,11 @@ fn one_holds_and_the_other_gives_up_a_codec() {
                 seed: step,
                 ..Setup::default()
             };
-            let mut office = talking(setup, answers_all).unwrap();
+            let mut office = talking(setup, |_| {}).unwrap();
             office.run(SECOND);
             office.offers_may_cross = true;
             let other = 1 - who;
-            let sent = codecs(&office)[who];
-            let left = if sent == ALAW { ULAW } else { ALAW };
-            office.phones[other].habits.codecs = vec![left];
+            wants_longer_packets(&mut office, other);
             let mut both = [(who, Change::Hold), (other, Change::GoOn)];
             if step > 16 {
                 both.reverse();
@@ -275,12 +289,12 @@ fn one_holds_and_the_other_gives_up_a_codec() {
                 }
             }
             let what = format!("phone {who} holds, step {step}");
-            assert!(pause < Duration::from_millis(2200), "{pause:?}, {what}");
+            assert!(pause < Duration::from_millis(100), "{pause:?}, {what}");
             assert!(office.now() - last < SECOND, "nothing any more, {what}");
             let codes = &office.call(who).unwrap().later_offers;
             crossed += u32::from(codes.contains(&491));
             assert_eq!([0, 1].map(|phone| replies(&office, phone)), [[200], [200]]);
-            assert_eq!(codecs(&office), [left, left], "{what}");
+            assert_eq!(lengths(&office)[other], 40, "{what}");
             assert!(hears(&mut office, Weather::Fine, [who != 0, who != 1]));
             close(office);
         }
@@ -300,17 +314,17 @@ fn both_have_their_answers_soon() {
         let delay = Duration::from_millis(DELAYS[n % 8]);
         let first = n / 8 % 2;
         let lost_for = Duration::from_millis(LOST_FOR[n / 16 % 4]);
-        // Who can do less than before, so that the other one gets an offer of ours as well.
-        let fewer = [Some(first), Some(1 - first), None][n / 64];
+        // Who wants longer packets, so that the other one gets an offer of ours as well.
+        let longer = [Some(first), Some(1 - first), None][n / 64];
         let setup = Setup {
             weather: Weather::EveryThird,
             seed,
             ..Setup::default()
         };
-        let mut office = talking(setup, answers_all).unwrap();
+        let mut office = talking(setup, |_| {}).unwrap();
         office.offers_may_cross = true;
-        if let Some(phone) = fewer {
-            office.phones[phone].habits.codecs = vec![ULAW];
+        if let Some(phone) = longer {
+            wants_longer_packets(&mut office, phone);
         }
         for (count, change) in (1..).zip([Change::Hold, Change::GoOn]) {
             office.weather(Weather::EveryThird);
@@ -335,8 +349,8 @@ fn both_have_their_answers_soon() {
 /// has just made one itself, and count it although it never leaves. No phone is known that minds.
 #[test]
 fn an_offer_that_never_left_counts_as_well() {
-    let mut office = talking(Setup::default(), answers_all).unwrap();
-    office.phones[1].habits.codecs = vec![ULAW];
+    let mut office = talking(Setup::default(), |_| {}).unwrap();
+    wants_longer_packets(&mut office, 1);
     wants(&mut office, 1, Change::GoOn);
     wants(&mut office, 0, Change::Hold);
     office.run(5 * SECOND);
@@ -404,35 +418,110 @@ fn a_change_that_does_not_fit_is_refused() {
     });
 }
 
-/// Nobody changes the codec on the way, so both phones have to agree to a new one. If the other one
-/// does not, both go on with the old one, and the phone that asked is told no or the old codec.
+/// Nobody cuts packets or puts them together on the way, so the other phone has to agree to another
+/// length. If it does not, both go on as before.
 #[test]
-fn another_codec_needs_both_phones() {
-    for (codecs_now, takes_changes, code, codec) in [
-        (&[ULAW][..], TakesChanges::Always, 200, ULAW),
-        (&[ULAW], TakesChanges::Never(488), 488, ALAW),
-        (&[ULAW, ALAW], TakesChanges::Never(488), 200, ALAW),
-    ] {
+fn longer_packets_need_both_phones() {
+    for (takes_changes, length) in [(TakesChanges::Always, 40), (TakesChanges::Never(488), 20)] {
         in_all_weathers(|setup| {
             let (weather, who) = (setup.weather, setup.seed as usize % 2);
             let Some(mut office) = talking(setup, |_| {}) else {
                 return false;
             };
-            assert_eq!(codecs(&office), [ALAW, ALAW]);
-            office.phones[who].habits.codecs = codecs_now.to_vec();
+            wants_longer_packets(&mut office, who);
             office.phones[1 - who].habits.takes_changes = takes_changes;
             wants(&mut office, who, Change::GoOn);
             settle(&mut office, who, 1, weather);
             let codes = replies(&office, who);
-            let mut is_good = both_talk(&office, 0, 1) && codes == [code];
+            let mut is_good = both_talk(&office, 0, 1) && codes == [200];
             assert!(is_good || weather == Weather::Storm, "{codes:?}");
+            is_good = is_good && hears(&mut office, weather, [true, true]);
             if is_good {
-                assert_eq!(codecs(&office), [codec, codec]);
-                is_good = hears(&mut office, weather, [true, true]);
+                let lengths = lengths(&office);
+                assert_eq!([lengths[who], lengths[1 - who]], [length, 20]);
             }
             close(office);
             is_good
         });
+    }
+}
+
+/// The office exchanges the two kinds of G.711, so nothing changes for the other phone, and it gets
+/// no INVITE.
+#[test]
+fn whoever_changes_the_kind_of_g711_does_that_alone() {
+    in_all_weathers(|setup| {
+        let (weather, who) = (setup.weather, setup.seed as usize % 2);
+        let Some(mut office) = talking(setup, |_| {}) else {
+            return false;
+        };
+        assert_eq!(codecs(&office), [ALAW, ALAW]);
+        let mut is_good = true;
+        for (count, codec) in (1..).zip([ULAW, ALAW, ULAW]) {
+            office.phones[who].habits.codecs = vec![codec];
+            wants(&mut office, who, Change::GoOn);
+            settle(&mut office, who, count, weather);
+            let codes = replies(&office, who);
+            is_good = both_talk(&office, 0, 1) && codes == vec![200; count];
+            assert!(is_good || weather == Weather::Storm, "{codes:?}");
+            is_good = is_good && hears(&mut office, weather, [true, true]);
+            if !is_good {
+                break;
+            }
+            let codecs = codecs(&office);
+            assert_eq!([codecs[who], codecs[1 - who]], [codec, ALAW]);
+            assert_eq!(asked(&office), [0, 0]);
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// Some phones leave the keys out of their offer while they hold the call. As long as they do, they
+/// get none, and afterwards both can press them again. That holds also if the other phone agrees to
+/// something meanwhile. It can be asked for longer packets, or begin a round itself, with an offer
+/// or without one, as some do every few minutes.
+#[test]
+fn keys_work_again_after_a_hold_without_them() {
+    let heard = |office: &Office, who: PhoneId| {
+        let ear = &office.call(who).unwrap().ear;
+        let keys = ear.heard[&(1 - who as u16)].keys.iter();
+        keys.map(|(key, _)| *key).collect::<Vec<_>>()
+    };
+    for n in 0..8 {
+        let (who, is_longer) = (n % 2, n / 2 % 2 == 1);
+        let again = [Change::GoOn, Change::Ask][n / 4];
+        let mut office = talking(Setup::default(), |_| {}).unwrap();
+        office.run(SECOND);
+        if is_longer {
+            wants_longer_packets(&mut office, who);
+        }
+        for (key, by, change, has_keys) in [
+            (1, who, Change::GoOn, false),
+            (2, who, Change::Hold, false),
+            (3, 1 - who, again, false),
+            (4, who, Change::GoOn, true),
+        ] {
+            office.phones[who].habits.has_keys = has_keys;
+            let count = replies(&office, by).len() + 1;
+            wants(&mut office, by, change);
+            settle(&mut office, by, count, Weather::Fine);
+            assert_eq!(replies(&office, by), vec![200; count]);
+            let agreed = [who, 1 - who].map(|phone| office.call(phone).unwrap().terms.has_keys());
+            assert_eq!(agreed, [has_keys, true], "{key}, {again:?}");
+            for phone in [0, 1] {
+                office.do_with(phone, |phone, _| phone.press(0, key));
+            }
+            office.run(SECOND);
+        }
+        // Whatever the other phone has pressed before went to nobody.
+        assert_eq!([0, 1].map(|phone| heard(&office, phone)), [[4], [4]]);
+        // The phone that leaves them out hears of nothing while it holds the call.
+        let mut expected = [0; 2];
+        expected[1 - who] = u32::from(is_longer);
+        assert_eq!(asked(&office), expected);
+        assert!(hears(&mut office, Weather::Fine, [true, true]));
+        close(office);
     }
 }
 
@@ -455,7 +544,7 @@ fn a_phone_that_has_lost_the_call_ends_it() {
             return false;
         };
         // The other one has to agree to this.
-        office.phones[who].habits.codecs = vec![ULAW];
+        wants_longer_packets(&mut office, who);
         wants(&mut office, who, Change::GoOn);
         // The office sends its INVITE for 32 seconds.
         let patience = office.patience() + 33 * SECOND;
@@ -491,7 +580,7 @@ fn someone_hangs_up_during_a_change() {
             return false;
         };
         if is_for_both {
-            office.phones[who].habits.codecs = vec![ULAW];
+            wants_longer_packets(&mut office, who);
         }
         wants(&mut office, who, change);
         office.run(delay);
@@ -523,7 +612,7 @@ fn a_change_gets_a_reply_when_someone_hangs_up() {
                 let mut office = talking(setup, takes).unwrap();
                 // Then the other one has to be asked before there is a reply.
                 if change == Change::Hold {
-                    office.phones[who].habits.codecs = vec![ULAW];
+                    wants_longer_packets(&mut office, who);
                 }
                 wants(&mut office, who, change);
                 office.run(delay);

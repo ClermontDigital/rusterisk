@@ -3,6 +3,8 @@
 #![allow(dead_code, clippy::indexing_slicing, clippy::disallowed_methods)]
 
 pub mod calls;
+#[path = "../../src/test_support/claims.rs"]
+mod claims;
 pub mod phone;
 
 use std::{
@@ -11,10 +13,7 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -108,16 +107,13 @@ impl Site {
 
     #[track_caller]
     fn with(json: &str, never_dials: bool) -> Self {
-        static NEXT: AtomicU16 = AtomicU16::new(0);
         must_be_nobodys(json.as_bytes(), never_dials);
         let folder = TempDir::new().unwrap();
         fs::write(folder.path().join("site.json"), json).unwrap();
         fs::create_dir(folder.path().join("data")).unwrap();
-        // Of each test and of each run its own, below those that the system gives to others. This
-        // does not try whether they are free: a program that starts at that moment would get a copy
-        // of the open port, and keep it for longer than this.
-        let process = u16::try_from(std::process::id() % 250).unwrap();
-        let first = 12_000 + process * 80 + NEXT.fetch_add(8, Ordering::SeqCst);
+        // This does not try whether they are free: a program that starts at that moment would get a
+        // copy of the open port, and keep it for longer than this.
+        let first = claims::claim(8);
         Self {
             folder,
             phone_port: first + 4,

@@ -9,7 +9,9 @@
 #
 # The first four parts run on a compose file of their own, compose.yaml in this folder. The part
 # "compose" runs on the compose file of an installation, deploy/compose.yaml, as it is. For
-# one look it puts a small network of its own beside the machine, and takes it away again.
+# one look it puts a small network of its own beside the machine, and takes it away again. After
+# a run that was killed in the middle of that look, a person takes it away:
+#   ip link del rusterisk-out0; ip netns del rusterisk-outside
 #
 # It says WRONG if a script does not do what it says, or if the way that it names does not lead to
 # a good end. A line that begins with "Docker:" says what the real docker did at a place where the
@@ -168,16 +170,12 @@ install -m 0600 -o 10001 -g 10001 /dev/null "$seen/starts"
 install -m 0700 "$from/update-server" "$from/back-server" "$from/replace" /etc/rusterisk/
 install -m 0600 "$here/compose.yaml" /etc/rusterisk/compose.yaml
 if [ "$part" = compose ]; then
-  # The compose file of an installation as it is, and the other folders and the files that it
-  # names. The files of the keys are empty, as on a machine that uses none of them yet.
+  # The compose file of an installation as it is. The other folders that it names and the files of
+  # the keys are made as the guide says: by systemd, from the file for tmpfiles. The files of the
+  # keys are empty, as on a machine that uses none of them yet.
   install -m 0600 "$from/compose.yaml" /etc/rusterisk/compose.yaml
-  for key in apns-key.p8 fcm-key.json smtp-password smtp-ca.pem; do
-    install -m 0400 -o 10001 -g 10001 /dev/null "/etc/rusterisk/$key"
-  done
-  install -d -m 0755 "$top/tls"
-  install -d -m 2750 -o 10005 -g 10004 "$top/tls/phones"
-  install -d -m 2750 -o 10005 -g 10003 "$top/tls/web"
-  install -d -m 0755 -o 10005 -g 10005 "$top/certificates-state"
+  tmpfiles_said=$(systemd-tmpfiles --create "$from/machine/rusterisk.conf" 2>&1)
+  tmpfiles_end=$?
 fi
 install -m 0600 /dev/null /etc/rusterisk/.env
 cd /etc/rusterisk || exit 1
@@ -1335,12 +1333,12 @@ if [ "$part" = replace ]; then
 
   section 'A compose file that names an image of its own'
   fresh
-  printf 'services:\n  engine:\n    image: %s\n' "$E" > compose.override.yaml
+  sed -i "s|image: \${ENGINE_IMAGE}|image: $E|" compose.yaml
   swap yes engine "$F"
   want 'replace does not keep the name of an image that Docker has not started' "$? $(engine)" '1 yes e e'
   has 'it says so' "$W/out" 'Docker runs engine with another image. The compose file has to take the image from .env.'
   has 'and that the old one runs' "$W/out" 'The old one runs again.'
-  rm compose.override.yaml
+  install -m 0600 "$here/compose.yaml" compose.yaml
 
   section 'A new one that ends after 2 s'
   fresh
@@ -1882,6 +1880,33 @@ if [ "$part" = compose ]; then
   every='true,["ALL"],["no-new-privileges:true"],false'
   mb=1048576
 
+  section 'The files of the machine'
+  want 'systemd takes the file for tmpfiles' "$tmpfiles_end $tmpfiles_said" '0 '
+  # Each folder and each file of a key, with its mode, owner and group.
+  want 'and the folders and the files of the keys have the owners and modes that it names' \
+    "$(stat -c '%a %u %g %n' /etc/rusterisk "$top" "$top"/{trial,copies,server,engine,tls,tls/phones,tls/web,certificates,certificates-state} /etc/rusterisk/{apns-key.p8,fcm-key.json,smtp-password,smtp-ca.pem} 2>&1 | tr '\n' ' ')" \
+    "700 0 0 /etc/rusterisk 700 0 0 $top 755 0 0 $top/trial 700 0 0 $top/copies 700 10001 10001 $top/server 700 10002 10002 $top/engine 755 0 0 $top/tls 2750 10005 10004 $top/tls/phones 2750 10005 10003 $top/tls/web 700 10005 10005 $top/certificates 755 10005 10005 $top/certificates-state 400 10001 10001 /etc/rusterisk/apns-key.p8 400 10001 10001 /etc/rusterisk/fcm-key.json 400 10001 10001 /etc/rusterisk/smtp-password 400 10001 10001 /etc/rusterisk/smtp-ca.pem "
+  # The unit and its small script, put where the guide puts them.
+  install -m 0700 "$from/machine/machine-id" /etc/rusterisk/machine-id
+  install -m 0644 "$from/machine/rusterisk-machine.service" /etc/systemd/system/rusterisk-machine.service
+  systemctl daemon-reload
+  want 'systemd finds nothing wrong with the unit that writes the ID of the machine' \
+    "$(systemd-analyze verify /etc/systemd/system/rusterisk-machine.service 2>&1 | grep rusterisk-machine)" ''
+  systemctl start rusterisk-machine.service
+  want 'the unit ends well' "$? $(systemctl is-active rusterisk-machine.service)" '0 active'
+  if [ -e /sys/class/dmi/id/product_uuid ]; then
+    firmware=$(tr -d '[:space:]' < /sys/class/dmi/id/product_uuid)
+  else
+    firmware=none
+  fi
+  if [[ $firmware =~ ^[0Ff-]+$ ]]; then firmware=none; fi      # such an ID is printed on more than one machine
+  # Whether it is the same, and not the ID itself, which is nobody's business.
+  want 'the ID that this machine has in its firmware is in /run/rusterisk/machine, for everybody to read' \
+    "$(stat -c '%a %u' /run/rusterisk/machine 2>&1) $([ -n "$firmware" ] && [ "$(cat /run/rusterisk/machine)" = "$firmware" ] && echo the-same || echo another)" \
+    '644 0 the-same'
+  want 'and systemd runs it before Docker' \
+    "$(systemctl show --property Before --value rusterisk-machine.service | tr ' ' '\n' | grep -c '^docker.service$')" 1
+
   section 'What Compose reads from the compose file of an installation'
   fresh
   cmp -s "$from/compose.yaml" compose.yaml
@@ -1961,39 +1986,62 @@ if [ "$part" = compose ]; then
   # A machine of ours outside this one: a network of its own at the end of a cable, with a listener.
   # It knows no way back to a network that is not its own, as nobody on the internet knows one to
   # the networks of the bridges.
-  ip netns add outside
-  ip link add out0 type veth peer name out1 netns outside
-  ip addr add 192.0.2.1/30 dev out0
-  ip link set out0 up
-  ip -n outside addr add 192.0.2.2/30 dev out1
-  ip -n outside link set out1 up
-  install -d -m 0755 "$W/outside"
-  (cd "$W/outside" && exec ip netns exec outside python3 -m http.server 8080 --bind 192.0.2.2 > /dev/null 2>&1) &
-  listener=$!
-  for _ in $(seq 50); do
-    if curl --silent --output /dev/null --max-time 1 http://192.0.2.2:8080/; then break; fi
-    sleep 0.2
-  done
-  # SERVICE: whether a connection from its container to that machine gets an answer within 3 s.
-  # Only one that has waited for its 3 s counts as none. Whatever else went wrong is printed.
-  out() {
-    local said
-    if said=$(docker compose exec -T "$1" wget -q -T 3 -O /dev/null http://192.0.2.2:8080/ < /dev/null 2>&1); then
-      echo answer
-    else
-      case $said in *'timed out'*) echo none ;; *) echo "not asked: $said" ;; esac
-    fi
+  #
+  # Its names are ours. What is there already under one of them is not ours: then this look makes
+  # nothing more. It takes away only what it has made itself, and that after a stop as well.
+  outside_made=
+  listener=
+  outside_make() {
+    ip netns add rusterisk-outside || return 1
+    outside_made=network
+    ip link add rusterisk-out0 type veth peer name rusterisk-out1 netns rusterisk-outside || return 1
+    outside_made='network cable'
+    ip addr add 192.0.2.1/30 dev rusterisk-out0 && ip link set rusterisk-out0 up &&
+      ip -n rusterisk-outside addr add 192.0.2.2/30 dev rusterisk-out1 &&
+      ip -n rusterisk-outside link set rusterisk-out1 up
   }
-  want 'this machine gets an answer from the one outside' \
-    "$(curl --silent --output /dev/null --max-time 3 http://192.0.2.2:8080/ && echo answer || echo none)" answer
-  want 'a connection that the server opens to it gets an answer' "$(out server)" answer
-  want 'one that the front for pages opens gets none' "$(out web)" none
-  want 'one that the front for desk phones opens gets none' "$(out phones)" none
-  want 'and the machine outside still answers the server' "$(out server)" answer
-  kill "$listener" 2> /dev/null
-  ip link del out0
-  ip netns del outside
-
+  outside_away() {
+    [ -z "$listener" ] || kill "$listener" 2> /dev/null
+    case $outside_made in *cable) ip link del rusterisk-out0 2> /dev/null ;; esac
+    case $outside_made in network*) ip netns del rusterisk-outside 2> /dev/null ;; esac
+    outside_made=
+    listener=
+  }
+  trap outside_away EXIT
+  trap 'exit 1' INT TERM HUP
+  outside_make
+  outside_ready=$?
+  want 'a network of its own stands beside the machine, under names that nothing else here has' \
+    "$outside_ready $outside_made" '0 network cable'
+  if [ "$outside_ready" = 0 ]; then
+    install -d -m 0755 "$W/outside"
+    (cd "$W/outside" && exec ip netns exec rusterisk-outside python3 -m http.server 8080 --bind 192.0.2.2 > /dev/null 2>&1) &
+    listener=$!
+    for _ in $(seq 50); do
+      if curl --silent --output /dev/null --max-time 1 http://192.0.2.2:8080/; then break; fi
+      sleep 0.2
+    done
+    # SERVICE: whether a connection from its container to that machine gets an answer within 3 s.
+    # Only one that has waited for its 3 s counts as none. Whatever else went wrong is printed.
+    out() {
+      local said
+      if said=$(docker compose exec -T "$1" wget -q -T 3 -O /dev/null http://192.0.2.2:8080/ < /dev/null 2>&1); then
+        echo answer
+      else
+        case $said in *'timed out'*) echo none ;; *) echo "not asked: $said" ;; esac
+      fi
+    }
+    want 'this machine gets an answer from the one outside' \
+      "$(curl --silent --output /dev/null --max-time 3 http://192.0.2.2:8080/ && echo answer || echo none)" answer
+    want 'a connection that the server opens to it gets an answer' "$(out server)" answer
+    want 'one that the front for pages opens gets none' "$(out web)" none
+    want 'one that the front for desk phones opens gets none' "$(out phones)" none
+    want 'and the machine outside still answers the server' "$(out server)" answer
+  fi
+  outside_away
+  want 'at the end of the look the network beside the machine is gone, and its cable' \
+    "$(ip netns list 2>&1 | grep -c '^rusterisk-outside') $(ip link show rusterisk-out0 2>&1 | grep -c '^[0-9]*: rusterisk-out0')" '0 0'
+  trap - EXIT INT TERM HUP
   section 'A folder or a file that is missing'
   docker compose rm -sf server > /dev/null 2>&1
   rmdir "$top/trial"
@@ -2010,7 +2058,7 @@ if [ "$part" = compose ]; then
   want 'and it makes neither that file nor a folder in its place' "$([ -e /etc/rusterisk/smtp-ca.pem ] && echo made || echo none)" none
   docker compose rm -sf server > /dev/null 2>&1
   install -m 0400 -o 10001 -g 10001 /dev/null /etc/rusterisk/smtp-ca.pem
-  rmdir /run/rusterisk
+  rm -rf /run/rusterisk
   docker compose up -d --no-deps --wait server > "$W/out" 2>&1
   want 'without the folder of the ID of the machine it starts' "$? $(of server)" '0 yes o'
   want 'and Docker has made that folder' "$([ -d /run/rusterisk ] && echo made || echo none)" made

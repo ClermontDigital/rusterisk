@@ -40,7 +40,7 @@ fn name(n: u32) -> RecordId {
 struct Call {
     record: RecordId,
     by: Caller,
-    address: IpAddr,
+    address: Where,
     whose: Whose,
 }
 
@@ -64,6 +64,15 @@ fn who(whose: &Whose) -> Who {
     }
 }
 
+/// For how long an entry can wait.
+fn most(who: &Who) -> Duration {
+    match who {
+        Who::Here(_) | Who::Elsewhere(_) => RECORD_SELDOM,
+        // First alone, and then together with all others.
+        Who::Local | Who::OverTls => 2 * RECORD_SELDOM,
+    }
+}
+
 /// Somebody who calls for help again and again, and what is written of that.
 struct Diary {
     crowd: Crowd,
@@ -74,12 +83,15 @@ struct Diary {
     calls: u32,
     calls_of: BTreeMap<Who, u32>,
     who: BTreeMap<RecordId, Who>,
-    /// Those that have reached a line.
+    /// Those that have reached a line, and those that somebody has answered there.
     on_line: BTreeSet<RecordId>,
+    answered: BTreeSet<RecordId>,
     /// When those who count together have tried each line last.
     tried: BTreeMap<(Who, Option<u32>), Duration>,
     /// When there was something new about each call.
     heard: BTreeMap<RecordId, Duration>,
+    /// Since when something about a call is not written yet.
+    waits: BTreeMap<RecordId, Duration>,
     written: Vec<(Duration, Entry)>,
 }
 
@@ -88,17 +100,18 @@ fn time(at: Duration) -> Timestamp {
     Timestamp::from_millisecond(milliseconds).unwrap()
 }
 
-/// What matters here about an entry: the call, whether it was answered, and how many others it
-/// speaks for.
-fn parts(entry: &Entry) -> (RecordId, bool, u32, u32) {
+/// What matters here about an entry: the call, whether it was answered, and the numbers of those
+/// that were left out.
+fn parts(entry: &Entry) -> (RecordId, bool, u32, u32, u32) {
     match entry {
         Entry::Emergency {
             record,
             connected,
             more,
             more_tried,
+            more_connected,
             ..
-        } => (*record, *connected, *more, *more_tried),
+        } => (*record, *connected, *more, *more_tried, *more_connected),
         other => panic!("{other:?}"),
     }
 }
@@ -114,17 +127,28 @@ impl Diary {
             calls_of: BTreeMap::new(),
             who: BTreeMap::new(),
             on_line: BTreeSet::new(),
+            answered: BTreeSet::new(),
             tried: BTreeMap::new(),
             heard: BTreeMap::new(),
+            waits: BTreeMap::new(),
             written: Vec::new(),
         }
+    }
+
+    /// Does something with the record, and gives the entries that come of it.
+    fn entries_of(&mut self, work: impl FnOnce(&mut Crowd, &mut Written)) -> Vec<Entry> {
+        let mut written = Written::default();
+        work(&mut self.crowd, &mut written);
+        let now = self.since_start();
+        let attempts = written.attempts.into_iter();
+        attempts.map(|attempt| attempt.entry(now)).collect()
     }
 
     fn since_start(&self) -> Duration {
         self.now - self.started
     }
 
-    /// Each entry says how long ago it was that somebody called.
+    /// Each entry says how long ago it was that somebody called, and that is never too long.
     fn write(&mut self, entries: Vec<Entry>) {
         for entry in entries {
             let Entry::Emergency { record, waited, .. } = &entry else {
@@ -132,6 +156,8 @@ impl Diary {
             };
             let time = self.now - self.heard[record];
             assert_eq!(u64::from(*waited), time.as_secs(), "{entry:?}");
+            let time = self.now - self.waits.remove(record).unwrap_or(self.now);
+            assert!(time <= most(&self.who[record]), "{time:?} {entry:?}");
             self.written.push((self.now, entry));
         }
     }
@@ -144,7 +170,8 @@ impl Diary {
                 break;
             }
             self.now = self.now.max(due);
-            let entries = self.crowd.due(self.since_start());
+            let now = self.since_start();
+            let entries = self.entries_of(|crowd, out| crowd.due(now, out));
             self.write(entries);
             let next = self.crowd.next_due();
             assert!(
@@ -158,6 +185,10 @@ impl Diary {
     fn begin(&mut self, by: &Caller, address: IpAddr) -> Call {
         self.calls += 1;
         let is_at_home = matches!(by, Caller::Device(_)) && self.home == Some(address);
+        let address = match by {
+            Caller::Stranger(WayIn::Tls(_)) => Where::Front(address),
+            _ => Where::Direct(address),
+        };
         Call {
             record: name(self.calls),
             by: by.clone(),
@@ -185,23 +216,31 @@ impl Diary {
             shown: FullNumber::parse("+61733334444").unwrap(),
         });
         attempt.connected = connected;
-        attempt.more = more;
+        attempt.left_out.calls = more;
         self.on_line.extend(line.map(|_| call.record));
+        self.answered.extend(connected.then_some(call.record));
         self.calls += more;
         let expected = attempt.clone();
-        let entry = self.crowd.hear(now, &call.whose, attempt);
-        if let Some(entry) = &entry {
+        let entries = self.entries_of(|crowd, out| crowd.hear(now, &call.whose, attempt, out));
+        assert!(entries.len() <= 1, "{entries:?}");
+        if let Some(entry) = entries.first() {
             // Nothing of it has changed but the numbers.
-            let (_, _, more, more_tried) = parts(entry);
+            let (_, _, calls, tried, connected) = parts(entry);
             let expected = Attempt {
-                more,
-                more_tried,
+                left_out: LeftOut {
+                    calls,
+                    tried,
+                    connected,
+                },
                 ..expected
             };
             assert_eq!(*entry, expected.entry(now));
         }
-        let is_written = entry.is_some();
-        self.write(entry.into_iter().collect());
+        let is_written = !entries.is_empty();
+        if !is_written {
+            self.waits.entry(call.record).or_insert(self.now);
+        }
+        self.write(entries);
 
         // Whatever else there was, the first attempt on a line in 24 hours does not wait. After a
         // restart, such an attempt counts from its entry, and that can have waited.
@@ -237,8 +276,17 @@ impl Diary {
         }
     }
 
+    /// The site has only these.
+    fn keep_only(&mut self, devices: &[&DeviceId], lines: &[TrunkId]) -> Vec<Entry> {
+        let now = self.since_start();
+        let devices = devices.iter().copied().collect();
+        let lines = lines.iter().copied().collect();
+        self.entries_of(|crowd, out| crowd.keep_only(now, &devices, &lines, out))
+    }
+
     fn stop(&mut self) {
-        let entries = self.crowd.flush(self.since_start());
+        let now = self.since_start();
+        let entries = self.entries_of(|crowd, out| crowd.flush(now, out));
         self.write(entries);
         assert_eq!(self.crowd.next_due(), None);
     }
@@ -257,6 +305,7 @@ impl Diary {
     /// The same, but nobody knows yet what is on the disk. Gives that.
     fn start_again(&mut self, after: Duration) -> Vec<Earlier> {
         self.stop();
+        self.waits.clear();
         self.now += after;
         self.started = self.now.saturating_sub(5 * SECOND);
         self.crowd = Crowd::default();
@@ -273,7 +322,8 @@ impl Diary {
         self.crowd.remember(self.since_start(), wall, entries);
     }
 
-    /// Each call is in entries of its own, or in one `more` of those with whom it counts.
+    /// Each call is in entries of its own, or in one `more` of those with whom it counts. And each
+    /// answer is in an entry, or in one `more_connected`.
     #[track_caller]
     fn check(&self) {
         for (who, calls) in &self.calls_of {
@@ -287,6 +337,12 @@ impl Diary {
             let left_out = self.on_line.difference(&written);
             let left_out = left_out.filter(|record| self.who[*record] == *who);
             assert_eq!(more_tried, left_out.count(), "{who:?}");
+            let connected = entries.iter().filter(|entry| entry.1);
+            let more_connected: usize = entries.iter().map(|entry| entry.4 as usize).sum();
+            let answered = self.answered.iter();
+            let answered = answered.filter(|record| self.who[*record] == *who);
+            let said = connected.count() + more_connected;
+            assert_eq!(said, answered.count(), "{who:?}");
         }
     }
 }
@@ -530,6 +586,49 @@ fn a_full_table_of_strangers_is_small() {
     }
 }
 
+/// It counts with those who have come the same way, so no place on a local network is used up from
+/// the internet. That is so also for what the disk has of it.
+#[test]
+fn a_device_without_a_place_counts_by_its_way_in() {
+    let mut crowd = Crowd::default();
+    let now = Duration::ZERO;
+    for n in 0..DEVICES {
+        crowd.whose(now, &phone(n), Where::Direct(HOME), true);
+        crowd.device(&device(n));
+    }
+    let one_more = phone(DEVICES);
+    for address in [HOME, AWAY] {
+        for is_at_home in [false, true] {
+            let whose = crowd.whose(now, &one_more, Where::Front(address), is_at_home);
+            assert_eq!(whose, Whose::OverTls(None));
+            assert_eq!(crowd.local.single.len(), 0);
+        }
+    }
+    let earlier = Attempt::new(
+        now,
+        name(1),
+        one_more.clone(),
+        Where::Front(HOME),
+        Dialled::parse("000").unwrap(),
+    );
+    let earlier = Earlier {
+        at: time(now),
+        entry: earlier.entry(now),
+        is_at_home: false,
+    };
+    crowd.remember(now, time(now), vec![earlier]);
+    assert_eq!(crowd.local.single.len(), 0);
+    assert_eq!(crowd.local.all.count.entries, 0);
+    assert_eq!(crowd.over_tls.all.count.entries, 1);
+    for address in [HOME, AWAY] {
+        let whose = crowd.whose(now, &one_more, Where::Direct(address), false);
+        assert_eq!(whose, Whose::Local(Some(address)));
+    }
+    // One that has a place keeps it by either way.
+    let whose = crowd.whose(now, &phone(1), Where::Front(AWAY), false);
+    assert_eq!(whose, Whose::Elsewhere(device(1)));
+}
+
 /// The same for phones that have all called from two places and on every line.
 #[test]
 fn a_full_table_of_devices_is_small() {
@@ -628,6 +727,91 @@ fn the_last_call_is_always_written() {
     }
 }
 
+/// Two calls go on, and they are none of the first ones. Whatever others do meanwhile, all that is
+/// new about those two is in the journal in time.
+#[test]
+fn a_call_that_goes_on_is_written_in_time() {
+    type Dials = fn(usize) -> (Caller, IpAddr);
+    let home: Dials = |_| (phone(1), HOME);
+    let away: Dials = |_| (phone(1), AWAY);
+    let [local, over_tls] = ways().map(|way| way.stranger);
+    for dials in [home, away, local, over_tls] {
+        for (count, before) in [(100, SECOND / 10), (10_000, 5 * SECOND)] {
+            // Many others, and so few that each of them is written at once.
+            for pause in [SECOND, 50 * SECOND] {
+                let mut diary = Diary::new();
+                let others = |diary: &mut Diary, n: usize, pause| {
+                    let (by, from) = dials(10 + n % 500);
+                    diary.call(&by, from, &[1]);
+                    diary.wait(pause);
+                };
+                for n in 0..count {
+                    others(&mut diary, n, before);
+                }
+                let calls = [1, 2].map(|n| {
+                    let (by, from) = dials(n);
+                    diary.begin(&by, from)
+                });
+                for connected in [false, true] {
+                    let heard = diary.now;
+                    for call in &calls {
+                        assert!(!diary.hear(call, Some(1), connected, 0));
+                    }
+                    let latest = heard + most(&who(&calls[0].whose));
+                    let waits = |diary: &Diary| {
+                        let mut calls = calls.iter();
+                        calls.any(|call| diary.waits.contains_key(&call.record))
+                    };
+                    let mut n = 0;
+                    while waits(&diary) && diary.now <= latest {
+                        others(&mut diary, n, pause);
+                        n += 1;
+                    }
+                    for call in &calls {
+                        let is_this = |(at, entry): &&(Duration, Entry)| {
+                            let (record, is_up, ..) = parts(entry);
+                            *at <= latest && (record, is_up) == (call.record, connected)
+                        };
+                        let count = diary.written.iter().filter(is_this).count();
+                        assert_eq!(count, 1, "{call:?} {connected} {before:?} {pause:?}");
+                    }
+                }
+                for call in &calls {
+                    diary.over(call);
+                }
+                diary.wait(2 * RECORD_SELDOM);
+                assert_eq!(diary.crowd.next_due(), None);
+                diary.check();
+            }
+        }
+    }
+}
+
+/// What has waited longest is written first, and something new about a call that goes on does not
+/// take the entry of a later one.
+#[test]
+fn an_earlier_call_that_goes_on_and_the_last_one_are_both_written() {
+    let phone = &phone(1);
+    for (line, expected) in [(1, [60, 120]), (2, [1, 61])] {
+        let mut diary = Diary::new();
+        diary.flood(phone, HOME, &[1], 100, Duration::ZERO);
+        let first = diary.begin(phone, HOME);
+        assert!(!diary.hear(&first, Some(1), false, 0));
+        diary.wait(SECOND);
+        assert!(!diary.call(phone, HOME, &[1]));
+        let last = name(diary.calls);
+        // The first attempt on a line does not wait.
+        assert_eq!(diary.hear(&first, Some(line), true, 0), line == 2);
+        diary.wait(2 * RECORD_SELDOM);
+        diary.over(&first);
+        let written = diary.written.iter().rev().take(2).rev();
+        let written = written.map(|(at, entry)| (at.as_secs(), parts(entry).0));
+        let expected = [(expected[0], first.record), (expected[1], last)];
+        assert_eq!(written.collect::<Vec<_>>(), expected);
+        diary.check();
+    }
+}
+
 /// The call of a stranger is written for its first line. For the next one it waits, and that is not
 /// written, because others have called since. Still it has an entry, so nobody counts it.
 #[test]
@@ -671,10 +855,54 @@ fn a_call_counts_once_however_many_entries_it_has() {
     diary.over(&second);
     diary.call(&phone(1), HOME, &[1]);
     diary.wait(60 * SECOND);
-    // The first one has an entry already, so only the second one counts.
+    // The first one has an entry already, so only its answer counts, and all of the second one.
     let (_, entry) = diary.written.last().unwrap();
-    assert_eq!(parts(entry), (name(23), true, 1, 1));
+    assert_eq!(parts(entry), (name(23), true, 1, 1, 1));
     diary.check();
+}
+
+/// From the 21st call on, an entry about an answer can be left out. Then a number says it, also if
+/// the call has an entry for its line.
+#[test]
+fn nobody_can_say_that_an_answered_call_was_not() {
+    let mut diary = Diary::new();
+    diary.flood(&phone(1), HOME, &[1], 20, Duration::ZERO);
+    for (line, is_answered) in [(2, true), (1, true), (1, false)] {
+        let call = diary.begin(&phone(1), HOME);
+        // Line 2 is new.
+        assert_eq!(diary.hear(&call, Some(line), false, 0), line == 2);
+        assert!(!is_answered || !diary.hear(&call, Some(line), true, 0));
+        diary.over(&call);
+    }
+    diary.wait(60 * SECOND);
+    let (_, entry) = diary.written.last().unwrap();
+    assert_eq!(parts(entry), (name(23), false, 1, 1, 2));
+    diary.check();
+}
+
+/// A line can break after somebody has answered on it, and then there is something new about the
+/// call that does not say so.
+#[test]
+fn an_answer_counts_also_if_something_comes_after_it() {
+    for (by, whole) in [
+        (phone(1), RECORD_WHOLE_OF_DEVICE),
+        (STRANGER, RECORD_WHOLE_OF_ADDRESS),
+        (over_tls(1), RECORD_WHOLE_OF_ADDRESS),
+    ] {
+        for line in [1, 2] {
+            let mut diary = Diary::new();
+            diary.flood(&by, HOME, &[1], whole as u32, Duration::ZERO);
+            let call = diary.begin(&by, HOME);
+            assert!(!diary.hear(&call, Some(1), true, 0));
+            // Line 2 is new.
+            assert_eq!(diary.hear(&call, Some(line), false, 0), line == 2);
+            diary.over(&call);
+            diary.wait(60 * SECOND);
+            let (_, entry) = diary.written.last().unwrap();
+            assert_eq!(parts(entry), (call.record, false, 0, 0, 1), "{by:?} {line}");
+            diary.check();
+        }
+    }
 }
 
 /// Signalling says in one message that it could not take several calls.
@@ -696,6 +924,38 @@ fn an_entry_can_speak_for_several_calls() {
     diary.check();
 }
 
+/// There can be several about one call. After a fault, only the one that says the same is enough.
+#[test]
+fn an_entry_says_what_is_new_only_if_nothing_is_missing() {
+    let dialled = Dialled::parse("000").unwrap();
+    let attempt = |n, line: Option<u32>, connected| Attempt {
+        tried: line.map(|line| Tried {
+            trunk: TrunkId(line),
+            shown: FullNumber::parse("+61733334444").unwrap(),
+        }),
+        connected,
+        ..Attempt::new(
+            SECOND,
+            name(n),
+            phone(1),
+            Where::Direct(HOME),
+            dialled.clone(),
+        )
+    };
+    let new = attempt(1, Some(1), true);
+    let mut same = new.clone();
+    same.left_out.calls = 3;
+    assert!(new.is_in(&same.entry(3 * SECOND)));
+    for other in [
+        attempt(2, Some(1), true),
+        attempt(1, Some(2), true),
+        attempt(1, None, true),
+        attempt(1, Some(1), false),
+    ] {
+        assert!(!new.is_in(&other.clone().entry(SECOND)), "{other:?}");
+    }
+}
+
 #[test]
 fn whoever_leaves_the_site_gives_the_place_back() {
     let (stays, leaves) = (phone(1), phone(2));
@@ -707,11 +967,7 @@ fn whoever_leaves_the_site_gives_the_place_back() {
     }
     let written = diary.written.len();
     let id = device(1);
-    let entries = diary.crowd.keep_only(
-        diary.now,
-        &BTreeSet::from([&id]),
-        &BTreeSet::from([TrunkId(1)]),
-    );
+    let entries = diary.keep_only(&[&id], &[TrunkId(1)]);
     // What waited of the other phone, at both places.
     assert_eq!(entries.len(), 2);
     diary.write(entries);
@@ -724,9 +980,7 @@ fn whoever_leaves_the_site_gives_the_place_back() {
     let call = diary.begin(&leaves, HOME);
     diary.hear(&call, Some(1), false, 0);
     let places = |diary: &mut Diary| {
-        let devices = BTreeSet::from([&id]);
-        let entries = diary.crowd.keep_only(diary.now, &devices, &BTreeSet::new());
-        assert_eq!(entries, []);
+        assert_eq!(diary.keep_only(&[&id], &[]), []);
         diary.crowd.devices.len()
     };
     assert_eq!(places(&mut diary), 2);
@@ -751,9 +1005,7 @@ fn a_name_that_leaves_the_site_gives_the_place_back() {
         diary.call(&STRANGER, HOME, &[]);
         let id = device(1);
         let places = |diary: &mut Diary| {
-            let devices = BTreeSet::from([&id]);
-            let lines = BTreeSet::from([TrunkId(1)]);
-            let entries = diary.crowd.keep_only(diary.now, &devices, &lines);
+            let entries = diary.keep_only(&[&id], &[TrunkId(1)]);
             let count = entries.len();
             diary.write(entries);
             assert_eq!(diary.crowd.local.single.len(), 1);
@@ -768,6 +1020,34 @@ fn a_name_that_leaves_the_site_gives_the_place_back() {
         assert_eq!(places(&mut diary), (1, usize::from(others == 0)));
         diary.wait(2 * RECORD_SELDOM);
         assert_eq!(diary.crowd.next_due(), None);
+        diary.check();
+    }
+}
+
+/// Two calls hear that there is no line, and the phone leaves the site and comes back meanwhile. The
+/// end of the first one takes nothing from the second.
+#[test]
+fn whoever_listens_keeps_the_place_until_the_end() {
+    for by in [phone(1), over_tls(1)] {
+        let mut diary = Diary::new();
+        let [first, second] = [(); 2].map(|()| {
+            let call = diary.begin(&by, AWAY);
+            diary.hear(&call, None, false, 0);
+            diary.over(&call);
+            diary.crowd.listens(diary.now, &call.whose);
+            let entries = diary.keep_only(&[], &[]);
+            diary.write(entries);
+            call.whose
+        });
+        let places = |diary: &Diary| diary.crowd.devices.len() + diary.crowd.over_tls.single.len();
+        assert_eq!(places(&diary), 1, "{by:?}");
+        diary.crowd.has_listened(diary.now, &first);
+        assert!(diary.crowd.has_time(diary.now, &second), "{by:?}");
+        diary.wait(SENTENCE_PROTECTED);
+        assert!(!diary.crowd.has_time(diary.now, &second), "{by:?}");
+        diary.crowd.has_listened(diary.now, &second);
+        assert_eq!(diary.keep_only(&[], &[]), []);
+        assert_eq!(places(&diary), 0, "{by:?}");
         diary.check();
     }
 }
@@ -954,7 +1234,10 @@ proptest! {
                     open.push(call);
                 }
                 Action::GoesOn { call, line, connected } if !open.is_empty() => {
-                    diary.hear(call.get(&open), Some(line), connected, 0);
+                    let call = call.get(&open);
+                    // Somebody answers only once.
+                    let is_answer = connected && !diary.answered.contains(&call.record);
+                    diary.hear(call, Some(line), is_answer, 0);
                 }
                 Action::Over { call } if !open.is_empty() => {
                     let call = open.swap_remove(call.index(open.len()));
@@ -963,10 +1246,7 @@ proptest! {
                 Action::GoesOn { .. } | Action::Over { .. } => {}
                 Action::Wait { seconds } => diary.wait(Duration::from_secs(seconds)),
                 Action::Site => {
-                    let now = diary.since_start();
-                    let (id, line) = (device(1), TrunkId(1));
-                    let (devices, lines) = (BTreeSet::from([&id]), BTreeSet::from([line]));
-                    let entries = diary.crowd.keep_only(now, &devices, &lines);
+                    let entries = diary.keep_only(&[&device(1)], &[TrunkId(1)]);
                     diary.write(entries);
                 }
                 Action::Restart { seconds, late } => {
