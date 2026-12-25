@@ -392,17 +392,24 @@ impl Leg {
         if id.by == Side::Us && like.is_some_and(|like| self.suits(like)) {
             return Err(Problem::NoNews);
         }
-        let formats = Formats::to_offer(like.and_then(Self::can), self.agreed_formats());
+        let keeps_keys = like.is_some_and(Self::holds);
+        let agreed = self.agreed_formats().filter(|_| keeps_keys);
+        let formats = Formats::to_offer(like.and_then(Self::can), agreed);
         self.say(formats, like)
     }
 
     /// Whether this phone can go on as it does, whatever the other one has said since: it sends no
-    /// sound that the other one does not hear, and packets as long as that one wants.
+    /// sound that the other one does not hear, no keys that get to nobody, and packets as long as
+    /// that one wants.
     ///
-    /// It keeps its keys if the other one leaves them out, because some phones do that only while
-    /// they hold the call. If it had to give them up, nobody could press one after that. And one
-    /// that leaves them out itself says so itself when it wants them again. Asked while it holds the
-    /// call, it could end that by its answer, though nobody has pressed anything.
+    /// Keys are gone for good when a phone goes on without them. Then the other one has to give up
+    /// its own, because after that it sends the tones as sound. But some phones leave them out only
+    /// while they hold the call. If the other one had to give them up for that, nobody could press
+    /// one until it was asked again. When they are back it is asked for them, unless it has left
+    /// them out itself, because then it says so when it wants them again.
+    ///
+    /// A phone that holds the call is never asked because of keys. It could end that by its answer,
+    /// though nobody has pressed anything.
     fn suits(&self, other: &Self) -> bool {
         let agreed = self.current();
         let agreed = agreed.filter(|round| round.is_agreed() && !round.is_left);
@@ -416,19 +423,29 @@ impl Leg {
             return false;
         };
         let is_waiting = other.round.as_ref().is_some_and(|it| it.ours.is_none());
-        let fits = if is_waiting {
+        let others = match is_waiting {
             // Our answer will name no more than this phone has agreed to, or the other kind of
             // G.711 in its place.
-            answer.are_heard_by(&theirs.formats)
-        } else {
-            let is_all_agreed = |known: &Formats| match round.leaves_keys_out() {
-                true => known.are_heard_by(answer),
-                false => known.is_in(answer),
-            };
-            let known = other.takes();
-            known.is_some_and(|known| answer.are_heard_by(known) && is_all_agreed(known))
+            true => Some(&theirs.formats),
+            false => other.takes(),
         };
-        fits && ours.length == theirs.length
+        let Some(others) = others else {
+            return false;
+        };
+        let has_sound = answer.are_heard_by(others) && (is_waiting || others.are_heard_by(answer));
+        let has_keys = |formats: &Formats| formats.has(Codec::Digits);
+        let keeps_keys = match (has_keys(answer), has_keys(others)) {
+            (true, false) => other.holds(),
+            (false, true) => round.leaves_keys_out(),
+            _ => true,
+        };
+        has_sound && (keeps_keys || self.holds()) && ours.length == theirs.length
+    }
+
+    /// By its last words it does not talk or not hear, as during a hold.
+    fn holds(&self) -> bool {
+        let wants = self.wants();
+        wants.is_some_and(|theirs| theirs.direction != Direction::BOTH)
     }
 
     pub fn take_offer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
@@ -455,8 +472,12 @@ impl Leg {
         let (_, offered) = round.formats();
         let offered = offered.ok_or(Problem::OutOfOrder)?;
         let before = self.before.as_ref().and_then(Round::answer);
-        let before = round.answer().or(before);
-        let formats = Formats::to_answer(offered, like.and_then(Self::takes), before)
+        let mut before = round.answer().or(before).cloned();
+        if !like.is_some_and(Self::holds) {
+            before = before.map(Formats::without_keys);
+        }
+        let like_that = like.and_then(Self::takes);
+        let formats = Formats::to_answer(offered, like_that, before.as_ref())
             .ok_or(Problem::Unusable(Unusable::NoCommonCodec))?;
         self.say(formats, like).map(Some)
     }
