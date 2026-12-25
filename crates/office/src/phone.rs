@@ -15,6 +15,9 @@ use crate::{
     message::{COOKIE, Message, Start, address, in_challenge, parameter, tag},
     talk::{self, ALAW, Ear, KEYS, ULAW, Voice, Wanted},
 };
+pub use transfer::{GivenAway, Transfer};
+
+mod transfer;
 
 /// The timers of RFC 3261, table 4.
 pub const T1: Duration = Duration::from_millis(500);
@@ -67,6 +70,12 @@ pub struct Habits {
     /// Says 183 with a description in place of 180, and sends its sound from then on: a provider
     /// that plays its own ringing tone, or a voice that says why nobody answers (RFC 3960).
     pub talks_early: bool,
+    /// Once somebody has transferred a call with it.
+    pub given_away: GivenAway,
+    /// Does not want to hear what became of a call that it gave away (RFC 4488).
+    pub wants_no_news: bool,
+    /// Names its other call from its own side and not from ours, see `Phone::join`.
+    pub swaps_tags: bool,
 }
 
 impl Default for Habits {
@@ -89,6 +98,9 @@ impl Default for Habits {
             sends_from: None,
             dials_oddly: false,
             talks_early: false,
+            given_away: GivenAway::Waits,
+            wants_no_news: false,
+            swaps_tags: false,
         }
     }
 }
@@ -212,6 +224,8 @@ pub struct Call {
     pub later_offers: Vec<u16>,
     /// How many INVITEs of the other side it has accepted during the call.
     pub changes: u32,
+    /// Each time that somebody has tried to give it away.
+    pub transfers: Vec<Transfer>,
     pub terms: Terms,
     /// What the other side gave as `Reason` when it ended the call.
     pub reason: Option<String>,
@@ -471,6 +485,7 @@ impl Phone {
             codes: Vec::new(),
             later_offers: Vec::new(),
             changes: 0,
+            transfers: Vec::new(),
             terms,
             shown: String::new(),
             reason: None,
@@ -608,6 +623,7 @@ impl Phone {
                 "CANCEL" => self.cancelled(now, &message),
                 "BYE" => self.other_side_hung_up(now, &message),
                 "OPTIONS" => self.answer_once(now, &message, 200, "OK", None),
+                "NOTIFY" => self.notified(now, &message),
                 _ => {
                     let _ = self.answer_once(now, &message, 405, "Method Not Allowed", None);
                     Err("a method that no phone has allowed".into())
@@ -833,12 +849,17 @@ impl Phone {
                 self.change(now, call, State::Ended(End::NoReply));
             }
             "BYE" => self.needs_reply_soon(now, call),
+            // 12.2.1.2: without any reply, the call is over as well.
+            "REFER" => {
+                self.has_come_of_it(call, 0);
+                self.give_up(now, call);
+            }
             _ => {}
         }
     }
 
     /// 13.3.1 and 15.1.2: every `INVITE` gets one, also when the call is over before that. And so
-    /// does every `BYE`, also when it is for no call.
+    /// does every `BYE` and every `REFER`, also when it is for no call.
     fn no_final_reply(&mut self, now: Duration, request: &Message) {
         if let Some(which) = request.handshake() {
             let what = format!("{now:.3?} {}: no final reply to {which}", self.user);
@@ -913,6 +934,7 @@ impl Phone {
             codes: Vec::new(),
             later_offers: Vec::new(),
             changes: 0,
+            transfers: Vec::new(),
             terms: Terms {
                 theirs: message.body.clone(),
                 ..Terms::default()
@@ -1402,7 +1424,7 @@ impl Phone {
             .with("To", to)
             .with("Call-ID", id)
             .with("CSeq", format!("{number} {method}"));
-        if self.habits.keeps_challenge && ["REGISTER", "INVITE"].contains(&method) {
+        if self.habits.keeps_challenge && ["REGISTER", "INVITE", "REFER"].contains(&method) {
             self.sign(&mut request);
         }
         request
@@ -1583,6 +1605,7 @@ impl Phone {
                 }
                 Ok(())
             }
+            ("REFER", Some(call)) => self.refer_replied(now, (message, code), call, request),
             ("BYE", Some(call)) if code == 200 || code == 481 => {
                 if let Some(it) = self.calls.get_mut(call) {
                     it.both_know_the_end = Some(now);

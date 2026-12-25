@@ -202,11 +202,12 @@ pub fn has_left_a_message(office: &mut Office, who: impl Into<Who>, weather: Wea
 
 /// Everyone who is still in a call hangs up, and nothing may be left.
 pub fn close(mut office: Office) {
-    for phone in 0..office.phones.len() {
-        office.hang_up(phone);
-    }
-    for line in 0..office.lines.len() {
-        office.hang_up(Who::Outside(line));
+    let phones = (0..office.phones.len()).map(Who::Phone);
+    let lines = (0..office.lines.len()).map(Who::Outside);
+    for who in phones.chain(lines) {
+        for call in 0..office.phone(who).calls.len() {
+            office.do_with(who, |it, now| it.hang_up(now, call));
+        }
     }
     office.close();
 }

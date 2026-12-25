@@ -24,4 +24,4 @@ pub use line::{Asks, Line, Moods, Names, Nonces, Provider};
 pub use mailbox::{Keeps, Left};
 pub use network::Weather;
 pub use office::{LineId, Office, Open, PhoneId, Setup, Way, Who};
-pub use phone::{End, Habits, Phone, State, TakesCalls};
+pub use phone::{End, GivenAway, Habits, Phone, State, TakesCalls};

@@ -139,7 +139,12 @@ impl Message {
         if self.get("Content-Length") != Some(&self.body.len().to_string()) {
             return Err(format!("a body of {} bytes", self.body.len()));
         }
-        if !self.body.is_empty() && self.get("Content-Type") != Some("application/sdp") {
+        let of_the_body = match self.method() {
+            // What became of a transfer is the first line of a reply (RFC 3515, 2.4.5).
+            "NOTIFY" => "message/sipfrag;version=2.0",
+            _ => "application/sdp",
+        };
+        if !self.body.is_empty() && self.get("Content-Type") != Some(of_the_body) {
             return Err("a body without its type".into());
         }
         let branch = self.branch().ok_or("no branch in Via")?;
@@ -168,16 +173,17 @@ impl Message {
                 if forwards.is_none_or(|n| n == 0) {
                     return Err("Max-Forwards is missing or used up".into());
                 }
-                if method == "INVITE" && self.get("Contact").is_none() {
-                    return Err("INVITE without Contact".into());
+                if ["INVITE", "NOTIFY"].contains(&method) && self.get("Contact").is_none() {
+                    return Err(format!("{method} without Contact"));
                 }
             }
             Start::Reply { code, .. } => {
                 if *code > 100 && tag(self.need("To")).is_none() {
                     return Err("no tag in To".into());
                 }
-                if method == "INVITE" && *code / 100 == 2 && self.get("Contact").is_none() {
-                    return Err("a call answered without Contact".into());
+                let has_to_say_where = ["INVITE", "REFER"].contains(&method) && *code / 100 == 2;
+                if has_to_say_where && self.get("Contact").is_none() {
+                    return Err(format!("{code} for {method} without Contact"));
                 }
             }
         }
@@ -217,12 +223,13 @@ impl Message {
         Some((number.parse().ok()?, method))
     }
 
-    /// The same for an `INVITE`, its replies and its `ACK`, and for a `BYE` and its reply.
+    /// The same for an `INVITE`, its replies and its `ACK`, and for a `BYE` or a `REFER` and its
+    /// reply.
     pub fn handshake(&self) -> Option<String> {
         let (number, method) = self.cseq()?;
         let method = match method {
             "ACK" => "INVITE",
-            "INVITE" | "BYE" => method,
+            "INVITE" | "BYE" | "REFER" => method,
             _ => return None,
         };
         Some(format!("{method} {number} of {}", self.need("Call-ID")))
