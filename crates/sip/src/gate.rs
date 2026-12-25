@@ -58,7 +58,10 @@ impl Gate {
     /// Whether a phone that has not signed in can be there. The address of a trunk is not one of a
     /// phone. This is only for calls for help: whoever has a password signs in from there as from
     /// everywhere else.
-    #[cfg_attr(not(test), expect(dead_code, reason = "nobody can call without a sign-in yet"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nobody can call without a sign-in yet")
+    )]
     pub fn may_be_a_phone(&self, address: IpAddr) -> bool {
         self.is_local(address) && !self.trunks.iter().any(|net| net.contains(address))
     }
@@ -255,7 +258,10 @@ mod tests {
             (nets(&["192.168.1.0/28", "192.168.2.1"]), true),
             (nets(&["0.0.0.0/0"]), true),
             // What is not here does not count.
-            (nets(&["203.0.113.0/24", "10.0.0.0/8", "192.168.1.5"]), false),
+            (
+                nets(&["203.0.113.0/24", "10.0.0.0/8", "192.168.1.5"]),
+                false,
+            ),
             (nets(&["2001:db8::/32", "192.168.1.5"]), false),
             (nets(&["fd00::1", "fd00::2"]), false),
             (nets(&["fd00::/64"]), true),
@@ -264,7 +270,11 @@ mod tests {
             (nets(&["::ffff:192.168.1.0/120"]), false),
         ] {
             let local = nets(&["192.168.0.0/16", "fd00::/8"]);
-            assert_eq!(names_an_office(&networks, &local), is_office, "{networks:?}");
+            assert_eq!(
+                names_an_office(&networks, &local),
+                is_office,
+                "{networks:?}"
+            );
         }
         // The local network is smaller than the one of the trunk.
         let office = nets(&["192.168.1.0/24"]);

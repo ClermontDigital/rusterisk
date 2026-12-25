@@ -35,7 +35,6 @@ use types::{
     SignalOrder, limits,
 };
 
-pub use crate::{gate::names_an_office, home::Home};
 use crate::{
     asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
@@ -52,6 +51,7 @@ use crate::{
     transaction::{Key, Replies},
     whose::Whose,
 };
+pub use crate::{gate::names_an_office, home::Home};
 
 /// How we call ourselves in messages.
 const NAME: &str = "Rusterisk";
