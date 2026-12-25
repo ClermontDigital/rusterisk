@@ -48,7 +48,7 @@ use crate::{
     message::{
         ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
     },
-    registrar::{Change, Registrar},
+    registrar::{self, Change, Registrar},
     transaction::{Key, Replies},
 };
 
@@ -788,6 +788,12 @@ impl Sip {
                 Err(why) => {
                     let is_stale = why == NotSignedIn::Stale;
                     let challenge = self.auth.challenge(now, remote.ip(), is_stale);
+                    if request.method == Method::Register
+                        && let Some(device) = registrar::named(request)
+                    {
+                        let (call_id, cseq) = (&request.call_id, request.cseq);
+                        self.homes.asked(&device, remote.ip(), call_id, cseq);
+                    }
                     let draft = echo.reply(401, &self.auth.tag(echo));
                     draft.header("WWW-Authenticate", challenge)
                 }
