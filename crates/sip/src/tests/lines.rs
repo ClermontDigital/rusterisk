@@ -861,12 +861,16 @@ fn a_reply_counts_only_from_the_provider_and_only_on_the_port_that_has_asked() {
 
 /// What the other end of a line says in the call that this `ACK` was for.
 fn in_call(ack: &Got, method: &str) -> String {
+    says(ack, 1, method, "")
+}
+
+fn says(ack: &Got, n: u32, method: &str, body: &str) -> String {
     let (from, to, call_id) = (ack.header("To"), ack.header("From"), ack.header("Call-ID"));
     format!(
         "{method} sip:rusterisk@us SIP/2.0\r\n\
-         Via: SIP/2.0/UDP a;rport;branch=z9hG4bK{method}\r\n\
-         From: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: 1 {method}\r\n\
-         Content-Length: 0\r\n\r\n"
+         Via: SIP/2.0/UDP a;rport;branch=z9hG4bK{method}{n}\r\n\
+         From: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: {n} {method}\r\n{}",
+        with_body(body)
     )
 }
 
@@ -987,5 +991,97 @@ fn a_provider_that_has_forgotten_a_call_for_help_does_not_end_it() {
         world.nothing_went_out();
         world.no_event();
         assert_eq!(world.sip.open(), [leg]);
+    }
+}
+
+// A line that goes from the site.
+
+/// What takes the place of the first line: nothing, another one on the same port, and the same one
+/// with another port and other networks.
+fn new_sites() -> [Vec<Trunk>; 3] {
+    let networks = vec!["198.51.100.0/28".parse().unwrap()];
+    let next = Trunk {
+        id: TrunkId(2),
+        networks: networks.clone(),
+        ..line()
+    };
+    let changed = Trunk {
+        our_port: 5064,
+        networks,
+        ..line()
+    };
+    [Vec::new(), vec![next], vec![changed]]
+}
+
+fn changes(world: &mut World, lines: Vec<Trunk>) {
+    let site = with(lines);
+    world.act(|sip, now, out| sip.site(now, site, out));
+}
+
+#[test]
+fn a_call_for_help_goes_on_when_its_line_is_gone() {
+    for lines in new_sites() {
+        let mut world = world(vec![line()]);
+        let leg = urgent(1);
+        call_out(&mut world, leg, 1, help("000"));
+        let invite = world.got_one(PROVIDER, "INVITE");
+        // It rings when the site changes, and the answer comes after that.
+        world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
+        changes(&mut world, lines);
+        world.events.clear();
+        world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
+        let ack = world.got_one(PROVIDER, "ACK");
+        assert!(matches!(world.event(), SignalEvent::Answered { .. }));
+
+        // A new offer of the provider. Our address is the one that it knows.
+        world.send(PROVIDER, &says(&ack, 1, "INVITE", OFFER));
+        world.got_one(PROVIDER, "100");
+        let SignalEvent::Offered { id, .. } = world.event() else {
+            panic!("no offer");
+        };
+        let sdp = sdp(ANSWER);
+        world.order(SignalOrder::Accept { leg, id, sdp });
+        let ok = world.got_one(PROVIDER, "200");
+        let us = format!("<sip:rusterisk@{PUBLIC}:5062>");
+        assert_eq!(ok.header("Contact"), us);
+        world.send(PROVIDER, &says(&ack, 1, "ACK", ""));
+
+        // Nothing else is heard there: not what begins something, not what names another call, not
+        // what nobody can read, and nothing from anybody else.
+        let other = says(&ack, 2, "BYE", "").replace(ack.header("Call-ID"), "another");
+        let unreadable = says(&ack, 2, "BYE", "").replace("SIP/2.0\r\n", "SIP/3.0\r\n");
+        for message in beginnings().iter().chain([&other, &unreadable]) {
+            world.send(PROVIDER, message);
+            world.nothing_went_out();
+        }
+        let stranger = "1/192.168.1.11:5060";
+        world.send(stranger, &says(&ack, 2, "BYE", ""));
+        world.nothing_went_out();
+        assert_eq!(dropped(&world, stranger), 1);
+        world.no_event();
+
+        world.send(PROVIDER, &says(&ack, 2, "BYE", ""));
+        world.got_one(PROVIDER, "200");
+        assert_eq!(world.event(), gone(leg, Gone::HungUp));
+        // Once nothing is left of the call, the port is closed.
+        world.wait(100.0);
+        world.no_leg_is_left();
+        assert_eq!(dropped(&world, PROVIDER), 0);
+        world.send(PROVIDER, &says(&ack, 2, "BYE", ""));
+        world.nothing_went_out();
+        assert_eq!(dropped(&world, PROVIDER), 1);
+    }
+}
+
+#[test]
+fn an_ordinary_call_keeps_nothing_of_a_line_that_is_gone() {
+    for lines in new_sites() {
+        let mut world = world(vec![line()]);
+        let ack = talks(&mut world);
+        changes(&mut world, lines);
+        world.send(PROVIDER, &in_call(&ack, "BYE"));
+        world.nothing_went_out();
+        world.no_event();
+        assert_eq!(dropped(&world, PROVIDER), 1);
     }
 }
