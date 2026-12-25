@@ -230,7 +230,10 @@ fn only_calls_overseas_end() {
     assert_eq!(minutes.too_long(&site, &wide()), []);
     assert_eq!(minutes.too_long(&less, &wide()), [leg(2)]);
     // Without any limit there is nothing left for anybody.
-    assert_eq!(minutes.too_long(&site, &settings(1000, 0)), [leg(2), leg(3)]);
+    assert_eq!(
+        minutes.too_long(&site, &settings(1000, 0)),
+        [leg(2), leg(3)]
+    );
 }
 
 #[derive(Debug, Clone)]

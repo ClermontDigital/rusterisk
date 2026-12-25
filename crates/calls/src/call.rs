@@ -361,6 +361,7 @@ impl Call {
                 inside: line.inside,
             },
             pays,
+            ours: Some(way.shown.clone()),
         };
         let mut party = Party::new(Leg::of_called(self.lane(), office), end, 1);
         party.open(office);
@@ -658,13 +659,7 @@ impl Call {
     }
 
     /// `code` is 0 if no reply has come at all.
-    pub fn refused(
-        &mut self,
-        leg: LegId,
-        code: u16,
-        why: Refusal,
-        office: &mut Office,
-    ) -> Outcome {
+    pub fn refused(&mut self, leg: LegId, code: u16, why: Refusal, office: &mut Office) -> Outcome {
         self.not_in_signalling(leg);
         let is_line = self.is_on_a_line(leg);
         if is_line && !is_about_the_line(code) {

@@ -12,16 +12,13 @@ use std::{
 use link::{Budget, Site};
 use types::{
     LegId,
-    limits::{LEAST_MINUTES, MINUTES_COUNT_FOR, MINUTES_TOGETHER},
+    limits::{LEAST_MINUTES, MINUTES_COUNT_FOR, MINUTES_TOGETHER, SPENT_FAR_TOO_MUCH, SPENT_STEPS},
 };
 
 use crate::Settings;
 
 const MINUTE: Duration = Duration::from_secs(60);
-/// A budget is told of when so many percent of it are used up.
-const STEPS: [u8; 3] = [80, 100, OVER];
-/// From here on, calls overseas end as well.
-const OVER: u8 = 120;
+const PERCENT: u64 = 100;
 
 #[derive(Debug, Default)]
 pub struct Minutes {
@@ -124,7 +121,12 @@ impl Minutes {
         let is_old =
             |begun: Duration| begun.saturating_add(MINUTES_TOGETHER + MINUTES_COUNT_FOR) <= now;
         while self.parts.front().is_some_and(|(begun, _)| is_old(*begun)) {
-            for (budget, minutes) in self.parts.pop_front().into_iter().flat_map(|(_, part)| part) {
+            for (budget, minutes) in self
+                .parts
+                .pop_front()
+                .into_iter()
+                .flat_map(|(_, part)| part)
+            {
                 if let Some(used) = self.used.get_mut(&budget) {
                     *used = used.saturating_sub(minutes);
                 }
@@ -171,8 +173,9 @@ impl Minutes {
 
     /// Calls overseas whose share is used up by far, so that they end.
     pub fn too_long(&self, site: &Site, settings: &Settings) -> Vec<LegId> {
-        let is_over =
-            |budget: &Budget| step(self.used(budget), limit(site, settings, budget)) >= OVER;
+        let is_over = |budget: &Budget| {
+            step(self.used(budget), limit(site, settings, budget)) >= SPENT_FAR_TOO_MUCH
+        };
         let talks = self.talks.iter().filter(|(_, talk)| {
             talk.budgets.contains(&Budget::Overseas) && talk.budgets.iter().any(is_over)
         });
@@ -182,8 +185,8 @@ impl Minutes {
 
 /// The last step that is reached, or 0.
 fn step(used: u32, limit: u32) -> u8 {
-    let is_reached = |step: u8| u64::from(used) * 100 >= u64::from(limit) * u64::from(step);
-    let mut steps = STEPS.into_iter().rev();
+    let is_reached = |step: u8| u64::from(used) * PERCENT >= u64::from(limit) * u64::from(step);
+    let mut steps = SPENT_STEPS.into_iter().rev();
     steps.find(|step| is_reached(*step)).unwrap_or(0)
 }
 

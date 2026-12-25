@@ -15,25 +15,25 @@ const DIALLED: &str = "0491570156";
 const OURS: &str = "+61733334444";
 
 /// One line, and its number goes there.
-fn site_to(target: Target) -> Site {
+pub fn site_to(target: Target) -> Site {
     let mut site = site_with_a_trunk();
     site.numbers[0].target = target;
     site
 }
 
-fn anna() -> Target {
+pub fn anna() -> Target {
     Target::Extension(id_of("102"))
 }
 
 impl Bench {
-    fn outside(site: Site) -> Self {
+    pub fn outside(site: Site) -> Self {
         let mut bench = Self::new();
         assert_eq!(bench.handle(Input::Site(Arc::new(site))), []);
         bench
     }
 
     /// Somebody calls our number on this line.
-    fn comes_in(&mut self, leg: LegId, trunk: TrunkId, number: Option<&str>) -> Vec<Output> {
+    pub fn comes_in(&mut self, leg: LegId, trunk: TrunkId, number: Option<&str>) -> Vec<Output> {
         self.signal(SignalEvent::Called {
             leg,
             record: record_of(leg),
