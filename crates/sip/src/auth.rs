@@ -44,8 +44,8 @@ pub struct Auth {
     /// Those that are not in the site any more and still have a call for help, or the last messages
     /// of another call.
     removed: BTreeMap<DeviceId, Asks>,
-    /// Neither the server nor the disk has had one.
-    has_no_list: bool,
+    /// What the site says about it.
+    nobody_can_sign_in: bool,
     /// Stands in for a device that does not exist or has no password, so that all take the same way.
     nobody: String,
     brake: Brake,
@@ -103,7 +103,7 @@ impl Auth {
             made: 0,
             devices: BTreeMap::new(),
             removed: BTreeMap::new(),
-            has_no_list: true,
+            nobody_can_sign_in: true,
             nobody: hex(&nobody),
             brake: Brake::default(),
             wrong_names: Complaints::default(),
@@ -136,7 +136,7 @@ impl Auth {
         }
         #[cfg(test)]
         assert!(site.revision != FAULTY_SITE, "a site that breaks");
-        self.has_no_list = site.revision == 0 && devices.is_empty();
+        self.nobody_can_sign_in = site.nobody_can_sign_in();
         let mut old = std::mem::replace(&mut self.devices, devices);
         old.retain(|id, before| {
             let now = self.devices.get(id);
@@ -156,9 +156,9 @@ impl Auth {
         self.removed.retain(|id, _| has_leg(id));
     }
 
-    /// Whether nobody has told us yet which phones there are. A list without any phone is one too.
+    /// See `Site::nobody_can_sign_in`.
     pub fn nobody_can_sign_in(&self) -> bool {
-        self.has_no_list
+        self.nobody_can_sign_in
     }
 
     /// Whether this device is in the site and signs in with a password.
