@@ -72,6 +72,14 @@ impl Line {
     }
 }
 
+/// A line, and the extension without a phone that is to be rung when emergency services call back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NobodyRings {
+    pub line: TrunkId,
+    pub name: String,
+    pub extension: String,
+}
+
 /// What stands in the letter of the provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provider {
@@ -435,6 +443,30 @@ impl Db {
         Ok(lines)
     }
 
+    /// The lines on which nobody can be rung when emergency services call back, because the extension
+    /// for that has no phone. Its last one may be stolen, so it can be removed all the same.
+    pub async fn callbacks_without_phone(&self) -> Result<Vec<NobodyRings>, DbError> {
+        let rows = sqlx::query(
+            "SELECT l.id, l.name, e.number FROM lines l JOIN extensions e ON e.id = l.callback \
+             WHERE NOT EXISTS (SELECT 1 FROM devices d WHERE d.extension_id = e.id) \
+             ORDER BY l.place, l.id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let lines = rows.iter().map(|row| {
+            let column = |name| {
+                let text = row.try_get(name).map(String::from_utf8_lossy);
+                text.map(|text| text.into_owned())
+            };
+            Ok(NobodyRings {
+                line: TrunkId(row.try_get("id")?),
+                name: column("name")?,
+                extension: column("number")?,
+            })
+        });
+        Ok(lines.collect::<Result<_, sqlx::Error>>()?)
+    }
+
     /// The port that a new line would get. `None` if there is no room for one.
     pub async fn next_port(&self) -> Result<Option<u16>, DbError> {
         free_port(&mut *self.pool.acquire().await?).await
@@ -658,23 +690,7 @@ pub(super) async fn remove_line(
     id: TrunkId,
     with_numbers: bool,
 ) -> Result<Changed, DbError> {
-    // As it is stored, because one that is not valid must not stay for that.
-    let row = sqlx::query(
-        "SELECT l.name, l.server, l.main_number, l.office, o.name AS office_name FROM lines l \
-         JOIN offices o ON o.id = l.office WHERE l.id = ?",
-    )
-    .bind(id.0)
-    .fetch_optional(&mut *connection)
-    .await?
-    .ok_or(DbError::NotFound)?;
-    let column =
-        |name| Ok::<_, sqlx::Error>(String::from_utf8_lossy(row.try_get(name)?).into_owned());
-    let line = LineIs {
-        id,
-        name: column("name")?,
-        server: column("server")?,
-        main_number: column("main_number")?,
-    };
+    let (line, office) = as_stored(connection, id).await?;
     let rows = sqlx::query(
         "SELECT number, name FROM numbers WHERE line = ? AND number <> ? ORDER BY number",
     )
@@ -713,9 +729,35 @@ pub(super) async fn remove_line(
         let numbers = others.into_iter().map(|(number, _)| number).collect();
         changed.note(What::Numbers, Some(some_of(numbers)), None);
     }
-    changed.office = Some((OfficeId(row.try_get("office")?), column("office_name")?));
+    changed.office = Some(office);
     changed.line = Some(line);
     Ok(changed)
+}
+
+/// What people know of it, and its office. As they are stored, because one that is not valid must
+/// not stay for that.
+pub(super) async fn as_stored(
+    connection: &mut SqliteConnection,
+    id: TrunkId,
+) -> Result<(LineIs, (OfficeId, String)), DbError> {
+    let row = sqlx::query(
+        "SELECT l.name, l.server, l.main_number, l.office, o.name AS office_name FROM lines l \
+         JOIN offices o ON o.id = l.office WHERE l.id = ?",
+    )
+    .bind(id.0)
+    .fetch_optional(connection)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    let column =
+        |name| Ok::<_, sqlx::Error>(String::from_utf8_lossy(row.try_get(name)?).into_owned());
+    let line = LineIs {
+        id,
+        name: column("name")?,
+        server: column("server")?,
+        main_number: column("main_number")?,
+    };
+    let office = OfficeId(row.try_get("office")?);
+    Ok((line, (office, column("office_name")?)))
 }
 
 /// Calls to the outside try them in this order from now on.
@@ -914,7 +956,7 @@ pub(super) async fn office_of_line(
     })
 }
 
-async fn callback(
+pub(super) async fn callback(
     connection: &mut SqliteConnection,
     number: Option<&ExtensionNumber>,
 ) -> Result<Option<ExtensionId>, DbError> {

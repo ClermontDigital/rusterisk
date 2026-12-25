@@ -131,6 +131,11 @@ CREATE TABLE limits (
 -- The highest ID that a line has ever had.
 ALTER TABLE site ADD COLUMN last_line INTEGER NOT NULL DEFAULT 0;
 
+-- Whether somebody has taken the last route to emergency services away from an office, so that the
+-- engine does not take that for an accident. Null: nobody has. Below 0: somebody has asked for it.
+-- Above: the revision of the first site without that route.
+ALTER TABLE site ADD COLUMN route_removed INTEGER;
+
 -- Whether the engine was sent a site without the password of a line, because nobody could read it.
 -- Once all of them can be read again, it needs a new one.
 ALTER TABLE site ADD COLUMN sent_without_password INTEGER NOT NULL DEFAULT 0;

@@ -1,0 +1,256 @@
+//! Routes for calls to emergency services: which lines have one, and what a change means for them.
+//!
+//! A line has a route if somebody is rung when emergency services call back. Lines without one are
+//! tried as well, after the others of the same office. So an office without a route has nobody who
+//! has thought about this, and one without a line shows the number of another office.
+
+use ::types::{FullNumber, Net, OfficeId, TrunkId};
+use link::{NumberFormat, ShownIn};
+use sqlx::{Row, SqliteConnection};
+
+use super::{
+    Action, DbError,
+    changes::{Changed, What},
+    lines::{Line, LineSignIn, Provider, as_stored, callback, read_lines},
+};
+use crate::{
+    signin::vault::SealedPassword,
+    types::{ExtensionNumber, Host, LineUser},
+};
+
+/// What a change means for calls to emergency services.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Emergency {
+    /// The names of lines that had a route or have one now, and over which such a call goes another
+    /// way. What somebody has found out about them does not count any more.
+    pub lines: Vec<String>,
+    /// These had a line with a route, and have none any more.
+    pub offices: Vec<NoRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoRoute {
+    pub id: OfficeId,
+    pub name: String,
+    /// The office whose number emergency services see from now on, and so its address. `None` if
+    /// there is no line at all.
+    pub shown: Option<(OfficeId, String)>,
+}
+
+/// What takes the last route away from an office.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNoRoute {
+    RouteRemoved,
+    LineRemoved,
+    /// To another office.
+    LineMoved,
+}
+
+/// All lines, in the order in which calls try them.
+pub(super) struct Routes(Vec<OnALine>);
+
+struct OnALine {
+    id: TrunkId,
+    name: String,
+    office: (OfficeId, String),
+    has_route: bool,
+    /// `None` if the line is not valid.
+    way: Option<Way>,
+}
+
+/// What decides whether a call gets through, and what the other side sees of it.
+#[derive(Debug, PartialEq, Eq)]
+struct Way {
+    office: OfficeId,
+    main_number: FullNumber,
+    server: Host,
+    port: Option<u16>,
+    networks: Vec<Net>,
+    inside: bool,
+    domain: Option<Host>,
+    from_user: Option<LineUser>,
+    shown_in: ShownIn,
+    sends: NumberFormat,
+    sign_in: Option<(LineUser, SealedPassword, bool)>,
+}
+
+impl Way {
+    /// Whoever gives a line another field decides here whether it belongs to this.
+    fn of(line: Line) -> Self {
+        let Line {
+            id: _,
+            name: _,
+            office,
+            our_port: _,
+            main_number,
+            provider,
+            sign_in,
+            calls: _,
+            minutes_a_day: _,
+            callback: _,
+        } = line;
+        let Provider {
+            server,
+            port,
+            networks,
+            inside,
+            domain,
+            from_user,
+            shown_in,
+            sends,
+        } = provider;
+        let sign_in = sign_in.map(|sign_in| {
+            let LineSignIn {
+                user,
+                password,
+                password_since: _,
+                register,
+            } = sign_in;
+            (user, password, register)
+        });
+        Self {
+            office,
+            main_number,
+            server,
+            port,
+            networks,
+            inside,
+            domain,
+            from_user,
+            shown_in,
+            sends,
+            sign_in,
+        }
+    }
+}
+
+impl Routes {
+    /// Also of lines that are not valid, because those can be removed as well.
+    pub async fn read(connection: &mut SqliteConnection) -> Result<Self, DbError> {
+        let mut valid = read_lines(connection, &mut Vec::new()).await?;
+        let rows = sqlx::query(
+            "SELECT l.id, l.name, l.office, o.name AS office_name, l.callback IS NOT NULL AS \
+             has_route FROM lines l JOIN offices o ON o.id = l.office ORDER BY l.place, l.id",
+        )
+        .fetch_all(connection)
+        .await?;
+        let mut lines = Vec::new();
+        for row in &rows {
+            let text = |name| {
+                let text = row.try_get(name).map(String::from_utf8_lossy);
+                text.map(|text| text.into_owned())
+            };
+            let (Ok(id), Ok(office)) = (row.try_get("id"), row.try_get("office")) else {
+                // Nobody can name it, so no change is about it.
+                continue;
+            };
+            let id = TrunkId(id);
+            let place = valid.iter().position(|line| line.id == id);
+            lines.push(OnALine {
+                id,
+                name: text("name")?,
+                office: (OfficeId(office), text("office_name")?),
+                has_route: row.try_get("has_route")?,
+                way: place.map(|place| Way::of(valid.swap_remove(place))),
+            });
+        }
+        Ok(Self(lines))
+    }
+
+    /// The offices that have one.
+    pub fn offices(&self) -> Vec<(OfficeId, String)> {
+        let mut offices: Vec<_> = self.with_route().map(|line| line.office.clone()).collect();
+        offices.sort();
+        offices.dedup();
+        offices
+    }
+
+    fn with_route(&self) -> impl Iterator<Item = &OnALine> {
+        self.0.iter().filter(|line| line.has_route)
+    }
+
+    fn line(&self, id: TrunkId) -> Option<&OnALine> {
+        self.0.iter().find(|line| line.id == id)
+    }
+
+    /// What is different afterwards. `None` if nothing is that matters for such a call.
+    pub fn until(&self, after: &Self) -> Option<Emergency> {
+        let in_both = |line: &&OnALine| {
+            let had = |routes: &Self| routes.line(line.id).is_some_and(|it| it.has_route);
+            had(self) && had(after)
+        };
+        let order = |routes: &Self| -> Vec<_> {
+            let lines = routes.with_route().filter(in_both);
+            lines.map(|line| line.id).collect()
+        };
+        let is_other_order = order(self) != order(after);
+        let is_new = |line: &&OnALine| match (self.line(line.id), after.line(line.id)) {
+            (Some(was), Some(is)) => {
+                let has_one = was.has_route || is.has_route;
+                let is_same = was.has_route == is.has_route && was.way == is.way;
+                has_one && (is_other_order || !is_same)
+            }
+            _ => line.has_route,
+        };
+        let gone = self.0.iter().filter(|line| after.line(line.id).is_none());
+        let lines = after.0.iter().chain(gone).filter(is_new);
+        let left = after.offices();
+        let offices = self.offices().into_iter().filter(|it| !left.contains(it));
+        let emergency = Emergency {
+            lines: lines.map(|line| line.name.clone()).collect(),
+            offices: offices
+                .map(|(id, name)| NoRoute {
+                    id,
+                    name,
+                    shown: after.shown_from(id),
+                })
+                .collect(),
+        };
+        let is_nothing = emergency.lines.is_empty() && emergency.offices.is_empty();
+        (!is_nothing).then_some(emergency)
+    }
+
+    /// The office of the line that the engine tries first for a call from this one.
+    fn shown_from(&self, office: OfficeId) -> Option<(OfficeId, String)> {
+        let first = |line: &&OnALine| (line.office.0 != office, !line.has_route);
+        let first = self.0.iter().min_by_key(first);
+        first.map(|line| line.office.clone())
+    }
+}
+
+/// Says who is rung when emergency services call back, or that nobody is.
+pub(super) async fn change_callback(
+    connection: &mut SqliteConnection,
+    id: TrunkId,
+    to: Option<&ExtensionNumber>,
+) -> Result<Changed, DbError> {
+    let (line, office) = as_stored(connection, id).await?;
+    let row = sqlx::query(
+        "SELECT e.number FROM lines l JOIN extensions e ON e.id = l.callback WHERE l.id = ?",
+    )
+    .bind(id.0)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let before = row.map(|row| {
+        let number = row.try_get("number").map(String::from_utf8_lossy);
+        number.map(|number| number.into_owned())
+    });
+    let before = before.transpose()?;
+    let extension = callback(connection, to).await?;
+    sqlx::query("UPDATE lines SET callback = ? WHERE id = ?")
+        .bind(extension.map(|id| id.to_string()))
+        .bind(id.0)
+        .execute(connection)
+        .await?;
+    let mut changed = Changed::of(match to {
+        Some(_) => Action::SetEmergencyRoute,
+        None => Action::RemoveEmergencyRoute,
+    });
+    changed.note(What::Callback, before, to.map(ExtensionNumber::to_string));
+    changed.office = Some(office);
+    changed.line = Some(line);
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests;

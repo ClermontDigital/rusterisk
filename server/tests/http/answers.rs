@@ -103,6 +103,8 @@ async fn answers() -> Value {
     let (lines, no_password) = about_lines().await;
     all.extend(lines);
     all.extend(about_numbers().await);
+    let (routes, no_phone) = about_routes().await;
+    all.extend(routes);
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
     statuses.push(("held", about_a_held_database().await));
@@ -110,6 +112,7 @@ async fn answers() -> Value {
     statuses.push(("older_copy", about_an_older_copy().await));
     statuses.push(("second_places", about_second_places().await));
     statuses.push(("line_password", no_password));
+    statuses.push(("callback_without_phone", no_phone));
     statuses.extend(about_the_server().await);
     all.push(("GET status", Value::from_iter(statuses)));
     Value::from_iter(all)
@@ -310,6 +313,19 @@ async fn newest_entry(test: &TestServer, person: &mut Person) -> Value {
     read(test, person, "audit").await["entries"][0].clone()
 }
 
+/// By then the engine has said how it is, or the file would differ from time to time.
+async fn status_with_the_engine(test: &TestServer, person: &mut Person) -> Value {
+    let known = async {
+        loop {
+            let now = read(test, person, "status").await;
+            if now["engine_status"].is_object() {
+                break now;
+            }
+        }
+    };
+    tokio::time::timeout(PATIENCE, known).await.unwrap()
+}
+
 /// And the status when the server cannot read the password of one.
 async fn about_lines() -> (Answers, Value) {
     let test = TestServer::with(with_lines).await;
@@ -352,16 +368,7 @@ async fn about_lines() -> (Answers, Value) {
     let sql = "UPDATE lines SET password = zeroblob(length(password))";
     people::change(&test, sql).await;
     let lost = read(&test, &mut anna, "lines").await;
-    // By now the engine has said how it is, or the file would differ from time to time.
-    let known = async {
-        loop {
-            let now = read(&test, &mut anna, "status").await;
-            if now["engine_status"].is_object() {
-                break now;
-            }
-        }
-    };
-    let no_password = tokio::time::timeout(PATIENCE, known).await.unwrap();
+    let no_password = status_with_the_engine(&test, &mut anna).await;
     let without = TestServer::start().await;
     let all = vec![
         ("POST lines", added),
@@ -384,6 +391,62 @@ async fn about_lines() -> (Answers, Value) {
         ),
     ];
     (all, no_password)
+}
+
+/// Who is rung when emergency services call back, what is said before nobody is any more, and the
+/// status when no phone can ring.
+async fn about_routes() -> (Answers, Value) {
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    let mut line = first();
+    line["callback"] = Value::Null;
+    let line = confirmed(&test, &mut anna, "POST", LINES, line).await["id"].clone();
+    let line = format!("{LINES}/{line}");
+    let route = format!("{line}/emergency");
+    let to = |extension: &str| json!({"callback": extension});
+    let meant = json!({"without_emergency": true});
+    let elsewhere = json!({"server": "sip.another.example"});
+    let without = read(&test, &mut anna, "lines").await;
+
+    let mut refused = Vec::new();
+    for callback in ["999", "102"] {
+        let answer = anna.call(&test, "PUT", &route, to(callback)).await;
+        assert!(matches!(answer.status, 400 | 403), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let set = confirmed(&test, &mut anna, "PUT", &route, to("102")).await;
+    let mut entries = vec![newest_entry(&test, &mut anna).await];
+    for (method, path, body) in [
+        ("PATCH", &line, elsewhere),
+        ("DELETE", &route, json!({})),
+        ("DELETE", &line, json!({})),
+        ("DELETE", &route, meant.clone()),
+        ("DELETE", &line, meant.clone()),
+    ] {
+        let answer = anna.call(&test, method, path, body).await;
+        assert!(matches!(answer.status, 403 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let phones = read(&test, &mut anna, "extensions").await;
+    let phone = phones[1]["devices"][0]["username"].as_str().unwrap();
+    let phone = format!("/api/v1/devices/{phone}");
+    good(anna.call(&test, "DELETE", &phone, Value::Null).await);
+    let lines = read(&test, &mut anna, "lines").await;
+    let no_phone = status_with_the_engine(&test, &mut anna).await;
+    let removed = confirmed(&test, &mut anna, "DELETE", &route, meant).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let all = vec![
+        ("PUT lines/1/emergency", set),
+        ("DELETE lines/1/emergency", removed),
+        ("GET lines, nobody can be rung", lines),
+        ("GET lines, one without a route", without),
+        ("errors about routes", refused.into()),
+        ("audit entries of routes", entries.into()),
+    ];
+    (all, no_phone)
 }
 
 /// Three numbers of one line, what is refused about one, and what is written down about them.

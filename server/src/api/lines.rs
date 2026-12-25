@@ -353,6 +353,10 @@ pub struct ChangeLine {
     calls: Option<i64>,
     minutes_a_day: Option<i64>,
     main_number: Option<String>,
+    /// Whether an office can be left without a route to emergency services, when the line goes to
+    /// another one.
+    #[serde(default)]
+    without_emergency: bool,
 }
 
 /// The same for something that may be `null`.
@@ -400,9 +404,11 @@ pub async fn change(
     Path(id): Path<String>,
     asked: Asked<ChangeLine>,
 ) -> Result<Json<LinesOutcome>, Detailed> {
+    let without_emergency = asked.fields.without_emergency;
     let change = Change::ChangeLine {
         line: existing_line(&id)?,
         to: Box::new(asked.fields.check()?),
+        without_emergency,
     };
     to_the_end(async move {
         asked.confirmation.save(&state, &change).await?;
@@ -417,6 +423,9 @@ pub struct RemoveLine {
     /// Whether numbers other than the main number go too.
     #[serde(default)]
     with_numbers: bool,
+    /// Whether its office can be left without a route to emergency services.
+    #[serde(default)]
+    without_emergency: bool,
 }
 
 pub async fn delete(
@@ -427,6 +436,55 @@ pub async fn delete(
     let change = Change::RemoveLine {
         line: existing_line(&id)?,
         with_numbers: asked.fields.with_numbers,
+        without_emergency: asked.fields.without_emergency,
+    };
+    to_the_end(async move {
+        asked.confirmation.save(&state, &change).await?;
+        Ok(Json(LinesOutcome::of(&state.engine).await))
+    })
+    .await
+}
+
+/// Who is rung when emergency services call back. A line with such an extension is tried first for
+/// calls to them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    callback: String,
+}
+
+pub async fn set_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    asked: Asked<Route>,
+) -> Result<Json<LinesOutcome>, Detailed> {
+    let change = Change::SetRoute {
+        line: existing_line(&id)?,
+        callback: callback(&asked.fields.callback)?,
+    };
+    to_the_end(async move {
+        asked.confirmation.save(&state, &change).await?;
+        Ok(Json(LinesOutcome::of(&state.engine).await))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveRoute {
+    /// Whether its office can be left without one.
+    #[serde(default)]
+    without_emergency: bool,
+}
+
+pub async fn remove_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    asked: Asked<RemoveRoute>,
+) -> Result<Json<LinesOutcome>, Detailed> {
+    let change = Change::RemoveRoute {
+        line: existing_line(&id)?,
+        without_emergency: asked.fields.without_emergency,
     };
     to_the_end(async move {
         asked.confirmation.save(&state, &change).await?;
