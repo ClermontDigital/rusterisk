@@ -625,6 +625,29 @@ fn a_second_engine_ends_at_once_and_names_the_folder() {
     assert!(matches!(why, StartError::Port { .. }), "{why}");
 }
 
+/// Opening the socket would take the server away from the first one.
+#[test]
+fn a_second_engine_leaves_the_server_to_the_first_one() {
+    let folder = TempDir::new().unwrap();
+    let settings = Settings {
+        socket: folder.path().join("engine.sock"),
+        ..whole::settings()
+    };
+    let _first = std::os::unix::net::UnixListener::bind(&settings.socket).unwrap();
+    let (_disk, opening, at_start) = disk::begin(LONG);
+    let open = || {
+        // By now its ports are open.
+        thread::sleep(Duration::from_millis(300));
+        Err::<MadeUp, _>(InUse)
+    };
+    let thread = thread::spawn(move || opening.run(open, || RELEASE.into()));
+    let prepared = Prepared::new(&settings, at_start, Clock::start);
+    let why = new_runtime().unwrap().block_on(prepared).err();
+    assert!(matches!(why, Some(StartError::InUse(_))), "{why:?}");
+    assert!(thread.join().unwrap().is_err());
+    std::os::unix::net::UnixStream::connect(&settings.socket).unwrap();
+}
+
 #[test]
 fn it_starts_as_soon_as_the_machine_has_its_address() {
     let runtime = new_runtime().unwrap();
