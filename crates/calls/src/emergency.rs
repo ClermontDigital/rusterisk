@@ -372,7 +372,8 @@ impl Help {
             return Err(Cause::NoTrunk);
         }
         if !self.is_idle() {
-            for leg in self.reach.asks(office.now) {
+            let hears_caller = self.caller.now().is_some();
+            for leg in self.reach.asks(hears_caller, office.now) {
                 office.signal(SignalOrder::Ask { leg });
             }
         }
@@ -830,7 +831,7 @@ impl Help {
             office.signal(SignalOrder::Progress { leg, early: None });
         }
         self.tone = Tone::Ringing;
-        self.listener.stage = Stage::Tries;
+        self.listener.stops_listening(office.now);
         self.begins_by = None;
     }
 
@@ -840,9 +841,7 @@ impl Help {
         self.has_entry = true;
         self.has_heard_sentence = true;
         self.tone = Tone::Sentence;
-        self.listener.stage = Stage::Listens;
-        self.listener.since = office.now;
-        self.listener.heard_since = None;
+        self.listener.begins_to_listen(office.now);
         if !self.is_given() {
             self.begins_by = Some(office.now.saturating_add(SENTENCE_READY_WITHIN));
         }
@@ -954,6 +953,20 @@ impl Help {
         self.other = Some(line);
     }
 
+    /// What counts of it when somebody else needs the place.
+    fn look_ahead(&mut self) {
+        let has_broken = self.broken_at.filter(|_| !self.tried.is_empty());
+        let (expects_until, has_round) = match &self.search {
+            Some(search) => (search.expects_until(), search.has_round()),
+            None => (
+                has_broken.map_or(Duration::ZERO, |at| at.saturating_add(SENTENCE_AFTER)),
+                false,
+            ),
+        };
+        self.listener.expects_until = expects_until;
+        self.listener.has_round = has_round && self.site_has_lines;
+    }
+
     /// Does what can be done now.
     fn go_on(&mut self, office: &mut Office) -> Outcome {
         let now = office.now;
@@ -986,6 +999,7 @@ impl Help {
             }
             while self.caller.go_on(None, office) {}
         }
+        self.look_ahead();
         Ok(())
     }
 }

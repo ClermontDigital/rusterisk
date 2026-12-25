@@ -127,6 +127,8 @@ struct Faults {
     record_begins_anew: Complaints,
     useless_sound: Complaints,
     help: Reports,
+    /// Somebody talks to emergency services. However many call in vain, that is not left out.
+    help_that_came: Reports,
 }
 
 /// Two ends of a call for help that has broken.
@@ -366,7 +368,7 @@ impl Exchange {
             self.next_check = now.saturating_add(CHECK_EVERY);
             self.check(out);
             let asked = self.pairs.values_mut();
-            let asked = asked.flat_map(|pair| pair.reach.asks(now));
+            let asked = asked.flat_map(|pair| pair.reach.asks(true, now));
             out.extend(asked.map(|leg| Output::Signal(SignalOrder::Ask { leg })));
         }
     }
@@ -547,7 +549,8 @@ impl Exchange {
             // The sentence begins, perhaps not for the first time. Whether the place is kept until
             // it has been heard whole goes by the time that is left now.
             if matches!(event, SoundEvent::Ready { .. }) && help.hears_sentence() {
-                help.listener.is_protected = self.has_time(now, help.whose(), out);
+                let has_time = self.has_time(now, help.whose(), out);
+                help.listener.is_protected = has_time && !help.listener.has_had_its_time(now);
             }
             if let SoundEvent::Unusable { leg, why, .. } = &event
                 && let Some(left_out) = self.faults.useless_sound.add(now)
@@ -765,6 +768,7 @@ impl Exchange {
             who: Who::new(from, arrival.address, arrival.is_at_home),
             address: arrival.address,
             has_time: self.has_time(now, whose, out),
+            without_time: self.without_time(now, out),
             now,
         };
         let found = self.ask(now, record, "who has a place", |exchange| {
@@ -795,6 +799,9 @@ impl Exchange {
             since: now,
             heard_since: None,
             is_protected: new.has_time,
+            heard: Duration::ZERO,
+            expects_until: Duration::ZERO,
+            has_round: false,
             quiet_until: Duration::ZERO,
         };
         Ok((listener, over))
@@ -883,9 +890,14 @@ impl Exchange {
                 false => crowd.has_listened(now, whose),
             });
         }
+        let has_come = |step: &help::Step| matches!(step, help::Step::Connect(_));
+        let reports = match report.steps.iter().any(has_come) {
+            true => &mut self.faults.help_that_came,
+            false => &mut self.faults.help,
+        };
         if !report.steps.is_empty()
             && !self.site.trunks.is_empty()
-            && let Some(left_out) = self.faults.help.add(now)
+            && let Some(left_out) = reports.add(now)
         {
             let steps: Vec<_> = report.steps.iter().map(ToString::to_string).collect();
             let steps = steps.join("; ");
@@ -1009,6 +1021,24 @@ impl Exchange {
         };
         let has_time = self.count(now, out, |crowd, _| crowd.has_time(now, whose));
         has_time.unwrap_or(true)
+    }
+
+    /// Of the calls that wait for a round, those whose callers have no time left.
+    fn without_time(&mut self, now: Duration, out: &mut Vec<Output>) -> BTreeSet<u64> {
+        let calls = self.help.iter();
+        let calls = calls.filter(|(_, help)| help.listener.waits_for_a_round());
+        let calls = calls.filter_map(|(n, help)| Some((*n, help.whose()?.clone())));
+        let calls: Vec<_> = calls.collect();
+        if calls.is_empty() {
+            return BTreeSet::new();
+        }
+        let found = self.count(now, out, |crowd, _| {
+            let calls = calls
+                .iter()
+                .filter(|(_, whose)| !crowd.has_time(now, whose));
+            calls.map(|(n, _)| *n).collect()
+        });
+        found.unwrap_or_default()
     }
 
     /// Works on the record of those who dial again. `None`: that broke, and it begins anew. Then
@@ -1454,7 +1484,8 @@ impl Exchange {
             tracing::warn!(
                 %record,
                 left_out,
-                "a call for help ends, because nobody in it could be reached for a long time"
+                "a call for help ends, because nobody in it could be reached or was heard for a \
+                 long time"
             );
         }
     }

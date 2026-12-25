@@ -401,6 +401,126 @@ fn a_single_line_is_tried_again_and_again() {
     assert_eq!(bench.hears(A, News::Refuses(480)), expected);
 }
 
+/// A round in which the line still has its call takes none away. Otherwise nobody would try any more
+/// after a minute, and the caller would hear the sentence for two more.
+#[test]
+fn the_only_line_is_tried_six_more_times_however_long_that_takes() {
+    let silent = [0, 34, 74, 114, 154, 194, 234].map(|began| (began, began + 32));
+    let mut says_100 = [0, 45, 95, 145, 195, 245, 295].map(|began| (began, began + 41));
+    says_100[0].1 = 41;
+    for (replies, expected, says_so) in [(false, silent, 4), (true, says_100, 15)] {
+        let mut bench = Bench::trying(desk(), &[line(A, HOME)]);
+        let mut calls = vec![(0, 0)];
+        let mut said = Vec::new();
+        for second in 1..=600 {
+            for (when, step) in bench.until(second.into()) {
+                assert_eq!(when, f64::from(second));
+                match step {
+                    Step::Try { trunk: A, .. } => calls.push((second, 0)),
+                    Step::End { why, .. } => {
+                        assert_eq!(why, Why::NeverRings);
+                        calls.last_mut().unwrap().1 = second;
+                    }
+                    Step::Sentence(_) => said.push(second),
+                    _ => panic!("{step:?}"),
+                }
+            }
+            let (began, end) = calls.last_mut().unwrap();
+            if *end != 0 {
+                continue;
+            }
+            if replies && second == *began + 1 {
+                assert_eq!(bench.hears(A, News::Replies), []);
+            } else if !replies && second == *began + 32 {
+                // Signalling has given up.
+                *end = second;
+                assert_eq!(bench.hears(A, News::Refuses(0)), []);
+            }
+        }
+        assert_eq!(calls, expected);
+        assert_eq!(said, [says_so]);
+        assert_eq!(bench.search.next_due(), None);
+    }
+}
+
+/// Its provider may have to wait for a way that is dead, but not for ever.
+#[test]
+fn a_line_that_has_replied_ends_after_forty_seconds_unless_it_rings() {
+    let mut bench = Bench::trying(desk(), &[line(A, HOME)]);
+    bench.until(1.0);
+    bench.hears(A, News::Replies);
+    let sentence = (15.0, Step::Sentence(Why::TooLong));
+    assert_eq!(bench.until(40.9), [sentence]);
+    // Another reply is no reason to wait longer.
+    bench.hears(A, News::Replies);
+    assert_eq!(bench.until(41.0), [(41.0, ends(A, Why::NeverRings))]);
+    assert_eq!(bench.until(45.0), [(45.0, begins(A, Why::NewRound))]);
+    bench.hears(A, News::Replies);
+    bench.until(84.9);
+    assert_eq!(bench.hears(A, News::Rings), [Step::Ring]);
+    assert_eq!(bench.until(4000.0), []);
+    assert_eq!(bench.hears(A, News::Answers), [Step::Connect(A)]);
+
+    // Also beside one that rings. That one goes on alone.
+    let mut bench = Bench::trying(desk(), &[line(A, HOME), line(B, HOME)]);
+    assert_eq!(bench.until(2.5), [(2.0, begins(B, Why::Silent))]);
+    bench.hears(B, News::Replies);
+    bench.until(3.0);
+    assert_eq!(bench.hears(A, News::Rings), [Step::Ring]);
+    assert_eq!(bench.until(100.0), [(42.5, ends(B, Why::NeverRings))]);
+    assert!(bench.is_going(&[A]));
+}
+
+/// As long as that is so, nobody else gets the place of the caller.
+#[test]
+fn something_can_come_of_a_line_for_so_long() {
+    let mut bench = Bench::trying(desk(), &[line(A, HOME), line(B, HOME)]);
+    let expects = |bench: &Bench, seconds| {
+        assert_eq!(bench.search.expects_until(), at(seconds));
+    };
+    expects(&bench, 4.0);
+    bench.until(2.0);
+    expects(&bench, 6.0);
+    bench.until(3.0);
+    bench.hears(A, News::Replies);
+    expects(&bench, 18.0);
+    bench.until(5.0);
+    bench.hears(A, News::Replies);
+    expects(&bench, 18.0);
+    assert!(!bench.search.has_round());
+    bench.hears(A, News::Refuses(480));
+    expects(&bench, 6.0);
+    let sentence = Step::Sentence(Why::NoneLeft);
+    assert_eq!(bench.hears(B, News::Refuses(480)), [sentence]);
+    expects(&bench, 0.0);
+    // Until the last round has begun.
+    for round in 1..=6 {
+        assert!(bench.search.has_round());
+        bench.until(5.0 + 10.0 * f64::from(round));
+        for trunk in [A, B] {
+            bench.hears(trunk, News::Refuses(480));
+        }
+    }
+    assert!(!bench.search.has_round());
+
+    // All tries on a full line are one.
+    let full = Line {
+        room: Room::CanBeMade,
+        ..line(A, HOME)
+    };
+    let (mut bench, _) = Bench::begin(desk(), &[full]);
+    for seconds in [0.5, 1.0] {
+        bench.until(seconds);
+        bench.hears(A, News::Refuses(486));
+        expects(&bench, 15.5);
+    }
+
+    // Whoever has no place loses none.
+    let (search, _) = Search::begin(desk(), false, &[line(A, HOME)], Duration::ZERO);
+    assert!(!search.has_round());
+    assert_eq!(search.expects_until(), Duration::ZERO);
+}
+
 #[test]
 fn there_are_six_more_rounds() {
     let mut bench = Bench::trying(desk(), &[line(A, HOME)]);
