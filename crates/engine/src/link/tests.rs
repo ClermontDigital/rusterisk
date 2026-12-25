@@ -1431,7 +1431,8 @@ fn a_ticket_for_a_browser_is_refused() {
     let page = DeviceId::parse("d00000000000000c3").unwrap();
     let mut device = site.extensions[0].devices[0].clone();
     (device.id, device.kind) = (page.clone(), DeviceKind::Browser);
-    (device.digest, device.connection_key) = (None, None);
+    // It has no password, and stands in no office.
+    (device.digest, device.office) = (None, None);
     site.extensions[0].devices.push(device);
     let ticket = types::KeyHash::of("example-ticket");
     server.say(&Order::Ticket {
