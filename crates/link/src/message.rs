@@ -302,8 +302,11 @@ pub struct EngineStatus {
 pub struct PhoneStatus {
     pub device: DeviceId,
     pub address: IpAddr,
-    /// The other address, once the phone has gone back twice within an hour to one that it had
-    /// left, until a day has passed without that. An engine that does not count this says nothing.
+    /// For desk phones only: the other address, once the phone has gone back twice within
+    /// `limits::SECOND_PLACE_WITHIN` to one that it had left, until `limits::SECOND_PLACE_TOLD_FOR`
+    /// has passed without that or the phone has a new password. A call that it signs counts like a
+    /// sign-in. An engine that does not count this says nothing.
+    ///
     /// At most `limits::SECOND_PLACES_TOLD` phones have one, and the others have no word about it,
     /// or the longest status would not fit into a message.
     #[serde(skip_serializing_if = "Option::is_none")]
