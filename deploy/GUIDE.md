@@ -467,3 +467,286 @@ The same guide, with these differences:
 | 3.5 | The step about SSH counts here as well, and more: a new Debian lets people in with a password |
 | 4.7 | A machine without an ID in its firmware shows `none`, and so does one whose ID is nothing but `0` and `F`, which is printed on more than one machine of its kind. Then nothing notices data that has come from another machine, and after a restore a person runs `restored` by hand: [part 11](#11-data-that-comes-back) |
 | 5.2 | `RUSTERISK_PLACE` is `office`. `RUSTERISK_LOCAL_NETS` names the networks that desk phones are on, such as `192.168.20.0/24`. If it stays empty, every private network counts as one. A phone in a network that is not named gets no answer. |
+
+## 7. The first start
+
+One service at a time, in this order, each under the lock of the scripts. Nobody starts a service
+without `--no-deps`, its name and that lock.
+
+    cd /etc/rusterisk
+    flock /etc/rusterisk docker compose up -d --no-deps engine
+    flock /etc/rusterisk docker compose up -d --no-deps server
+
+**Look,** after each. The server can take 3 minutes:
+
+    docker compose ps
+
+The line of each service that was started says `(healthy)`. `RUSTERISK_START_EMPTY` stays empty:
+a first start does not need it.
+
+**Planned:** `web` is started in the same way once its certificate is there, and `phones` once
+its name is in `.env` as well.
+
+**After every start of the machine** Docker starts again what ran before. **Planned:** a unit
+that starts an engine or a front that did not run when the machine went down. Until then, type
+that `docker compose ps` after every start of the machine. One that is missing from its list does
+not run: [part 10](#10-when-something-is-wrong).
+
+## 8. Is it right
+
+    docker compose exec server rusterisk-server calls; echo "ended with $?"
+
+| Ends with | Means | Do |
+|---|---|---|
+| 0 | The engine has the site of this server, and no call to 000 is up | Nothing |
+| 9 | The same, and a call to 000 is up | Nothing, and replace nothing now |
+| 11 | The engine does not have the site of this server | `docker compose logs server` says why |
+| 10 | The same, and a call to 000 is up | The same, once that call is over |
+| 1 | Nobody knows, because no engine or no server answers | `docker compose ps`, then [part 10](#10-when-something-is-wrong) |
+
+**Look:** it ends with 0, and says when the last call to 000 was.
+
+**Planned:** what follows needs the pages, and so port 443 and a certificate. It is written as it
+will be.
+
+- **The admin token** is for a command on this machine, before the first account exists. Never
+  type it into a browser, and never onto a command line, where other users and the history can
+  read it. It goes through a pipe:
+
+      printf 'Authorization: Bearer %s\n' "$(cat /var/lib/rusterisk/server/admin-token)" |
+        curl --resolve pbx.example.com:443:127.0.0.1 -H @- https://pbx.example.com/api/v1/status
+
+  **Look:** the answer has `"engine":"connected"`.
+- **The first account.** The pages show the setup page while there is no account. It asks for a
+  code that only the machine has: `cat /var/lib/rusterisk/server/setup-code`. **Look:** you are
+  signed in, and that file is gone.
+- **Two phones.** Add two extensions with a desk phone each, and let them call each other.
+  **Look:** they hear each other, both ways.
+- **Mail.** Give an extension your own mail address on the pages, and send it a test mail there.
+  **Look:** it arrives. No look before this one shows whether mail works.
+- **The watch from outside,** because everything of ours that warns runs on the machine that it
+  warns about. A check at Google for HTTPS on `/healthz` of the name of the pages. It looks for
+  `ok` and not at the certificate, and tells two people after 5 minutes without it: you, and
+  somebody in the office. A second check that 5061 takes a connection. **Look:** both of you have
+  had a warning from each, once, before anybody relies on it.
+- **Backups.** A snapshot of the disk at Google every day. It holds every key and all data, so
+  the list of who may read snapshots is as short as that of 3.5. A copy of `/etc/rusterisk` counts
+  as much as the machine. A backup counts once it has been restored: one restore is done for real
+  onto a new machine, as [part 11](#11-data-that-comes-back) says, before anybody relies on it.
+
+## 9. Every day and every month
+
+### 9.1 Typing a script
+
+- **Inside `tmux`:** `tmux new -s work`. If the connection to the machine breaks, the script goes
+  on, and `tmux attach -t work` shows what it said.
+- **One at a time.** A second one says so and ends. `lslocks` names the program that holds
+  `/etc/rusterisk`.
+- **A script that stops says `STOPPED`, and its last line says what to type.** Type that, at once,
+  and nothing else: after a stop in the middle of `./replace` there may be no engine.
+- **An image is a name with its digest.** **Planned:** you read it on the page of the release job,
+  and never take one from a mail.
+
+### 9.2 A new server
+
+Before it, run `calls` as in part 8. If it does not end with 0, put that right first. Write down
+when the last call to 000 was. Then:
+
+    ./update-server NAME@sha256:...
+
+**Look:** its last lines begin with `ON TRIAL, the pages are shut.` Calls and phones go on. Nobody
+can change anything until you have said which it is:
+
+| | Type |
+|---|---|
+| Good | `rm /var/lib/rusterisk/trial/trial && sync`. Then sign in and look at the phones and messages |
+| Not good | `./back-server` |
+| Not good, after that `rm` | `./back-server restore`, within a week and before the next update. Then the pages wait: [part 11](#11-data-that-comes-back) |
+
+**Look,** after going back: `THE OLD SERVER RUNS, with the data from before the update.`
+
+- Never move or rename `trial` to have a look.
+- A phone that was stolen can only be removed on the pages. So whoever hears of one during a trial
+  ends the trial first.
+- Going back loses the record of calls from the trial, also of those to 000. Links in mails from
+  that time never work, and voicemail of the last 3 days that nobody has heard is mailed again.
+
+### 9.3 A new engine, `phones` or `web`
+
+    ./replace engine NAME@sha256:...
+
+It names the command for going back, says what it cuts, and asks for a `yes`. It refuses while a
+call to 000 is up.
+
+| Service | Cuts | So type it |
+|---|---|---|
+| `engine` | Every call that is up | When nobody is on a call, and not within an hour after a call to 000 |
+| `phones` | The connection of every desk phone. They connect again by themselves | When nobody dials or rings, and not within an hour after a call to 000 |
+| `web` | Every page that is open | At any time |
+
+**Look:** its last line says what to try, such as `Let two phones call each other.` Do that. If
+they do not hear each other, type the command for going back.
+
+If it said `Nobody knows whether there are calls` before its question, or
+`The engine does not have the site of this server`, run `calls` afterwards. 0 or 9: all is well.
+11: look at `docker compose logs engine`, and go back.
+
+### 9.4 A key
+
+Fill the file as in 5.3. The server reads its keys only at its start:
+
+    flock /etc/rusterisk docker compose restart --no-deps -t 30 server
+
+If its line in `.env` is new or changed as well, the container is made anew in its place:
+
+    flock /etc/rusterisk docker compose up -d --no-deps server
+
+**Look:** `docker compose ps server` says `(healthy)`, and `calls` ends with 0. Not during a trial.
+
+**A key that is no longer used is emptied,** and not only its line in `.env`:
+`: > /etc/rusterisk/smtp-password`.
+
+**Planned:** when `phones` is no longer used, its name goes out of `.env`, and the server is made
+anew once, in the same way.
+
+### 9.5 Once a month
+
+1. **The number outside,** from a desk phone of every office, as part 2 says.
+2. **Docker.** Whether one of its four packages has a new release:
+
+       apt-get update && apt list --upgradable 2> /dev/null | grep -E 'docker|containerd'
+
+   One that repairs security is installed within a week, when no call is up:
+
+       apt-mark unhold docker-ce docker-ce-cli containerd.io docker-compose-plugin
+       apt-get install docker-ce docker-ce-cli containerd.io docker-compose-plugin
+       apt-mark hold docker-ce docker-ce-cli containerd.io docker-compose-plugin
+
+   **Look:** the looks of 4.3 and 4.5 again, `docker compose ps` says `(healthy)` for every
+   service, and `calls` ends with 0. If it ends with 1: the row "Docker was stopped" in part 10.
+3. **The kernel.** If `/var/run/reboot-required` is there, restart the machine when no call is up:
+   `calls` names the calls that are up. **Look:** `docker compose ps` afterwards, as in part 7.
+4. **Who can get in.** The list of 3.5, and the rules of 3.3. **Look:** both are as you left
+   them, and nobody is on the list who has left.
+5. **Planned:** a restore, tried on a new machine.
+
+### 9.6 When a person leaves
+
+On the same day: their account in the project at Google, their SSH key, their account in
+Rusterisk, and their account at the DNS provider. A key of 5.3 that they knew gets a new value
+where it was made, and then here (9.4).
+
+**Look:** none of the four names them any more.
+
+## 10. When something is wrong
+
+**Never type a command that stands in a log,** and never send a log to anybody before you have
+looked for names, numbers and addresses in it.
+
+| You see | Do |
+|---|---|
+| A script said `STOPPED` | What its last line says, at once |
+| A script says that another one runs | Wait for it. `lslocks` names it. If its window is gone, the lock ends within 3 minutes as a rule |
+| The power went, or the machine started, in the middle of `./update-server` | If `/var/lib/rusterisk/trial/trial` is there: `./back-server`. If not: `flock /etc/rusterisk docker compose restart --no-deps -t 30 server`, and begin again |
+| The same in `./back-server` | The same command again |
+| The same in `./replace` | The same command again, or the one that it printed for going back. At once: there may be no engine |
+| `docker compose ps` shows no engine | `./replace engine IMAGE`, with the image that `ENGINE_IMAGE` names in `.env`. It says that nothing of the engine runs, so its question takes a `yes` at once. Until then no phone of this system can call 000. The same for a front that is missing |
+| Docker was stopped, or updated | Run `calls`. 0 or 9: nothing. 1, and nobody is on a call: `flock /etc/rusterisk docker compose up -d --no-deps --force-recreate engine` |
+| The pages say `update_on_trial` | A trial is on: 9.2 |
+| The pages say `data_waits` | [Part 11](#11-data-that-comes-back). The log of the server and a mail say why |
+| The status says `other_database` | The server has another database than the one that the engine knows. Put the right one back from a backup, as part 11 says. Only the server stops for that, so no call ends. Without a backup, see below |
+| All phones of one office are gone at once | Its public address has changed: "About 5061" in 3.3 |
+| Many strangers on 5061 | Restrict its rule to the offices, as "About 5061" says |
+
+**Without a backup for `other_database`.** Every phone that only the engine knew is gone after
+this, and has to be added again with a new password. Write `RUSTERISK_START_EMPTY=yes` into
+`.env`, and make the server anew. Then empty that line, and make it anew a second time, because
+the setting must not stay:
+
+    flock /etc/rusterisk docker compose up -d --no-deps server
+
+**Look:** `grep -c '^RUSTERISK_START_EMPTY=$' /etc/rusterisk/.env` says 1, and `calls` ends with
+0.
+
+**After a break-in,** make new whatever the part that somebody was in could read. **Planned:** how
+a certificate is made new.
+
+| Somebody was in | New |
+|---|---|
+| `web` | The key and the certificate of the pages |
+| `phones` | The key and the certificate of its name, and a new name and password for every desk phone |
+| `server` | All four keys of 5.3, every account with `reset-account`, and every phone |
+| The machine | A new machine by this guide, with the data of a snapshot from before, and then all of the rows above |
+
+**Planned: a desk phone that does not connect.** `docker compose logs --since 10m phones` has one
+line for each connection, and its last word says how it ended. Do not try from the machine itself:
+nothing that comes from there is passed on.
+
+| Word | Means | Do |
+|---|---|---|
+| `wrong_name` | The phone asked for another name than ours | The name of 3.4 in the phone, never the address |
+| `refused_us` | The phone did not take our certificate | Its clock, and the roots that it knows |
+| `nothing_in_common` | No version of TLS that both sides have | TLS 1.2 or 1.3 in the phone, or newer firmware |
+| `not_tls` | What came was not TLS | Switch TLS on in the phone |
+| `too_slow` | The handshake took too long, or the phone did not take what was sent | The line of that office |
+| `too_many`, `pushed_out` | More connections than there are places | Visitors off the address of the office: part 2 |
+| `engine_away` | The engine did not take the connection | `docker compose ps` |
+| `fault` | Something of ours is wrong | Send that line to whoever maintains the system |
+
+## 11. Data that comes back
+
+An older copy of the data brings back what was removed since: phones, accounts, passwords. So the
+pages stay shut until a person on the machine has said which of them are gone. Desk phones, lines
+and 000 work at once.
+
+1. **Always a new machine from the snapshot,** with the reserved address moved to it. Never put
+   the disk of a snapshot into the old machine. **Look:** `cat /run/rusterisk/machine` on the new
+   machine says another ID than on the old one, and the pages say `data_waits`. If the ID is the
+   same, nothing has noticed the copy: step 2 counts for you as well.
+2. **Whoever puts back the database or the folder `server` by hand,** also on the same machine,
+   types `rm /var/lib/rusterisk/server/machine` first, before any server starts or is updated.
+3. **On the same day,** once `calls` has ended with 0 or 9:
+
+       docker compose exec server rusterisk-server restored ACCOUNT
+
+   It shows all desk phones and all mail addresses, asks which are gone, and goes on after a
+   `yes`. Then it prints a setup code for that account. Every other account gets one with
+   `rusterisk-server reset-account NAME`, and every app is paired again.
+
+**Look:** the pages open, and `calls` ends with 0.
+
+- Nobody ever writes or copies the ID of a machine by hand, in either place.
+- If the log says that the ID of this machine could not be read, repair 4.7. Do not run `restored`
+  for that.
+- On a machine that shows `none` (part 6) nothing notices a copy. Run `restored` after every
+  restore.
+
+## 12. Never
+
+- Dial 000 to try something.
+- Make a rule for UDP 5060, or one for a part that is not there yet.
+- Put the `CAA` record at the domain itself.
+- Put anybody into the group `docker`.
+- Start a service without `--no-deps`, its name and the lock.
+- Type a script outside `tmux`, or two at once.
+- Replace the engine or `phones` within an hour after a call to 000.
+- Move or rename `trial`.
+- Take a digest from a mail.
+- Type a command that stands in a log, or send a log on unread.
+- Write or copy the ID of a machine by hand.
+- Send a setup code or the admin token to anybody, or type the token into a browser.
+- Change `compose.yaml`, or `daemon.json` while containers run.
+- Switch on a firewall on the machine, or use `198.18.0.0/15` for anything.
+- Put the disk of a snapshot into the old machine.
+- Leave `RUSTERISK_START_EMPTY` set after its one start.
+
+## 13. To look things up
+
+| | Where |
+|---|---|
+| Folders, files, owners and modes | 4.6 |
+| Ports | 3.3 |
+| The lines of `.env` | 5.2, and "Network and settings" in [the contract](../docs/ARCHITECTURE.md) |
+| What `calls` and the other commands of the server say | Part 8, and "Commands of the server" there |
+| How many phones, calls and connections there is room for | "Limits" there |
+| What the scripts do, and how they are tried | [`README.md`](README.md) beside this file |
