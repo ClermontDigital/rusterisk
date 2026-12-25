@@ -463,8 +463,9 @@ fn a_handshake_that_nobody_ends() {
         sent += std::mem::take(&mut bench.out.packets).len();
     }
     assert_eq!(bench.out.events, [SoundEvent::Failed { leg: A }]);
-    // It has not shown that somebody is there.
-    assert!(sent <= types::limits::UNPROVEN_PACKETS, "{sent}");
+    // It has not shown that somebody is there. Beside those few, it is only asked whether it is.
+    let most = types::limits::UNPROVEN_PACKETS + usize::from(types::limits::CHECKS_AGAIN);
+    assert!(sent <= most, "{sent}");
 }
 
 /// A router gives the place of a call that has broken off to the next one.
