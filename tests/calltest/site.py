@@ -64,8 +64,8 @@ class Site:
         self.database, self.revision = secrets.token_hex(16), 1
 
     def add(self, number, phones=1):
-        """An extension with this many desk phones. The engine has to start after that."""
-        names = ["desk"] + [f"desk{n}" for n in range(2, phones + 1)]
+        """An extension with this many desk phones, or none. The engine has to start after that."""
+        names = ["desk", *(f"desk{n}" for n in range(2, phones + 1))][:phones]
         self.devices[number] = {name: {
             "username": f"d{secrets.token_hex(8)}", "password": secrets.token_hex(16),
             "realm": REALM} for name in names}
