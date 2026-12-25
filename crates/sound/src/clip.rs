@@ -1,7 +1,6 @@
 //! Sounds that are part of the program, and how far a phone has heard them.
 //!
-//! They are kept in A-law, which most phones here use. For the others each byte is converted as
-//! ITU-T G.711 says.
+//! They are kept in A-law, which most phones here use.
 
 use std::{f64::consts::TAU, sync::LazyLock, time::Duration};
 
@@ -10,10 +9,7 @@ use types::{
     limits::{SENTENCE_LENGTH, SENTENCE_PAUSE, SILENCE_BEFORE_SENTENCE},
 };
 
-use crate::{
-    rtp::{CLOCK, ticks},
-    sdp::Codec,
-};
+use crate::rtp::{CLOCK, ticks};
 
 /// The smallest sample above zero.
 const SILENCE: u8 = 0xd5;
@@ -140,18 +136,6 @@ impl Playing {
     }
 }
 
-/// Turns a byte of A-law into what a codec wants.
-pub type Convert = fn(u8) -> u8;
-
-/// `None` if no clip can be heard in this codec.
-pub fn converter(codec: Codec) -> Option<Convert> {
-    match codec {
-        Codec::Pcma => Some(|byte| byte),
-        Codec::Pcmu => Some(to_u_law),
-        Codec::Digits => None,
-    }
-}
-
 /// Table 1 of G.711.
 fn to_a_law(sample: i32) -> u8 {
     let size = sample.unsigned_abs().min(0x0fff);
@@ -160,21 +144,6 @@ fn to_a_law(sample: i32) -> u8 {
     let step = size >> segment.max(1) & 0x0f;
     let sign = if sample < 0 { 0 } else { 0x80 };
     (sign | segment << 4 | step) as u8 ^ 0x55
-}
-
-/// Table 4 of G.711. The steps of µ-law are half as large, and it counts from 33.
-fn to_u_law(byte: u8) -> u8 {
-    let bits = u32::from(byte ^ 0x55);
-    let (segment, step) = (bits >> 4 & 0x07, bits & 0x0f);
-    let size = match segment {
-        0 => 2 * step + 1,
-        _ => (2 * step + 33) << (segment - 1),
-    };
-    let size = 2 * size + 33;
-    let segment = size.ilog2() - 5;
-    let step = size >> (segment + 1) & 0x0f;
-    let sign = if bits & 0x80 == 0 { 0x80 } else { 0 };
-    !((sign | segment << 4 | step) as u8)
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! no threads. `crates/engine` gives it those.
 
 mod clip;
+mod g711;
 mod leg;
 mod relay;
 mod rtcp;
