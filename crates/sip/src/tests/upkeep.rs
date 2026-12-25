@@ -333,6 +333,7 @@ fn a_fault_ends_one_leg_and_leaves_nothing_of_it() {
         let order = match answers {
             true => SignalOrder::Answer {
                 leg,
+                shown: None,
                 sdp: sdp(ANSWER),
             },
             false => SignalOrder::End {

@@ -11,13 +11,15 @@ use std::{net::SocketAddr, time::Duration};
 
 use types::{
     Caller, Cause, DeviceId, Gone, Lane, LegId, Presence, Random, RecordId, Refusal, Rejection,
-    Sdp, SignalEvent, WayIn, limits,
+    Sdp, Shown, SignalEvent, WayIn, limits,
 };
 
 use crate::{
     Out, Path,
     asking::Outside,
+    caller,
     dialog::{Ack, Dialog, branch, contact},
+    host,
     leg::rounds::Rounds,
     lines::Reach,
     message::{ALLOW, Draft, Method, Request, Response},
@@ -368,17 +370,23 @@ impl Leg {
     // What the exchange wants.
 
     pub fn trying(&mut self, cx: &mut Context<'_>) {
-        self.progress_with(100, None, cx);
+        self.progress_with(100, None, None, cx);
     }
 
     pub fn progress(&mut self, early: Option<&Sdp>, cx: &mut Context<'_>) {
         if self.state == State::Ringing {
             let code = if early.is_some() { 183 } else { 180 };
-            self.progress_with(code, early, cx);
+            self.progress_with(code, early, None, cx);
         }
     }
 
-    fn progress_with(&mut self, code: u16, sdp: Option<&Sdp>, cx: &mut Context<'_>) {
+    fn progress_with(
+        &mut self,
+        code: u16,
+        sdp: Option<&Sdp>,
+        shown: Option<&Shown>,
+        cx: &mut Context<'_>,
+    ) {
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
@@ -387,18 +395,24 @@ impl Leg {
                 invite.progress(self.path, draft.finish(None), cx.out);
             } else {
                 let draft = draft.header("Contact", contact(cx.us));
+                let draft = shows(draft, shown, cx.us);
                 invite.ring(cx.now, self.path, draft.finish(sdp), cx.out);
             }
         }
     }
 
-    pub fn answer(&mut self, sdp: &Sdp, cx: &mut Context<'_>) {
+    /// `shown`: what the phone is to show in place of what it has dialled.
+    pub fn answer(&mut self, shown: Option<&Shown>, sdp: &Sdp, cx: &mut Context<'_>) {
         if self.state == State::Ringing {
-            self.say_yes(sdp, cx);
+            // Some phones look for it only here.
+            if shown.is_some() {
+                self.progress_with(180, None, shown, cx);
+            }
+            self.say_yes(shown, sdp, cx);
         }
     }
 
-    fn say_yes(&mut self, sdp: &Sdp, cx: &mut Context<'_>) {
+    fn say_yes(&mut self, shown: Option<&Shown>, sdp: &Sdp, cx: &mut Context<'_>) {
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
@@ -406,6 +420,7 @@ impl Leg {
             let draft = draft
                 .header("Contact", contact(cx.us))
                 .header("Allow", ALLOW);
+            let draft = shows(draft, shown, cx.us);
             invite.accept(cx.now, self.path, draft.finish(Some(sdp)), cx.out);
             self.state = State::Talking;
         }
@@ -983,6 +998,19 @@ fn named(draft: Draft, record: Option<RecordId>) -> Draft {
         Some(record) => draft.header("X-Rusterisk-Call", record),
         None => draft,
     }
+}
+
+/// With what a phone is to show in place of what it has dialled. Which of the two headers it reads
+/// depends on who has made it.
+fn shows(draft: Draft, shown: Option<&Shown>, us: SocketAddr) -> Draft {
+    let Some(shown) = shown else {
+        return draft;
+    };
+    let who = caller(shown, &host(us));
+    let more = "party=called;id-type=subscriber;privacy=off;screen=yes";
+    draft
+        .header("P-Asserted-Identity", &who)
+        .header("Remote-Party-ID", format_args!("{who};{more}"))
 }
 
 /// What a caller is told whom nobody has answered. Whoever calls for help always gets 503, and can

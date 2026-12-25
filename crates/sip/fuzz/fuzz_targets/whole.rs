@@ -524,7 +524,14 @@ impl World {
                 leg,
                 early: Some(sdp),
             },
-            3 | 4 => SignalOrder::Answer { leg, sdp },
+            3 | 4 => SignalOrder::Answer {
+                leg,
+                shown: (what == 4).then(|| Shown {
+                    number: Some("000".into()),
+                    name: Some("NOT CONNECTED".into()),
+                }),
+                sdp,
+            },
             5 => SignalOrder::Offer { leg, id, sdp },
             6 => SignalOrder::Accept { leg, id, sdp },
             7 => SignalOrder::Reject {
