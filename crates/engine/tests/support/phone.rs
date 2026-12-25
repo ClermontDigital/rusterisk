@@ -131,12 +131,17 @@ impl Phone {
     /// It can dial anything, so the site of that engine must not have a line. `calls::phone` looks
     /// at that first.
     pub fn new(number: &str, engine: SocketAddr) -> Self {
-        let [sound, reports] = open_two(HERE);
+        Self::at(HERE, number, engine)
+    }
+
+    /// With another address of this machine.
+    pub fn at(address: Ipv4Addr, number: &str, engine: SocketAddr) -> Self {
+        let [sound, reports] = open_two(address);
         Self {
             number: number.into(),
             id: id_of(number),
             password: password_of(number),
-            sip: open(HERE, 0).unwrap(),
+            sip: open(address, 0).unwrap(),
             sound,
             reports,
             engine,
@@ -329,21 +334,45 @@ impl Phone {
 
     /// Up to the moment when the call is signed and on its way.
     pub fn call(&mut self, number: &str) -> Dialog {
-        let target = format!("sip:{number}@{}", self.engine);
-        let mut dialog = self.dialog(number, target);
+        let mut dialog = self.call_to(number);
+        let challenge = self.is_challenged(&dialog);
+        dialog.sequence += 1;
+        self.sign(&dialog, &challenge);
+        dialog
+    }
+
+    /// What the engine wants to have signed for a call. That holds for a few minutes.
+    pub fn challenge(&mut self, number: &str) -> String {
+        let dialog = self.call_to(number);
+        self.is_challenged(&dialog)
+    }
+
+    /// Begins with a call that is signed, with a challenge from before.
+    pub fn call_with(&mut self, number: &str, challenge: &str) -> Dialog {
+        let dialog = self.call_to(number);
+        self.sign(&dialog, challenge);
+        dialog
+    }
+
+    fn call_to(&mut self, number: &str) -> Dialog {
+        self.dialog(number, format!("sip:{number}@{}", self.engine))
+    }
+
+    fn is_challenged(&mut self, dialog: &Dialog) -> String {
         let branch = self.new_word();
-        self.request("INVITE", &dialog, &branch, SDP_TYPE, &self.sdp());
+        self.request("INVITE", dialog, &branch, SDP_TYPE, &self.sdp());
         let refused = self.expect("SIP/2.0 401");
         let mut ended = dialog.clone();
         ended.theirs = refused.header("to").into();
         self.request("ACK", &ended, &branch, "", "");
-        let challenge = refused.header("www-authenticate");
+        refused.header("www-authenticate").into()
+    }
+
+    fn sign(&mut self, dialog: &Dialog, challenge: &str) {
         let proof = self.proof(challenge, "INVITE", &dialog.target);
-        dialog.sequence += 1;
         let more = format!("Authorization: {proof}\r\n{SDP_TYPE}");
         let branch = self.new_word();
-        self.request("INVITE", &dialog, &branch, &more, &self.sdp());
-        dialog
+        self.request("INVITE", dialog, &branch, &more, &self.sdp());
     }
 
     /// Our call has just been refused: says that it has heard so.
