@@ -279,11 +279,15 @@ export class Page {
   }
 
   async click(name: string): Promise<void> {
-    await until(`"${name}" can be pressed`, () => this.has(name));
-    const element = this.#find("a, button", name);
+    let element: HTMLElement | undefined;
+    // It can change its words in the moment after it was seen, for example to "Wait 5 s".
+    while (element === undefined) {
+      await until(`"${name}" can be pressed`, () => this.has(name));
+      element = this.#find("a, button", name);
+    }
     // As in a browser, where it stays there after a click.
-    element?.focus();
-    element?.click();
+    element.focus();
+    element.click();
   }
 
   field(label: string): HTMLInputElement {
