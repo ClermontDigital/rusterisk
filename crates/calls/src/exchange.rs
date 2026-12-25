@@ -585,8 +585,12 @@ impl Exchange {
                 let result = Err(Cause::NotAllowed);
                 out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
             }
+            // Each phone says this after our answer, and only of a line does anything wait for it.
             SignalEvent::Confirmed { leg } => {
-                self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
+                let known = self.legs.get(&leg);
+                if known.is_some_and(|known| !known.is_confirmed) {
+                    self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
+                }
             }
             SignalEvent::Asked { .. } | SignalEvent::Transfer { .. } => {}
         }
