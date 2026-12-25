@@ -538,7 +538,7 @@ Nothing else is a number, and the phone gets 404.
 - **At most five steps.** `check` refuses a longer way and a circle. The engine counts them once more at each call and ends the call after the fifth, because a site from its own disk is used even if it breaks a rule.
 - **Planned: messages.** With voicemail, `then` leads there, and the caller can leave a message instead of getting 486 or 480.
 
-- **A call in progress can change.** Either side can put it on hold, go on or change its address with a new offer. Whoever does that agrees on it with the engine alone. The other phone is asked only if a codec that it may send is to go, or if packets need another length. If both make an offer at once, one of the two is made again a moment later.
+- **A call in progress can change.** Either side can put it on hold, go on or change its address with a new offer. Whoever does that agrees on it with the engine alone. The other phone is asked only if it may send a codec for sound that is to go, if packets need another length, or if a phone that wanted our offer has taken keypad digits and the other one has none yet, unless it has left them out itself. The two kinds of G.711 count as one there. If a phone leaves out the keypad digits, as some do while they hold the call, the other one is not asked because of that and keeps its own. They go to nobody until the first phone offers them again, and then they work as before. If both make an offer at once, one of the two is made again a moment later.
 - **A change can fail.** One that the other phone refuses is still made for the phone that asked, if the sound of both still fits. Otherwise that phone hears 488, and what was agreed before stays.
 - **A failed transfer comes back.** A call that is transferred to somebody who does not take it goes to their `then`. Only if that way ends with nobody, or if the number does not exist, it rings the phone that transferred it: for 30 seconds, also if its owner is `away`, and without `then`.
 - **A transfer may never do more** than the phone behind it, and a caller number gives nobody any right.
@@ -802,11 +802,10 @@ Each packet is passed on when it arrives, and nothing is stored. Only the two ki
 | G.711, A-law and µ-law | Everyone, and the only one for lines |
 | G.722 | Desk phones, the app and browsers, between each other |
 
-**A-law and µ-law are exchanged with a table,** 256 bytes each way, with the values of G.711. **Planned:** for the choice of a codec the two count as one.
+**A-law and µ-law are exchanged with a table,** 256 bytes each way, with the values of G.711. For the choice of a codec the two count as one. Every offer of ours to a phone names both, whatever the other phone has answered, and begins with the one that the other phone named first. Some phones answer with one codec only, and G.722 alone fits no line. If two phones have no sound in common, each keeps its own kind.
 
 **Planned,** so that nobody hears silence without a converter:
 
-- **Every offer of ours to a phone names both kinds of G.711,** whatever the other phone has answered. Some phones answer with one codec only, and G.722 alone fits no line.
 - **A line is only ever offered G.711,** and never gets a new offer because of the codec, because providers often refuse that.
 - **Our own sentences and the music are in the program twice,** in A-law and in G.722. So holding a call needs no new offer.
 - **To record somebody or to play their own greeting takes G.711.** If the engine answers itself, its answer says so. If a call comes in by transfer, the phone gets a new offer first, and if it refuses, the call goes back.
