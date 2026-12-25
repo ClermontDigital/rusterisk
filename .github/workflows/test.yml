@@ -34,7 +34,7 @@ jobs:
       # The fuzz targets are not in the workspace.
       - run: |
           bad=0
-          for part in link preface sip sound; do
+          for part in front link preface sip sound; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
@@ -71,6 +71,22 @@ jobs:
             echo "::error::crates/engine/crates.txt does not say what the engine is built from"
             exit 1
           fi
+      # The front is the first thing that a stranger reaches. So every crate that goes into it is
+      # listed, as it is built for Linux and when nothing else is built with it: those that end up
+      # in the program, and those that only build one of them, because the front is the one that
+      # builds C. Each has the part of its version that decides what may take its place, and what
+      # is turned on in it. A new name or a new feature is a decision here as well.
+      - name: What the front is built from
+        if: ${{ !cancelled() }}
+        run: |
+          cargo tree --locked --package front --edges normal,build \
+            --target x86_64-unknown-linux-musl --no-dedupe --prefix none --format '{p} [{f}]' |
+            awk '{ split(substr($2, 2), v, "."); print $1, (v[1] == "0" ? v[1] "." v[2] : v[1]), $NF }' |
+            LC_ALL=C sort -u > "$RUNNER_TEMP/crates"
+          if ! diff crates/front/crates.txt "$RUNNER_TEMP/crates"; then
+            echo "::error::crates/front/crates.txt does not say what the front is built from"
+            exit 1
+          fi
 
   lints:
     name: Engine lints
@@ -85,10 +101,14 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
       - run: cargo clippy --locked --workspace --exclude rusterisk-server --all-targets --all-features -- -D warnings
+      # Built with the others, the front gets what they turn on in the crates that they share. It
+      # has to build without that.
+      - run: cargo clippy --locked --package front --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
       - if: ${{ !cancelled() }}
         run: |
           bad=0
-          for part in link preface sip sound; do
+          for part in front link preface sip sound; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
@@ -107,18 +127,20 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # The program in front has a job of its own, where it is built without the others.
       - run: |
           .github/random-tests.sh > "$RUNNER_TEMP/random"
           mapfile -t random < "$RUNNER_TEMP/random"
           cargo test --locked --workspace --exclude rusterisk-server --exclude office \
-            --no-fail-fast -- "${random[@]/#/--skip=}"
+            --exclude front --no-fail-fast -- "${random[@]/#/--skip=}"
       # These try things at random, and say what breaks the program when they fail.
       - if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           mapfile -t random < "$RUNNER_TEMP/random"
           .github/quietly.sh 10 cargo test --locked --workspace --exclude rusterisk-server \
-            --exclude office --lib --bins --tests --no-fail-fast -- "${random[@]}" |
+            --exclude office --exclude front --lib --bins --tests --no-fail-fast -- \
+            "${random[@]}" |
             tee "$RUNNER_TEMP/said"
           for name in "${random[@]}"; do
             if ! grep -q "^test .*$name .*ok$" "$RUNNER_TEMP/said"; then
@@ -153,6 +175,45 @@ jobs:
       - run: cargo test --locked --package engine --features faults --test faults
       # The real container, as compose.yaml describes it. It must not know those numbers.
       - run: cargo test --locked --package engine --test container -- --ignored
+        if: ${{ !cancelled() }}
+
+  front:
+    name: Front image and limits
+    runs-on: ubuntu-24.04
+    # Usually 10.
+    timeout-minutes: 45
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # The tests beside the code, and the program with stand-ins for the engine and the server
+      # behind it. The front is built by itself here, without what the other crates turn on in
+      # the crates that they share.
+      - run: cargo test --locked --package front --no-fail-fast
+      # The two images: what is in them, and that the program runs in them without rights.
+      - run: cargo test --locked --package front --test container -- --ignored
+        if: ${{ !cancelled() }}
+      # The program in the image is built for another C library than the one above, and with other
+      # settings. So the tests of the program run once more, with that one.
+      - name: The tests of the program, with the program as the image has it
+        if: ${{ !cancelled() }}
+        run: |
+          # Or else the tests would not know the name, and would start the other one again.
+          grep -q '"RUSTERISK_FRONT_UNDER_TEST"' crates/front/tests/support/mod.rs
+          docker create --name front-as-built rusterisk-front-test-phones
+          docker cp front-as-built:/rusterisk-front "$RUNNER_TEMP/rusterisk-front"
+          docker rm front-as-built
+          RUSTERISK_FRONT_UNDER_TEST="$RUNNER_TEMP/rusterisk-front" \
+            cargo test --locked --package front --test program
+      # Size, memory and times of the program as it is in the image. One test at a time, so that
+      # none slows another one down, and with what was measured in the log.
+      - run: >-
+          cargo test --locked --package front --test limits --
+          --ignored --test-threads 1 --nocapture
         if: ${{ !cancelled() }}
 
   service:
@@ -380,7 +441,7 @@ jobs:
       # not have it. So only this check allows it.
       - run: |
           sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
-          for part in link preface sip sound; do
+          for part in front link preface sip sound; do
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done
