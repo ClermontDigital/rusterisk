@@ -371,6 +371,50 @@ fn a_line_that_replies_late_is_told_that_the_call_is_over() {
     }
 }
 
+/// Whoever refuses call after call pushes out none that still waits for something, its own or that
+/// of a phone.
+#[test]
+fn of_what_is_left_of_calls_those_go_first_in_which_everything_is_said() {
+    let mut world = world(vec![line()]);
+    let hung_up = urgent(1);
+    call_out(&mut world, hung_up, 1, help("000"));
+    let invite = world.got_one(PROVIDER, "INVITE");
+    world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
+    world.got_one(PROVIDER, "ACK");
+    assert!(matches!(world.event(), SignalEvent::Answered { .. }));
+    world.end(hung_up, Cause::HungUp);
+    let bye = world.got_one(PROVIDER, "BYE");
+
+    let given_up = urgent(2);
+    call_out(&mut world, given_up, 1, help("000"));
+    let unanswered = world.got_one(PROVIDER, "INVITE");
+    world.end(given_up, Cause::HungUp);
+
+    let phone = Caller::calls(&mut world, "000");
+    world.end(phone.leg, Cause::NoTrunk);
+    let refused = world.got_one(ANNA_AT, "503");
+
+    for n in 0..600 {
+        call_out(&mut world, urgent(1000 + n), 1, help("000"));
+        let invite = world.got_one(PROVIDER, "INVITE");
+        world.send(PROVIDER, &invite.reply("486 Busy Here", "p", ""));
+        world.got_one(PROVIDER, "ACK");
+        assert!(matches!(world.event(), SignalEvent::Refused { .. }));
+    }
+    assert_eq!(world.sip.legs.iter().count(), limits::ENDED_CALLS);
+    world.no_event();
+
+    // Each of the three gets what it still needs.
+    world.wait(0.5);
+    let sent = Vec::from_iter(world.packets.drain(..));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for again in [(path(PROVIDER), bye), (path(ANNA_AT), refused)] {
+        assert!(sent.contains(&again), "{again:?}");
+    }
+    world.send(PROVIDER, &unanswered.reply("180 Ringing", "p", ""));
+    world.got_one(PROVIDER, "CANCEL");
+}
+
 /// Everybody can say that it rings as often as they like. It counts once, and again with another
 /// sound.
 #[test]
@@ -406,6 +450,34 @@ fn the_exchange_hears_only_what_is_new_about_the_ringing() {
         }
         world.send(at, &invite.reply("200 OK", "p", ""));
         assert_eq!(world.event(), SignalEvent::Answered { leg, sdp: None });
+    }
+}
+
+/// Each one is work for the exchange and for the sound. Whatever was said before, the one of the
+/// answer counts.
+#[test]
+fn only_so_many_sounds_are_told_before_the_answer() {
+    for rings_first in [false, true] {
+        let (mut world, leg) = (world(vec![line()]), urgent(1));
+        call_out(&mut world, leg, 1, help("000"));
+        let invite = world.got_one(PROVIDER, "INVITE");
+        if rings_first {
+            world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
+            assert_eq!(world.event(), SignalEvent::Rings { leg, early: None });
+        }
+        for n in 0..1000 {
+            let body = if n % 2 == 0 { OFFER } else { ANSWER };
+            world.send(PROVIDER, &invite.reply("183 Progress", "p", body));
+            let rings = SignalEvent::Rings {
+                leg,
+                early: Some(sdp(body)),
+            };
+            let is_told = n < limits::SOUNDS_BEFORE_ANSWER;
+            world.events(&Vec::from_iter(is_told.then_some(rings)));
+        }
+        world.send(PROVIDER, &invite.reply("200 OK", "p", OFFER));
+        let sdp = Some(sdp(OFFER));
+        assert_eq!(world.event(), SignalEvent::Answered { leg, sdp });
     }
 }
 
@@ -992,10 +1064,7 @@ fn what_belongs_to_no_call_gets_only_so_many_replies_on_a_line() {
     world.send(PROVIDER, &says(&ack, 2, "INVITE", OFFER));
     world.got_one(PROVIDER, "100");
     assert!(matches!(world.event(), SignalEvent::Offered { .. }));
-    // Some leave the tag out here. The branch says as well which one it is about.
-    let cancel = says(&ack, 2, "CANCEL", "").replace("z9hG4bKCANCEL", "z9hG4bKINVITE");
-    let cancel = cancel.replace(&format!(";tag={}", ack.tag("From")), "");
-    world.send(PROVIDER, &cancel);
+    world.send(PROVIDER, &cancel_without_a_tag(&ack, 2));
     world.got_all(PROVIDER, &["200", "487"]);
     assert!(matches!(world.event(), SignalEvent::Rejected { .. }));
     world.send(PROVIDER, &says(&ack, 2, "ACK", ""));
@@ -1099,6 +1168,13 @@ fn says(ack: &Got, n: u32, method: &str, body: &str) -> String {
          From: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: {n} {method}\r\n{}",
         with_body(body)
     )
+}
+
+/// Takes back the offer with this number. Some leave our tag out here. The branch says as well which
+/// one it is about.
+fn cancel_without_a_tag(ack: &Got, n: u32) -> String {
+    let cancel = says(ack, n, "CANCEL", "").replace("z9hG4bKCANCEL", "z9hG4bKINVITE");
+    cancel.replace(&format!(";tag={}", ack.tag("From")), "")
 }
 
 /// Calls somebody on the first line, who answers.
@@ -1409,29 +1485,37 @@ fn a_call_for_help_goes_on_when_its_line_is_gone() {
         let us = format!("<sip:rusterisk@{PUBLIC}:5062>");
         assert_eq!(ok.header("Contact"), us);
         world.send(PROVIDER, &says(&ack, 1, "ACK", ""));
+        // And one that it takes back.
+        world.send(PROVIDER, &says(&ack, 2, "INVITE", OFFER));
+        world.got_one(PROVIDER, "100");
+        assert!(matches!(world.event(), SignalEvent::Offered { .. }));
+        world.send(PROVIDER, &cancel_without_a_tag(&ack, 2));
+        world.got_all(PROVIDER, &["200", "487"]);
+        assert!(matches!(world.event(), SignalEvent::Rejected { .. }));
+        world.send(PROVIDER, &says(&ack, 2, "ACK", ""));
 
         // Nothing else is heard there: not what begins something, not what names another call, not
         // what nobody can read, and nothing from anybody else.
-        let other = says(&ack, 2, "BYE", "").replace(ack.header("Call-ID"), "another");
-        let unreadable = says(&ack, 2, "BYE", "").replace("SIP/2.0\r\n", "SIP/3.0\r\n");
+        let other = says(&ack, 3, "BYE", "").replace(ack.header("Call-ID"), "another");
+        let unreadable = says(&ack, 3, "BYE", "").replace("SIP/2.0\r\n", "SIP/3.0\r\n");
         for message in beginnings().iter().chain([&other, &unreadable]) {
             world.send(PROVIDER, message);
             world.nothing_went_out();
         }
         let stranger = "1/192.168.1.11:5060";
-        world.send(stranger, &says(&ack, 2, "BYE", ""));
+        world.send(stranger, &says(&ack, 3, "BYE", ""));
         world.nothing_went_out();
         assert_eq!(dropped(&world, stranger), 1);
         world.no_event();
 
-        world.send(PROVIDER, &says(&ack, 2, "BYE", ""));
+        world.send(PROVIDER, &says(&ack, 3, "BYE", ""));
         world.got_one(PROVIDER, "200");
         assert_eq!(world.event(), gone(leg, Gone::HungUp));
         // Once nothing is left of the call, the port is closed.
         world.wait(100.0);
         world.no_leg_is_left();
         assert_eq!(dropped(&world, PROVIDER), 0);
-        world.send(PROVIDER, &says(&ack, 2, "BYE", ""));
+        world.send(PROVIDER, &says(&ack, 3, "BYE", ""));
         world.nothing_went_out();
         assert_eq!(dropped(&world, PROVIDER), 1);
     }
