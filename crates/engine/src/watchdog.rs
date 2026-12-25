@@ -10,6 +10,14 @@ const LONGEST_WAIT: Duration = Duration::from_millis(500);
 /// A thread that has not moved on for this many looks in a row does not come back.
 pub const LOOKS: u32 = 5;
 
+pub const EXCHANGE: &str = "exchange";
+pub const LINK: &str = "link";
+pub const SOUND: &str = "sound";
+pub const NETWORK: &str = "network";
+/// Those that it looks after, in the order in which they start. Everything is open before the first
+/// one does, and `health.rs` goes by that.
+pub const WATCHED: [&str; 4] = [EXCHANGE, LINK, SOUND, NETWORK];
+
 /// How long a thread may wait that has something to do in `next`, or nothing that it knows of.
 pub fn wait(next: Option<Duration>) -> Duration {
     next.map_or(LONGEST_WAIT, |next| next.min(LONGEST_WAIT))

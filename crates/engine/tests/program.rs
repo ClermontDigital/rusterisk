@@ -37,6 +37,33 @@ fn cannot_start(command: &mut Command) -> String {
     log
 }
 
+/// Whatever somebody asks it for, it is no second engine.
+#[test]
+fn with_a_word_it_opens_nothing_and_reads_no_settings() {
+    let site = small_site();
+    let asked = |words: &[&str]| {
+        // With this one, no engine starts, and its log would say so.
+        let mut command = site.command();
+        command.env("RUSTERISK_PLACE", "nowhere").args(words);
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = command.output().unwrap();
+        assert_eq!(String::from_utf8(stdout).unwrap(), "");
+        assert!(!site.data().join("lock").exists());
+        (status.code(), String::from_utf8(stderr).unwrap())
+    };
+    // Process 1 of the machine that this test runs on is something else.
+    let (code, said) = asked(&["healthcheck"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("process 1"), "{said}");
+    for words in [&["health"][..], &[""], &["healthcheck", "now"]] {
+        let usage = "usage: rusterisk-engine [healthcheck]\n";
+        assert_eq!(asked(words), (Some(2), usage.into()), "{words:?}");
+    }
+}
+
 /// Waits until the server could connect. By then, phones can send something as well.
 fn wait_for_socket(site: &Site) -> UnixStream {
     let start = Instant::now();
