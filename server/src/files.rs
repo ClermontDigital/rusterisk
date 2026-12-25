@@ -241,7 +241,7 @@ mod tests {
         std::os::unix::fs::symlink(&file, &link).unwrap();
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
-        for path in [&link, &pipe, dir.path()] {
+        for path in [link.as_path(), &pipe, dir.path()] {
             assert!(read_foreign(path, 4096).is_err(), "{}", path.display());
         }
         let missing = read_foreign(&dir.path().join("missing"), 10);
