@@ -2,7 +2,7 @@
 
 use types::limits::{QUIET_BEFORE_ASKING, SILENCE_BEFORE_SENTENCE};
 
-use super::{clips::in_a_row, ways::any_report, *};
+use super::{clips::in_a_row, log::log_of, ways::any_report, *};
 use crate::clip::{bytes, recording, silence};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -307,6 +307,15 @@ fn in_a_call_for_help_a_line_that_is_heard_already_can_name_any_address() {
             assert_eq!(call.to().as_deref(), Some(LINE_AT), "{address}");
             assert!(call.is_heard(LINE_AT), "{address}");
             assert!(!call.is_heard("10.1.2.3:9002"), "{address}");
+
+            // The same if until now only its own word has said that it is there.
+            let (mut call, _) = Outside::begun(true, false, Some(PUBLIC));
+            call.answers(&sdp(ELSEWHERE_IP, 9000, "8"));
+            assert!(call.is_heard(ELSEWHERE_AT));
+            call.answers(&answer);
+            call.bench.make_answer(A, B);
+            assert!(call.is_heard(ELSEWHERE_AT), "{address}");
+            assert_eq!(call.to().as_deref(), Some(ELSEWHERE_AT), "{address}");
         }
     }
 }
@@ -359,6 +368,56 @@ fn a_line_is_heard_where_it_was_until_it_names_a_place_that_counts() {
     assert!(call.is_heard(LINE_AT));
     assert_eq!(call.to().as_deref(), Some(LINE_AT));
     assert!(!call.is_heard(ELSEWHERE_AT));
+}
+
+/// This is how somebody finds out that the networks of a line are not complete, also if the call has
+/// worked.
+#[test]
+fn the_log_names_an_address_that_is_not_in_the_networks_of_a_line() {
+    let is_named = |lines: Vec<String>, address: &str, is_used: bool| {
+        let [line] = lines.as_slice() else {
+            panic!("{lines:?}");
+        };
+        let expected = format!(" address={address} is_used={is_used} ");
+        assert!(line.contains(&expected), "{line}");
+    };
+    let lines = log_of(|| {
+        let (mut call, _) = Outside::begun(false, false, Some(PUBLIC));
+        call.answers_in_vain(&sdp(ELSEWHERE_IP, 9000, "8"), Unusable::Malformed);
+    });
+    is_named(lines, ELSEWHERE_IP, false);
+    let lines = log_of(|| {
+        Outside::new(true, ELSEWHERE_IP);
+    });
+    is_named(lines, ELSEWHERE_IP, true);
+    let lines = log_of(|| Outside::new(true, LINE_IP).changes(0, &sdp("10.1.2.3", 9000, "8")));
+    is_named(lines, "10.1.2.3", false);
+    // A phone needs no list, and with 0.0.0.0 a line only holds the call.
+    let lines = log_of(|| {
+        let mut call = Outside::new(false, LINE_IP);
+        call.changes(0, &sdp("0.0.0.0", 9000, "8"));
+        let phone = sdp("192.0.2.77", 5004, "8");
+        assert_eq!(call.bench.order(take_offer(A, their(1), &phone)), []);
+        call.bench.ours(A, their(1), Some(B));
+    });
+    assert_eq!(lines, [""; 0]);
+}
+
+/// A line can say so again and again, and that must not push out what else is in the log.
+#[test]
+fn such_addresses_do_not_fill_the_log() {
+    let lines = log_of(|| {
+        let mut call = Outside::new(false, LINE_IP);
+        for n in 0..1000 {
+            let offer = take_offer(B, their(n), &sdp(ELSEWHERE_IP, 9000, "8"));
+            call.bench.order(offer);
+            // So all of them take a bit more than 10 s.
+            call.bench.now += Duration::from_millis(11);
+        }
+    });
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains(" unsaid=0 "), "{lines:?}");
+    assert!(lines[1].contains(" unsaid=909 "), "{lines:?}");
 }
 
 /// Such as a recording of the provider, or the tone while it rings.

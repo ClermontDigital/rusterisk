@@ -15,7 +15,8 @@ use types::{
 
 use crate::{
     clip::{self, Playing},
-    leg::{Leg, Packet, Problem, Task},
+    complaints::Complaints,
+    leg::{Leg, Packet, Problem, Stray, Task},
     rtcp,
     sdp::Direction,
     way::Peer,
@@ -65,6 +66,8 @@ pub struct Sound {
     ports: Ports,
     /// When something is due for which leg. One for each in the table.
     timers: BTreeSet<(Duration, LegId)>,
+    /// About addresses of lines that are not in their networks.
+    strays: Complaints,
 }
 
 impl Sound {
@@ -77,6 +80,7 @@ impl Sound {
             random,
             legs: HashMap::new(),
             timers: BTreeSet::new(),
+            strays: Complaints::default(),
         }
     }
 
@@ -131,13 +135,17 @@ impl Sound {
         self.carry_out(now, order, out);
         // Both may have agreed with it.
         if let Some(leg) = about {
-            self.step(leg, None, out, |leg, _, out| {
+            let stray = self.step(leg, None, out, |leg, _, out| {
                 leg.begins_to_listen(now.since_start);
                 leg.begins_to_fill(now.since_start);
                 if leg.begins_to_play(now.since_start) {
                     out.events.push(SoundEvent::Ready { leg: leg.id });
                 }
+                leg.stray.take()
             });
+            if let Some(stray) = stray.flatten() {
+                self.tell_of(now.since_start, leg, stray);
+            }
         }
     }
 
@@ -196,6 +204,20 @@ impl Sound {
             }
             SoundOrder::Apart { leg } | SoundOrder::Start { leg } => self.not_yet(leg, out),
             SoundOrder::Check { lane, legs } => self.check(now, lane, &legs, out),
+        }
+    }
+
+    /// The networks of a line that somebody has forgotten to write down are found by this.
+    fn tell_of(&mut self, now: Duration, leg: LegId, stray: Stray) {
+        let Stray { address, is_used } = stray;
+        if let Some(unsaid) = self.strays.add(now) {
+            tracing::warn!(
+                unsaid,
+                ?leg,
+                %address,
+                is_used,
+                "a line wants its sound at an address that is not in its networks"
+            );
         }
     }
 
