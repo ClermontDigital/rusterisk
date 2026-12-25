@@ -1068,6 +1068,7 @@ It is there to check the bill of a provider, and there are no prices in it. One 
 
 - `GET /api/v1/calls` gives whole calls in the order in which they ended, each with who talked from when to when (`parts`) and its uses of lines.
 - If the engine was cut off during a call, its end is not known. `seconds` is null and `why` is `cut_off`.
+- **Two kinds of "no room":** the engine had no place for one more call, or this phone had as many calls as it may have. The phone gets 503 for both, but `why` says which one it was, and so does the page.
 - In the export, a cell that a spreadsheet would run gets a `'` in front, and numbers are written without the `+`.
 - It is kept for `RUSTERISK_CALLS_DAYS`, and at most 1,000,000 uses of lines.
 

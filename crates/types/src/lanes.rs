@@ -424,6 +424,7 @@ mod tests {
             Cause::NoAnswer,
             Cause::Offline,
             Cause::Full,
+            Cause::DeviceFull,
             Cause::NotAllowed,
             Cause::NoCodec,
             Cause::AnsweredElsewhere,

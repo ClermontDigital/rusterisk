@@ -356,7 +356,11 @@ pub enum Cause {
     Busy,
     NoAnswer,
     Offline,
+    /// The engine has no place for one more, or is about to stop.
     Full,
+    /// The phone that dials has as many calls as it may have. For the phone it is the same as
+    /// `Full`, and only the record tells them apart.
+    DeviceFull,
     NotAllowed,
     NoCodec,
     AnsweredElsewhere,
