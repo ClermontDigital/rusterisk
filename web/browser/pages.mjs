@@ -380,6 +380,7 @@ async function run() {
     await press("Add a desk phone");
     await sees(NOT_YET, 20);
     const part = await partWith(NOT_YET);
+    await sees(GONE);
     assert.ok(!find(await told(), GONE), "what is behind the dialog is out of reach");
     compose("start", "engine");
     await sees(READY, 40);
@@ -406,24 +407,50 @@ async function run() {
 
   await step("a laptop wakes, with a silent server and then without a network", async () => {
     const chrome = await browser.newBrowserCDPSession();
-    const { processInfo } = await askChrome(chrome, "SystemInfo.getProcessInfo");
-    const drawing = processInfo.filter(({ type }) => type === "renderer");
-    if (drawing.length === 0) throw new NotTried("this Chrome does not say what draws the pages");
-    const tell = (signal) => {
-      for (const { id } of drawing) process.kill(id, signal);
+    /** The processes that draw the pages now. Chrome begins and ends some whenever it likes. */
+    const drawing = async () => {
+      const { processInfo } = await askChrome(chrome, "SystemInfo.getProcessInfo");
+      const ids = processInfo.filter(({ type }) => type === "renderer").map(({ id }) => id);
+      if (ids.length === 0) throw new NotTried("this Chrome does not say what draws the pages");
+      return ids;
+    };
+    const tell = (ids, signal) => {
+      for (const id of ids) {
+        try {
+          process.kill(id, signal);
+        } catch (error) {
+          // It has ended meanwhile. The others still have to hear it.
+          if (error.code !== "ESRCH") throw error;
+        }
+      }
     };
     /** Everything in the pages stands still, and nothing tells them. Gives the time of waking. */
     const sleep = async () => {
+      await page.evaluate(() => {
+        globalThis.ticks = 0;
+      });
+      const ids = await drawing();
       try {
-        tell("SIGSTOP");
+        tell(ids, "SIGSTOP");
         // After 18 seconds, what the page knew is too old.
         await pause(20 * SECOND);
       } finally {
-        tell("SIGCONT");
+        tell(ids, "SIGCONT");
       }
-      return Date.now();
+      const woke = Date.now();
+      const ticks = await page.evaluate(() => globalThis.ticks);
+      // Awake, it would have counted to 200.
+      assert.ok(ticks < 50, `the page did not stand still, and counted to ${ticks}`);
+      return woke;
     };
 
+    // If Chrome cannot do it, nothing has been stopped yet.
+    await drawing();
+    await page.evaluate(() => {
+      setInterval(() => {
+        globalThis.ticks += 1;
+      }, 100);
+    });
     await sees(IPHONES);
     await nextLook();
     isServerAway = true;
@@ -437,8 +464,7 @@ async function run() {
     } finally {
       compose("unpause", "server");
     }
-    // The server has 3 seconds to answer. If it comes sooner, the page did not stand still, or it
-    // gives an alarm each time that a laptop wakes.
+    // The server has 3 seconds to answer, or each laptop that wakes would give an alarm.
     assert.ok(Number(silent) > 2, `the page says after ${silent} s that nobody answers`);
     await isGone(LAST, 15);
 
