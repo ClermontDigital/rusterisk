@@ -1969,11 +1969,13 @@ if [ "$part" = compose ]; then
     sleep 0.2
   done
   # SERVICE: whether a connection from its container to that machine gets an answer within 3 s.
+  # Only one that has waited for its 3 s counts as none. Whatever else went wrong is printed.
   out() {
-    if docker compose exec -T "$1" timeout 5 wget -q -T 3 -O /dev/null http://192.0.2.2:8080/ < /dev/null > /dev/null 2>&1; then
+    local said
+    if said=$(docker compose exec -T "$1" wget -q -T 3 -O /dev/null http://192.0.2.2:8080/ < /dev/null 2>&1); then
       echo answer
     else
-      echo none
+      case $said in *'timed out'*) echo none ;; *) echo "not asked: $said" ;; esac
     fi
   }
   want 'this machine gets an answer from the one outside' \
@@ -1981,6 +1983,7 @@ if [ "$part" = compose ]; then
   want 'a connection that the server opens to it gets an answer' "$(out server)" answer
   want 'one that the front for pages opens gets none' "$(out web)" none
   want 'one that the front for desk phones opens gets none' "$(out phones)" none
+  want 'and the machine outside still answers the server' "$(out server)" answer
   kill "$listener" 2> /dev/null
   ip link del out0
   ip netns del outside
