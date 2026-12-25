@@ -28,7 +28,7 @@ use types::{
     },
 };
 
-use super::{Attempt, Earlier, seconds};
+use super::{Attempt, Earlier, LeftOut, seconds};
 
 /// With whom a call counts. That stays so to its end, wherever its phone signs in meanwhile.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,9 +132,8 @@ struct Count {
     /// Of the calls that are over, the last one, if something of it waits. In a box, because there
     /// can be a count for each phone, and hardly any of them has one of these.
     last_over: Option<Box<Open>>,
-    /// Calls that are over and have no entry, since the last one that was written.
-    more: u32,
-    more_tried: u32,
+    /// Calls that are over, since the last entry that was written.
+    left_out: LeftOut,
     sentence: Sentence,
 }
 
@@ -497,8 +496,7 @@ impl Count {
         let mut call = known.unwrap_or_else(|| self.begin(kind, &attempt));
         // Of one call, only the newest waits.
         if let Some(older) = call.waits.take() {
-            attempt.more = attempt.more.saturating_add(older.more);
-            attempt.more_tried = attempt.more_tried.saturating_add(older.more_tried);
+            attempt.left_out.add(older.left_out);
         } else {
             call.since = seconds(Duration::ZERO, now);
         }
@@ -524,7 +522,7 @@ impl Count {
         let is_whole = self.calls < kind.whole();
         // What a single one has left out are no calls of the others.
         let more = match kind {
-            Kind::Device | Kind::Stranger => attempt.more,
+            Kind::Device | Kind::Stranger => attempt.left_out.calls,
             Kind::AllStrangers => 0,
         };
         self.calls = self.calls.saturating_add(1).saturating_add(more as usize);
@@ -621,11 +619,9 @@ impl Count {
         until.min(since.saturating_add(RECORD_SELDOM))
     }
 
-    /// With this goes the number of calls that have no entry.
+    /// With this go the numbers of those that were left out.
     fn write(&mut self, now: Duration, mut attempt: Attempt) -> Attempt {
-        attempt.more = attempt.more.saturating_add(mem::take(&mut self.more));
-        let tried = mem::take(&mut self.more_tried);
-        attempt.more_tried = attempt.more_tried.saturating_add(tried);
+        attempt.left_out.add(mem::take(&mut self.left_out));
         self.wrote(now);
         attempt
     }
@@ -636,17 +632,18 @@ impl Count {
         self.last_written = self.last_written.max(at);
     }
 
-    /// What waits of this call is not written any more. If it has no other entry, it counts.
+    /// What waits of this call is not written any more. If it has no other entry, it counts, and an
+    /// answer counts in any case.
     fn leave_out(&mut self, call: Open) {
         let Some(attempt) = call.waits else {
             return;
         };
-        let calls = u32::from(!call.is_written);
-        let tried = u32::from(!call.is_written && attempt.line().is_some());
-        let more = attempt.more.saturating_add(calls);
-        self.more = self.more.saturating_add(more);
-        let more_tried = attempt.more_tried.saturating_add(tried);
-        self.more_tried = self.more_tried.saturating_add(more_tried);
+        self.left_out.add(attempt.left_out);
+        self.left_out.add(LeftOut {
+            calls: u32::from(!call.is_written),
+            tried: u32::from(!call.is_written && attempt.line().is_some()),
+            connected: u32::from(attempt.connected),
+        });
     }
 
     fn begin_anew(&mut self, now: Duration) {

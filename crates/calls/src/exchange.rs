@@ -458,7 +458,7 @@ impl Exchange {
             } => {
                 if emergency(&from, &dialled).is_ok() {
                     let mut attempt = Attempt::new(now, record, from, address, dialled);
-                    attempt.more = count.saturating_sub(1);
+                    attempt.left_out.calls = count.saturating_sub(1);
                     self.attempt(now, attempt, is_at_home, out);
                 }
             }

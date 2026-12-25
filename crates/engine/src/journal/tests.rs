@@ -86,6 +86,7 @@ fn the_exchange_soon_knows_as_many_calls_for_help_as_there_can_be() {
             connected: false,
             more: 0,
             more_tried: 0,
+            more_connected: 0,
             waited: 0,
         },
         is_at_home: n.is_multiple_of(2),

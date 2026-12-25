@@ -184,6 +184,7 @@ fn after_a_restart_the_counts_go_on() {
             connected: false,
             more: 0,
             more_tried: 0,
+            more_connected: 0,
             waited: 0,
         };
         Earlier {
