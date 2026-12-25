@@ -4,7 +4,7 @@ use std::{
 };
 
 use tempfile::TempDir;
-use types::Repeatable;
+use types::{Registration, Repeatable};
 
 use super::*;
 use crate::{
@@ -12,11 +12,12 @@ use crate::{
         Folder,
         made_up::{MadeUp, any},
     },
-    test_support::{LONG, RELEASE, sent, site},
+    test_support::{LONG, RELEASE, log_of, sent, site},
 };
 
 const CURRENT: &str = "sites/1/current.json";
 const PREVIOUS: &str = "sites/1/previous.json";
+const EMERGENCY: &str = "sites/1/emergency.json";
 const DAY: u64 = 24 * 60 * 60;
 
 fn at(seconds: u64) -> Duration {
@@ -329,6 +330,24 @@ fn a_disk_that_is_full_for_a_while_gets_everything_afterwards() {
     assert_eq!(found(&files), cut(2));
 }
 
+#[test]
+fn the_log_has_only_the_beginning_of_the_name_of_a_phone_that_breaks_a_rule() {
+    let files = MadeUp::default();
+    let (mut kept, _) = start(&files);
+    let mut broken = site();
+    broken.extensions[0].devices[0].digest = None;
+    kept.uses(at(0), sent(Arc::new(broken)));
+    let mut rule = String::new();
+    let said = log_of(|| {
+        let (kept, _) = start(&copy(&files));
+        rule = kept.breaks().unwrap().into();
+    });
+    // The status says which one it is.
+    assert!(rule.starts_with("device d3f9c2a81b7e4d605: "), "{rule}");
+    assert!(said.contains("rule=device d3f9...: "), "{said}");
+    assert!(!said.contains("d3f9c2a81b7e4d605"), "{said}");
+}
+
 /// Another release has written it. If a new one is stricter, there would be no phones at all until
 /// the server has sent a site that follows the new rules.
 #[test]
@@ -402,14 +421,16 @@ fn two_sites() -> MadeUp {
 
 const PHONES: &str = "registrations.json";
 
-fn phones(count: usize) -> Vec<Registration> {
+fn phones(count: usize) -> Places {
     let phone = Registration {
         device: types::DeviceId::parse("d0000000000000101").unwrap(),
         contact: "sip:phone@192.168.1.5".into(),
         address: ([192, 168, 1, 5], 5060).into(),
         seconds_left: 3000,
+        signed_with: None,
     };
-    vec![phone; count]
+    let (phones, homes) = (vec![phone; count], Vec::new());
+    Places { phones, homes }
 }
 
 fn now(seconds: u64) -> Now {
@@ -444,7 +465,7 @@ fn one_failure_after_the_other_leaves_out_more() {
     };
     for (n, expected) in starts.into_iter().enumerate() {
         let (kept, site) = start_on("this", &files);
-        let known = kept.read_phones(now(5).wall).len();
+        let known = kept.read_phones(now(5).wall).phones.len();
         assert_eq!(known, if n < 3 { 2 } else { 0 }, "{n}");
         assert_eq!(look((kept, site)), expected, "{n}");
         // Nothing more goes when it was the power.
@@ -1503,6 +1524,74 @@ fn with_only_a_small_site_it_tries_the_last_ones_again() {
     assert!(!files.all().iter().any(|path| path == CURRENT));
 }
 
+/// The small site of the format before.
+const BEFORE: &str = "sites/0/emergency.json";
+
+/// An update has brought it, and the server is not there.
+#[test]
+fn the_first_start_with_a_new_format_takes_the_small_site_of_the_one_before() {
+    let of_before = two_sites();
+    let read = |files: &MadeUp, path| files::read(files, path, SITE_BYTES).unwrap();
+    let files = MadeUp::default();
+    for (from, to) in [(EMERGENCY, BEFORE), (LIST, LIST)] {
+        let content = read(&of_before, from).unwrap();
+        files::replace(&files, to, &content).unwrap();
+    }
+    let small = read(&files, BEFORE);
+    let (_, site) = start(&files);
+    let site = site.unwrap();
+    assert!(!site.trunks.is_empty() && !site.emergency.is_empty() && has_phones(&site));
+    assert_eq!(told(Some(site)), only_small(2));
+    // Whoever goes back to the older engine finds it as it was.
+    assert_eq!(read(&files, BEFORE), small);
+
+    // One of its own counts more.
+    let with_one = copy(&files);
+    let (mut kept, _) = start(&with_one);
+    kept.uses(at(5), new_site(3));
+    kept.due(at(65));
+    assert_eq!(found(&with_one), whole(3));
+    break_file(&with_one, CURRENT);
+    assert_eq!(found(&with_one), only_small(3));
+
+    // The engine can fail with it as well, and then it does not come back at every start.
+    fail_until(&files, |_, site| site.is_none());
+    assert_eq!(found(&files), None);
+    assert_eq!(read(&files, BEFORE), small);
+}
+
+/// Somebody has gone back to the older engine for a while, or this format has a site that nobody
+/// can read.
+#[test]
+fn a_line_that_was_taken_away_does_not_come_back_with_the_format_before() {
+    let small = files::read(&two_sites(), EMERGENCY, SITE_BYTES).unwrap();
+    let add = |files: &MadeUp, path: &str, content: &[u8]| {
+        files::replace(files, path, content).unwrap();
+    };
+    let add_small = |files: &MadeUp| add(files, BEFORE, small.as_ref().unwrap());
+    let mut without_line = site();
+    without_line.trunks.clear();
+    let files = MadeUp::default();
+    let (mut kept, _) = start(&files);
+    kept.uses(at(5), sent(Arc::new(without_line)));
+    add_small(&files);
+    break_file(&files, CURRENT);
+    assert_eq!(found(&files), None);
+
+    for path in Place::ALL.iter().flat_map(|it| [it.path(), it.aside()]) {
+        let files = MadeUp::default();
+        add_small(&files);
+        assert_eq!(found(&files), only_small(2));
+        add(&files, &path, b"{}");
+        assert_eq!(found(&files), None, "{path}");
+    }
+
+    let files = MadeUp::default();
+    add_small(&files);
+    files.hide_names();
+    assert_eq!(told(start(&files).1), None);
+}
+
 #[test]
 fn a_site_that_cannot_be_read_again_does_not_hide_the_one_before() {
     let files = with_only_the_small_one();
@@ -1691,7 +1780,7 @@ fn whatever_the_server_sends_the_engine_goes_on() {
 /// where they were.
 #[test]
 fn an_engine_without_phones_does_not_forget_where_they_are() {
-    let known = |files: &MadeUp| start(&copy(files)).0.read_phones(now(5).wall).len();
+    let known = |files: &MadeUp| start(&copy(files)).0.read_phones(now(5).wall).phones.len();
     let with_two = |files: MadeUp| {
         let mut before = Phones::default();
         before.set(now(5), phones(2), false);
@@ -1739,7 +1828,14 @@ fn where_the_phones_are_is_written_when_the_disk_has_room_again() {
     assert_eq!(files.steps(), steps);
     files.fail(0..0);
     kept.due(at(15));
-    assert_eq!(start(&copy(&files)).0.read_phones(now(10).wall).len(), 2);
+    assert_eq!(
+        start(&copy(&files))
+            .0
+            .read_phones(now(10).wall)
+            .phones
+            .len(),
+        2
+    );
 }
 
 /// The desk phone in each site.

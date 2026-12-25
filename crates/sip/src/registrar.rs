@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use link::PhoneStatus;
 use types::{
-    ContactId, ContactState, DeviceId, Now, PhoneModel, Random, Registration, SignalEvent,
-    Timestamp, limits,
+    ContactId, ContactState, DeviceId, DigestSum, Now, PhoneModel, Random, Registration,
+    SignalEvent, Timestamp, limits,
 };
 
 use crate::{
@@ -212,7 +212,11 @@ impl Registrar {
     }
 
     /// Not what came through a connection. That one does not survive a restart.
-    pub fn to_keep(&self, now: Duration) -> Vec<Registration> {
+    pub fn to_keep(
+        &self,
+        now: Duration,
+        signed_with: impl Fn(&DeviceId) -> Option<DigestSum>,
+    ) -> Vec<Registration> {
         let to_keep = |(device, contact): (&DeviceId, &Contact)| {
             // Its time can be over, and it is still here.
             let left = contact.wanted_until.saturating_sub(now).as_secs().max(1);
@@ -221,6 +225,7 @@ impl Registrar {
                 contact: contact.uri.clone(),
                 address: contact.path.remote()?,
                 seconds_left: u32::try_from(left).ok()?,
+                signed_with: signed_with(device),
             })
         };
         self.contacts.iter().filter_map(to_keep).collect()
@@ -236,6 +241,8 @@ impl Registrar {
                 device: device.clone(),
                 // A connection does not say yet from where it comes.
                 address: contact.path.remote()?.ip().to_canonical(),
+                // The registrar knows only where it is now.
+                also_at: None,
                 since: Timestamp::from_second(since.as_second()).unwrap_or(since),
                 encrypted: false,
                 model: contact.model.clone(),
@@ -451,6 +458,12 @@ impl Registrar {
     pub fn next_due(&self) -> Option<Duration> {
         self.next
     }
+}
+
+/// Whom a `REGISTER` is about. Nobody has proved it yet.
+pub fn named(request: &Request) -> Option<DeviceId> {
+    let to = Address::read(&request.echo.to).and_then(|to| Uri::read(to.uri))?;
+    DeviceId::parse(to.user.as_deref()?).ok()
 }
 
 /// The error says what is wrong.

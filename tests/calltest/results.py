@@ -38,7 +38,7 @@ SERVER = {
     "s7": "The engine is small, and ready for calls within half a second",
 }
 BOTH = {
-    "0b": "Both programs run through all of this without a fault, and the engine stops when told",
+    "0b": "All three run through this without a fault. Engine and front stop when told",
     "b1": "The engine lets the server in, and neither a second one nor another user",
     "b2": "A phone that is added in the server signs in and calls at once",
     "b3": "A phone that is removed in the server is out of its calls, and rings no more",
@@ -52,9 +52,13 @@ BOTH = {
     "b11": "The engine stands still. The server says so, and both agree once it goes on",
     "b12": "Several changes while the engine is away. It has them soon after it is back",
     "b13": "The engine fails with a change again and again. It gets it three times and no more",
+    "b14": "Every place of the front is taken and nobody reads. Its memory stays small",
+    "b15": "Without the engine, the front for desk phones is well, and lets phones go in 5 seconds",
+    "b16": "The front is full, and 100 newcomers at once all get their page, 40 times",
+    "b17": "Clients hang up in the middle, and the front gives each place to the next one at once",
 }
 DISKS = {
-    "0d": "Both programs run through all of this without a fault, and the engine stops when told",
+    "0d": "All three run through this without a fault. Engine and front stop when told",
     "d1": "The engine is killed 3 times while people call, and each call is there once",
     "d2": "The database is held for 10 seconds while 300 entries come, and each is there once",
     "d3": "The engine sets a site aside. The server says so, and the next change ends it for good",
@@ -161,13 +165,15 @@ def check(condition, message):
 
 class Ended:
     """What run.sh saw of the engine: whether it was running at the end, its exit code, how long it
-    took to stop, and how often Docker had to start it again. Of the server, only the last."""
+    took to stop, and how often Docker had to start it again. Of the server, only the last. Of the
+    front, what Docker thought of it at the end, and its exit code."""
 
     def __init__(self):
         was_running, code, seconds, restarts = os.environ["RUSTERISK_TEST_ENGINE"].split()
         self.was_running = was_running == "true"
         self.code, self.seconds, self.restarts = int(code), int(seconds), int(restarts)
         self.server_restarts = int(os.environ["RUSTERISK_TEST_SERVER_RESTARTS"])
+        self.front = os.environ["RUSTERISK_TEST_FRONT"]
 
     def check(self, restarts=0, of_server=0):
         """of_server: the most that may be."""
@@ -177,6 +183,7 @@ class Ended:
         check(self.server_restarts <= of_server,
               f"Docker has started the server again {self.server_restarts} times. "
               f"At most {of_server} would be right")
+        check(self.front in ("", "healthy 0"), f"the front was {self.front}, and not healthy 0")
         check(self.code == 0, f"when it was told to stop, it ended with code {self.code}")
         check(self.seconds < 5, f"it took {self.seconds} s to stop")
 
@@ -219,13 +226,17 @@ def say(text):
         print(f"{masked(text)}\n", end="", flush=True)
 
 
+def reason(error):
+    return str(error) if isinstance(error, Failed) else f"{type(error).__name__}: {error}"
+
+
 def run(test, function, *args):
     """Run one test, print the result and save it for the summary."""
     started, began = time.monotonic(), time.time()
     try:
         ok, detail = True, function(*args) or ""
     except Exception as e:  # any error is a failed test, not a stopped run
-        ok, detail = False, str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"
+        ok, detail = False, reason(e)
     result = {"test": test, "ok": ok, "detail": detail,
               "seconds": round(time.monotonic() - started, 1), "began": began, "ended": time.time()}
     with _output, open(RESULTS, "a") as f:

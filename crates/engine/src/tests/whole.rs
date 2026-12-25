@@ -32,7 +32,7 @@ struct Office {
 }
 
 /// Every phone has the password that `Phone` knows.
-fn site(revision: u64, numbers: &[&str]) -> Site {
+pub fn site(revision: u64, numbers: &[&str]) -> Site {
     let extensions = numbers.iter().map(|number| {
         let id = DeviceId::parse(&id_of(number)).unwrap();
         let digest = SipDigest::new(&id, &Secret::parse(&password_of(number)).unwrap());
@@ -56,10 +56,10 @@ fn site(revision: u64, numbers: &[&str]) -> Site {
 }
 
 /// Without a site, and with ports that are free.
-fn settings() -> Settings {
-    let (ports, sound_ports) = free_ports(8);
+pub fn settings() -> Settings {
+    let (ports, all) = free_ports(9);
     drop(ports);
-    let free = Socket::bind((HERE, 0)).unwrap();
+    let (first, phone_port) = all.into_inner();
     Settings {
         site_file: None,
         address: Some(HERE),
@@ -68,8 +68,8 @@ fn settings() -> Settings {
         local: vec!["127.0.0.0/8".parse().unwrap()],
         emergency_without_sign_in: true,
         log: "off".parse().unwrap(),
-        phone_port: free.local_addr().unwrap().port(),
-        sound_ports,
+        phone_port,
+        sound_ports: first..=phone_port - 1,
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
@@ -116,6 +116,32 @@ impl Office {
         Self::open_on(threads, disk, time, folder, settings, site, change)
     }
 
+    /// The disk answers only once the other end is gone.
+    fn open_slowly<R: Rules>(
+        patience: Duration,
+        folder: TempDir,
+        settings: Settings,
+        site: Option<Site>,
+        change: impl FnOnce(Exchange) -> R + Send + 'static,
+    ) -> (Self, impl Sized) {
+        let (disk, opening, at_start) = disk::begin(patience);
+        let (answers, waits) = std::sync::mpsc::channel::<()>();
+        let data = folder.path().join("data");
+        let open = move || {
+            let _ = waits.recv();
+            Folder::open(&data)
+        };
+        let run = move || {
+            let opened = opening.run(open, || RELEASE.into());
+            opened.map_err(|InUse| io::Error::other("in use"))
+        };
+        let mut threads = Threads::default();
+        threads.start_unwatched("disk", run).unwrap();
+        let (disk, time) = ((disk, at_start), Duration::ZERO);
+        let office = Self::open_on(threads, disk, time, folder, settings, site, change);
+        (office, answers)
+    }
+
     fn open_on<R: Rules>(
         threads: Threads,
         (disk, at_start): (Disk, AtStart),
@@ -131,9 +157,14 @@ impl Office {
             std::fs::write(&file, serde_json::to_vec(&site).unwrap()).unwrap();
             file
         });
+        // One for the server, if the test does not name another.
+        let socket = match settings.socket.starts_with("/nowhere") {
+            true => folder.path().join("engine.sock"),
+            false => settings.socket.clone(),
+        };
         let settings = Settings {
             site_file,
-            socket: folder.path().join("engine.sock"),
+            socket,
             data: folder.path().join("data"),
             ..settings
         };
@@ -156,7 +187,8 @@ impl Office {
                 socket: engine.socket,
                 ports: engine.ports,
                 link: engine.link,
-                phones: engine.phones,
+                before: engine.before,
+                early: engine.early,
                 disk: engine.disk,
                 journal: engine.journal,
                 used: engine.used,
@@ -273,7 +305,12 @@ fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     let (mut server, _) = office.server();
     assert_eq!(status(&mut server), (vec![], 1));
     let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
-    first.is_refused();
+    // After a refusal some phones wait for long. Without a reply they soon ask again.
+    first.register();
+    for _ in 0..2 {
+        status(&mut server);
+    }
+    first.hears_nothing();
 
     // Everyone begins with a site without phones.
     for (revision, numbers) in [(1, &[][..]), (2, &["101", "102"])] {
@@ -469,6 +506,205 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
     let begin = Instant::now();
     office.close();
     assert!(begin.elapsed() < LONG, "{:?}", begin.elapsed());
+}
+
+/// What comes to the exchange about calls for help.
+#[derive(Debug, PartialEq, Eq)]
+enum Heard {
+    Call,
+    /// So many entries from before the start.
+    Earlier(usize),
+}
+
+struct Hears {
+    exchange: Exchange,
+    heard: std::sync::mpsc::Sender<Heard>,
+}
+
+impl Rules for Hears {
+    fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
+        let heard = match &input {
+            Input::Signal(SignalEvent::Called { .. }) => Some(Heard::Call),
+            Input::Attempts(earlier) => Some(Heard::Earlier(earlier.len())),
+            _ => None,
+        };
+        if let Some(heard) = heard {
+            self.heard.send(heard).unwrap();
+        }
+        self.exchange.handle(now, input, out);
+    }
+
+    fn next_due(&self) -> Option<Duration> {
+        self.exchange.next_due()
+    }
+
+    fn legs(&self, lane: Lane) -> usize {
+        self.exchange.legs(lane)
+    }
+}
+
+/// There is no line, so each call for help has its answer at once.
+fn call_for_help(phone: &mut Phone) {
+    let call = phone.call("000");
+    let refused = phone.expect("SIP/2.0 503");
+    phone.accept_refusal(&call, &refused);
+}
+
+/// With an engine that has written down one call for help, and that has ended.
+fn after_a_call_for_help(settings: &Settings) -> (TempDir, Phone) {
+    let office = Office::open_with(settings.clone(), Some(site(1, &["101"])), |it| it);
+    // Its phones can call when the server can connect.
+    office.server();
+    let mut phone = Phone::new("101", office.phones);
+    call_for_help(&mut phone);
+    (office.close(), phone)
+}
+
+/// Somebody who dials 000, and has only sent the first message.
+struct Caller000 {
+    socket: Socket,
+    message: String,
+}
+
+impl Caller000 {
+    fn new(engine: SocketAddr) -> Self {
+        let socket = Socket::bind((HERE, 0)).unwrap();
+        // So it hears when this machine says that nobody has the port.
+        socket.connect(engine).unwrap();
+        let own = socket.local_addr().unwrap();
+        let message = format!(
+            "INVITE sip:000@{engine} SIP/2.0\r\n\
+             Via: SIP/2.0/UDP {own};branch=z9hG4bKfirst;rport\r\n\
+             Max-Forwards: 70\r\n\
+             From: <sip:visitor@{engine}>;tag=visitor\r\n\
+             To: <sip:000@{engine}>\r\n\
+             Call-ID: first\r\n\
+             CSeq: 1 INVITE\r\n\
+             Contact: <sip:visitor@{own}>\r\n\
+             Content-Length: 0\r\n\r\n"
+        );
+        Self { socket, message }
+    }
+
+    /// Sends it, and gives what comes in this time.
+    fn dial(&self, wait: Duration) -> io::Result<String> {
+        self.socket.send(self.message.as_bytes())?;
+        self.hear(wait)
+    }
+
+    fn hear(&self, wait: Duration) -> io::Result<String> {
+        self.socket.set_read_timeout(Some(wait)).unwrap();
+        let mut bytes = [0; 2000];
+        let length = self.socket.recv(&mut bytes)?;
+        Ok(String::from_utf8(bytes[..length].into()).unwrap())
+    }
+}
+
+/// If the port was shut, this machine would say so, and a phone gives up at once.
+#[test]
+fn whoever_calls_for_help_while_the_disk_does_not_answer_waits_in_the_port() {
+    let settings = settings();
+    let (folder, mut phone) = after_a_call_for_help(&settings);
+    let (heard, hears) = std::sync::mpsc::channel();
+    let with_ears = move |exchange| Hears { exchange, heard };
+    let site = Some(site(1, &["101"]));
+    let patience = 10 * LONG;
+    let (office, answers) = Office::open_slowly(patience, folder, settings, site, with_ears);
+    // As after a power cut, all phones want to sign in first. Together that is more than the port
+    // has room for.
+    let others = Caller000 {
+        message: format!("REGISTER sip:{HERE} SIP/2.0\r\nX: {:01000}\r\n\r\n", 0),
+        ..Caller000::new(office.phones)
+    };
+    let start = Instant::now();
+    loop {
+        let error = others.dial(Duration::from_millis(100)).unwrap_err();
+        if error.kind() != io::ErrorKind::ConnectionRefused {
+            break;
+        }
+        if start.elapsed() > LONG {
+            // An engine that has not got its ports ends once the disk has answered.
+            drop(answers);
+            thread::sleep(LONG / 10);
+            let ended = office.engine.is_finished().then(|| office.engine.join());
+            panic!("the port stays shut: {ended:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    for _ in 0..30 {
+        for _ in 0..10 {
+            others.socket.send(others.message.as_bytes()).unwrap();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let caller = Caller000::new(office.phones);
+    let error = caller.dial(Duration::from_millis(100)).unwrap_err();
+    assert_ne!(error.kind(), io::ErrorKind::ConnectionRefused);
+    // Only its ports are open. Its threads have not begun, and the health check goes by those. The
+    // file of the socket is still there from the engine before, but nobody listens on it.
+    let socket = office.folder.path().join("engine.sock");
+    let error = std::os::unix::net::UnixStream::connect(socket).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+
+    drop(answers);
+    let answer = caller.hear(LONG).unwrap();
+    assert!(answer.starts_with("SIP/2.0 401 "), "{answer}");
+    call_for_help(&mut phone);
+    office.close();
+    let heard: Vec<_> = hears.iter().collect();
+    assert_eq!(heard, [Heard::Earlier(1), Heard::Call]);
+}
+
+#[test]
+fn a_call_for_help_does_not_wait_for_those_from_before_the_start() {
+    let settings = settings();
+    let (folder, mut phone) = after_a_call_for_help(&settings);
+    let (heard, hears) = std::sync::mpsc::channel();
+    let with_ears = move |exchange| Hears { exchange, heard };
+    let site = Some(site(1, &["101"]));
+    let patience = Duration::from_millis(50);
+    let (office, answers) = Office::open_slowly(patience, folder, settings, site, with_ears);
+    office.server();
+    call_for_help(&mut phone);
+    assert_eq!(hears.recv_timeout(LONG), Ok(Heard::Call));
+    assert!(hears.try_recv().is_err());
+    // They come once the disk has said what is on it.
+    drop(answers);
+    assert_eq!(hears.recv_timeout(2 * LONG), Ok(Heard::Earlier(1)));
+    office.close();
+}
+
+/// The first one may have the calls of these phones, and knows who they are. It has the server as
+/// well, also for the next time that it connects.
+#[test]
+fn a_second_engine_with_the_same_folder_answers_nobody() {
+    let first = Office::open(Some(site(1, &["101"])));
+    first.server();
+    let data = first.folder.path().join("data");
+    let settings = Settings {
+        socket: first.folder.path().join("engine.sock"),
+        ..settings()
+    };
+    for _ in 0..5 {
+        let mut threads = Threads::default();
+        let disk = threads.start_disk(data.clone()).unwrap();
+        let (folder, site) = (TempDir::new().unwrap(), Some(site(1, &["101"])));
+        let time = Duration::ZERO;
+        let settings = settings.clone();
+        let second = Office::open_on(threads, disk, time, folder, settings, site, |it| it);
+        let caller = Caller000::new(second.phones);
+        while !second.engine.is_finished() {
+            let answer = caller.dial(Duration::from_millis(1));
+            assert!(answer.is_err(), "{answer:?}");
+        }
+        assert!(caller.dial(Duration::from_millis(50)).is_err());
+        let error = second.engine.join().unwrap().unwrap_err();
+        let is_in_use = matches!(error, EngineError::Start(StartError::InUse(_)));
+        assert!(is_in_use, "{error}");
+        let (_server, hello) = first.server();
+        assert!(matches!(hello, Some(Event::Hello { .. })), "{hello:?}");
+    }
+    first.close();
 }
 
 #[test]
@@ -883,7 +1119,8 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_hangs() {
     // Nobody has noticed it by then, so this call is taken in, and nobody hears of it.
     thread::sleep(Duration::from_secs(2));
     fourth.call("000");
-    fourth.expect("SIP/2.0 500");
+    // With any other code, some phones hold back the next call for help.
+    fourth.expect("SIP/2.0 503");
     third.expect("SIP/2.0 500");
     first.is_hung_up();
     second.is_hung_up();

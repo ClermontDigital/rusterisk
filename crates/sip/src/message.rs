@@ -9,7 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-use types::{Dialled, Sdp};
+use types::{Dialled, Sdp, limits};
 
 /// How many values `Via` and `Record-Route` can have. Each one is a machine on the way, and in an
 /// office there is hardly ever one.
@@ -131,13 +131,8 @@ impl Headers {
                 value.push(' ');
                 value.push_str(line.trim_matches(is_space));
             } else {
-                let (name, value) = line.split_once(':')?;
-                let name = name.trim_end_matches(is_space);
-                if !is_token(name) {
-                    return None;
-                }
-                let value = value.trim_matches(is_space).to_owned();
-                headers.push((Name::read(name), value));
+                let (name, value) = read_header(line)?;
+                headers.push((Name::read(name), value.to_owned()));
             }
         }
         let known = headers.into_iter().filter_map(|(name, value)| {
@@ -196,6 +191,13 @@ impl Headers {
             None => Content::Other(sdp_among_parts(kind, &body)),
         }
     }
+}
+
+/// The name and the value in a line that is a header.
+fn read_header(line: &str) -> Option<(&str, &str)> {
+    let (name, value) = line.split_once(':')?;
+    let name = name.trim_end_matches(is_space);
+    is_token(name).then(|| (name, value.trim_matches(is_space)))
 }
 
 /// Whether this value of `Content-Type` means a description of sound.
@@ -367,9 +369,42 @@ pub fn seems_for_help(bytes: &[u8]) -> bool {
     if let Some(uri) = Uri::read(address) {
         return uri.is_for_help();
     }
-    let (_, rest) = address.split_once(':').unwrap_or_default();
-    let user = rest.split(['@', ':', ';', '?', '>']).next();
-    is_number_for_help(user.unwrap_or_default())
+    // Also without `sip:` in front.
+    let address = address.trim_start_matches('<');
+    let behind_colon = address.split_once(':').map(|(_, rest)| rest);
+    let texts = [Some(address), behind_colon];
+    texts.into_iter().flatten().any(|text| {
+        let user = text.split(['@', ':', ';', '?', '>']).next();
+        is_number_for_help(user.unwrap_or_default())
+    })
+}
+
+/// How to answer a request that cannot be read. It takes what there is: a line that is no header is
+/// left out, and so is everything beyond the limits for a message. `None` if the rest does not say
+/// who has sent what.
+pub fn whom_to_tell(bytes: &[u8], source: Option<SocketAddr>) -> Option<Echo> {
+    let start = bytes
+        .iter()
+        .position(|byte| !matches!(byte, b'\r' | b'\n'))?;
+    let message = bytes.get(start..)?;
+    let message = message.get(..limits::SIP_BYTES_UDP).unwrap_or(message);
+    let text = String::from_utf8_lossy(message).replace(char::REPLACEMENT_CHARACTER, "?");
+    // What comes after the last end of a line may be only a part of one.
+    let (lines, _) = text.rsplit_once('\n')?;
+    let lines = lines.split('\n').map(|line| line.trim_end_matches('\r'));
+    let head = lines.skip(1).take_while(|line| !line.is_empty());
+    let mut headers = 0;
+    let mut is_taken = false;
+    let taken = head.filter(|line| {
+        // One that begins with a space belongs to the one before it, whatever became of that.
+        if !line.starts_with(is_space) {
+            headers += 1;
+            is_taken = headers <= limits::SIP_HEADERS && read_header(line).is_some();
+        }
+        is_taken
+    });
+    let (_, echo) = Echo::read(&Headers::read(taken)?, source, bytes.len())?;
+    Some(echo)
 }
 
 /// `source` is where the message really came from. The reply names it.

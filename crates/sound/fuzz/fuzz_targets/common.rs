@@ -204,7 +204,7 @@ impl Stream {
             _ => usize::from(said[said.len() - 1]),
         };
         let all = &said[..said.len() - padding];
-        assert!(all.ends_with(&heard[12..]), "it is other sound");
+        assert!(ends_with(all, &heard[12..]), "it is other sound");
 
         let (theirs, ours) = (number(said), number(heard));
         assert!(!self.used.contains(&ours), "the number {ours} came twice");
@@ -267,6 +267,28 @@ impl Stream {
         let ours = *self.source.get_or_insert(source);
         assert_eq!(source, ours, "it has another source");
     }
+}
+
+/// Whether this is the end of it, as it is or from one kind of G.711 to the other.
+fn ends_with(said: &[u8], heard: &[u8]) -> bool {
+    let said = &said[said.len() - heard.len()..];
+    let pairs = || said.iter().zip(heard);
+    said == heard
+        || pairs().all(|(said, heard)| is_alike(*said, *heard))
+        || pairs().all(|(said, heard)| is_alike(*heard, *said))
+}
+
+/// Both are as loud as each other, as far as the steps of the two allow, and on the same side.
+fn is_alike(a_law: u8, u_law: u8) -> bool {
+    let (a, u) = (a_law ^ 0x55, !u_law);
+    let (segment, step) = (a >> 4 & 7, u32::from(a & 15));
+    let a_size = match segment {
+        0 => 4 * step + 2,
+        _ => (4 * step + 66) << (segment - 1),
+    };
+    let u_size = ((2 * u32::from(u & 15) + 33) << (u >> 4 & 7)) - 33;
+    let is_same_side = (a_law ^ u_law) & 0x80 == 0;
+    is_same_side && a_size.abs_diff(u_size) <= (u_size + 33) / 16
 }
 
 fn number(packet: &[u8]) -> u16 {
