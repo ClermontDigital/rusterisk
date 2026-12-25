@@ -19,6 +19,7 @@ mod rounds;
 mod strangers;
 mod unread;
 mod upkeep;
+mod whereabouts;
 
 use std::{
     collections::{BTreeSet, VecDeque},
