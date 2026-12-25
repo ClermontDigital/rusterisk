@@ -1,4 +1,5 @@
-//! Lines to the outside. No engine uses them yet, so nothing here may say that one works.
+//! Lines to the outside, most of them with an engine from before it knew of lines. Nothing here may
+//! say that one works.
 
 use rusterisk_server::{
     config::{Config, MOST_MINUTES},
