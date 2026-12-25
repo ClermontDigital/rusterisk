@@ -459,6 +459,7 @@ impl Engine<Exchange, Sip, Sound> {
                     .chain(about_networks.map(Box::from))
                     .collect(),
                 is_shut,
+                without_sign_in: settings.without_sign_in(),
             },
             before: found.before,
             journal: Journal::new(book, disk.clone()),
