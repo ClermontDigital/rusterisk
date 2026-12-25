@@ -111,8 +111,10 @@ pub struct Leg {
     cancel: Cancel,
     /// Whether the exchange has heard that it rings.
     has_rung: bool,
-    /// The last sound that it has offered while it rang, as a digest.
+    /// The last sound that the exchange has heard of while it rang, as a digest.
     early: Option<[u8; 32]>,
+    /// How many of those there were.
+    sounds: usize,
     acks: Vec<Ack>,
     /// `BYE`, `CANCEL` and `OPTIONS` that nobody has answered yet.
     requests: Vec<RequestSent>,
@@ -266,6 +268,7 @@ impl Leg {
             cancel: Cancel::No,
             has_rung: false,
             early: None,
+            sounds: 0,
             acks: Vec::new(),
             requests: Vec::new(),
             must_ask: false,
@@ -885,15 +888,17 @@ impl Leg {
     }
 
     /// It can say so as often as it likes. The exchange hears of the first time, and of each new
-    /// sound.
+    /// sound, but not without end: two in turn are new each time.
     fn has_said_that_it_rings(&mut self, early: Option<Sdp>, cx: &mut Context<'_>) {
         let digest = |sdp: &Sdp| -> [u8; 32] { Sha256::digest(sdp.as_str()).into() };
         let sound = early.as_ref().map(digest);
         let is_new = sound.is_some() && sound != self.early;
-        if self.has_rung && !is_new {
+        let has_room = self.sounds < limits::SOUNDS_BEFORE_ANSWER;
+        if self.has_rung && !(is_new && has_room) {
             return;
         }
         self.has_rung = true;
+        self.sounds = self.sounds.saturating_add(sound.is_some().into());
         self.early = sound;
         let leg = self.id;
         cx.out.events.push(SignalEvent::Rings { leg, early });

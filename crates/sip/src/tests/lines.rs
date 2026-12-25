@@ -409,6 +409,34 @@ fn the_exchange_hears_only_what_is_new_about_the_ringing() {
     }
 }
 
+/// Each one is work for the exchange and for the sound. Whatever was said before, the one of the
+/// answer counts.
+#[test]
+fn only_so_many_sounds_are_told_before_the_answer() {
+    for rings_first in [false, true] {
+        let (mut world, leg) = (world(vec![line()]), urgent(1));
+        call_out(&mut world, leg, 1, help("000"));
+        let invite = world.got_one(PROVIDER, "INVITE");
+        if rings_first {
+            world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
+            assert_eq!(world.event(), SignalEvent::Rings { leg, early: None });
+        }
+        for n in 0..1000 {
+            let body = if n % 2 == 0 { OFFER } else { ANSWER };
+            world.send(PROVIDER, &invite.reply("183 Progress", "p", body));
+            let rings = SignalEvent::Rings {
+                leg,
+                early: Some(sdp(body)),
+            };
+            let is_told = n < limits::SOUNDS_BEFORE_ANSWER;
+            world.events(&Vec::from_iter(is_told.then_some(rings)));
+        }
+        world.send(PROVIDER, &invite.reply("200 OK", "p", OFFER));
+        let sdp = Some(sdp(OFFER));
+        assert_eq!(world.event(), SignalEvent::Answered { leg, sdp });
+    }
+}
+
 // Which address of ours somebody is told.
 
 /// A call to somebody with everything that can happen in it, and all that we have written.
