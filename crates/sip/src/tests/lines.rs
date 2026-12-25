@@ -306,34 +306,62 @@ fn a_call_for_help_that_is_given_up_does_not_go_out_again() {
     world.got_one(PROVIDER, "CANCEL");
 }
 
+/// Calls somebody on the line, who says nothing for so long that the call ends by itself.
+fn run_out(leg: LegId, called: ToSend) -> (World, Got) {
+    let mut world = world(vec![line()]);
+    call_out(&mut world, leg, 1, called);
+    let invite = world.got_one(PROVIDER, "INVITE");
+    world.wait(32.0);
+    world.packets.clear();
+    let (code, why) = (0, Refusal::NoReply);
+    assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
+    (world, invite)
+}
+
+/// Whether we have ended it, or it has ended by itself.
 #[test]
 fn a_line_that_replies_late_is_told_that_the_call_is_over() {
-    for status in ["100 Trying", "180 Ringing", "183 Session Progress"] {
-        let (mut world, invite) = given_up();
-        world.wait(20.0);
-        world.send(PROVIDER, &invite.reply(status, "p", ""));
-        let cancel = world.got_one(PROVIDER, "CANCEL");
-        assert_eq!(cancel.header("Via"), invite.header("Via"));
-        world.send(PROVIDER, &cancel.reply("200 OK", "p", ""));
-        let ended = invite.reply("487 Request Terminated", "p", "");
-        world.send(PROVIDER, &ended);
-        world.got_one(PROVIDER, "ACK");
-        world.wait(60.0);
-        world.nothing_went_out();
-        world.no_event();
-        world.no_leg_is_left();
+    let ends: [(fn() -> (World, Got), f64); 3] = [
+        (given_up, 20.0),
+        // The last copy has gone out half a second before the end.
+        (|| run_out(urgent(1), help("000")), 0.4),
+        (|| run_out(leg(1), mobile()), 0.4),
+    ];
+    for (ended, wait) in ends {
+        for status in [
+            "100 Trying",
+            "180 Ringing",
+            "183 Session Progress",
+            "200 OK",
+            "486 Busy Here",
+        ] {
+            let (mut world, invite) = ended();
+            world.wait(wait);
+            let body = if status == "200 OK" { ANSWER } else { "" };
+            world.send(PROVIDER, &invite.reply(status, "p", body));
+            match status {
+                "200 OK" => {
+                    let bye = world.got_all(PROVIDER, &["ACK", "BYE"]).remove(1);
+                    world.send(PROVIDER, &bye.reply("200 OK", "p", ""));
+                }
+                "486 Busy Here" => {
+                    world.got_one(PROVIDER, "ACK");
+                }
+                _ => {
+                    let cancel = world.got_one(PROVIDER, "CANCEL");
+                    assert_eq!(cancel.header("Via"), invite.header("Via"));
+                    world.send(PROVIDER, &cancel.reply("200 OK", "p", ""));
+                    let ended = invite.reply("487 Request Terminated", "p", "");
+                    world.send(PROVIDER, &ended);
+                    world.got_one(PROVIDER, "ACK");
+                }
+            }
+            world.wait(60.0);
+            world.nothing_went_out();
+            world.no_event();
+            world.no_leg_is_left();
+        }
     }
-    let (mut world, invite) = given_up();
-    world.wait(20.0);
-    world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
-    let [_, bye] = &world.got_all(PROVIDER, &["ACK", "BYE"])[..] else {
-        panic!("not two");
-    };
-    world.send(PROVIDER, &bye.reply("200 OK", "p", ""));
-    world.wait(60.0);
-    world.nothing_went_out();
-    world.no_event();
-    world.no_leg_is_left();
 }
 
 // Which address of ours somebody is told.

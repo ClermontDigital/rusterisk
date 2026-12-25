@@ -476,10 +476,13 @@ fn a_phone_that_says_nothing() {
     let (code, why) = (0, Refusal::NoReply);
     assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
     // It wakes up after all.
+    world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+    let cancel = world.got_one(BEN_AT, "CANCEL");
+    assert!(cancel.all("Reason").is_empty());
+    world.send(BEN_AT, &cancel.reply("200 OK", "ben", ""));
+    // Somebody has picked up at the same moment.
     world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
-    let got = world.got(BEN_AT);
-    let got: Vec<&str> = got.iter().map(Got::what).collect();
-    assert_eq!(got, ["ACK", "BYE"]);
+    world.got_all(BEN_AT, &["ACK", "BYE"]);
     world.no_event();
 }
 

@@ -991,6 +991,10 @@ impl Leg {
         let Some(id) = self.rounds.now else {
             let (leg, code, why) = (self.id, 0, Refusal::NoReply);
             self.close(Some(SignalEvent::Refused { leg, code, why }), cx);
+            // Its reply may be on its way.
+            if self.cancel == Cancel::No {
+                self.cancel = Cancel::Wanted { reason: None };
+            }
             return;
         };
         self.all_rejected(id, Rejection::NoReply, cx);
