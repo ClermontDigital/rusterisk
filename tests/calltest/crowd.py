@@ -17,6 +17,7 @@ import time
 
 from .office import NAME, as_a_browser
 from .results import WORK
+from .site import has_a_way_out
 
 # As in src/limits.rs of crates/front: the places after a handshake and those before it, and what one
 # may send before it has finished.
@@ -96,6 +97,7 @@ def fill(them, number, kind, *where):
 
 
 def main():
+    assert not has_a_way_out(), "this network has a way to others"
     front, path, unfinished, number, all_of_us = *sys.argv[1:3], *map(int, sys.argv[3:])
     browsers, strangers, turn = [], [], None
     with open(f"{WORK}/crowd-{number}", "w", buffering=1) as f:
