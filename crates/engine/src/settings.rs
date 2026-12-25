@@ -843,11 +843,7 @@ mod tests {
                 "\n  extension b60e3a5d18c7429f9e02d47f6a1c8b35: Each extension",
             ),
             ("\"format\": 1,", "\"format\": 2,", "\n  site: The format"),
-            (
-                "\"revision\": 7",
-                "\"revision\": 0",
-                "what was left of another one",
-            ),
+            ("\"revision\": 7", "\"revision\": 0", "has to be 1 or more"),
         ] {
             let json = EXAMPLE.replacen(from, to, 1);
             let error = read(&json).unwrap_err();

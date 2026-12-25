@@ -638,7 +638,7 @@ impl<F: Files> Kept<F> {
     /// While there is only a small site or none, one that has failed may work now.
     fn plan(&mut self, now: Duration) {
         let in_use = self.in_use.as_ref();
-        self.has_phones = in_use.is_some_and(|it| !it.is_rest() || has_phones(&it.site));
+        self.has_phones = in_use.is_some_and(|it| !it.site.nobody_can_sign_in());
         let has_most = in_use.is_some_and(|it| !it.source.is_small());
         self.can_try = false;
         let has_small = self.has_small_again();
