@@ -40,6 +40,9 @@ socket.on("close", () => {
 });
 "#;
 
+/// How long everything has to be open before the engine counts as healthy.
+const LONG_ENOUGH: Duration = Duration::from_secs(10);
+
 /// What Linux calls a disk in memory.
 const IN_MEMORY: &str = "1021994";
 
@@ -99,6 +102,28 @@ fn well(args: &[&str]) -> String {
     let (is_well, said) = docker(args);
     assert!(is_well, "{args:?}: {said}");
     said
+}
+
+/// What Docker thinks of it, by the health check of the image.
+fn health(name: &str) -> String {
+    well(&["inspect", "--format", "{{.State.Health.Status}}", name])
+}
+
+/// The same question by hand, and as somebody else.
+fn ask_it(name: &str) -> (bool, String) {
+    let who = ["exec", "--user", "65534:65534", name];
+    let what = ["/rusterisk-engine", "healthcheck"];
+    docker(&[&who[..], &what].concat())
+}
+
+/// It becomes so by itself, and Docker looks once a second.
+fn wait_until_healthy(name: &str) {
+    let start = Instant::now();
+    while health(name) != "healthy" {
+        let is_late = start.elapsed() > LONG_ENOUGH + LONG;
+        assert!(!is_late, "it is never healthy: {:?}", ask_it(name));
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Runs a program in a container, and gives what it says. What Docker says itself, such as that it
@@ -428,9 +453,16 @@ fn the_container_can_do_no_more_than_it_has_to() {
     let mode = well(&["inspect", "--format", mode, &name]);
     assert_ne!(mode, "non-blocking");
 
-    // Without a network, there is no address that phones could be told. It waits for one.
+    // Without a network, there is no address that phones could be told. It waits for one. However
+    // long that takes, it does not work until then.
     let alone = Alone::start(&container, &[]);
     alone.wait_until("RUSTERISK_ADDRESS");
+    std::thread::sleep(LONG_ENOUGH + Duration::from_secs(2));
+    let not_open = "process 1 has no exchange thread";
+    let (works, said) = ask_it(&alone.0);
+    assert!(!works && said.contains(not_open), "{said}");
+    assert_eq!(health(&alone.0), "starting");
+    let start = Instant::now();
     well(&["network", "disconnect", "none", &alone.0]);
     well(&["network", "connect", "bridge", &alone.0]);
     // With another address, phones could sign in and would hear nothing. In all other tests of
@@ -439,6 +471,22 @@ fn the_container_can_do_no_more_than_it_has_to() {
     let address = well(&["inspect", "--format", address, &alone.0]);
     alone.wait_until(&format!("address={address}:5060"));
     alone.wait_until("ready for calls");
+    let (works, said) = ask_it(&alone.0);
+    let too_new = "thread has been running for less than 10 seconds";
+    assert!(!works && said.contains(too_new), "{said}");
+    wait_until_healthy(&alone.0);
+    // The kernel counts in hundredths of a second.
+    let time = start.elapsed() + Duration::from_millis(10);
+    assert!(time >= LONG_ENOUGH, "healthy after {time:?}");
+    assert_eq!(ask_it(&alone.0), (true, String::new()));
+    drop(alone);
+
+    // With another program as process 1, nobody can tell. That does not count as well.
+    let how = ["--init", "--env", "RUSTERISK_ADDRESS=127.0.0.1"];
+    let alone = Alone::start(&container, &how);
+    alone.wait_until("ready for calls");
+    let (works, said) = ask_it(&alone.0);
+    assert!(!works && said.contains(not_open), "{said}");
     drop(alone);
 
     // Only the engine can read what it keeps, and no other engine can use it.
@@ -469,6 +517,9 @@ fn the_container_can_do_no_more_than_it_has_to() {
         let said = container.visit(other);
         assert_eq!(said, format!("{of_the_engine} nothing"), "{other}");
     }
+
+    // So it is process 1: compose.yaml has neither "init: true" nor "pid: host".
+    wait_until_healthy(&name);
 
     // The next engine lets the server in as well. The journal goes on.
     container.compose(&["restart"]);
