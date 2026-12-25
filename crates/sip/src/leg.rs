@@ -20,6 +20,7 @@ use crate::{
     dialog::{Ack, Dialog, branch, contact},
     leg::rounds::Rounds,
     message::{ALLOW, Draft, Method, Request, Response},
+    pace::Pace,
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key, RequestSent, Step},
     whose::Whose,
 };
@@ -81,6 +82,8 @@ pub struct Leg {
     pub path: Path,
     /// With whom it counts, if a phone calls for help.
     pub whose: Option<Whose>,
+    /// What it has asked for, if no device counts that.
+    pub asks: Pace,
     /// Ours, and no other leg has it.
     pub tag: Box<str>,
     /// Of the last `INVITE` that came from the phone.
@@ -216,6 +219,7 @@ impl Leg {
             peer,
             path,
             whose: None,
+            asks: Pace::default(),
             tag,
             key: None,
             began,
@@ -318,7 +322,7 @@ impl Leg {
         };
         let acks: usize = self.acks.iter().map(ack).sum();
         let requests: usize = self.requests.iter().map(RequestSent::bytes).sum();
-        let own = size_of::<Self>() + 2 * self.tag.len();
+        let own = size_of::<Self>() + 2 * self.tag.len() + self.asks.bytes();
         own + self.dialog.bytes() + invite + self.rounds.bytes() + acks + requests
     }
 
@@ -384,7 +388,7 @@ impl Leg {
         self.close(None, cx);
         match before {
             State::Ringing => match &self.invite {
-                Invite::Received(_) => self.say_no(code_for(why), cx),
+                Invite::Received(_) => self.say_no(code_for(why, self.id.lane), cx),
                 Invite::Sent(_) => self.take_back(why, cx),
             },
             State::Talking => self.end_talk(cx),
@@ -928,8 +932,13 @@ fn named(draft: Draft, record: Option<RecordId>) -> Draft {
     }
 }
 
-/// What a caller is told whom nobody has answered.
-fn code_for(why: Cause) -> u16 {
+/// What a caller is told whom nobody has answered. Whoever calls for help always gets 503, and can
+/// try another way then. Other codes say that it is no use, or when to try again, and a phone may
+/// hold back the next call for help until then.
+pub fn code_for(why: Cause, lane: Lane) -> u16 {
+    if lane == Lane::Emergency {
+        return 503;
+    }
     match why {
         Cause::NotFound => 404,
         Cause::Busy => 486,

@@ -2,7 +2,7 @@
 # NOT FOR USE YET: this has never run with the real server and the real engine.
 # ./back-server           As root. While a new server is on trial. After a stop it can be run again.
 # ./back-server restore   After the pages were open. They then stay shut until "restored" has run.
-set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; how=${1:-}
+set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; how=${1:-}; unset "${!RUSTERISK_@}" "${!COMPOSE_@}"; export COMPOSE_FILE=compose.yaml     # of what the shell says, no setting counts and nothing about Compose: only compose.yaml and .env do
 lock() { if ! { exec 9< . && flock -n 9; }; then echo 'Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine, or a docker command that one of them has started. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says. If that window is gone, its docker command is over within 3 minutes as a rule: then type this again.'; exit 1; fi; }
 lock          # one of the three at a time, by a lock on this folder. It ends with this script and with the docker command that it has started. So after a KILL of the script alone it lasts until that command is over: 3 minutes for up
 unset ENGINE_IMAGE PHONES_IMAGE WEB_IMAGE SERVER_IMAGE CERTIFICATES_IMAGE     # they would beat .env
@@ -21,7 +21,7 @@ if test "$how" = restore && ! ours; then
   test -s "$copies/before.db"; test -s "$copies/image"
   if grep -qxFf "$copies/image" .env; then next='Nothing was changed. The update never started its server, so there is nothing to put back: .env names the old image, and the data is as it was. If the server is only stopped: docker compose restart --no-deps -t 30 server'; false; fi
   next='Nothing was changed.'; when=$(date -r "$copies/before.db"); flock -u 9          # not while a person is asked: a question that somebody has forgotten holds up nobody
-  began=$SECONDS; read -t 300 -rp "This puts back the data of $when, from before the last update. What people did since then is set aside. Type yes: " answer || { test $((SECONDS - began)) -lt 300 || next='Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'; false; }; test "$answer" = yes
+  began=$SECONDS; read -t 300 -rp "This puts back the data of $when, from before the last update. What people did since then is set aside. Type yes: " answer || { test ! -t 0 || echo >&2; test $((SECONDS - began)) -lt 300 || next='Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'; false; }; test "$answer" = yes
   lock; next='Nothing was changed. The trial or the copy from before the update is not as it was at the question. Begin again, so that the question says what is so now.'; ! ours || false; test -s "$copies/before.db"; test -s "$copies/image"; test "$(date -r "$copies/before.db")" = "$when"; ! grep -qxFf "$copies/image" .env || false
   next=$again
   docker compose rm -sf server
