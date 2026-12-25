@@ -358,6 +358,7 @@ test("an invitation waits", async () => {
   assert.ok(page.dialog());
   making.release();
   await page.sees("the-setup-code");
+  assert.ok(page.says("change your password. That cancels it."));
   await tryToLoseIt(page);
   assert.ok(page.says("the-setup-code"));
 });
