@@ -654,6 +654,15 @@ fn says(why: Cause) -> u8 {
         Cause::NoCodec => 3,
         Cause::Broken | Cause::HungUp => 2,
         Cause::NoAnswer | Cause::Full => 1,
-        _ => 0,
+        Cause::NotFound
+        | Cause::Offline
+        | Cause::DeviceFull
+        | Cause::NotAllowed
+        | Cause::AnsweredElsewhere
+        | Cause::TooLong
+        | Cause::NoTrunk
+        | Cause::DeviceRemoved
+        | Cause::LimitReached
+        | Cause::MadeRoom => 0,
     }
 }
