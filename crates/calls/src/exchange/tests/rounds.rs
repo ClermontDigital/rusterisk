@@ -87,7 +87,7 @@ impl Bench {
         self.signal(SignalEvent::Rejected { leg, id, why })
     }
 
-    fn unusable(&mut self, leg: LegId, id: OfferId) -> Vec<Output> {
+    pub(super) fn unusable(&mut self, leg: LegId, id: OfferId) -> Vec<Output> {
         let why = Unusable::NoCommonCodec;
         self.sound(SoundEvent::Unusable { leg, id, why })
     }

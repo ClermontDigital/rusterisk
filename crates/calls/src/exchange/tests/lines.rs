@@ -189,11 +189,6 @@ impl Bench {
         self.sound(SoundEvent::Agreed { leg, id: U0 })
     }
 
-    fn unusable(&mut self, leg: LegId) -> Vec<Output> {
-        let (id, why) = (U0, Unusable::NoCommonCodec);
-        self.sound(SoundEvent::Unusable { leg, id, why })
-    }
-
     fn fails(&mut self, leg: LegId) -> Vec<Output> {
         self.sound(SoundEvent::Failed { leg })
     }
@@ -394,11 +389,11 @@ fn a_line_that_has_said_something_good_before_a_useless_answer_is_connected() {
         let out = bench.answer(ONE);
         assert_eq!(out.last(), Some(&makes_answer(Some(ONE))));
         if is_useless_first {
-            assert_eq!(bench.unusable(ONE), []);
+            assert_eq!(bench.unusable(ONE, U0), []);
         }
         assert!(bench.ours(HELP, T0).contains(&joins(ONE)));
         if !is_useless_first {
-            assert_eq!(bench.unusable(ONE), []);
+            assert_eq!(bench.unusable(ONE, U0), []);
         }
         assert_eq!(bench.wait(5 * 3600), []);
         bench.ends_with(ONE);
@@ -424,7 +419,7 @@ fn a_line_whose_sound_is_of_no_use_leaves_its_place_to_the_next_one() {
     };
     let useless: Act = |bench| {
         bench.answer(ONE);
-        bench.unusable(ONE)
+        bench.unusable(ONE, U0)
     };
     let fails: Act = |bench| {
         bench.answer(ONE);
