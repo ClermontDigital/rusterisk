@@ -40,7 +40,8 @@ pub enum SoundOrder {
         id: OfferId,
         like: Option<LegId>,
     },
-    /// A `MakeAnswer` for the round that has just been `Unusable` means nothing.
+    /// A `MakeAnswer` for the round that has just been `Unusable` means nothing, unless both had
+    /// agreed in it before.
     MakeAnswer {
         leg: LegId,
         id: OfferId,
