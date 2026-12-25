@@ -1906,6 +1906,11 @@ if [ "$part" = compose ]; then
     '644 0 the-same'
   want 'and systemd runs it before Docker' \
     "$(systemctl show --property Before --value rusterisk-machine.service | tr ' ' '\n' | grep -c '^docker.service$')" 1
+  # The setting of the system, put where the guide puts it.
+  install -m 0644 "$from/machine/sysctl.conf" /etc/sysctl.d/rusterisk.conf
+  want 'the system takes the file for sysctl, so that the engine gets the buffer for sending that it asks for' \
+    "$(sysctl -p /etc/sysctl.d/rusterisk.conf 2>&1 | tr '\n' ' ')$(sysctl -n net.core.wmem_max 2>&1)" \
+    'net.core.wmem_max = 1048576 1048576'
 
   section 'What Compose reads from the compose file of an installation'
   fresh

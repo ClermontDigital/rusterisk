@@ -258,7 +258,7 @@ ADDRESS is the address of this repository, which the button "Code" on its page s
     ls deploy/machine
 
 The first says that commit, or today the newest one on the page of the repository. The second
-names `daemon.json`, `machine-id`, `rusterisk-machine.service` and `rusterisk.conf`.
+names `daemon.json`, `machine-id`, `rusterisk-machine.service`, `rusterisk.conf` and `sysctl.conf`.
 
 ### 4.5 Containers that go on while Docker starts again
 
@@ -330,6 +330,20 @@ The server knows by it when its data has come from another machine.
 
 The first says `active`. The second shows one line of letters, digits and hyphens, and not
 `none`. Nobody ever writes or copies that file by hand.
+
+### 4.8 A setting for the engine
+
+So that the engine gets the buffer for sending that it asks for:
+
+    cd /root/rusterisk
+    install -m 0644 deploy/machine/sysctl.conf /etc/sysctl.d/rusterisk.conf
+    sysctl -p /etc/sysctl.d/rusterisk.conf
+
+**Look:**
+
+    sysctl net.core.wmem_max
+
+It says `net.core.wmem_max = 1048576`.
 
 ## 5. The files of the installation
 
