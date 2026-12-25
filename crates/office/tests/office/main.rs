@@ -7,4 +7,5 @@ mod common;
 mod homes;
 mod odd;
 mod rounds;
+mod small_site;
 mod strangers;
