@@ -2,7 +2,7 @@
 
 use types::limits::{QUIET_BEFORE_ASKING, SILENCE_BEFORE_SENTENCE};
 
-use super::{clips::in_a_row, *};
+use super::{clips::in_a_row, ways::any_report, *};
 use crate::clip::{bytes, recording, silence};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -141,6 +141,16 @@ impl Outside {
     fn to(&mut self) -> Option<String> {
         self.passed_on(10000, A_AT)
     }
+
+    /// The next report for the line.
+    fn report(&mut self) -> Packet {
+        loop {
+            let mut packets = self.bench.report().into_iter();
+            if let Some(report) = packets.find(|(port, ..)| *port == 10003) {
+                break report;
+            }
+        }
+    }
 }
 
 #[test]
@@ -179,6 +189,35 @@ fn a_line_is_heard_from_its_networks_and_nowhere_else() {
         assert!(!call.is_heard(ELSEWHERE_AT));
         assert!(!call.is_heard("203.0.113.6:9000"));
         assert_eq!(call.to().unwrap(), LINE_AT);
+    }
+}
+
+/// Another one can be there first: a late stream of an older call of this provider, or a forged one.
+#[test]
+fn the_place_that_a_line_has_named_takes_over_at_any_time() {
+    let [stray, its_reports, nobody] = [7000, 7001, 7002].map(|port| format!("{LINE_IP}:{port}"));
+    let ringing = sdp(LINE_IP, 9000, "8");
+    for is_emergency in [false, true] {
+        let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
+        call.answers(&ringing);
+        // Two seconds of it.
+        for _ in 0..100 {
+            assert!(call.is_heard(&stray));
+            call.bench.packet(10003, &its_reports, &any_report());
+        }
+        assert_eq!(call.to().unwrap(), stray);
+        assert_eq!(call.report().1.to_string(), its_reports);
+        // Now somebody answers, and the line says the same as when it rang.
+        call.answers(&ringing);
+        call.bench.make_answer(A, B);
+        assert!(!call.is_heard(&nobody));
+        assert!(call.is_heard(LINE_AT));
+        assert_eq!(call.to().unwrap(), LINE_AT);
+        assert!(!call.is_heard(&stray));
+        let reports = format!("{LINE_IP}:9001");
+        call.bench.packet(10003, &reports, &any_report());
+        call.bench.packet(10003, &its_reports, &any_report());
+        assert_eq!(call.report().1.to_string(), reports);
     }
 }
 
@@ -479,12 +518,7 @@ fn a_key_stops_the_silence_as_well() {
 #[test]
 fn a_line_gets_reports_before_the_phone_has_said_anything() {
     let mut call = Outside::new(false, LINE_IP);
-    let (_, to, report) = loop {
-        let packets = call.bench.report();
-        if let Some(report) = packets.into_iter().find(|(port, ..)| *port == 10003) {
-            break report;
-        }
-    };
+    let (_, to, report) = call.report();
     assert_eq!(to.to_string(), "203.0.113.5:9001");
     // It says how much we have sent.
     assert_eq!(report[1], 200);
