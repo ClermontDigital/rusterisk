@@ -453,6 +453,23 @@ fn a_phone_gives_up_its_keys_when_the_line_goes_on_without_them() {
     }
 }
 
+/// The other way round nobody needs that, and a provider that gets a new offer can hang up.
+#[test]
+fn a_line_is_not_asked_when_the_phone_goes_on_without_keys() {
+    for is_emergency in [false, true] {
+        let mut call = Outside::new(is_emergency, LINE_IP);
+        for (n, more) in [(1, "a=sendonly\r\n"), (2, "")] {
+            let offer = sdp(A_IP, 5004, "8") + more;
+            assert_eq!(call.bench.order(take_offer(A, their(n), &offer)), []);
+            let (leg, id) = (B, our(n));
+            let events = call.bench.order(make(leg, id, Some(A)));
+            assert_eq!(events, [SoundEvent::NoNews { leg, id }], "{more}");
+            call.bench.ours(A, their(n), Some(B));
+        }
+        assert_eq!(call.to().unwrap(), LINE_AT);
+    }
+}
+
 /// Of what is sent to the line. The first one comes after a pause of this length.
 fn after_a_pause(heard: &[Heard], last: &Heard, pause: Duration) {
     let first = &heard[0];
