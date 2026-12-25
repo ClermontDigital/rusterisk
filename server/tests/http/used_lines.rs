@@ -91,15 +91,15 @@ pub fn calls_a_mobile(test: &TestServer, id: &Value) {
     let ended = Entry::LineEnded {
         id: call,
         extension: None,
-        answered: Some(at(3)),
+        answered: Some(at(2)),
         seconds: 9,
         heard: true,
         why: Cause::HungUp,
         code: None,
         unlisted: None,
     };
-    test.engine.writes_at(at(2), Store::Lines, began);
-    test.engine.writes_at(at(12), Store::Lines, ended);
+    test.engine.writes_at(at(1), Store::Lines, began);
+    test.engine.writes_at(at(11), Store::Lines, ended);
 }
 
 #[tokio::test]
@@ -228,7 +228,9 @@ async fn an_office_is_ready_once_somebody_has_tried_its_line_as_it_is() {
     );
     prove(&mut alice).await;
 
-    // Another provider ends its calls, and somebody has to try it anew.
+    // Another provider ends its calls, and somebody has to try it anew. The call above was written
+    // down as of one second later, so this has to come after that.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let other = json!({"server": "sip.another.example"});
     let asked = alice.call(&test, "PATCH", &line, other.clone()).await;
     let expected = json!({

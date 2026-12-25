@@ -267,7 +267,12 @@ async fn about_several_offices() -> Answers {
     wrong["networks"] = json!(["203.0.113.7"]);
     refused(&mut anna, "POST", "offices", wrong).await;
     refused(&mut anna, "DELETE", "offices/1", json!({})).await;
+    // Offices and lines are named by the time. Below, the office is told apart by its ID, so no line
+    // can have the same.
+    let another_second = || tokio::time::sleep(Duration::from_secs(1));
+    another_second().await;
     let added = confirmed(&test, &mut anna, "POST", "/api/v1/offices", north).await;
+    another_second().await;
     let new_office = newest_entry(&test, &mut anna).await;
     let id = added["id"].clone();
     let mut sales = first();
@@ -535,6 +540,10 @@ async fn about_a_used_line() -> (Answers, Value, Value) {
     let is_ready = json!("ready");
     let said =
         |right: bool| json!({"both_heard": true, "number_shown": true, "address_right": right});
+    let phones = read(&test, &mut alice, "extensions").await;
+    let phone = phones[0]["devices"][0]["username"].as_str();
+    let phone = DeviceId::parse(phone.unwrap()).unwrap();
+    test.engine.has_signed_in(&[phone]);
     test.engine.has_line("Reception", in_trouble());
     once(&test, &mut alice, &is_ready).await;
     let trouble = read(&test, &mut alice, "lines").await;
