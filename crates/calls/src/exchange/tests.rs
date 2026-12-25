@@ -13,6 +13,7 @@ use types::{
 use super::*;
 
 mod crowd;
+mod emergency;
 mod faults;
 mod random;
 mod rounds;
@@ -383,12 +384,14 @@ impl Bench {
     fn is_empty(&self) -> bool {
         let Exchange {
             calls,
+            help,
             pairs,
             legs,
             timers,
             ..
         } = &self.exchange;
-        calls.is_empty() && pairs.is_empty() && legs.is_empty() && timers.is_empty()
+        let has_calls = !calls.is_empty() || !help.is_empty() || !pairs.is_empty();
+        !has_calls && legs.is_empty() && timers.is_empty()
     }
 }
 
@@ -999,18 +1002,24 @@ fn emergency_numbers_come_first() {
                     more_tried: 0,
                     waited: 0,
                 };
-                let expected = [
-                    end(leg, Cause::NoTrunk),
-                    Output::Journal(Store::Emergency, entry),
-                ];
-                assert_eq!(bench.call_from(leg, from.clone(), form), expected);
+                let entry = Output::Journal(Store::Emergency, entry);
+                let mut out = bench.call_from(leg, from.clone(), form);
+                assert_eq!(out.pop(), Some(entry));
+                // Whoever has a text phone hears nothing.
+                if form.contains("106") {
+                    assert_eq!(out, [end(leg, Cause::NoTrunk)]);
+                } else {
+                    assert_eq!(out, emergency::speaks(leg));
+                    assert_eq!(bench.gone(leg, Gone::Cancelled), [close(leg)]);
+                }
                 assert!(bench.is_empty());
             }
         }
     }
 }
 
-/// Someone calls for help, and the journal names this office.
+/// Someone calls for help from a text phone, so that the call is over at once. The journal names
+/// this office.
 fn office_of_help(bench: &mut Bench, from: Caller, address: [u8; 4]) -> Option<OfficeId> {
     let leg = LegId {
         lane: Lane::Emergency,
@@ -1022,7 +1031,7 @@ fn office_of_help(bench: &mut Bench, from: Caller, address: [u8; 4]) -> Option<O
         from,
         address: address.into(),
         is_at_home: true,
-        dialled: Dialled::parse("000").unwrap(),
+        dialled: Dialled::parse("106").unwrap(),
         unknown: None,
         shown: None,
         sdp: None,
@@ -1150,13 +1159,14 @@ fn calls_for_help_that_were_not_taken_change_no_call() {
     let state = |bench: &Bench| {
         let Exchange {
             calls,
+            help,
             legs,
             timers,
             last_call,
             last_leg,
             ..
         } = &bench.exchange;
-        format!("{calls:?} {legs:?} {timers:?} {last_call} {last_leg}")
+        format!("{calls:?} {help:?} {legs:?} {timers:?} {last_call} {last_leg}")
     };
     for mut bench in [Bench::talking(), faults::emergency()] {
         let before = state(&bench);
@@ -1251,8 +1261,9 @@ fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
         shown: None,
         sdp: None,
     });
-    assert_eq!(out[0], end(leg, Cause::NoTrunk));
-    assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
+    assert_eq!(out[0], open(leg, place("101", 1).address));
+    assert_eq!(out[2], emergency::play(leg));
+    assert!(matches!(out[3], Output::Journal(Store::Emergency, _)));
 }
 
 #[test]
@@ -1317,8 +1328,8 @@ fn a_phone_starts_four_calls_at_once() {
     bench.call_from(urgent(13), one.clone(), "102");
     assert_eq!(bench.exchange.calls.len(), 11);
     for n in 14..20 {
-        let out = bench.call_from(theirs(n), one.clone(), "000");
-        assert_eq!(out[0], end(theirs(n), Cause::NoTrunk));
+        let out = bench.call_from(urgent(n), one.clone(), "000");
+        assert!(out.contains(&emergency::play(urgent(n))), "{out:?}");
     }
 
     // Once a call is over, there can be another one.
@@ -1352,8 +1363,11 @@ fn a_phone_can_have_all_its_calls_while_the_engine_is_full() {
             ..theirs(n + 100)
         };
         let out = bench.call_from(leg, from.clone(), "000");
-        assert_eq!(out[0], end(leg, Cause::NoTrunk));
-        assert!(matches!(out[1..], [Output::Journal(Store::Emergency, _)]));
+        assert!(out.contains(&emergency::play(leg)), "{out:?}");
+        assert!(matches!(
+            out.last(),
+            Some(Output::Journal(Store::Emergency, _))
+        ));
     }
 }
 
@@ -1878,8 +1892,9 @@ fn the_exchange_itself_says_nothing_about_calls_for_help() {
     let lines = log_of(|| {
         let mut bench = Bench::new();
         for n in 1..=1000 {
-            let out = bench.call_from(theirs(n), Caller::Device(device("101", 1)), "000");
-            assert_eq!(out[0], end(theirs(n), Cause::NoTrunk));
+            let leg = emergency::urgent(n);
+            let out = bench.call_from(leg, Caller::Device(device("101", 1)), "000");
+            assert!(out.contains(&emergency::play(leg)), "{out:?}");
             bench.wait(1);
         }
     });
@@ -1893,7 +1908,7 @@ fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
     for (number, says) in [
         ("*994", "has no answer"),
         ("*990", "the call ends"),
-        ("000", "begins anew"),
+        ("106", "begins anew"),
     ] {
         let lines = log_of(|| {
             let mut bench = Bench::new();
