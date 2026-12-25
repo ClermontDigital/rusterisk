@@ -409,7 +409,7 @@ impl Sip {
                     self.go_on(leg);
                 }
             }
-            // Whatever comes of it, that alone ends no call.
+            // Whatever comes of it, that alone ends no call for help.
             SignalOrder::Ask { leg } => {
                 if self.legs.contains_key(&leg) {
                     self.said += 1;

@@ -1932,20 +1932,36 @@ fn the_journal_says_who_has_called() {
     }
 }
 
+/// It can be on hold, or the microphone is off. The call ends only if there is nobody any more.
 #[test]
-fn news_for_later_stages_disturbs_no_call() {
-    let mut bench = Bench::talking();
-    let asked = [
-        Presence::Replied,
-        Presence::Gone,
-        Presence::Outside,
-        Presence::Mute,
-    ];
-    let asked = asked.map(|phone| SignalEvent::Asked { leg: B, phone });
-    let trying = SignalEvent::Trying { leg: B };
-    for event in asked.into_iter().chain([trying]) {
-        assert_eq!(bench.signal(event), []);
+fn a_phone_that_is_quiet_is_asked() {
+    let asked = |leg, phone| SignalEvent::Asked { leg, phone };
+    for leg in [A, B] {
+        let mut bench = Bench::talking();
+        let since = bench.now;
+        for _ in 0..2 {
+            assert_eq!(bench.sound(SoundEvent::Quiet { leg, since }), []);
+            assert_eq!(std::mem::take(&mut bench.asked), [leg]);
+        }
+        for phone in [Presence::Replied, Presence::Outside, Presence::Mute] {
+            assert_eq!(bench.signal(asked(leg, phone)), []);
+        }
+        assert_eq!(bench.signal(SignalEvent::Trying { leg }), []);
+        assert_eq!(bench.exchange.legs.len(), 2);
+        let out = bench.signal(asked(leg, Presence::Gone));
+        let why = Cause::Broken;
+        assert_eq!(orders(out), [end(A, why), close(A), end(B, why), close(B)]);
+        assert!(bench.is_empty());
     }
+
+    // Before somebody answers, a phone has nothing to say.
+    let mut bench = Bench::ringing("102");
+    for leg in [A, B] {
+        let since = bench.now;
+        assert_eq!(bench.sound(SoundEvent::Quiet { leg, since }), []);
+        assert_eq!(bench.signal(asked(leg, Presence::Gone)), []);
+    }
+    assert_eq!(bench.asked, []);
     assert_eq!(bench.exchange.legs.len(), 2);
 }
 
