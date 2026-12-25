@@ -9,7 +9,7 @@ use sqlx::SqliteConnection;
 use super::{
     Action, Caller, Db, DbError, Proof, found,
     lines::{
-        Limits, LineChange, LineError, LineRules, NewLine, add_line, change_limits, change_line,
+        Given, Limits, LineChange, LineError, NewLine, add_line, change_limits, change_line,
         needs_area_code, order_lines, remove_line,
     },
     mail::insert_line_notice,
@@ -84,6 +84,11 @@ pub enum What {
     Inside,
     Domain,
     FromUser,
+    SignIn,
+    Register,
+    /// Only that it is another one. What it is stands nowhere.
+    User,
+    Password,
     ShownIn,
     Sends,
     MainNumber,
@@ -109,6 +114,10 @@ impl What {
             Self::Inside => "inside",
             Self::Domain => "domain",
             Self::FromUser => "from_user",
+            Self::SignIn => "sign_in",
+            Self::Register => "register",
+            Self::User => "user",
+            Self::Password => "password",
             Self::ShownIn => "shown_in",
             Self::Sends => "sends",
             Self::MainNumber => "main_number",
@@ -135,6 +144,10 @@ impl What {
             Self::Inside => "Reached through a network of the office",
             Self::Domain => "Domain in our address",
             Self::FromUser => "Name in our address",
+            Self::SignIn => "Signs in with a name and a password",
+            Self::Register => "Tells the provider where we are",
+            Self::User => "Name for signing in",
+            Self::Password => "Password for signing in",
             Self::ShownIn => "Where our number is shown",
             Self::Sends => "Form of the numbers",
             Self::MainNumber => "Main number",
@@ -167,6 +180,12 @@ impl Changed {
         if from != to {
             self.fields.push(Field { what, from, to });
         }
+    }
+
+    /// Says that it is new, and neither what it is nor what it was.
+    pub(super) fn note_only(&mut self, what: What) {
+        let (from, to) = (None, None);
+        self.fields.push(Field { what, from, to });
     }
 
     pub(super) fn to_json(&self) -> String {
@@ -223,18 +242,17 @@ impl Change {
     pub(super) async fn make(
         &self,
         connection: &mut SqliteConnection,
-        rules: &LineRules,
-        now: SystemTime,
+        given: &Given<'_>,
     ) -> Result<Changed, DbError> {
         match self {
             Self::AreaCode { office, to } => change_area_code(connection, *office, *to).await,
-            Self::AddLine(new) => add_line(connection, rules, new, now).await,
-            Self::ChangeLine { line, to } => change_line(connection, rules, *line, to).await,
+            Self::AddLine(new) => add_line(connection, given, new).await,
+            Self::ChangeLine { line, to } => change_line(connection, given, *line, to).await,
             Self::RemoveLine { line, with_numbers } => {
                 remove_line(connection, *line, *with_numbers).await
             }
             Self::OrderLines(order) => order_lines(connection, order).await,
-            Self::Limits(to) => change_limits(connection, rules, to).await,
+            Self::Limits(to) => change_limits(connection, given.rules, to).await,
         }
     }
 }
@@ -266,8 +284,8 @@ impl Db {
     /// Makes this change, looks what is wrong with it, and takes it back. Says what it would do.
     pub async fn try_out(&self, by: &Caller, change: &Change) -> Result<Changed, DbError> {
         let mut site = self.begin_site_change(by).await?;
-        let made = change.make(&mut site.tx, &self.rules, SystemTime::now());
-        let changed = made.await?;
+        let given = self.given(SystemTime::now());
+        let changed = change.make(&mut site.tx, &given).await?;
         site.check().await?;
         site.tx.rollback().await?;
         Ok(changed)
@@ -305,7 +323,7 @@ impl Db {
             return Ok(Saved::NotConfirmed);
         }
         let saved = async {
-            let changed = change.make(&mut site.tx, &self.rules, now).await?;
+            let changed = change.make(&mut site.tx, &self.given(now)).await?;
             if !changed.fields.is_empty() {
                 self.record_changed(&mut site.tx, by, &changed).await?;
                 if let Some(caretaker) = caretaker {

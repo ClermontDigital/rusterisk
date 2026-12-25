@@ -23,6 +23,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::error;
 
 use crate::{
+    signin::vault::Vault,
     site,
     types::{
         DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionId, ExtensionNumber, KeyHash,
@@ -56,8 +57,8 @@ pub use self::{
     groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
     journal::{JournalEntry, Seen},
     lines::{
-        Limits, Line, LineChange, LineError, LineRules, NewLine, Number, NumberGoesTo,
-        NumberTarget, Place, Provider, Word, are_calls, are_networks,
+        Limits, Line, LineChange, LineError, LineRules, LineSignIn, NewLine, NewSignIn, Number,
+        NumberGoesTo, NumberTarget, Place, Provider, Word, are_calls, are_networks,
     },
     mail::{Claim, DueMail, DueNotice, Patience},
     offices::Office,
@@ -284,6 +285,8 @@ pub struct Db {
     is_held: Arc<tokio::sync::Mutex<bool>>,
     keep: Keep,
     rules: Arc<LineRules>,
+    /// `None` if the key of this machine cannot be read.
+    vault: Option<Arc<Vault>>,
 }
 
 impl Db {
@@ -355,7 +358,17 @@ impl Db {
             is_held: Arc::default(),
             keep: Keep::default(),
             rules: Arc::default(),
+            vault: None,
         })
+    }
+
+    /// From now on, what lines sign in with can be read.
+    pub fn with_vault(self, vault: Option<Arc<Vault>>) -> Self {
+        Self { vault, ..self }
+    }
+
+    pub fn vault(&self) -> Option<&Vault> {
+        self.vault.as_deref()
     }
 
     /// From now on, lines can be like this. Until then, none can be added.

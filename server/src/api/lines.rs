@@ -2,7 +2,7 @@
 //!
 //! No answer says that a line works. While the engine does not use lines, none does.
 
-use ::types::{Dialled, GroupId, Net, NumberKind, OfficeId, TrunkId};
+use ::types::{Dialled, GroupId, Net, NumberKind, OfficeId, Secret, TrunkId};
 use axum::{
     Json,
     extract::{Path, State},
@@ -19,10 +19,12 @@ use super::{
 };
 use crate::{
     db::{
-        Caller, Change, Extension, Limits, Line, LineChange, NewLine, Number, NumberGoesTo,
-        NumberTarget, Place, Provider, Stored, Word, are_calls, are_networks,
+        Caller, Change, Extension, Limits, Line, LineChange, NewLine, NewSignIn, Number,
+        NumberGoesTo, NumberTarget, Place, Provider, Stored, Word, are_calls, are_networks,
     },
     engine::Engine,
+    signin::vault::Vault,
+    time::rfc3339,
     types::{AreaCode, DisplayName, ExtensionId, ExtensionNumber, Host, Invalid, LineUser},
 };
 
@@ -85,8 +87,8 @@ pub struct LineView {
     calls: u16,
     minutes_a_day: u32,
     our_port: u16,
-    /// No line can sign in yet.
-    sign_in: Option<()>,
+    /// Null: the provider knows us by our address.
+    sign_in: Option<SignInView>,
     main_number: String,
     /// Where calls to the main number go.
     target: TargetView,
@@ -96,6 +98,32 @@ pub struct LineView {
     state: Option<&'static str>,
     /// Why calls to emergency services over it are not certain. It never says that they are.
     emergency_missing: Vec<&'static str>,
+}
+
+/// The password is never in it.
+#[derive(Serialize)]
+struct SignInView {
+    user: String,
+    register: bool,
+    /// `set`, or `unreadable` if somebody has to enter it again.
+    password: &'static str,
+    password_since: String,
+}
+
+impl SignInView {
+    fn of(line: &Line, vault: Option<&Vault>) -> Option<Self> {
+        let sign_in = line.sign_in.as_ref()?;
+        Some(Self {
+            user: sign_in.user.to_string(),
+            register: sign_in.register,
+            password: if line.is_unreadable(vault) {
+                "unreadable"
+            } else {
+                "set"
+            },
+            password_since: rfc3339(sign_in.password_since),
+        })
+    }
 }
 
 /// Where calls to a number go.
@@ -134,7 +162,7 @@ fn extension(stored: &Stored, id: ExtensionId) -> Option<&Extension> {
 }
 
 impl LineView {
-    fn of(place: usize, line: &Line, stored: &Stored, lines: Lines) -> Self {
+    fn of(place: usize, line: &Line, stored: &Stored, lines: Lines, vault: Option<&Vault>) -> Self {
         let main_number = |it: &&Number| it.number == line.main_number;
         let target = stored.numbers.iter().find(main_number);
         let callback = line.callback.and_then(|id| extension(stored, id));
@@ -155,7 +183,7 @@ impl LineView {
             calls: line.calls,
             minutes_a_day: line.minutes_a_day,
             our_port: line.our_port,
-            sign_in: None,
+            sign_in: SignInView::of(line, vault),
             main_number: line.main_number.to_string(),
             target: target.map_or(TargetView::NotInUse, |it| TargetView::of(it.target, stored)),
             callback: callback.map(|extension| extension.number.to_string()),
@@ -191,7 +219,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<LineList>, ApiEr
         our_address: state.external_address.map(|address| address.to_string()),
         next_port: state.db.next_port().await?,
         items: items
-            .map(|(place, line)| LineView::of(place, line, &stored, lines))
+            .map(|(place, line)| LineView::of(place, line, &stored, lines, state.db.vault()))
             .collect(),
     }))
 }
@@ -219,7 +247,7 @@ pub struct AddLine {
     calls: i64,
     minutes_a_day: i64,
     #[serde(deserialize_with = "Option::deserialize")]
-    sign_in: Option<Value>,
+    sign_in: Option<SignInFields>,
     main_number: String,
     target: Value,
     #[serde(deserialize_with = "Option::deserialize")]
@@ -230,9 +258,6 @@ pub struct AddLine {
 
 impl AddLine {
     fn check(self) -> Result<NewLine, Detailed> {
-        if self.sign_in.is_some() {
-            return Err(Detailed::field("sign_in", NO_SIGN_IN));
-        }
         let area_code = self.area_code.as_deref().map(AreaCode::parse).transpose();
         let callback = self.callback.as_deref().map(callback).transpose()?;
         Ok(NewLine {
@@ -249,6 +274,7 @@ impl AddLine {
                 shown_in: word(Place::field("shown_in"), &self.shown_in)?,
                 sends: word(Place::field("sends"), &self.sends)?,
             },
+            sign_in: self.sign_in.map(SignInFields::check).transpose()?,
             calls: calls(self.calls)?,
             minutes_a_day: minutes_of_line(self.minutes_a_day)?,
             main_number: number(Place::field("main_number"), &self.main_number)?,
@@ -259,11 +285,26 @@ impl AddLine {
     }
 }
 
-const NO_SIGN_IN: Invalid = Invalid {
-    code: "invalid_sign_in",
-    message: "This version cannot sign in to a provider yet. A line needs one that knows it by its \
-              address.",
-};
+/// What a line signs in with. Whoever changes only something else in it leaves the password out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInFields {
+    user: String,
+    password: Option<String>,
+    register: bool,
+}
+
+impl SignInFields {
+    fn check(self) -> Result<NewSignIn, Detailed> {
+        let user = LineUser::parse(&self.user);
+        let password = self.password.as_deref().map(Secret::parse).transpose();
+        Ok(NewSignIn {
+            user: user.map_err(|invalid| Detailed::field("sign_in.user", invalid))?,
+            password: password.map_err(|invalid| Detailed::field("sign_in.password", invalid))?,
+            register: self.register,
+        })
+    }
+}
 
 #[derive(Serialize)]
 pub struct AddedLine {
@@ -305,6 +346,8 @@ pub struct ChangeLine {
     domain: Option<Option<String>>,
     #[serde(default, deserialize_with = "even_null")]
     from_user: Option<Option<String>>,
+    #[serde(default, deserialize_with = "even_null")]
+    sign_in: Option<Option<SignInFields>>,
     shown_in: Option<String>,
     sends: Option<String>,
     calls: Option<i64>,
@@ -336,6 +379,7 @@ impl ChangeLine {
             inside: self.inside,
             domain: if_any(self.domain, |it| host("domain", &it))?,
             from_user: if_any(self.from_user, |it| from_user(&it))?,
+            sign_in: if_any(self.sign_in, SignInFields::check)?,
             shown_in: shown_in
                 .map(|it| word(Place::field("shown_in"), it))
                 .transpose()?,

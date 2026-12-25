@@ -3,7 +3,9 @@
 
 use std::{fs, time::Duration};
 
+use ::types::{Secret, TrunkId};
 use jiff::tz::TimeZone;
+use link::TrunkPassword;
 use sqlx::{ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 
@@ -12,9 +14,11 @@ use crate::{
     calls::{self, LastEmergency},
     db::{Caller, DueNotice, NewDevice, NewMobile, Patience},
     fake_engine::{FakeEngine, Fault, phone},
+    random,
+    signin::vault::Vault,
     test_log::capture,
     types::{
-        ConnectionKey, DeviceId, DeviceName, DisplayName, MailAddress, Platform, SecretHash,
+        ConnectionKey, DeviceId, DeviceName, DisplayName, Host, MailAddress, Platform, SecretHash,
         SipDigest, new_device_id, new_password,
     },
     voicemail::office::{number, until},
@@ -128,6 +132,25 @@ impl Setup {
     async fn add(&self, extension: &str) -> bool {
         self.store(extension).await;
         self.engine.apply_to(&number(extension), None).await
+    }
+
+    /// Adds a line that signs in with the password `example`, and tells nobody.
+    async fn store_line(&self, vault: &Vault) {
+        let server = Host::parse("sip.provider.example").unwrap();
+        let password = Secret::parse("example").unwrap();
+        let sealed = vault.seal_password(TrunkId(7), &server, &password);
+        let sealed = random::to_hex(sealed.as_bytes());
+        self.sql(&format!(
+            "BEGIN; \
+             INSERT INTO lines (id, place, name, office, server, networks, inside, user, password, \
+              password_since, register, shown_in, sends, our_port, main_number, calls, \
+              minutes_a_day) \
+             VALUES (7, 1, 'Reception', 1, '{server}', '203.0.113.0/24', 0, '0755501234', \
+              x'{sealed}', 0, 1, 'from', 'national', 5062, '+61755501234', 4, 300); \
+             INSERT INTO numbers (number, line, goes_to) VALUES ('+61755501234', 7, 'closed'); \
+             COMMIT"
+        ))
+        .await;
     }
 
     async fn pair(&self, extension: &str) -> DeviceId {
@@ -741,6 +764,51 @@ async fn routes_go_only_from_an_engine_that_uses_no_lines() {
             assert_eq!(allow.remove_emergency, !uses_lines);
             assert!(!allow.remove_all_phones && !allow.other_database);
         }
+    }
+}
+
+/// The key is read when this server starts. While it is gone, everything else goes on, and once it
+/// is back, the engine gets the password without a change that somebody makes.
+#[tokio::test]
+async fn a_line_goes_without_its_password_only_while_nobody_can_read_it() {
+    let vault = Arc::new(Vault::new([1; 32]));
+    let mut setup = Setup::with(QUICK, false).await;
+    setup.fake.uses_lines(true);
+    setup.fake.start_again();
+    setup.store("101").await;
+    setup.store_line(&vault).await;
+    assert!(setup.engine.apply().await);
+    let told = |setup: &Setup| {
+        let site = setup.fake.site().unwrap();
+        let sign_in = site.trunks[0].sign_in.clone();
+        (site.revision, sign_in.unwrap().password)
+    };
+    let real = TrunkPassword::This(Secret::parse("example").unwrap());
+
+    let (first, password) = told(&setup);
+    assert_eq!(password, TrunkPassword::Kept);
+    assert_eq!(setup.engine.problems(), []);
+    assert!(setup.add("102").await, "phones do not wait for it");
+    let (second, _) = told(&setup);
+    assert!(second > first);
+
+    for (has_key, is_new) in [
+        (false, false),
+        (true, true),
+        // Not again and again.
+        (true, false),
+        // The engine keeps the one that it has, so this is nothing new.
+        (false, false),
+        (true, true),
+    ] {
+        let (before, _) = told(&setup);
+        let vault = has_key.then(|| vault.clone());
+        setup.db = setup.db.clone().with_vault(vault);
+        setup.starts_anew(None);
+        setup.until_nothing_waits().await;
+        let (after, password) = told(&setup);
+        assert_eq!(after > before, is_new, "{has_key}");
+        assert_eq!(password == real, has_key);
     }
 }
 

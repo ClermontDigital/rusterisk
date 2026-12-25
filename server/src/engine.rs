@@ -1090,6 +1090,10 @@ impl Worker {
             self.tell_problems(described.unusable);
             return Err(Trouble::Unusable(row));
         }
+        let has_passwords = described.open_passwords(self.db.vault());
+        if has_passwords {
+            self.db.passwords_are_there().await?;
+        }
         // The number is for what the engine should have, whatever it does not like of it.
         let content = described.content().map_err(FrameError::Write);
         let content = content.map_err(Trouble::Write)?;
@@ -1112,6 +1116,10 @@ impl Worker {
         {
             self.is_set_aside(revision, to.uses(), Some(until)).await;
             return Err(Trouble::GoesBack(to.uses(), until));
+        }
+        if !has_passwords && let Err(problem) = self.db.passwords_are_missing().await {
+            // Phones do not wait for that. The password then comes with the next change.
+            warn!(%problem, "cannot save that a line was sent without its password");
         }
         described.site.revision = revision;
         let site = Box::new(described.site);

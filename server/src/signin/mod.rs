@@ -9,7 +9,12 @@ pub mod throttle;
 pub mod totp;
 pub mod vault;
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use thiserror::Error;
 use tracing::{error, info};
@@ -60,7 +65,7 @@ pub struct SignIn {
 /// What it takes to find out who someone is.
 pub struct Checks {
     pub passwords: Passwords,
-    pub vault: Vault,
+    pub vault: Arc<Vault>,
 }
 
 impl Checks {
@@ -73,7 +78,7 @@ impl Checks {
 
 /// Why nobody can sign in.
 #[derive(Debug, Error)]
-enum Problem {
+pub enum Problem {
     #[error("RUSTERISK_URL is not set, or not valid")]
     NoAddress,
     #[error("{path}: {source}")]
@@ -84,10 +89,48 @@ enum Problem {
     Passwords(#[from] HashError),
 }
 
+/// Opens what is sealed in the database. This comes before the engine is told anything, because the
+/// site has the passwords of lines. The key is made the first time.
+pub fn vault(config: &Config, trial: Trial) -> Result<Arc<Vault>, Problem> {
+    let key = secret_in(
+        &config.data_dir,
+        TOTP_KEY,
+        trial != Trial::Off,
+        files::is_secret,
+        files::new_secret,
+    )?;
+    let key = random::from_hex(&key).expect("a secret was checked when read");
+    Ok(Arc::new(Vault::new(key)))
+}
+
+fn secret_in(
+    data_dir: &Path,
+    name: &str,
+    keeps_files: bool,
+    is_valid: impl Fn(&str) -> bool,
+    make: impl Fn() -> String,
+) -> Result<String, Problem> {
+    let path = data_dir.join(name);
+    let secret = if keeps_files {
+        files::load(&path, is_valid).and_then(|secret| {
+            let missing = "it is missing, and none is made while an update is being tried";
+            secret.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, missing))
+        })
+    } else {
+        files::load_or_create(&path, is_valid, make)
+    };
+    secret.map_err(|source| Problem::File { path, source })
+}
+
 impl SignIn {
     /// Never fails, whatever is wrong with the files or the settings. Without this service nobody
     /// can remove a lost phone.
-    pub async fn start(config: &Config, db: &Db, trial: Trial) -> Self {
+    pub async fn start(
+        config: &Config,
+        db: &Db,
+        vault: Result<Arc<Vault>, Problem>,
+        trial: Trial,
+    ) -> Self {
         let mut sign_in = Self {
             site: config.url.clone(),
             admin_token: None,
@@ -100,7 +143,7 @@ impl SignIn {
         if let Err(problem) = db.forget_pairing_codes().await {
             error!(%problem, "pairing codes from before this start still work");
         }
-        if let Err(problem) = sign_in.prepare(config, db).await {
+        if let Err(problem) = sign_in.prepare(config, db, vault).await {
             error!(
                 "nobody can sign in to the web GUI until this is repaired and the server started \
                  again: {problem}. This does not stop phones or calls"
@@ -109,7 +152,12 @@ impl SignIn {
         sign_in
     }
 
-    async fn prepare(&mut self, config: &Config, db: &Db) -> Result<(), Problem> {
+    async fn prepare(
+        &mut self,
+        config: &Config,
+        db: &Db,
+        vault: Result<Arc<Vault>, Problem>,
+    ) -> Result<(), Problem> {
         let has_accounts = db.has_accounts().await?;
         if has_accounts {
             // In case the service stopped just before it could do this.
@@ -122,8 +170,7 @@ impl SignIn {
                 Err(problem) => error!("the admin token does not work: {problem}"),
             }
         }
-        let key = self.secret(TOTP_KEY, files::is_secret, files::new_secret)?;
-        let vault = Vault::new(random::from_hex(&key).expect("a secret was checked when read"));
+        let vault = vault?;
         check_stored_accounts(&vault, db).await?;
         if !has_accounts {
             let new = || SetupCode::generate().expose().to_owned();
@@ -149,16 +196,7 @@ impl SignIn {
         is_valid: impl Fn(&str) -> bool,
         make: impl Fn() -> String,
     ) -> Result<String, Problem> {
-        let path = self.data_dir.join(name);
-        let secret = if self.keeps_files {
-            files::load(&path, is_valid).and_then(|secret| {
-                let missing = "it is missing, and none is made while an update is being tried";
-                secret.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, missing))
-            })
-        } else {
-            files::load_or_create(&path, is_valid, make)
-        };
-        secret.map_err(|source| Problem::File { path, source })
+        secret_in(&self.data_dir, name, self.keeps_files, is_valid, make)
     }
 
     /// The first account replaces the setup code and the admin token. The database already refuses

@@ -221,6 +221,12 @@ impl ApiError {
         "A box of the provider in the office has 4 addresses at most. Enter those, and not the \
          whole network.",
     );
+    pub const PASSWORD_NEEDED: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "password_needed",
+        "Enter the password that the provider has given you for this line. The one that is stored \
+         goes only to the server that it was entered for, or it cannot be read any more.",
+    );
     pub const INVALID_LIMIT: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "invalid_limit",
@@ -708,6 +714,8 @@ fn refused_line(error: LineError) -> Detailed {
         LineError::Private(place) => Detailed::from(ApiError::PRIVATE_NETWORK).at(place),
         LineError::NeedsAddress => field(ApiError::NEEDS_ADDRESS, "server"),
         LineError::TooManyPrivate => field(ApiError::TOO_MANY_PRIVATE, "networks"),
+        LineError::PasswordNeeded => field(ApiError::PASSWORD_NEEDED, "sign_in.password"),
+        LineError::NoKey => ApiError::SIGN_IN_OFF.into(),
         LineError::Limits => field(ApiError::INVALID_LIMIT, "limits"),
         LineError::Order => field(ApiError::INVALID_ORDER, "lines"),
     }

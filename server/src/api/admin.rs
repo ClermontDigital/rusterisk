@@ -16,7 +16,7 @@ use super::{
     to_the_end,
 };
 use crate::{
-    db::{Caller, Db, DbError, Device, Extension, Office, Removed},
+    db::{Caller, Db, DbError, Device, Extension, Line, Office, Removed},
     time::rfc3339,
     types::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -53,6 +53,8 @@ pub struct StatusView {
     voicemail: VoicemailView,
     disk: DiskView,
     ignored_settings: Vec<&'static str>,
+    /// The lines with a password that nobody can read any more. Null while nobody knows.
+    line_password: Option<Vec<LineNameView>>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,
 }
@@ -121,6 +123,21 @@ struct SecondPlaceView {
     extension: String,
     address: String,
     also_at: String,
+}
+
+#[derive(Serialize)]
+struct LineNameView {
+    id: u32,
+    name: String,
+}
+
+impl From<Line> for LineNameView {
+    fn from(line: Line) -> Self {
+        Self {
+            id: line.id.0,
+            name: line.name.to_string(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -268,6 +285,8 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     };
     // What a call for help would find is said in any case.
     let offices = state.db.offices().await.unwrap_or_default();
+    let lines = state.db.lines_without_password().await.ok();
+    let line_password = lines.map(|lines| lines.into_iter().map(LineNameView::from).collect());
     let voicemail = state.voicemail.health();
     let problems = state.engine.problems().into_iter();
     let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
@@ -304,6 +323,7 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
             free_percent: free_percent(&state.data_dir).await,
         },
         ignored_settings: state.ignored_settings.clone(),
+        line_password,
         problems: problems.collect(),
     }))
 }

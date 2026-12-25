@@ -1,4 +1,7 @@
-use std::time::{Duration, UNIX_EPOCH};
+use std::{
+    sync::Arc,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use link::Site;
 use tempfile::TempDir;
@@ -68,6 +71,7 @@ fn first() -> NewLine {
             shown_in: ShownIn::AssertedIdentity,
             sends: NumberFormat::National,
         },
+        sign_in: None,
         calls: 10,
         minutes_a_day: 600,
         main_number: dialled("07 5550 1234"),
@@ -87,19 +91,48 @@ fn another(name: &str, main_number: &str) -> NewLine {
     }
 }
 
+fn secret(password: &str) -> Secret {
+    Secret::parse(password).unwrap()
+}
+
+fn sign_in(user: &str, password: Option<&str>) -> NewSignIn {
+    NewSignIn {
+        user: LineUser::parse(user).unwrap(),
+        password: password.map(secret),
+        register: true,
+    }
+}
+
+/// The first line, for a provider that asks for a password.
+fn signs_in() -> NewLine {
+    NewLine {
+        sign_in: Some(sign_in("0755501234", Some("example"))),
+        ..first()
+    }
+}
+
+/// What the first line would sign in with now.
+async fn password(db: &Db) -> Option<Secret> {
+    let line = stored(db).await.lines.remove(0);
+    let sealed = &line.sign_in.as_ref()?.password;
+    let vault = db.vault()?;
+    vault.open_password(line.id, &line.provider.server, sealed)
+}
+
 /// A database with the extensions 101 and 102, on a machine where lines can be added.
 async fn with_two() -> (TempDir, Db) {
     let (dir, db) = open().await;
     for number in ["101", "102"] {
         add(&db, number).await.unwrap();
     }
-    (dir, db.with_line_rules(rules()))
+    let vault = Arc::new(Vault::new([1; 32]));
+    (dir, db.with_line_rules(rules()).with_vault(Some(vault)))
 }
 
 /// Makes this change as if somebody had confirmed it.
 async fn make_at(db: &Db, change: &Change, now: SystemTime) -> Result<Changed, DbError> {
     let mut site = db.begin_site_change(&Caller::admin()).await?;
-    let changed = change.make(&mut site.tx, db.line_rules(), now).await?;
+    let changed = change.make(&mut site.tx, &db.given(now)).await?;
     site.commit().await?;
     Ok(changed)
 }
@@ -182,6 +215,7 @@ async fn the_first_line_brings_everything_that_it_needs() {
             new(What::Server, "sip.provider.example"),
             new(What::Networks, "203.0.113.0/24"),
             new(What::Inside, "no"),
+            new(What::SignIn, "no"),
             new(What::ShownIn, "asserted_identity"),
             new(What::Sends, "national"),
             new(What::MainNumber, "+61755501234"),
@@ -206,6 +240,7 @@ async fn the_first_line_brings_everything_that_it_needs() {
             our_port: 5062,
             main_number: main_number.clone(),
             provider: first().provider,
+            sign_in: None,
             calls: 10,
             minutes_a_day: 600,
             callback: Some(person),
@@ -260,6 +295,7 @@ async fn every_field_comes_back_as_it_was_given() {
         inside: Some(line.provider.inside),
         domain: Some(line.provider.domain.clone()),
         from_user: Some(line.provider.from_user.clone()),
+        sign_in: Some(None),
         shown_in: Some(line.provider.shown_in),
         sends: Some(line.provider.sends),
         calls: Some(line.calls),
@@ -722,6 +758,164 @@ async fn a_line_that_changes_keeps_to_the_same_rules() {
 }
 
 #[tokio::test]
+async fn a_password_stays_until_there_is_another_one() {
+    let (_dir, db) = with_two().await;
+    let missing = NewLine {
+        sign_in: Some(sign_in("0755501234", None)),
+        ..first()
+    };
+    assert_eq!(why(add_new(&db, missing).await), LineError::PasswordNeeded);
+    let changed = make(&db, &Change::AddLine(Box::new(signs_in())))
+        .await
+        .unwrap();
+    let new = |what, to| (what, None, Some(to));
+    let noted = fields(&changed);
+    assert!(noted.contains(&new(What::SignIn, "yes")), "{noted:?}");
+    assert!(noted.contains(&new(What::Register, "yes")), "{noted:?}");
+    let shown = format!("{changed:?} {:?}", signs_in());
+    assert!(!shown.contains("example\""), "{shown}");
+    let id = changed.made.unwrap().id;
+    assert_eq!(password(&db).await, Some(secret("example")));
+
+    // What else there is can change without it.
+    let to = |sign_in| LineChange {
+        sign_in: Some(sign_in),
+        ..LineChange::default()
+    };
+    let user = to(Some(NewSignIn {
+        register: false,
+        ..sign_in("0755501235", None)
+    }));
+    let later = Change::ChangeLine {
+        line: id,
+        to: Box::new(user.clone()),
+    };
+    let changed = make_at(&db, &later, at(60)).await.unwrap();
+    assert_eq!(
+        fields(&changed),
+        [
+            (What::Register, Some("yes"), Some("no")),
+            (What::User, None, None),
+        ]
+    );
+    let now = stored(&db).await.lines.remove(0).sign_in.unwrap();
+    assert_eq!((now.user.as_str(), now.register), ("0755501235", false));
+    assert_eq!(now.password_since, at(0));
+    assert_eq!(password(&db).await, Some(secret("example")));
+    let same = change_to(&db, id, user).await.unwrap();
+    assert!(same.fields.is_empty(), "{:?}", same.fields);
+
+    // The same one again says no more than a new one.
+    for new in ["example", "another"] {
+        let to = to(Some(NewSignIn {
+            register: false,
+            ..sign_in("0755501235", Some(new))
+        }));
+        let to = Box::new(to);
+        let changed = make_at(&db, &Change::ChangeLine { line: id, to }, at(90)).await;
+        let changed = changed.unwrap();
+        assert_eq!(fields(&changed), [(What::Password, None, None)], "{new}");
+        assert_eq!(password(&db).await, Some(secret(new)));
+        let now = stored(&db).await.lines.remove(0).sign_in.unwrap();
+        assert_eq!(now.password_since, at(90));
+    }
+
+    let changed = change_to(&db, id, to(None)).await.unwrap();
+    assert_eq!(
+        fields(&changed),
+        [
+            (What::SignIn, Some("yes"), Some("no")),
+            (What::Register, Some("no"), None),
+        ]
+    );
+    assert_eq!(stored(&db).await.lines[0].sign_in, None);
+    let without = to(Some(sign_in("0755501234", None)));
+    let refused = why(change_to(&db, id, without).await);
+    assert_eq!(refused, LineError::PasswordNeeded);
+}
+
+/// Otherwise whoever can change a line could have its password sent to a server of their own.
+#[tokio::test]
+async fn a_password_never_goes_to_another_server() {
+    let (_dir, db) = with_two().await;
+    let id = add_new(&db, signs_in()).await.unwrap().id;
+    let before = stored(&db).await.lines;
+    let to = |server: &str, sign_in: Option<Option<NewSignIn>>| LineChange {
+        server: Host::parse(server).ok(),
+        sign_in,
+        ..LineChange::default()
+    };
+    let another = "sip.another.example";
+    for sign_in in [None, Some(Some(sign_in("0755501234", None)))] {
+        let refused = change_to(&db, id, to(another, sign_in)).await;
+        assert_eq!(why(refused), LineError::PasswordNeeded);
+    }
+    assert_eq!(stored(&db).await.lines, before);
+    // Everything else about the provider can change, and so can capitals.
+    let port = LineChange {
+        port: Some(Some(5080)),
+        domain: Some(Host::parse("office.example").ok()),
+        ..to("SIP.provider.example", None)
+    };
+    change_to(&db, id, port).await.unwrap();
+    assert_eq!(password(&db).await, Some(secret("example")));
+
+    let new = Some(Some(sign_in("0755501234", Some("another"))));
+    change_to(&db, id, to(another, new)).await.unwrap();
+    assert_eq!(password(&db).await, Some(secret("another")));
+    // Without a sign-in, there is nothing that could go there.
+    change_to(&db, id, to("sip.third.example", Some(None)))
+        .await
+        .unwrap();
+    change_to(&db, id, to(another, None)).await.unwrap();
+
+    // Nor by hand.
+    let new = Some(Some(sign_in("0755501234", Some("example"))));
+    change_to(&db, id, to(another, new)).await.unwrap();
+    by_hand(&db, "UPDATE lines SET server = 'sip.mine.example'").await;
+    assert_eq!(password(&db).await, None);
+    let lines = db.lines_without_password().await.unwrap();
+    assert_eq!(lines, stored(&db).await.lines);
+}
+
+/// The key of this machine is gone, or is another one.
+#[tokio::test]
+async fn a_password_that_nobody_can_read_stops_only_what_needs_it() {
+    let (_dir, db) = with_two().await;
+    let id = add_new(&db, signs_in()).await.unwrap().id;
+    assert_eq!(db.lines_without_password().await.unwrap(), []);
+    let vaults = [None, Some(Arc::new(Vault::new([2; 32])))];
+    for vault in vaults {
+        let has_key = vault.is_some();
+        let db = db.clone().with_vault(vault);
+        let lines = db.lines_without_password().await.unwrap();
+        assert_eq!(lines, stored(&db).await.lines);
+        // Its row is right, so the site is.
+        site(&db).await;
+        let to = |sign_in| LineChange {
+            sign_in: Some(Some(sign_in)),
+            ..LineChange::default()
+        };
+        let calls = LineChange {
+            calls: Some(if has_key { 11 } else { 12 }),
+            ..to(sign_in("0755501234", None))
+        };
+        change_to(&db, id, calls).await.unwrap();
+        // The engine goes on with the one that it has only for the same name.
+        let other = change_to(&db, id, to(sign_in("0755501235", None))).await;
+        assert_eq!(why(other), LineError::PasswordNeeded);
+        let new = change_to(&db, id, to(sign_in("0755501235", Some("another")))).await;
+        if has_key {
+            new.unwrap();
+            assert_eq!(db.lines_without_password().await.unwrap(), []);
+        } else {
+            assert_eq!(why(new), LineError::NoKey);
+        }
+    }
+    remove(&db.with_vault(None), id, false).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_line_goes_with_its_main_number_and_with_others_only_if_somebody_says_so() {
     let (_dir, db) = with_two().await;
     let id = add_new(&db, first()).await.unwrap().id;
@@ -961,7 +1155,7 @@ async fn a_name_changes_without_a_confirmation() {
 #[tokio::test]
 async fn what_is_not_valid_never_goes_without_a_word() {
     let (_dir, db) = with_two().await;
-    let id = add_new(&db, first()).await.unwrap().id;
+    let id = add_new(&db, signs_in()).await.unwrap().id;
     let second = add_new(&db, another("Second", "07 5550 0002"))
         .await
         .unwrap()
@@ -979,6 +1173,7 @@ async fn what_is_not_valid_never_goes_without_a_word() {
         ),
         ("domain", "'a@b'", "NULL", "domain"),
         ("from_user", "'\"'", "NULL", "name in front of the @"),
+        ("user", "'\"'", "'0755501234'", "name for signing in"),
         ("our_port", "-1", "5062", "port of this machine"),
         ("calls", "-1", "10", "number of calls"),
         ("minutes_a_day", "-1", "600", "minutes"),
