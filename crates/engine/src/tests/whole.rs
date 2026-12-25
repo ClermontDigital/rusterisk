@@ -182,6 +182,7 @@ impl Office {
                 return Ok(());
             };
             let engine = Engine::open(&settings, prepared, disk, &runtime, own_user())?;
+            assert_eq!(engine.link.local, settings.local);
             let engine = Engine {
                 rules: change(engine.rules),
                 clock: engine.clock,
