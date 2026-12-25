@@ -51,12 +51,16 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 
 | | Rule | Tests |
 |---|---|---|
-| 2 | Two phones call each other and hear each other. Whoever gives up, declines or is not there costs nothing | `2a` to `2j`. office: `calls.rs` |
+| 2 | Two phones call each other and hear each other. Whoever gives up, declines or is not there costs nothing | `2a` to `2j`, `10`. office: `calls.rs` |
 | Way | A call that nobody takes goes where the site says, in at most five steps. Nobody rings in a circle or without an end, not even with a site that breaks the rules | calls: `a_call_that_nobody_takes_goes_on`, `a_circle_has_an_end`, `what_cannot_be_done_yet_ends_the_call`. link: `circles`, `how_far_a_call_can_go`. office: `a2k_a_call_that_nobody_takes_goes_on` |
 | Groups | All phones of all members who are here ring at once, but never the one that calls | calls: `a_group_rings_all_members_who_are_here`, `a_large_group` |
 | Hold | Whoever holds a call, goes on or moves its sound agrees on that with the engine alone. The same goes for its kind of G.711. The other phone is asked only when packets need another length | `t1`, `t2`, `t9`. office: `hold_and_resume`, `the_sound_of_a_phone_moves`, `whoever_changes_the_kind_of_g711_does_that_alone`, `longer_packets_need_both_phones` |
 | 4 | A wrong password gets nothing, and nobody learns which phones there are | `4`. office: `a4_a_wrong_password_and_an_unknown_phone_look_alike` |
 | 5 | Nobody calls without the password of a phone | `5`. office: `a5_nobody_calls_without_the_password` |
+| 6 | A number that nobody has rings nobody, however it is written | `6` |
+| 11 | A phone starts four calls at most. Those that it receives do not count, and a call for help is none of them | `11`, `9b`. calls: `a_phone_starts_four_calls_at_once` |
+| 12 | A call ends for both once it has lasted as long as it may | `12a`. calls: `no_call_is_endless` |
+| 14 | A phone cannot send its calls to another number or address | `14`. sip: `a_phone_that_says_no` |
 | A1 | A message has at most 8 KB and 100 headers, and only what is needed of it is kept | `h2`. sip: `packets_have_a_largest_size`, `messages_have_a_largest_number_of_headers`, `what_a_phone_has_received_is_not_kept` |
 | A3 | A stranger gets one reply, at most twice as large as the request, and only on a local network. Nothing is kept of it | `h3`. office: `a_stranger_gets_one_reply_at_most`, `a_stranger_gets_at_most_twice_what_it_sent`, `nobody_outside_the_office_gets_a_reply` |
 | B2 | A challenge is good for 5 minutes, one address and one use. An unknown phone and a wrong password look alike | sip: `a_challenge_is_good_for_one_address_and_five_minutes`, `a_signature_is_good_once`, `counters_go_up_and_old_challenges_are_forgotten`. office: `a4_a_wrong_password_and_an_unknown_phone_look_alike` |
