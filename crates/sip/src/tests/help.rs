@@ -125,7 +125,7 @@ fn a_phone_is_signed_in_with_every_address_of_emergency_services() {
         anna.take_challenge(&world.got_one(ANNA_AT, "401"));
         let invite = write(&mut anna);
         world.send(ANNA_AT, &invite);
-        if !is_signed_in {
+        if !is_signed_in && dialled == other {
             world.got_one(ANNA_AT, "401");
             world.no_event();
             continue;
@@ -134,9 +134,13 @@ fn a_phone_is_signed_in_with_every_address_of_emergency_services() {
         let SignalEvent::Called { from, .. } = world.event() else {
             panic!("no call");
         };
-        let anna = DeviceId::parse(ANNA).unwrap();
-        assert_eq!(from, types::Caller::Device(anna));
-        // One signature is good for one call.
+        // Anybody can call for help, but not as Anna.
+        let expected = match is_signed_in {
+            true => types::Caller::Device(DeviceId::parse(ANNA).unwrap()),
+            false => types::Caller::Stranger(types::WayIn::LocalNetwork),
+        };
+        assert_eq!(from, expected);
+        // One answer is good for one call.
         let again = invite.replacen("branch=z9hG4bK", "branch=z9hG4bKother", 1);
         world.send(ANNA_AT, &again);
         let no = world.got_one(ANNA_AT, "401");

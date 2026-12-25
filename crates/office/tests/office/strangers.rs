@@ -95,7 +95,6 @@ fn a5_nobody_calls_without_the_password() {
 /// A phone that somebody has set up wrongly has to get through as well. There is no line yet, so a
 /// voice says that, and not a code that its password is wrong.
 #[test]
-#[ignore = "waits for the stage in which 000 works without a sign-in"]
 fn a5_emergency_calls_need_no_password() {
     in_all_weathers(|setup| {
         let weather = setup.weather;
@@ -103,13 +102,15 @@ fn a5_emergency_calls_need_no_password() {
             return false;
         };
         let is_good = hears_that_there_is_no_line(&mut office, 2, "sip:000@192.168.1.2", weather);
-        let Some((Store::Emergency, Entry::Emergency { by, address, .. })) = office.journal.first()
-        else {
-            panic!("{:?}", office.journal);
-        };
-        assert_eq!(*by, Caller::Stranger(WayIn::LocalNetwork));
-        assert_eq!(*address, office.phone(2).address.ip());
-        assert_eq!(office.journal.len(), 1);
+        match &office.journal[..] {
+            // A storm can take every copy of the call.
+            [] => assert!(!is_good, "no entry"),
+            [(Store::Emergency, Entry::Emergency { by, address, .. })] => {
+                assert_eq!(*by, Caller::Stranger(WayIn::LocalNetwork));
+                assert_eq!(*address, office.phone(2).address.ip());
+            }
+            journal => panic!("{journal:?}"),
+        }
         close(office);
         is_good
     });
