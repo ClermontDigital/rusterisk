@@ -30,7 +30,7 @@ pub struct Transfer {
 impl Phone {
     /// To whoever has this number, without asking there.
     pub fn transfer(&mut self, now: Duration, call: usize, number: &str) {
-        let to = format!("<sip:{number}@{}>", self.office.ip());
+        let to = format!("<sip:{number}@{}>", self.host());
         self.refer(now, call, to);
     }
 
@@ -63,7 +63,7 @@ impl Phone {
             .with("Refer-To", to)
             .with(
                 "Referred-By",
-                format!("<sip:{}@{}>", self.user, self.office.ip()),
+                format!("<sip:{}@{}>", self.user, self.host()),
             );
         if self.habits.wants_no_news {
             refer = refer.with("Refer-Sub", "false");
