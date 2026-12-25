@@ -411,6 +411,18 @@ fn every_cause_has_a_reply_before_the_answer() {
     }
 }
 
+/// A phone may hold back every call until then, also one for help.
+#[test]
+fn only_an_ordinary_call_hears_when_to_try_again() {
+    for (number, code) in [("102", "500"), ("000", "503")] {
+        let mut world = World::new();
+        let caller = Caller::calls(&mut world, number);
+        world.end(caller.leg, Cause::Broken);
+        let no = world.got_one(ANNA_AT, code);
+        assert_eq!(no.all("Retry-After").len(), usize::from(code == "500"));
+    }
+}
+
 #[test]
 fn a_refusal_that_nobody_confirms() {
     let mut world = World::new();
