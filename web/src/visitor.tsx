@@ -71,7 +71,7 @@ export function Visitor() {
     return () => onSignedOut(() => {});
   }, [leave]);
 
-  // Whoever comes here next must not read what was shown to somebody else.
+  // Whoever comes here next does not see at once what was shown to somebody else.
   const { cover } = useOnce();
   const lastName = useRef<string | null>(null);
   useEffect(() => {

@@ -74,8 +74,8 @@ function Covered({ onShow }: { onShow: () => void }) {
   return (
     <>
       <p>
-        Whoever was signed in here before is signed out now. This is still here because the server
-        cannot show it a second time.
+        This is covered because the person who was shown it may have gone. It is still here because
+        the server cannot show it a second time.
       </p>
       <div className="buttons">
         <Button look="main" onClick={onShow}>

@@ -37,8 +37,8 @@ async function addExtension(page: Page): Promise<void> {
 }
 
 const COVERED =
-  "Whoever was signed in here before is signed out now. This is still here because the server " +
-  "cannot show it a second time.";
+  "This is covered because the person who was shown it may have gone. It is still here because " +
+  "the server cannot show it a second time.";
 
 /** Everything that someone could press by mistake, or that could happen by itself. */
 async function tryToLoseIt(page: Page): Promise<void> {
