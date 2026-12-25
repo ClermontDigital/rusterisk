@@ -26,8 +26,7 @@ use types::{
     },
 };
 
-use super::Attempt;
-use crate::exchange::Earlier;
+use super::{Attempt, Earlier};
 
 /// With whom a call counts. That stays so to its end, wherever its phone signs in meanwhile.
 #[derive(Debug, Clone, PartialEq, Eq)]
