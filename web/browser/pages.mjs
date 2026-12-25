@@ -396,6 +396,37 @@ async function run() {
       await open("/", "I cannot sign in", `sign-in-again-${colorScheme}`);
     }
   });
+
+  await step("what is shown once is covered after a sign-out, and can go unseen", async () => {
+    await fill("Name", "anna");
+    await fill("Password", PASSWORD);
+    await fill(TOTP, digits(secret));
+    await press("Sign in");
+    await title("Extensions");
+    await page.goto(`${SITE}/extensions/101`);
+    await press("Add a desk phone");
+    await sees("The password is shown once.");
+    const password = await page.getByLabel("Password", { exact: true }).innerText();
+    // From here on, the page hears that nobody is signed in any more.
+    REFUSED.push(/^GET .*\/status: 401$/);
+    // As another tab does it.
+    const status = await page.evaluate(async () => {
+      const headers = { "Content-Type": "application/json" };
+      return (await fetch("/api/v1/session", { method: "DELETE", headers })).status;
+    });
+    assert.equal(status, 204);
+    await sees("This is covered because", 20);
+    assert.ok(!(await page.content()).includes(password), "the password is not in the page");
+    await fits("covered");
+    await stays("Set up a desk phone for 101");
+    // The second click of the two comes to the question, and must not answer it.
+    await button("Remove it without showing it").dblclick({ position: { x: 4, y: 20 } });
+    await dialog("Remove this without showing it?").waitFor();
+    await fits("removing");
+    await press("Remove it for good");
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    await hasFocus("Sign in");
+  });
 }
 
 try {

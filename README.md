@@ -14,9 +14,9 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
 | Transfer, music, voicemail, lines to the outside, emergency calls, desk phones outside the office | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Works with the new engine, and both are tested together. Pushes are tested against a stand-in for the engine, which does not ask for them yet |
-| The program in front, which encrypts the web pages and the connections of desk phones outside the office | Built, and tested by itself with stand-ins for the engine and the server behind it. Nothing starts it yet |
+| The program in front, which encrypts the web pages and the connections of desk phones outside the office | Built, and tested by itself with stand-ins for the engine and the server behind it. Only the compose file for an installation starts it, and that is not for use yet |
 | Web pages | Work, and are tested without a server |
-| Installation, updates and backups | The scripts for updates are built and tested, and not for use yet. The compose file and the guide for an installation, and backups, are not there |
+| Installation, updates and backups | The scripts for updates and the compose file for an installation are built and tested, and not for use yet. The guide for an installation, and backups, are not there |
 | Mobile app and SDK | In a repository of their own, not public yet. The app cannot connect to the new engine yet |
 
 An earlier version of Rusterisk was a management service for Asterisk. This one replaces it, and uses nothing of Asterisk.

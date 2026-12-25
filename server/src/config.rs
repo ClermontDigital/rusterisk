@@ -42,6 +42,8 @@ pub struct Config {
     pub trial_dir: PathBuf,
     /// Has the ID of this machine in the file `machine`.
     pub machine_dir: PathBuf,
+    /// Has a folder for each front, with what it says about its certificate. No setting either.
+    pub problem_dir: PathBuf,
     /// Where the call engine listens.
     pub engine_socket: PathBuf,
     /// The built web GUI.
@@ -110,6 +112,7 @@ impl Default for Config {
             data_dir: "/data".into(),
             trial_dir: "/trial".into(),
             machine_dir: "/run/rusterisk".into(),
+            problem_dir: "/problem".into(),
             engine_socket: "/run/engine/engine.sock".into(),
             web_dir: "/usr/share/rusterisk/web".into(),
             web_socket: "/run/web/web.sock".into(),
@@ -376,6 +379,7 @@ mod tests {
         assert_eq!(config.data_dir, PathBuf::from("/data"));
         assert_eq!(config.trial_dir, PathBuf::from("/trial"));
         assert_eq!(config.machine_dir, PathBuf::from("/run/rusterisk"));
+        assert_eq!(config.problem_dir, PathBuf::from("/problem"));
         assert_eq!(config.timing.trial_after, Duration::from_secs(900));
         let socket = PathBuf::from("/run/engine/engine.sock");
         assert_eq!(config.engine_socket, socket);
