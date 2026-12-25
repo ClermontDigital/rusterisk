@@ -474,7 +474,7 @@ mod tests {
         assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
         let later = RECORD_DAY.as_secs() / RECORD_SELDOM.as_secs();
         assert!(RECORD_A_DAY as u64 + later <= 350);
-        assert!(RECORD_WHOLE_OF_STRANGERS / RECORD_WHOLE_OF_ADDRESS >= 10);
+        const { assert!(RECORD_WHOLE_OF_STRANGERS / RECORD_WHOLE_OF_ADDRESS >= 10) };
     }
 
     #[test]
