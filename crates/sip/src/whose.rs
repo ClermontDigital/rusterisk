@@ -1,9 +1,10 @@
-//! Calls for help are counted once for a device at its home, once for the same device at all its
-//! other addresses together, and once for each address of somebody who has not signed in.
+//! Calls for help are counted once for a device at its home, and once for the same device at all its
+//! other addresses together. Of those who have not signed in, each address on a local network is
+//! counted, and over TLS each name that was given.
 
 use std::net::IpAddr;
 
-use types::{Caller, DeviceId};
+use types::{Caller, DeviceId, GivenName, WayIn};
 
 /// With whom a call for help counts. That stays so to its end, wherever its phone signs in
 /// meanwhile.
@@ -11,7 +12,8 @@ use types::{Caller, DeviceId};
 pub enum Whose {
     Home(DeviceId),
     Elsewhere(DeviceId),
-    Stranger(IpAddr),
+    Local(IpAddr),
+    Tls(GivenName),
 }
 
 impl Whose {
@@ -20,7 +22,8 @@ impl Whose {
         match caller {
             Caller::Device(device) if is_at_home => Some(Self::Home(device.clone())),
             Caller::Device(device) => Some(Self::Elsewhere(device.clone())),
-            Caller::Stranger => Some(Self::Stranger(address.to_canonical())),
+            Caller::Stranger(WayIn::LocalNetwork) => Some(Self::Local(address.to_canonical())),
+            Caller::Stranger(WayIn::Tls(given)) => Some(Self::Tls(given.clone())),
             Caller::Trunk(_) => None,
         }
     }

@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use types::limits;
+use types::{GivenName, WayIn, limits};
 
 use super::*;
 use crate::{
@@ -29,7 +29,7 @@ fn is_calling(world: &mut World, n: usize, whose: Option<Whose>) {
         },
         record: record(),
         tag: n.to_string().into(),
-        peer: types::Caller::Stranger,
+        peer: types::Caller::Stranger(WayIn::LocalNetwork),
         path: path(at),
     };
     let mut leg = Leg::received(world.now, party, &request, "sip:a@b");
@@ -139,17 +139,35 @@ fn a_device_has_three_calls_for_help_at_home_and_three_elsewhere() {
     assert_eq!(dials(&mut world, &mut ben, true), None);
 }
 
-/// 30 addresses call for help without a sign-in, each five times at once. Gives how many get
-/// through. No phone can do that yet, so the calls are put in here.
-fn strangers_call(world: &mut World) -> usize {
+/// Somebody who has not signed in, on a local network or over TLS with the name of a phone. The
+/// first name is Anna's. One of them can have several addresses, or several ways to write one.
+fn stranger(over_tls: bool, n: usize, address: usize) -> Whose {
+    let (way_in, address) = if over_tls {
+        let name = match n {
+            1 => ANNA.to_owned(),
+            _ => format!("d{n:016x}"),
+        };
+        let name = GivenName::new(DeviceId::parse(&name).unwrap());
+        (WayIn::Tls(name), format!("203.0.{n}.{address}"))
+    } else {
+        let how = ["", "::ffff:"][address % 2];
+        (WayIn::LocalNetwork, format!("{how}192.168.7.{n}"))
+    };
+    let address: IpAddr = address.parse().unwrap();
+    Whose::new(&types::Caller::Stranger(way_in), address, false).unwrap()
+}
+
+/// 30 strangers call for help, each five times at once. Gives how many get through. No phone can do
+/// that yet, so the calls are put in here.
+fn strangers_call(world: &mut World, over_tls: bool) -> usize {
     let mut all = 0;
     for n in 1..=30 {
         let mut own = 0;
-        for how in ["", "::ffff:", "", "::ffff:", ""] {
-            let address: IpAddr = format!("{how}192.168.7.{n}").parse().unwrap();
-            let whose = Whose::new(&types::Caller::Stranger, address, false);
-            if world.sip.has_room(Lane::Emergency, whose.as_ref()) {
-                is_calling(world, all, whose);
+        for address in 0..5 {
+            let whose = stranger(over_tls, n, address);
+            if world.sip.has_room(Lane::Emergency, Some(&whose)) {
+                let number = all + if over_tls { 100 } else { 0 };
+                is_calling(world, number, Some(whose));
                 own += 1;
                 all += 1;
             }
@@ -171,18 +189,32 @@ fn strangers_have_a_share_of_the_room_for_help() {
         (0, &people[..], limits::STRANGER_LEGS),
         (0, &people[..0], limits::STRANGER_LEGS_WITHOUT_LIST),
     ] {
-        let mut new = Site::clone(&site(devices));
-        new.revision = revision;
-        let mut world = World::with(Arc::new(new));
-        assert_eq!(strangers_call(&mut world), most);
-        // As soon as there are phones, the smaller share holds again. No call ends for that.
-        world.act(|sip, now, out| sip.site(now, site(&people), out));
-        world.no_event();
-        world.nothing_went_out();
-        assert_eq!(world.sip.legs.count_open(Lane::Emergency), most);
-        let other = Whose::Stranger("192.168.8.1".parse().unwrap());
-        assert!(!world.sip.has_room(Lane::Emergency, Some(&other)));
-        assert!(dials(&mut world, &mut Phone::anna(), false).is_some());
+        // Whoever comes first takes nothing from those who come the other way.
+        for ways in [[false, true], [true, false]] {
+            let mut new = Site::clone(&site(devices));
+            new.revision = revision;
+            let mut world = World::with(Arc::new(new));
+            for over_tls in ways {
+                let most = if over_tls {
+                    limits::STRANGER_LEGS
+                } else {
+                    most
+                };
+                assert_eq!(strangers_call(&mut world, over_tls), most, "{over_tls}");
+            }
+            // As soon as there are phones, the smaller share holds again. No call ends for that.
+            world.act(|sip, now, out| sip.site(now, site(&people), out));
+            world.no_event();
+            world.nothing_went_out();
+            let open = world.sip.legs.count_open(Lane::Emergency);
+            assert_eq!(open, most + limits::STRANGER_LEGS);
+            for over_tls in ways {
+                let other = stranger(over_tls, 31, 0);
+                assert!(!world.sip.has_room(Lane::Emergency, Some(&other)));
+            }
+            // Somebody has given her name, and that takes nothing from her.
+            assert!(dials(&mut world, &mut Phone::anna(), false).is_some());
+        }
     }
 }
 
@@ -192,5 +224,8 @@ fn calls_of_phones_take_no_room_from_strangers() {
     for phone in [&mut Phone::anna(), &mut Phone::ben()] {
         while dials(&mut world, phone, false).is_some() {}
     }
-    assert_eq!(strangers_call(&mut world), limits::STRANGER_LEGS);
+    for over_tls in [false, true] {
+        let calls = strangers_call(&mut world, over_tls);
+        assert_eq!(calls, limits::STRANGER_LEGS, "{over_tls}");
+    }
 }

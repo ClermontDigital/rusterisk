@@ -988,11 +988,8 @@ impl Sip {
             Lane::Emergency => limits::EMERGENCY_LEGS,
             Lane::Ordinary => limits::LEGS,
         };
-        let strangers = match self.auth.nobody_can_sign_in() {
-            true => limits::STRANGER_LEGS_WITHOUT_LIST,
-            false => limits::STRANGER_LEGS,
-        };
-        let has_room = |whose| self.legs.have_room_for(whose, strangers);
+        let nobody_can_sign_in = self.auth.nobody_can_sign_in();
+        let has_room = |whose| self.legs.have_room_for(whose, nobody_can_sign_in);
         self.legs.count_open(lane) < most && whose.is_none_or(has_room)
     }
 
