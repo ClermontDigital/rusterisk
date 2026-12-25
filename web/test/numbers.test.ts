@@ -183,7 +183,10 @@ test("several numbers are changed at once, and what they do not share stays", as
   await until("the dialog is gone", () => page.dialog() === null);
   assert.deepEqual(sent, []);
   await page.click("Change");
+  page.choose("Where calls to them go", "The office is closed");
+  await page.sees("Whoever calls hears from their own provider that nobody can be reached.");
   page.choose("Where calls to them go", "The number is not in use");
+  await page.sees("Whoever calls hears from their own provider that the number is not in use.");
   await page.click("Change");
   await page.sees("07 5550 1235, 1300 975 707");
   assert.deepEqual(await confirm(page, "Change", sent), {

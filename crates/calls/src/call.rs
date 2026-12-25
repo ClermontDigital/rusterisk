@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use link::{Budget, Device, Entry, Extension, Target};
+use link::{Budget, Device, Entry, Extension, Prompt, Target};
 use types::{
     CallId, Caller, Cause, Clip, Destination, DeviceId, Dialled, ExtensionId, FullNumber, Gone,
     GroupId, Lane, LegId, OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder,
@@ -344,8 +344,15 @@ impl Call {
                     continue;
                 }
                 // Nothing can speak or take a message yet. To ring without an end or to stay silent
-                // would be worse than to hang up.
-                Step::To(Target::Messages(_) | Target::Say(_)) => break,
+                // would be worse than to hang up. If nobody was to be rung before, whoever calls
+                // hears what their own provider says about such a number.
+                Step::To(Target::Say(Prompt::NotInUse)) => {
+                    if self.unanswered == Cause::Offline {
+                        self.unanswered = Cause::NotFound;
+                    }
+                    break;
+                }
+                Step::To(Target::Messages(_) | Target::Say(Prompt::Closed)) => break,
                 #[cfg(any(test, feature = "faults"))]
                 Step::Break => panic!("the fault that someone has dialled"),
                 #[cfg(any(test, feature = "faults"))]

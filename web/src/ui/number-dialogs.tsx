@@ -387,6 +387,12 @@ function errorOfTarget(error: unknown): unknown {
   return errorAt(error, "target") ?? errorAt(error, "numbers.target");
 }
 
+/** Rusterisk has no words of its own for them yet. */
+const HEARS: Record<string, string> = {
+  closed: "Whoever calls hears from their own provider that nobody can be reached.",
+  not_in_use: "Whoever calls hears from their own provider that the number is not in use.",
+};
+
 function TargetField({ places, none, ...field }: FieldProps & { label: string; places: Places }) {
   const { status } = useSite();
   const groups = groupsInOrder(places.groups);
@@ -394,38 +400,42 @@ function TargetField({ places, none, ...field }: FieldProps & { label: string; p
   const isNeeded = none === "Choose one";
   // What is chosen already has to stand there, whatever has changed since.
   const hasVoicemail = status?.voicemail.state !== "off" || field.value.startsWith("messages ");
+  const hears = HEARS[field.value];
   return (
-    <Select required={isNeeded} {...field}>
-      {none !== null && <option value="">{none}</option>}
-      <optgroup label="To an extension">
-        {extensions.map(({ number, name }) => (
-          <option key={number} value={`extension ${number}`}>
-            {number} {name}
-          </option>
-        ))}
-      </optgroup>
-      {groups.length > 0 && (
-        <optgroup label="To a group">
-          {groups.map(({ id, name }) => (
-            <option key={id} value={`group ${id}`}>
-              {name}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {hasVoicemail && (
-        <optgroup label="Straight to the voicemail of">
+    <>
+      <Select required={isNeeded} {...field}>
+        {none !== null && <option value="">{none}</option>}
+        <optgroup label="To an extension">
           {extensions.map(({ number, name }) => (
-            <option key={number} value={`messages ${number}`}>
-              Voicemail of {number} {name}
+            <option key={number} value={`extension ${number}`}>
+              {number} {name}
             </option>
           ))}
         </optgroup>
-      )}
-      <optgroup label="Nowhere">
-        <option value="closed">The office is closed</option>
-        <option value="not_in_use">The number is not in use</option>
-      </optgroup>
-    </Select>
+        {groups.length > 0 && (
+          <optgroup label="To a group">
+            {groups.map(({ id, name }) => (
+              <option key={id} value={`group ${id}`}>
+                {name}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {hasVoicemail && (
+          <optgroup label="Straight to the voicemail of">
+            {extensions.map(({ number, name }) => (
+              <option key={number} value={`messages ${number}`}>
+                Voicemail of {number} {name}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        <optgroup label="Nowhere">
+          <option value="closed">The office is closed</option>
+          <option value="not_in_use">The number is not in use</option>
+        </optgroup>
+      </Select>
+      {hears && <p className="hint">{hears}</p>}
+    </>
   );
 }
