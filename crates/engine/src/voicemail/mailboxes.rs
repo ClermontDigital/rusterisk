@@ -137,14 +137,16 @@ impl<F: Files> Mailboxes<F> {
             let Ok(message) = MessageId::parse(id) else {
                 continue;
             };
+            // After a power cut in the middle of a deletion, either of the two can still be there.
             let is_rest = match kind {
                 PART | NEW => true,
                 WAV => !has(message, JSON),
+                JSON => !has(message, WAV),
                 _ => false,
             };
             if is_rest {
                 self.files.remove(&path(extension, message, kind))?;
-            } else if kind == JSON && has(message, WAV) {
+            } else if kind == JSON {
                 self.found(extension, message, now)?;
             }
         }
