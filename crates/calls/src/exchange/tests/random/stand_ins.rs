@@ -102,7 +102,7 @@ pub struct Sip {
     known: Lanes<BTreeSet<LegId>>,
     /// These make room for a call for help.
     leaves: BTreeSet<LegId>,
-    pub said: u32,
+    said: u32,
 }
 
 impl Sip {
@@ -571,7 +571,7 @@ impl SoundLeg {
 pub struct Sound {
     pub legs: BTreeMap<LegId, SoundLeg>,
     pub says: Lanes<SoundEvent>,
-    said: u32,
+    pub said: u32,
     /// It tells the exchange who holds a call.
     pub tells_who_holds: bool,
 }
