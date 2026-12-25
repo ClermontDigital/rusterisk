@@ -130,12 +130,13 @@ def bytes:
   else . end;
 # One number for both limits, as it is written, where Compose prints the two.
 def one_limit: if type == "object" and .soft == .hard then (.soft // 0) else . end;
-# The mounts by their place in the container, and the networks of a service as names in order.
+# The mounts by their place in the container, and the networks of a service as names in order,
+# where nothing stands below a name. What stands there stays, and the comparison finds it.
 def service:
   (if has("mem_limit") then .mem_limit |= bytes else . end)
   | (if has("memswap_limit") then .memswap_limit |= bytes else . end)
   | (if (.ulimits | type) == "object" then .ulimits |= with_entries(.value |= one_limit) else . end)
-  | (if (.networks | type) == "object" then .networks |= keys elif (.networks | type) == "array" then .networks |= sort else . end)
+  | (if (.networks | type) == "object" and all(.networks[]; . == null or . == {}) then .networks |= keys elif (.networks | type) == "array" then .networks |= sort else . end)
   | (if (.volumes | type) == "array" and all(.volumes[]; type == "object" and has("target")) then .volumes |= (map({(.target): del(.target)}) | add // {}) else . end);
 # Compose gives each network and each volume the name of the project in front of its own.
 def named($project): with_entries(.key as $own | .value |= ((. // {}) | if .name == "\($project)_\($own)" then del(.name) else . end));
