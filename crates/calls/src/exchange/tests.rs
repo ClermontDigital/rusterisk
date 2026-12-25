@@ -12,6 +12,7 @@ use types::{
 
 use super::*;
 
+mod calls_out;
 mod crowd;
 mod emergency;
 mod faults;
@@ -23,6 +24,7 @@ mod reach;
 mod redials;
 mod room;
 mod rounds;
+mod uses;
 mod ways;
 
 const STRANGER: Caller = Caller::Stranger(WayIn::LocalNetwork);
@@ -204,6 +206,8 @@ struct Bench {
     answered: BTreeMap<RecordId, link::Party>,
     /// Ends of calls for help that signalling has to ask whether they are there.
     asked: Vec<LegId>,
+    /// What the journal says about uses of lines.
+    uses: Vec<Entry>,
 }
 
 impl Bench {
@@ -224,6 +228,7 @@ impl Bench {
             now: Duration::from_secs(1000),
             answered: BTreeMap::new(),
             asked: Vec::new(),
+            uses: Vec::new(),
         };
         assert_eq!(bench.wait(0), []);
         bench
@@ -260,7 +265,7 @@ impl Bench {
         assert_eq!(self.signal(event), []);
     }
 
-    /// Keeps apart who has answered, and who is asked.
+    /// Keeps apart who has answered, who is asked, and which lines are used.
     fn handle(&mut self, input: Input) -> Vec<Output> {
         let now = Now {
             since_start: self.now,
@@ -282,6 +287,13 @@ impl Bench {
         out.retain(|output| match output {
             Output::Signal(SignalOrder::Ask { leg }) => {
                 self.asked.push(*leg);
+                false
+            }
+            Output::Journal(
+                Store::Lines,
+                entry @ (Entry::LineBegan { .. } | Entry::LineEnded { .. }),
+            ) => {
+                self.uses.push(entry.clone());
                 false
             }
             _ => true,
@@ -417,10 +429,13 @@ impl Bench {
             pairs,
             legs,
             timers,
+            uses,
+            minutes,
             ..
         } = &self.exchange;
         let has_calls = !calls.is_empty() || !help.is_empty() || !pairs.is_empty();
-        !has_calls && legs.is_empty() && timers.is_empty()
+        let has_uses = !uses.is_empty() || minutes.next_due().is_some();
+        !has_calls && !has_uses && legs.is_empty() && timers.is_empty()
     }
 }
 
@@ -1270,24 +1285,6 @@ fn site_with_a_trunk() -> Site {
         minutes_a_day: 1000,
     }];
     site
-}
-
-/// No call goes out yet, whatever the site says about that.
-#[test]
-fn what_cannot_be_called_yet_is_not_found() {
-    let mut site = site_with_a_trunk();
-    site.allowed = vec![NumberKind::Landline, NumberKind::Mobile, NumberKind::Free];
-    let mut bench = Bench::new();
-    bench.handle(Input::Site(Arc::new(site)));
-    let out = bench.call("102");
-    assert!(out.contains(&open(A, place("101", 1).address)), "{out:?}");
-    let numbers = ["0733334444", "+61491570156", "1800160401"];
-    for (n, number) in (2..).zip(numbers) {
-        let caller = Caller::Device(device("101", 1));
-        let out = bench.call_from(theirs(n), caller, number);
-        let expected = end(theirs(n), Cause::NotFound);
-        assert!(out.contains(&expected), "{number}: {out:?}");
-    }
 }
 
 #[test]

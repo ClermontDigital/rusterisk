@@ -319,6 +319,10 @@ pub const MINUTES_COUNT_FOR: Duration = DAY;
 /// Minutes that begin within this time are kept as one number, and are forgotten together.
 /// Estimated, not measured.
 pub const MINUTES_TOGETHER: Duration = Duration::from_secs(15 * 60);
+/// Somebody is told when so many percent of the minutes of a day are used up.
+pub const SPENT_STEPS: [u8; 3] = [80, 100, SPENT_FAR_TOO_MUCH];
+/// From here on, calls to other countries end.
+pub const SPENT_FAR_TOO_MUCH: u8 = 120;
 /// How many lines a call to the outside tries. With `GIVE_UP_LINE` for each, whoever has dialled
 /// knows after 12 seconds that none of them takes it.
 pub const LINES_PER_CALL: usize = 3;
@@ -610,6 +614,8 @@ mod tests {
             &[
                 "CHECK_EVERY",
                 "COMPLAIN_EVERY",
+                "MINUTE",
+                "PERCENT",
                 "ROUND_TIME",
                 "SILENT_FOR",
                 "TRIES",

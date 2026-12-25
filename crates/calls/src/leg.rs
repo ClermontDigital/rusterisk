@@ -9,8 +9,8 @@ use std::{
 
 use link::{Budget, Entry, Site, Store};
 use types::{
-    Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, ScheduleId, SignalOrder,
-    SoundKind, SoundOrder, TrunkId,
+    Cause, ContactId, DeviceId, DeviceKind, FullNumber, Lane, LegId, Maker, Random, ScheduleId,
+    SignalOrder, SoundKind, SoundOrder, TrunkId,
 };
 
 use crate::{Output, Settings, minutes::Minutes};
@@ -50,6 +50,8 @@ pub struct Office<'a> {
     pub room: usize,
     pub last_leg: &'a mut u64,
     pub out: &'a mut Vec<Output>,
+    /// The legs that this step has ended, and why.
+    pub ended: Vec<(LegId, Cause)>,
     /// Something has broken that the step can do without.
     pub has_caught: bool,
     /// How much more a step can do before it breaks.
@@ -80,6 +82,7 @@ impl Office<'_> {
         #[cfg(test)]
         self.burn();
         self.room = self.room.saturating_add(1);
+        self.ended.push((leg.id, why));
         leg.end(why, self.out);
     }
 
@@ -127,6 +130,8 @@ pub struct End {
     pub sound: SoundKind,
     /// Whose minutes are used up while it is in a call. Empty for whatever costs nothing.
     pub pays: Vec<Budget>,
+    /// Of a line: which of our numbers it shows, or which one was called. A phone has none.
+    pub ours: Option<FullNumber>,
 }
 
 /// The sound of a device that has signed in from there.
@@ -145,7 +150,12 @@ pub fn sound_of(kind: DeviceKind, address: IpAddr) -> SoundKind {
 impl End {
     pub fn of_device(who: link::Party, kind: DeviceKind, address: IpAddr) -> Self {
         let (sound, pays) = (sound_of(kind, address), Vec::new());
-        Self { who, sound, pays }
+        Self {
+            who,
+            sound,
+            pays,
+            ours: None,
+        }
     }
 
     pub fn device(&self) -> Option<&DeviceId> {

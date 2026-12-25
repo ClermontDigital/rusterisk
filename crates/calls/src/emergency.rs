@@ -19,8 +19,8 @@ use std::{
 
 use link::Tried;
 use types::{
-    Cause, Clip, Destination, EmergencyNumber, FullNumber, Gone, LegId, OfferId, Sdp, Shown,
-    SignalEvent, SignalOrder, SoundEvent, SoundKind, SoundOrder, ToSend, TrunkId,
+    Cause, Clip, Destination, Dialled, EmergencyNumber, FullNumber, Gone, LegId, OfferId, Sdp,
+    Shown, SignalEvent, SignalOrder, SoundEvent, SoundKind, SoundOrder, ToSend, TrunkId,
     limits::{GIVE_UP_LINE, LINES_AT_ONCE, SENTENCE_AFTER, SENTENCE_READY_WITHIN, SENTENCE_TIME},
 };
 
@@ -754,7 +754,7 @@ impl Help {
         let end = End {
             who: link::Party::Line {
                 trunk,
-                number: None,
+                number: Dialled::parse(self.about.number.dialled()),
             },
             sound: SoundKind::Trunk {
                 networks: line.networks.clone(),
@@ -762,6 +762,7 @@ impl Help {
                 inside: line.inside,
             },
             pays: Vec::new(),
+            ours: Some(line.main_number.clone()),
         };
         let caller = self.caller.leg.id;
         let mut party = Party::new(Leg::of_called(caller.lane, office), end, 1);
