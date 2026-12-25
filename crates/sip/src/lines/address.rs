@@ -222,13 +222,12 @@ impl Places {
     /// was asked the longest ago.
     fn best(&self, line: TrunkId, lane: Lane) -> Option<SocketAddr> {
         let place = self.lines.get(&line)?;
-        let is_ours = |it: &Known| self.ours.contains(&it.address.ip());
         let may_have = |it: &Known| match lane {
             Lane::Ordinary => place.is_inside(it.address),
             Lane::Emergency => true,
         };
         let known = place.known.iter();
-        let known = known.filter(|it| !is_ours(it) && may_have(it));
+        let known = known.filter(|it| !self.is_ours(it) && may_have(it));
         let best = known.min_by_key(|it| {
             let is_outside = !place.is_inside(it.address);
             (it.silent, is_outside, place.leads != Some(it.address))
@@ -250,17 +249,17 @@ impl Places {
         outside
     }
 
-    /// Something came from there, so this address leads, unless another one does already.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no line is asked yet"))]
-    pub fn has_replied(&mut self, now: Duration, line: TrunkId, address: SocketAddr) {
+    /// Something came from there, so this address leads, unless another one does already. Whether
+    /// it is one of this line.
+    pub fn has_replied(&mut self, now: Duration, line: TrunkId, address: SocketAddr) -> bool {
         let Some(place) = self.lines.get_mut(&line) else {
-            return;
+            return false;
         };
         let is_inside = place.is_inside(address);
         let leads = place.leads.map(|leads| place.is_inside(leads));
         let mut known = place.known.iter_mut();
         let Some(known) = known.find(|it| it.address == address) else {
-            return;
+            return false;
         };
         known.replied = Some(now);
         known.good_at = now;
@@ -268,10 +267,42 @@ impl Places {
         if leads.is_none_or(|leads_inside| is_inside && !leads_inside) {
             place.leads = Some(address);
         }
+        true
+    }
+
+    /// The line is signed in there, so its calls go there as well. Another address may have had no
+    /// time for us.
+    pub fn takes_us(&mut self, line: TrunkId, address: SocketAddr) {
+        if let Some(place) = self.lines.get_mut(&line)
+            && place.known.iter().any(|it| it.address == address)
+        {
+            place.leads = Some(address);
+        }
+    }
+
+    /// Whom to ask next in a round in which these were asked already, and whether it is in the
+    /// networks of the line. Another one has its turn only once all of those are silent.
+    pub fn to_ask(&self, line: TrunkId, asked: &[SocketAddr]) -> Option<(SocketAddr, bool)> {
+        let place = self.lines.get(&line)?;
+        let known = || place.known.iter().filter(|it| !self.is_ours(it));
+        let mut inside = known().filter(|it| place.is_inside(it.address));
+        let is_anybody_there = inside.any(|it| it.silent.is_none());
+        let next = known().filter(|it| {
+            let is_its_turn = place.is_inside(it.address) || !is_anybody_there;
+            is_its_turn && !asked.contains(&it.address)
+        });
+        let next = next.min_by_key(|it| {
+            let is_outside = !place.is_inside(it.address);
+            (is_outside, place.leads != Some(it.address), it.silent)
+        });
+        next.map(|it| (it.address, place.is_inside(it.address)))
+    }
+
+    fn is_ours(&self, known: &Known) -> bool {
+        self.ours.contains(&known.address.ip())
     }
 
     /// Nothing has come from there for so long that the next address has its turn.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no line is asked yet"))]
     pub fn is_silent(&mut self, now: Duration, line: TrunkId, address: SocketAddr) {
         let Some(place) = self.lines.get_mut(&line) else {
             return;

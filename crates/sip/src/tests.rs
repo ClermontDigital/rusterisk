@@ -16,6 +16,7 @@ mod ports;
 mod registering;
 mod room;
 mod rounds;
+mod signing_in;
 mod strangers;
 mod unread;
 mod upkeep;
@@ -33,8 +34,9 @@ use link::{Device, Extension, PhoneStatus, Site};
 use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
-    ExtensionId, ExtensionNumber, Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret,
-    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, WayIn, Where,
+    ExtensionId, ExtensionNumber, Gone, Lane, LegId, Maker, Now, Random, RecordId, Repeatable, Sdp,
+    Secret, Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, TrunkId, TrunkState, WayIn,
+    Where,
 };
 
 use crate::{Out, Path, Settings, Sip};
@@ -201,6 +203,10 @@ struct World {
     seen: BTreeSet<IpAddr>,
     /// Where there was somebody after the last step.
     there: BTreeSet<IpAddr>,
+    /// What was heard of each line, and when. Only the tests that are about it look at this.
+    states: Vec<(Duration, TrunkId, TrunkState)>,
+    /// When a small packet went to a line, which only keeps a way open.
+    small: Vec<(Duration, Path)>,
     /// What `Sip::gone` has said so far.
     gone: Vec<IpAddr>,
 }
@@ -210,16 +216,22 @@ impl World {
         Self::with(site(&[(ANNA, "anna's"), (BEN, "ben's")]))
     }
 
+    /// No line signs in here, but each of them is asked whether it is there.
     fn with(site: Arc<Site>) -> Self {
+        Self::made_of(site, false, Box::new(Repeatable::new(7)))
+    }
+
+    fn made_of(site: Arc<Site>, signs_in: bool, random: Box<dyn Random>) -> Self {
         watch_the_log();
         let settings = Settings {
             office: OFFICE.parse().unwrap(),
             local: vec!["192.168.0.0/16".parse().unwrap()],
             public: None,
             emergency_without_sign_in: true,
+            signs_in,
         };
-        Self {
-            sip: Sip::new(settings, site, Box::new(Repeatable::new(7))),
+        let mut world = Self {
+            sip: Sip::new(settings, site, random),
             now: Duration::from_secs(1000),
             packets: VecDeque::new(),
             events: VecDeque::new(),
@@ -227,8 +239,17 @@ impl World {
             phones_say_yes: true,
             seen: BTreeSet::new(),
             there: BTreeSet::new(),
+            states: Vec::new(),
+            small: Vec::new(),
             gone: Vec::new(),
-        }
+        };
+        // The engine does so as well, because something is due from the start on.
+        world.act(|sip, now, out| sip.due(now, out));
+        world
+    }
+
+    fn is_reached_at(&mut self, address: Option<IpAddr>) {
+        self.act(|sip, now, _| sip.public(now, address));
     }
 
     fn moment(&self) -> Now {
@@ -251,6 +272,10 @@ impl World {
         for (path, bytes) in out.packets {
             let text = String::from_utf8(bytes).unwrap();
             let head = text.split("\r\n\r\n").next().unwrap();
+            if path.is_of_a_line() && text == "\r\n\r\n" {
+                self.small.push((self.now, path));
+                continue;
+            }
             let is_whole = !head.replace("\r\n", "").contains(['\r', '\n']);
             assert!(is_whole, "half an end of a line in {text:?}");
             let got = Got { text };
@@ -319,6 +344,13 @@ impl World {
                     types::Caller::Device(_) | types::Caller::Trunk(_) => address.is_encrypted(),
                 };
                 assert_eq!(address.is_encrypted(), is_over_tls, "{from:?} {address:?}");
+            }
+            SignalEvent::Trunk { trunk, state } => {
+                let before = self.states.iter().rfind(|(_, line, _)| line == trunk);
+                let is_new = before.is_none_or(|(_, _, before)| before != state);
+                assert!(is_new, "{trunk:?} was {state:?} already");
+                self.states.push((self.now, *trunk, *state));
+                return;
             }
             _ => {}
         }

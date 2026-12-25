@@ -22,7 +22,7 @@ mod lines;
 mod message;
 mod pace;
 mod places;
-#[cfg_attr(not(test), expect(dead_code, reason = "no line signs in yet"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "no call comes in yet"))]
 mod provider;
 mod registrar;
 mod transaction;
@@ -51,11 +51,11 @@ use crate::{
     complaints::{Complaints, Strangers, clean, short},
     dialog::tag_of_branch,
     dials::{Dial, Dials, InVain},
-    gate::{Dropped, Gate},
+    gate::{Dropped, For, Gate},
     home::Homes,
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
-    lines::{BesideCalls, Places, Reach},
+    lines::{Around, BesideCalls, Places, Reach, Upkeep},
     message::{
         ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
     },
@@ -63,7 +63,12 @@ use crate::{
     transaction::{Key, Replies},
     whose::Whose,
 };
-pub use crate::{gate::names_an_office, home::Home, lines::LineAt};
+pub use crate::{
+    gate::names_an_office,
+    home::Home,
+    lines::{LineAt, LineLook},
+    provider::SeenAt,
+};
 
 /// How we call ourselves in messages.
 const NAME: &str = "Rusterisk";
@@ -145,6 +150,10 @@ pub struct Settings {
     /// Whether a phone there can call for help without a sign-in. Until there is a whole site, it
     /// can in any case.
     pub emergency_without_sign_in: bool,
+    /// Whether lines may sign in from here. Not on a copy of the machine that does it already: the
+    /// calls would come there and here in turn. Whatever does not sign in is still asked whether it
+    /// is there.
+    pub signs_in: bool,
 }
 
 impl Settings {
@@ -192,6 +201,7 @@ pub struct Sip {
     random: Box<dyn Random>,
     gate: Gate,
     places: Places,
+    upkeep: Upkeep,
     auth: Auth,
     registrar: Registrar,
     homes: Homes,
@@ -231,6 +241,7 @@ impl Sip {
             machine: Vec::new(),
             gate,
             places,
+            upkeep: Upkeep::new(&site.trunks, &mut *random),
             auth: Auth::new(&site, &mut *random),
             registrar: Registrar::default(),
             homes: Homes::default(),
@@ -260,9 +271,10 @@ impl Sip {
     }
 
     /// Our address outside is another one now.
-    pub fn public(&mut self, address: Option<IpAddr>) {
+    pub fn public(&mut self, now: Now, address: Option<IpAddr>) {
         self.settings.public = address;
         self.update_ours();
+        self.upkeep.moved(now.since_start, &self.settings);
     }
 
     /// Which addresses this machine has now, such as one in a VPN. The two in the settings count in
@@ -285,6 +297,7 @@ impl Sip {
     /// nothing. What the addresses may be is looked at here.
     pub fn line_is_at(&mut self, now: Now, line: TrunkId, addresses: &[SocketAddr]) {
         if self.places.answered(now.since_start, line, addresses) {
+            self.upkeep.has_address(now.since_start, line);
             info!(%line, "it is known now where the server of this phone line is");
         }
         self.gate.set_lines(&self.site.trunks, &self.places);
@@ -601,6 +614,12 @@ impl Sip {
         self.begin(out);
         let devices = self.auth.set_site(&site);
         self.is_rest = site.revision == 0;
+        self.tend(now.since_start, out, |upkeep, cx| {
+            upkeep.set_lines(&site.trunks, cx);
+        });
+        for line in self.upkeep.leaving() {
+            self.gate.keep(For::SignOut(line), line);
+        }
         self.places.set_lines(&site.trunks);
         self.gate.set_lines(&site.trunks, &self.places);
         lines::tell_who_waits(&site.trunks, &self.places);
@@ -647,7 +666,10 @@ impl Sip {
     fn forget_removed(&mut self) {
         let has_leg = |device: &_| self.legs.iter().any(|leg| leg.device() == Some(device));
         self.auth.forget_removed(has_leg);
-        self.gate.forget(|leg| self.legs.has(leg));
+        self.gate.forget(|whom| match whom {
+            For::Leg(leg) => self.legs.has(leg),
+            For::SignOut(line) => self.upkeep.leaving().any(|leaving| leaving == line),
+        });
     }
 
     /// While this is on, new ordinary calls get 503 before anything is kept of them.
@@ -781,7 +803,46 @@ impl Sip {
         // Whoever has just stopped replying may have stayed only because it did.
         self.expire(now, out);
         self.replies.forget(now);
+        // If this breaks, nothing else has been left out.
+        self.begin(out);
+        self.tend(now, out, |upkeep, cx| upkeep.due(cx));
+        self.begin(out);
         self.forget_removed();
+    }
+
+    /// Runs a step of the lines, which are signed in and asked.
+    fn tend<T>(
+        &mut self,
+        now: Duration,
+        out: &mut Out,
+        step: impl FnOnce(&mut Upkeep, &mut Around<'_>) -> T,
+    ) -> T {
+        let cx = &mut Around {
+            now,
+            settings: &self.settings,
+            places: &mut self.places,
+            random: &mut *self.random,
+            out,
+        };
+        step(&mut self.upkeep, cx)
+    }
+
+    /// How each line is, for the status. One that was not asked yet is missing.
+    pub fn lines(&self) -> Vec<LineLook> {
+        self.upkeep.look(&self.settings)
+    }
+
+    /// No call comes in on any line from now on, and nothing signs in any more. Has to be called
+    /// before the last packets go out.
+    pub fn sign_lines_out(&mut self, now: Now, out: &mut Out) {
+        self.begin(out);
+        self.tend(now.since_start, out, |upkeep, cx| upkeep.stop(cx));
+    }
+
+    /// How many lines still wait to hear that they are signed out. Nobody has to wait for them for
+    /// long: a provider forgets a line by itself.
+    pub fn lines_leaving(&self) -> usize {
+        self.upkeep.leaving().count()
     }
 
     // Some phones reply to a question in a call, and some only to one outside of it. So a phone in
@@ -819,7 +880,8 @@ impl Sip {
     pub fn next_due(&self) -> Option<Duration> {
         let legs = self.legs.next_due();
         let (registrar, dials) = (self.registrar.next_due(), self.dials.next_due());
-        let all = [legs, registrar, dials, self.replies.next_due()];
+        let (replies, lines) = (self.replies.next_due(), self.upkeep.next_due());
+        let all = [legs, registrar, dials, replies, lines];
         all.into_iter().flatten().min()
     }
 
@@ -1420,12 +1482,24 @@ impl Sip {
             let is_yes = (200..300).contains(&response.code);
             let answers = is_yes && response.method == Method::Invite;
             let (id, device) = (leg.id, leg.device().filter(|_| answers).cloned());
+            let on_a_line = match leg.peer {
+                Caller::Trunk(line) => leg.path.remote().map(|at| (line, at)),
+                Caller::Device(_) | Caller::Stranger(_) => None,
+            };
             self.step(now, id, out, |leg, cx| leg.response(response, cx));
             // Emergency services can call back a phone that was silent. If it answers, it is there.
             if let Some(device) = device {
                 self.registrar.heard(now, &device, path, out);
             }
-        } else if !self.registrar.replied(now, path, response, out) {
+            // Whatever it says, somebody is there.
+            if let Some((line, at)) = on_a_line
+                && self.places.has_replied(now, line, at)
+            {
+                self.upkeep.heard(now, line, out);
+            }
+        } else if !self.registrar.replied(now, path, response, out)
+            && !self.tend(now, out, |upkeep, cx| upkeep.replied(path, response, cx))
+        {
             debug!(?path, "dropped a response that nobody waits for");
         }
     }
@@ -1538,7 +1612,7 @@ impl Sip {
             out.events.push(unavailable(id));
             return;
         }
-        self.gate.keep(id, trunk);
+        self.gate.keep(For::Leg(id), trunk);
         self.begin_call(now, us, call, out);
     }
 

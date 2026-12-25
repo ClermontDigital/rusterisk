@@ -25,13 +25,22 @@ pub struct Gate {
     /// The networks of those trunks that do not name an office.
     trunks: Vec<Net>,
     doors: Vec<Arc<Door>>,
-    /// The one with which each leg on a line has begun. Whatever becomes of the line, the leg is
-    /// let in there until nothing is left of it, or nobody would hear that a call has ended.
-    kept: BTreeMap<LegId, Arc<Door>>,
+    /// The one with which each leg on a line has begun, and that of each line that signs out.
+    /// Whatever becomes of the line, these are let in there until nothing is left of them, or
+    /// nobody would hear that a call has ended.
+    kept: BTreeMap<For, Arc<Door>>,
     /// Those of them that are not in `doors` any more, each of them once.
     closing: Vec<Arc<Door>>,
     /// How many packets each sender has sent to where it may not send any.
     strangers: BTreeMap<IpAddr, u32>,
+}
+
+/// For whom the door of a line stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum For {
+    Leg(LegId),
+    /// A line that is gone, until it is signed out.
+    SignOut(TrunkId),
 }
 
 /// The socket of a line. Only its provider gets in there.
@@ -116,16 +125,18 @@ impl Gate {
         }
     }
 
-    /// A leg begins on this line. For as long as it is there, it is let in as now, whatever becomes
-    /// of the line.
-    pub fn keep(&mut self, leg: LegId, line: TrunkId) {
+    /// Something begins on this line. For as long as it is there, it is let in as now, whatever
+    /// becomes of the line.
+    pub fn keep(&mut self, whom: For, line: TrunkId) {
         let door = self.doors.iter().find(|door| door.line == line);
-        self.kept.extend(door.map(|door| (leg, Arc::clone(door))));
+        if let Some(door) = door {
+            self.kept.entry(whom).or_insert_with(|| Arc::clone(door));
+        }
     }
 
-    /// Closes what was kept for legs that are not there any more.
-    pub fn forget(&mut self, is_there: impl Fn(LegId) -> bool) {
-        self.kept.retain(|leg, _| is_there(*leg));
+    /// Closes what was kept for those that are not there any more.
+    pub fn forget(&mut self, is_there: impl Fn(For) -> bool) {
+        self.kept.retain(|whom, _| is_there(*whom));
         let kept = &self.kept;
         let is_kept = |door: &Arc<Door>| kept.values().any(|kept| Arc::ptr_eq(kept, door));
         self.closing.retain(is_kept);
@@ -135,7 +146,8 @@ impl Gate {
     /// provider can have several machines in the networks of the line, but only the one that we
     /// have called outside of them.
     pub fn is_other_end(&self, leg: LegId, at: Path, path: Path) -> bool {
-        let (Some(door), Path::Udp { socket, remote }) = (self.kept.get(&leg), path) else {
+        let (Some(door), Path::Udp { socket, remote }) = (self.kept.get(&For::Leg(leg)), path)
+        else {
             return false;
         };
         let is_there = || at.sender() == path.sender();
@@ -391,9 +403,9 @@ mod tests {
         let line = || line(1, 5062, &["203.0.113.0/28"]);
         let (provider, other) = (at(1, "203.0.113.9:5060"), at(1, "198.51.100.1:5060"));
         set(&mut gate, &[line()]);
-        gate.keep(leg(1), TrunkId(1));
+        gate.keep(For::Leg(leg(1)), TrunkId(1));
         // There is no such line, so nothing is open for this one.
-        gate.keep(leg(2), TrunkId(2));
+        gate.keep(For::Leg(leg(2)), TrunkId(2));
         assert!(!gate.is_only_for_calls(provider));
         let another = Trunk {
             networks: nets(&["198.51.100.0/28"]),
@@ -419,7 +431,7 @@ mod tests {
                 assert_eq!(got, is_there, "{leg:?} {path:?}");
             }
         }
-        gate.forget(|it| it == leg(1));
+        gate.forget(|it| it == For::Leg(leg(1)));
         assert!(gate.check(provider, b"BYE").is_ok());
         gate.forget(|_| false);
         assert_eq!(gate.check(provider, b"BYE"), Err(Dropped::Stranger));
@@ -434,17 +446,17 @@ mod tests {
         let here = || line(1, 5062, &["203.0.113.0/28"]);
         set(&mut gate, &[here()]);
         for n in 0..100 {
-            gate.keep(leg(n), TrunkId(1));
+            gate.keep(For::Leg(leg(n)), TrunkId(1));
         }
         // The same again.
         set(&mut gate, &[here()]);
         for n in 100..200 {
-            gate.keep(leg(n), TrunkId(1));
+            gate.keep(For::Leg(leg(n)), TrunkId(1));
         }
         assert!(gate.closing.is_empty());
         set(&mut gate, &[]);
         assert_eq!(gate.closing.len(), 1);
-        gate.forget(|leg| leg.n > 150);
+        gate.forget(|it| matches!(it, For::Leg(leg) if leg.n > 150));
         assert_eq!(gate.closing.len(), 1);
         gate.forget(|_| false);
         assert!(gate.closing.is_empty() && gate.kept.is_empty());
@@ -458,8 +470,8 @@ mod tests {
         let (server, beside) = (at(1, "203.0.113.10:5060"), at(1, "203.0.113.11:5060"));
         let inside = at(1, "198.51.100.1:5060");
         set(&mut gate, &[line()]);
-        gate.keep(leg(1), TrunkId(1));
-        gate.keep(leg(2), TrunkId(1));
+        gate.keep(For::Leg(leg(1)), TrunkId(1));
+        gate.keep(For::Leg(leg(2)), TrunkId(1));
         assert!(gate.check(server, b"BYE").is_ok());
         assert!(gate.check(inside, b"BYE").is_ok());
         assert_eq!(gate.check(beside, b"BYE"), Err(Dropped::Stranger));

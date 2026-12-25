@@ -195,7 +195,7 @@ fn no_line_is_at_an_address_of_this_machine() {
     both_go(&mut world, [None; 2]);
     world.sip.machine([]);
     both_go(&mut world, [Some(PROVIDER); 2]);
-    world.sip.public(Some(ours));
+    world.is_reached_at(Some(ours));
     both_go(&mut world, [None; 2]);
 }
 

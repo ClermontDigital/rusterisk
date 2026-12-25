@@ -249,6 +249,8 @@ fn for_signalling(settings: &Settings, office: SocketAddr) -> sip::Settings {
         public: settings.external.map(IpAddr::from),
         local: settings.local.clone(),
         emergency_without_sign_in: settings.emergency_without_sign_in,
+        // Nothing looks yet at whether this machine is a copy, so no line signs in.
+        signs_in: false,
     }
 }
 

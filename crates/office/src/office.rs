@@ -232,6 +232,7 @@ impl Setup {
             public: None,
             local: local.clone(),
             emergency_without_sign_in: true,
+            signs_in: true,
         };
         let sound_ports: Vec<u16> = (0..self.sound_legs)
             .map(|n| FIRST_SOUND_PORT + 2 * n)

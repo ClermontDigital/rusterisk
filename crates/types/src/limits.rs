@@ -14,6 +14,17 @@ const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+const fn seconds(each: [u64; 5]) -> [Duration; 5] {
+    let [a, b, c, d, e] = each;
+    [
+        Duration::from_secs(a),
+        Duration::from_secs(b),
+        Duration::from_secs(c),
+        Duration::from_secs(d),
+        Duration::from_secs(e),
+    ]
+}
+
 // What a phone can send.
 
 pub const SIP_BYTES_UDP: usize = 8 * KB;
@@ -315,6 +326,29 @@ pub const ADDRESSES_PER_LINE: usize = 8;
 pub const ADDRESSES_FROM_ONE_ANSWER: usize = 4;
 /// Of one in the networks of its line that no answer names any more and from which nothing comes.
 pub const ADDRESS_KEPT: Duration = DAY.saturating_mul(7);
+/// For how many seconds a line asks to be signed in. A provider that wants more says so.
+pub const LINE_SIGNS_IN_FOR: u32 = 120;
+/// Of what the provider wants. More would mean that nobody notices for hours that a line is gone.
+pub const LINE_SIGNS_IN_AT_MOST: u32 = 60 * 60;
+/// A line signs in again after half of the time that it was given, but in this range.
+pub const LINE_SIGNS_IN_AGAIN: RangeInclusive<Duration> =
+    Duration::from_secs(20)..=Duration::from_secs(5 * 60);
+/// Between two small packets that keep the way back to us open. Not measured: a router in an office
+/// can forget it after 30 seconds.
+pub const LINE_KEPT_OPEN_EVERY: Duration = Duration::from_secs(20);
+/// Without a reply for this long, an address counts as silent and the next one has its turn. Not
+/// measured, and nor are the next four. A provider decides.
+pub const LINE_REPLIES_WITHIN: Duration = Duration::from_secs(8);
+/// Between two questions to a line that does not sign in.
+pub const LINE_ASKED_EVERY: Duration = Duration::from_secs(30);
+/// After each time that no address of a line has replied, or that it had no time for us. The last
+/// one goes on.
+pub const LINE_WAITS_WHILE_SILENT: [Duration; 5] = seconds([5, 10, 20, 40, 60]);
+/// After each no. Some providers shut out an address after a few wrong passwords, and with it the
+/// calls for help.
+pub const LINE_WAITS_AFTER_A_NO: [Duration; 5] = seconds([60, 120, 240, 480, 600]);
+/// Of what a provider asks for that has no time for us.
+pub const LINE_WAITS_AT_MOST: Duration = Duration::from_secs(10 * 60);
 /// On the port of a line, to whatever belongs to no call there.
 pub const LINE_REPLIES_PER_SECOND: usize = 100;
 /// The longest ordinary call to the outside in a build for trials, which can call one number.
