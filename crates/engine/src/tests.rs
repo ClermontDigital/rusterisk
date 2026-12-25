@@ -529,6 +529,96 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
     assert!(matches!(end, Err(EngineError::Hung("slow"))), "{end:?}");
 }
 
+/// Otherwise nobody can call for help until it does.
+#[test]
+fn it_opens_its_ports_before_the_disk_answers() {
+    let (disk, opening, mut at_start) = disk::begin(10 * LONG);
+    let (are_open, waits) = std::sync::mpsc::channel();
+    let thread = thread::spawn(move || {
+        let open = || {
+            let _ = waits.recv();
+            Ok(MadeUp::default())
+        };
+        opening.run(open, || RELEASE.into())
+    });
+    let ports = || {
+        are_open.send(()).unwrap();
+        Ok("open")
+    };
+    let opened = async {
+        let folder = PathBuf::from("/folder");
+        let open = open_meanwhile(&mut at_start, &folder, ports);
+        time::timeout(LONG, open).await
+    };
+    let opened = new_runtime().unwrap().block_on(opened);
+    assert_eq!(opened.unwrap().unwrap(), "open");
+    drop((disk, at_start));
+    thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_good_disk_hardly_holds_up_a_start() {
+    let folder = TempDir::new().unwrap();
+    // The first time there is nothing on it, and after that there is.
+    for n in 1..=3 {
+        let mut threads = Threads::default();
+        let start = Instant::now();
+        let (disk, mut at_start) = threads.start_disk(folder.path().into()).unwrap();
+        let runtime = new_runtime().unwrap();
+        let found = runtime.block_on(async {
+            let ports = || Ok(free_ports(8));
+            let ports = open_meanwhile(&mut at_start, folder.path(), ports).await;
+            assert!(ports.is_ok());
+            at_start.read(Clock::start(), true).await
+        });
+        let time = start.elapsed();
+        assert!(found.is_some());
+        println!("start {n} on a good disk: {time:?}");
+        assert!(time < LONGEST_READ / 2, "{time:?}");
+        runtime.block_on(threads.give_up(disk));
+    }
+}
+
+/// Then a person knows what to stop. It does not wait for a network either, or it could take the
+/// ports of the first one when that comes.
+#[test]
+fn a_second_engine_ends_at_once_and_names_the_folder() {
+    let folder = PathBuf::from("/folder");
+    let starts = |is_second: bool, ports: fn() -> Result<(), StartError>| {
+        let (_disk, opening, mut at_start) = disk::begin(10 * LONG);
+        let open = move || match is_second {
+            true => Err(InUse),
+            false => Ok(MadeUp::default()),
+        };
+        let thread = thread::spawn(move || opening.run(open, || RELEASE.into()));
+        let opened = async {
+            let open = open_meanwhile(&mut at_start, &folder, ports);
+            time::timeout(LONG, open).await
+        };
+        let opened = new_runtime().unwrap().block_on(opened).unwrap();
+        drop(at_start);
+        assert_eq!(thread.join().unwrap().is_err(), is_second);
+        opened
+    };
+    let is_taken = || {
+        let (at, error) = ((HERE, 5060).into(), io::ErrorKind::AddrInUse.into());
+        Err(StartError::Port { at, error })
+    };
+    let ways: [fn() -> Result<(), StartError>; 3] =
+        [|| Ok(()), is_taken, || Err(StartError::NoAddress)];
+    for ports in ways {
+        let why = starts(true, ports).unwrap_err();
+        assert!(
+            matches!(&why, StartError::InUse(named) if *named == folder),
+            "{why}"
+        );
+    }
+    starts(false, || Ok(())).unwrap();
+    // Another program, or an engine with another folder.
+    let why = starts(false, is_taken).unwrap_err();
+    assert!(matches!(why, StartError::Port { .. }), "{why}");
+}
+
 #[test]
 fn it_starts_as_soon_as_the_machine_has_its_address() {
     let runtime = new_runtime().unwrap();
