@@ -1,4 +1,4 @@
-//! One phone in one call, and what a call can see and do while it takes a step.
+//! One end of a call, and what a call can see and do while it takes a step.
 
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
@@ -82,6 +82,37 @@ pub fn burn(fuse: &mut Option<u32>) {
     }
 }
 
+/// What is at one end of a call, whichever of the two it is.
+#[derive(Debug)]
+pub struct End {
+    /// As the journal has it: a device of an extension, somebody who has not signed in, or a line.
+    pub who: link::Party,
+    /// Where its sound comes from: a desk phone, an app, a browser or a line.
+    pub sound: SoundKind,
+}
+
+impl End {
+    pub fn of_device(who: link::Party, kind: DeviceKind, address: IpAddr) -> Self {
+        let sound = match kind {
+            DeviceKind::Desk => SoundKind::Desk {
+                signed_in_from: address,
+            },
+            DeviceKind::App => SoundKind::App { browser_at: None },
+            DeviceKind::Browser => SoundKind::App {
+                browser_at: Some(address),
+            },
+        };
+        Self { who, sound }
+    }
+
+    pub fn device(&self) -> Option<&DeviceId> {
+        match &self.who {
+            link::Party::Extension { device, .. } => Some(device),
+            link::Party::Line { .. } | link::Party::Stranger => None,
+        }
+    }
+}
+
 /// What the others have of a phone. The exchange keeps a copy apart from the call, to end it if the
 /// call breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,16 +149,7 @@ impl Leg {
         }
     }
 
-    pub fn open(&mut self, kind: DeviceKind, address: IpAddr, office: &mut Office) {
-        let kind = match kind {
-            DeviceKind::Desk => SoundKind::Desk {
-                signed_in_from: address,
-            },
-            DeviceKind::App => SoundKind::App { browser_at: None },
-            DeviceKind::Browser => SoundKind::App {
-                browser_at: Some(address),
-            },
-        };
+    pub fn open(&mut self, kind: SoundKind, office: &mut Office) {
         self.in_sound = true;
         office.sound(SoundOrder::Open {
             leg: self.id,

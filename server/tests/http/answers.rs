@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, fs, time::Duration};
 
-use ::types::{Caller, DeviceId, Dialled, FullNumber, OfficeId, RecordId, TrunkId};
+use ::types::{Caller, DeviceId, Dialled, FullNumber, OfficeId, RecordId, TrunkId, WayIn};
 use link::{EmergencyState, EngineStatus, Entry, Event, OfficeStatus, Store, Tried};
 use rusterisk_server::{
     config::Config,
@@ -193,7 +193,7 @@ async fn about_calls_for_help() -> Value {
     for (by, tried, connected) in [
         (Caller::Device(phone.clone()), Some(line.clone()), false),
         (Caller::Device(phone), Some(line), true),
-        (Caller::Stranger, None, false),
+        (Caller::Stranger(WayIn::LocalNetwork), None, false),
     ] {
         let call = Entry::Emergency {
             record: RecordId::parse(&"a".repeat(32)).unwrap(),

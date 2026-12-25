@@ -2,6 +2,7 @@ use types::{Dialled, FullNumber, OfferId, Refusal, Rejection, Side, ToSend, Trun
 
 use super::*;
 use crate::{
+    asking::Outside,
     leg::{Context, Leg, NewCall, Party},
     message::{Parsed, parse},
 };
@@ -586,7 +587,7 @@ fn only_a_phone_over_udp_is_called_again_after_a_100() {
             && let Some(next) = leg.next_due()
         {
             context.now = next;
-            leg.due(&mut context);
+            leg.due(Outside::Unknown, &mut context);
             for (_, message) in context.out.packets.drain(..) {
                 assert_eq!(message, invite);
                 repeats.push(next.as_secs_f64());
@@ -1174,6 +1175,26 @@ fn another_phone_signs_in(knows_the_call: bool) {
     }
 }
 
+/// It stays where it is when the device signs in at other addresses, however often.
+#[test]
+fn a_call_goes_with_its_phone_from_where_it_was() {
+    let (there, further) = ("192.168.1.99:5060", "192.168.1.98:5060");
+    for (starts, ends_at) in [(2, BEN_AT), (1, further)] {
+        let mut world = World::new();
+        let (leg, _) = talk_to_ben(&mut world, 1);
+        let mut ben = Phone::ben();
+        // One that has not been switched off since then is the same phone.
+        ben.starts = starts;
+        for at in [there, there, further, further] {
+            ben.at = at.into();
+            ben.nonce.clear();
+            ben.register(&mut world);
+        }
+        world.end(leg, Cause::HungUp);
+        world.got_one(ends_at, "BYE");
+    }
+}
+
 #[test]
 fn a_request_from_another_port_moves_the_call() {
     let mut world = World::new();
@@ -1347,6 +1368,65 @@ fn legs_do_not_depend_on_each_other() {
     world.send(BEN_AT, &first.reply("180 Ringing", "x", ""));
     world.got_one(BEN_AT, "CANCEL");
     world.no_event();
+}
+
+/// The end of a leg that makes room for a call for help takes the lane for emergencies.
+#[test]
+fn a_leg_that_has_ended_before_it_began_does_not_begin() {
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    let number = ToSend::Number(FullNumber::parse("+61733334444").unwrap());
+    let trunk = TrunkId(1);
+    for (n, to) in [
+        (1, bens_phone(contact)),
+        (2, Destination::Trunk { trunk, number }),
+    ] {
+        let leg = leg(n);
+        world.end(leg, Cause::MadeRoom);
+        world.order(SignalOrder::Call {
+            leg,
+            record: record(),
+            to,
+            shown: Shown {
+                number: None,
+                name: None,
+            },
+            call: None,
+            sdp: sdp(OFFER),
+        });
+        // What else has waited behind that.
+        let (lane, legs) = (Lane::Ordinary, vec![leg]);
+        world.order(SignalOrder::Ask { leg });
+        world.order(SignalOrder::Check { lane, legs });
+        world.nothing_went_out();
+        world.no_event();
+        world.no_leg_is_left();
+    }
+    // In their usual order.
+    call(&mut world, leg(3), contact);
+    let invite = world.got_one(BEN_AT, "INVITE");
+    world.end(leg(3), Cause::MadeRoom);
+    world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+    world.got_one(BEN_AT, "CANCEL");
+    world.no_event();
+}
+
+#[test]
+fn only_so_many_ends_that_came_early_are_kept() {
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    let most = types::limits::ENDED_CALLS;
+    let last = u64::try_from(most).unwrap();
+    for n in 0..=last {
+        world.end(leg(n), Cause::MadeRoom);
+    }
+    assert_eq!(world.sip.ended_early.len(), most);
+    call(&mut world, leg(1), contact);
+    call(&mut world, leg(last), contact);
+    world.nothing_went_out();
+    // The oldest one has given way.
+    call(&mut world, leg(0), contact);
+    world.got_one(BEN_AT, "INVITE");
 }
 
 #[test]
@@ -1563,6 +1643,49 @@ fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
     assert_eq!(world.sip.legs.iter().count(), types::limits::ENDED_CALLS);
     assert!(world.sip.legs.has(bens));
     assert!(!world.repeats(4.0, BEN_AT).is_empty());
+}
+
+/// All strangers together have one share of what is kept, from however many addresses they call. A
+/// line has a share of its own.
+#[test]
+fn calls_of_strangers_and_of_a_line_take_no_room_from_others() {
+    let line = |n| types::Caller::Trunk(TrunkId(n));
+    for peer in [types::Caller::Stranger(types::WayIn::LocalNetwork), line(1)] {
+        let mut world = World::new();
+        let (bens, _) = talk_to_ben(&mut world, 1);
+        world.end(bens, Cause::HungUp);
+        world.got_one(BEN_AT, "BYE");
+        ends_a_call(&mut world, 2, line(2));
+        let most = types::limits::ENDED_CALLS;
+        for n in 0..=u64::try_from(most).unwrap() {
+            world.now += Duration::from_micros(500);
+            ends_a_call(&mut world, 10 + n, peer.clone());
+        }
+        assert_eq!(world.sip.legs.iter().count(), most);
+        assert!(world.sip.legs.has(bens));
+        assert!(world.sip.legs.has(leg(2)));
+        // Ben's phone has not answered yet, so our BYE goes out again.
+        world.wait(4.0);
+        let is_bye = |(to, got): &(Path, Got)| *to == path(BEN_AT) && got.what() == "BYE";
+        assert!(world.packets.iter().any(is_bye));
+    }
+}
+
+/// What is left of a call to someone at an address of their own.
+fn ends_a_call(world: &mut World, n: u64, peer: types::Caller) {
+    let mut out = Out::default();
+    let mut context = Context {
+        now: world.now,
+        office: OFFICE.parse().unwrap(),
+        random: &mut Repeatable::new(1),
+        out: &mut out,
+    };
+    let address = format!("192.168.{}.{}:5060", 20 + n / 200, 1 + n % 200);
+    let mut ended = call_from_a_leg(peer, path(&address), &mut context);
+    ended.id = leg(n);
+    ended.tag = n.to_string().into();
+    ended.end(Cause::HungUp, &mut context);
+    world.sip.legs.put(world.now, ended);
 }
 
 #[test]

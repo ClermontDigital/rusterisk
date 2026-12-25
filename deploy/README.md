@@ -13,21 +13,25 @@ is always a name with its digest, without a port in the name. Each waits until D
 container healthy, and then asks Docker itself whether it is. So the images of the server, `engine`,
 `phones` and `web` need a health check.
 
-**They are not for use yet,** and each says so in its second line. That line stays until both of
-these are done:
+Only one of the three works at a time. Each takes a lock on the folder `/etc/rusterisk` (`flock`),
+and one that finds it taken says so and ends. A script that waits for a yes holds up no other one:
+it gives the lock back for that time, and looks again after the yes at what it has read before.
 
-- The server looks for the file that says that it is on trial, and has the command `restored`.
-  It has `calls` and `check-database`. "Installation, updates and backups" in
-  [the contract](../docs/ARCHITECTURE.md) says what the scripts need of each.
-- They have run with the real server and the real engine.
+After `./back-server`, links in mails that were sent during the trial never work, and voicemail
+messages of the last 3 days that nobody has heard are mailed again.
+
+**They are not for use yet,** and each says so in its second line. That line stays until they have
+run with the real server and the real engine. "Installation, updates and backups" in
+[the contract](../docs/ARCHITECTURE.md) says what the scripts need of the server: the file that says
+that it is on trial, and the commands `calls`, `check-database` and `restored`.
 
 ## Trying them
 
     deploy/try.sh           every way through the three scripts
     deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
 
-`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `sync`, `ln`, `cp` and `sleep`
-in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
+`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and
+`sleep` in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
 written. It stops each script after every line as a power cut would, lets each command fail, stops
 it by hand at every `sync`, and then goes the way that the script names. A line that begins with
 `WRONG` means that this way did not lead to a good end.
@@ -41,7 +45,11 @@ authors expect of `docker`.
 
 **Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk`,
 `/var/lib/rusterisk` and `/var/lib/rusterisk-told`, takes port 80, removes containers and restarts Docker. So it refuses
-everywhere but on a runner that GitHub hosts, where it runs with every change.
+everywhere but on a runner that GitHub hosts, where it runs with every change. It asks that at
+its top, once more right before its first command that changes the machine, and at the start of
+each part, so that a piece of it refuses as well. One step fills a
+disk: only a file system of its own that holds 1 MiB at most, and with no more than that. `try.sh`
+holds all of this.
 
 There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
 and so is the compose file: three services without a network, `server`, `engine` and `phones`, each
@@ -51,8 +59,11 @@ database, and that answers `calls` and `check-database` as the run tells it. The
 scripts take only a name with its digest.
 
 Each script is ended with KILL after every line, between that line and the next. Each of its
-`docker` commands fails once, and Ctrl-C comes while it waits for Docker. Then the run goes the way
-that the script or the guide names, at once where a person would type at once. The part `docker`
+`docker` commands fails once, and Ctrl-C comes while it waits for Docker. Once for each script, the
+wait of `compose up` ends with 0 at once, for a container that Docker does not call healthy
+(`deploy/real/silent/docker`). Then the run goes the way
+that the script or the guide names, at once where a person would type at once. A second script is
+typed while the first one waits for Docker, and while it waits for a yes. The part `docker`
 looks at what Docker itself does at the places where the scripts count on it, and prints one line
 for each.
 
@@ -62,3 +73,54 @@ pass at once (`deploy/real/quick/sleep`), except in the cases that are about tha
 This does not show that the real server and the real engine do what the stand-ins do, or that the
 compose file of an installation does what this one does. A real power cut is not shown either: in
 the run Docker goes on, and what was written stays.
+
+## What every later release keeps to
+
+The scripts on a machine run the server of the next release and the one of the release before. So
+these points bind whoever changes the server later. Where one of them and the contract differ, the
+contract counts. **Planned:** a test in the job that makes a release holds them.
+
+1. **The database** is `/data/rusterisk.db`, with its rollback journal beside it, which is empty once
+   the server has stopped. No release changes the journal mode. Where the database goes, its journal
+   goes with it.
+2. **While `/trial/trial` is there,** pages and API answer 503 for everything but `/healthz` and the
+   server's own `calls`, commands that change something refuse, and the server never makes a new
+   database. It cannot write in `/trial`. If that folder is missing, the same holds, and a server
+   that meets an engine with a higher number then sends no site.
+3. **`check-database before.new`** gets a bare name in `/data` and never a path. It checks that file,
+   brings it up to date in place, reads all of it, and opens no other file in `/data`. The script
+   deletes the file. The command fails after 2 minutes, because the health check gives a start 180 s,
+   as long as the scripts wait.
+4. **`calls`** ends with 0, 9, 10, 11 or 1, and waits as the contract says.
+5. **If `/data/machine` is missing, the data waits.** `restored` refuses while `/trial/trial` is there.
+   `restored` with the name of an account is in every release, because `back-server restore` ends with
+   that command, and by then the *old* server runs.
+6. **No release changes `totp-key` or another file beside the database during a trial,** because only
+   the database goes back. A release that needs a new file there makes it once the trial is over,
+   without a new start, or runs without it until then.
+7. **These stay as they are:** the folders `/data`, `/trial`, `/run/rusterisk` and `/run/web` with
+   `web.sock`, the users 10001, 10003 and 10004, and the health check of every image that has one.
+   The scripts never change `compose.yaml`. A release that needs another one refuses to start without
+   it and says so, and its `check-database` fails for that before anything has changed. It also fails
+   if a setting is missing or not valid that the health check needs. Then a person first puts the new
+   file in place, by the notes of that release.
+8. **The first line of the front** gets a new form only when the server and the engine of the release
+   before read that form too.
+9. **An older release refuses a database with a migration that it does not know,** and changes
+   nothing in it. It goes by nothing else. So a release that writes anything which an older one would
+   misread or pass over brings a migration, also an empty one.
+10. **The test** takes the last *published* image, with the scripts and the `compose.yaml` *as they
+    were published with it*. It goes to the new image, back, and to the new one again. The scripts of
+    the same commit would change together with the mistake.
+11. **The server and the engine of two neighbouring releases work together,** both ways round,
+    because the engine never goes back with the server. The test says so with one order that removes
+    a phone.
+
+**The engine** goes on in the folder of the one before it, whichever of the two is newer. `sites/`
+has a folder for each format. `journal-id`, `registrations.json`, later `minutes.json`, and what
+stands around each entry of the journal only ever get new fields, and an engine passes over those
+that it does not know. An entry can have a form that is new as a whole. Whoever cannot read one
+passes over it and goes on with the next. `devices.json` is the exception: an engine refuses one
+with a field that it does not know. So after going back over a release that has added one, no phone
+can sign in until the server has sent its site. The journal never goes back, so no number is given
+twice.

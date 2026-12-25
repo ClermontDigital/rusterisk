@@ -10,7 +10,7 @@ import { CloseButton, Dialog } from "../ui/dialog.tsx";
 import {
   CALLS_END,
   DeleteExtension,
-  NewPhoneDialog,
+  NewPhoneLogin,
   RenameExtension,
 } from "../ui/extension-dialogs.tsx";
 import { Button, FormError, LoadState, Submit } from "../ui/form.tsx";
@@ -18,7 +18,7 @@ import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
 import { closeAndFocusTitle, Link, navigate, PageTitle } from "../ui/navigation.tsx";
 import { NewPerson } from "../ui/new-person-dialog.tsx";
-import { useShowOnce } from "../ui/once.tsx";
+import { useOnce } from "../ui/once.tsx";
 import { PairDialog } from "../ui/pair-dialog.tsx";
 import { VoicemailOf } from "../ui/voicemail.tsx";
 
@@ -40,12 +40,11 @@ export function ExtensionPage({ number }: { number: string }) {
   const voicemail = useLoad(loadVoicemail);
   const [open, setOpen] = useState<Open | null>(null);
   const close = () => setOpen(null);
-  const showOnce = useShowOnce();
+  const once = useOnce();
   const addDeskPhone = useAction(async () => {
     const phone = await ifUnanswered("phone_unanswered", api.addDeskPhone(number));
-    showOnce((close) => (
-      <NewPhoneDialog
-        title={`Set up a desk phone for ${number}`}
+    once.show(`Set up a desk phone for ${number}`, (close) => (
+      <NewPhoneLogin
         number={number}
         phone={phone}
         onClose={() => {
