@@ -8,7 +8,7 @@
 
 mod tended;
 
-use std::{collections::BTreeMap, mem, time::Duration};
+use std::{collections::BTreeMap, mem, net::IpAddr, time::Duration};
 
 use link::Trunk;
 use types::{Random, TrunkId, TrunkState};
@@ -52,6 +52,8 @@ pub struct LineLook {
     /// It would sign in, but this machine may not.
     pub held_back: bool,
     pub why_failed: Option<Box<str>>,
+    /// The addresses that its name has and that its networks lack.
+    pub unlisted: Vec<IpAddr>,
 }
 
 impl Upkeep {
@@ -124,6 +126,17 @@ impl Upkeep {
         }
     }
 
+    /// The settings say something else now about whether lines may sign in.
+    pub fn may_sign_in(&mut self, now: Duration) {
+        let mut at = now;
+        for line in self.lines.values_mut() {
+            if line.wants_to_sign_in() && !line.is_waiting() {
+                at = at.saturating_add(APART);
+                line.begins(at);
+            }
+        }
+    }
+
     /// It is known now where the server of this line is.
     pub fn has_address(&mut self, now: Duration, line: TrunkId) {
         if let Some(line) = self.lines.get_mut(&line) {
@@ -189,8 +202,10 @@ impl Upkeep {
         lines.chain(leaving).min()
     }
 
-    pub fn look(&self, settings: &Settings) -> Vec<LineLook> {
+    pub fn look(&self, settings: &Settings, places: &Places) -> Vec<LineLook> {
         let lines = self.lines.values();
-        lines.filter_map(|line| line.look(settings)).collect()
+        lines
+            .filter_map(|line| line.look(settings, places))
+            .collect()
     }
 }
