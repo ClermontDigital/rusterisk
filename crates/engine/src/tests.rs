@@ -224,6 +224,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             is_shut: false,
         },
         before: Before::default(),
+        early: Vec::new(),
         journal: test_support::journal(&disk),
         disk,
         used,

@@ -10,6 +10,7 @@
 
 mod complaints;
 mod disk;
+mod early;
 mod exchange;
 mod files;
 mod health;
@@ -42,6 +43,7 @@ use std::{
 
 use crate::{
     disk::{AtStart, Before, Disk, Found},
+    early::Early,
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
     journal::{Book, Journal},
@@ -299,6 +301,7 @@ async fn open_meanwhile<T>(
 /// What the engine has before it begins.
 struct Prepared {
     opened: Opened,
+    early: Vec<Early>,
     clock: Clock,
     found: Found,
 }
@@ -309,8 +312,14 @@ impl Prepared {
         mut at_start: AtStart,
         clock: impl FnOnce() -> Clock,
     ) -> Result<Self, StartError> {
-        let open = || Opened::new(settings);
-        let opened = open_meanwhile(&mut at_start, &settings.data, open).await?;
+        let open = || -> Result<_, StartError> {
+            let opened = Opened::new(settings)?;
+            let socket = opened.socket.try_clone().map_err(StartError::System)?;
+            let (begin, begins) = oneshot::channel();
+            let early = early::read(socket, settings.local.clone(), begins);
+            Ok((opened, begin, tokio::spawn(early)))
+        };
+        let (opened, begin, early) = open_meanwhile(&mut at_start, &settings.data, open).await?;
         let from_file = settings.site_file.as_deref().map(settings::read_site);
         let from_file = from_file.transpose()?;
         // Only from here on, it counts as a start.
@@ -323,8 +332,10 @@ impl Prepared {
         if let Some(site) = from_file {
             found.site = Some(Arc::new(site));
         }
+        drop(begin);
         Ok(Self {
             opened,
+            early: early.await.unwrap_or_default(),
             clock,
             found,
         })
@@ -351,6 +362,7 @@ struct Engine<R, S, B> {
     signalling: S,
     bridge: B,
     socket: UdpSocket,
+    early: Vec<Early>,
     ports: Ports,
     link: Link,
     before: Before,
@@ -371,6 +383,7 @@ impl Engine<Exchange, Sip, Sound> {
         let random = || SystemRandom::new().map_err(StartError::System);
         let Prepared {
             opened,
+            early,
             clock,
             found,
         } = prepared;
@@ -424,6 +437,7 @@ impl Engine<Exchange, Sip, Sound> {
             signalling: Sip::new(sip_settings, site, Box::new(random()?)),
             bridge: Sound::new(sound_settings, Box::new(random()?)),
             socket,
+            early,
             ports,
             link: Link {
                 path: settings.socket.clone(),
@@ -499,6 +513,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             crowd: crowd.clone(),
             goodbye,
             before: self.before,
+            early: self.early,
             has_site: self.link.site.is_some(),
             disk: self.disk.clone(),
             state: network::State::default(),
