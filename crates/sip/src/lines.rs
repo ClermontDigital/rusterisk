@@ -5,7 +5,7 @@ mod address;
 #[cfg_attr(not(test), expect(dead_code, reason = "no call comes in yet"))]
 pub mod calls_in;
 mod sign_in;
-mod signature;
+pub mod signature;
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 

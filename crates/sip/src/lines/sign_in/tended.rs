@@ -12,6 +12,7 @@ use crate::{
     complaints::Complaints,
     dialog::{Dialog, branch, contact},
     escaped, host,
+    leg::SignedCall,
     lines::{
         at_provider, path_to, reach,
         signature::{Asked, NotSigned, Signature, Signer},
@@ -52,11 +53,23 @@ pub struct Tended {
     /// How often in a row it has said no.
     refused: usize,
     has_replied: bool,
+    calls: Calls,
     state: Option<(TrunkState, Duration)>,
     seen_at: SeenAt,
     is_elsewhere: bool,
     why_failed: Option<Box<str>>,
     complaints: Complaints,
+}
+
+/// What the provider thinks of the signatures of our calls.
+#[derive(Debug, Default)]
+struct Calls {
+    /// How often in a row it has refused one, while it did not let us sign in either.
+    refused: usize,
+    /// No ordinary call goes out before.
+    not_before: Option<Duration>,
+    /// What is wrong with them.
+    trouble: Option<Box<str>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -112,6 +125,7 @@ impl Tended {
             failed: 0,
             refused: 0,
             has_replied: false,
+            calls: Calls::default(),
             state: None,
             seen_at: SeenAt::default(),
             is_elsewhere: false,
@@ -140,6 +154,7 @@ impl Tended {
         self.round = None;
         self.next = None;
         (self.silent, self.failed, self.refused) = (0, 0, 0);
+        self.calls = Calls::default();
         true
     }
 
@@ -191,6 +206,58 @@ impl Tended {
         sign_in.is_some_and(|sign_in| sign_in.register)
     }
 
+    pub fn signer(&self) -> Option<&Signer> {
+        self.signer.as_ref()
+    }
+
+    pub fn takes_calls(&self, now: Duration) -> bool {
+        self.calls.not_before.is_none_or(|at| at <= now)
+    }
+
+    /// `signer`: what the call was signed with. If the line has another password by now, it says
+    /// nothing about that one.
+    pub fn has_looked(&mut self, signer: &Signer, what: SignedCall, cx: &mut Around<'_>) {
+        if !self.signer.as_ref().is_some_and(|own| own.is_same(signer)) {
+            return;
+        }
+        match what {
+            SignedCall::Taken => self.calls = Calls::default(),
+            SignedCall::Impossible(why) => {
+                self.calls.trouble = Some(format!("its calls cannot be signed: {why}").into());
+            }
+            SignedCall::Refused(code) => {
+                // A 403 can be about the number. It is about us if we cannot sign in either.
+                let is_about_us = match code {
+                    403 => self.refused > 0,
+                    _ => self.signed_in.is_none(),
+                };
+                if !is_about_us || !self.takes_calls(cx.now) {
+                    return;
+                }
+                let wait = nth(&limits::LINE_WAITS_AFTER_A_NO, self.calls.refused);
+                self.calls = Calls {
+                    refused: self.calls.refused.saturating_add(1),
+                    not_before: Some(cx.now.saturating_add(about(wait, cx.random))),
+                    trouble: Some(refused_us(code)),
+                };
+            }
+        }
+        // As long as it does not let us sign in, that is what is told.
+        if self.signed_in.is_some() || !self.wants_to_sign_in() {
+            self.is_there(cx.now, cx.out);
+        }
+    }
+
+    /// The provider has replied, and lets us sign in if we want that.
+    fn is_there(&mut self, now: Duration, out: &mut Out) {
+        let trouble = self.calls.trouble.clone();
+        let state = match trouble {
+            None => TrunkState::Ready,
+            Some(_) => TrunkState::SignInFailed,
+        };
+        self.becomes(state, trouble, now, out);
+    }
+
     fn is(&self, state: TrunkState) -> bool {
         self.state.is_some_and(|(now, _)| now == state)
     }
@@ -216,7 +283,7 @@ impl Tended {
             return;
         }
         if !self.wants_to_sign_in() {
-            self.becomes(TrunkState::Ready, None, now, out);
+            self.is_there(now, out);
         } else if self.round.is_none() {
             self.next = Some(now.saturating_add(APART));
         }
@@ -431,11 +498,12 @@ impl Tended {
             Kind::Question => {
                 cx.places.has_replied(cx.now, self.line.id, round.at);
                 self.failed = 0;
-                let (state, why) = match self.wants_to_sign_in() {
-                    false => (TrunkState::Ready, None),
-                    true => (TrunkState::SignInFailed, Some(self.why_it_only_asks())),
-                };
-                self.becomes(state, why, cx.now, cx.out);
+                if self.wants_to_sign_in() {
+                    let why = Some(self.why_it_only_asks());
+                    self.becomes(TrunkState::SignInFailed, why, cx.now, cx.out);
+                } else {
+                    self.is_there(cx.now, cx.out);
+                }
             }
             Kind::SignIn => {
                 cx.places.has_replied(cx.now, self.line.id, round.at);
@@ -474,12 +542,7 @@ impl Tended {
             401 | 407 => match self.sign(&mut round, response, cx) {
                 Ok(()) => self.round = Some(round),
                 Err(NotSigned::Impossible(why)) => self.refuses(why.into(), cx),
-                Err(NotSigned::Refused) => {
-                    self.refuses(
-                        format!("it said {code} to our name and password").into(),
-                        cx,
-                    );
-                }
+                Err(NotSigned::Refused) => self.refuses(refused_us(code), cx),
             },
             423 => {
                 let wants = min_expires(&response.headers);
@@ -557,7 +620,10 @@ impl Tended {
         let after = if has_moved { APART } else { after };
         self.next = Some(now.saturating_add(after));
         (self.failed, self.refused) = (0, 0);
-        self.becomes(TrunkState::Ready, None, now, cx.out);
+        if self.calls.refused > 0 {
+            self.calls = Calls::default();
+        }
+        self.is_there(now, cx.out);
     }
 
     /// It has said no, and would say it again.
@@ -631,6 +697,10 @@ impl Tended {
         }
         self.why_failed = why;
     }
+}
+
+fn refused_us(code: u16) -> Box<str> {
+    format!("it said {code} to our name and password").into()
 }
 
 /// By which name, and whether it does so to get calls.

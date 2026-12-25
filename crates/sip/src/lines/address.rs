@@ -204,8 +204,9 @@ impl Places {
 
     /// Where a call on this line goes. The error says why it cannot go out.
     pub fn path(&self, line: &Trunk, lane: Lane) -> Result<Path, &'static str> {
-        if line.sign_in.is_some() {
-            return Err("it needs a sign-in");
+        // One for help is worth a try without it.
+        if line.lacks_password() && lane == Lane::Ordinary {
+            return Err("its password is missing");
         }
         let socket = socket(line.our_port).ok_or("its port is not one for lines")?;
         let remote =

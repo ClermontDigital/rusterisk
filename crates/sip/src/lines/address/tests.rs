@@ -1,4 +1,4 @@
-use link::sample;
+use link::{TrunkPassword, sample};
 
 use super::*;
 
@@ -372,6 +372,9 @@ fn it_says_why_no_call_can_go_out() {
         sign_in: sample::small().trunks.remove(0).sign_in,
         ..line()
     };
-    let sign_in = Some("it needs a sign-in");
-    assert_eq!(why(&places, &with_password), [sign_in; 2]);
+    assert_eq!(why(&places, &with_password), [None; 2]);
+    let mut without = with_password;
+    without.sign_in.as_mut().unwrap().password = TrunkPassword::Kept;
+    let missing = Some("its password is missing");
+    assert_eq!(why(&places, &without), [None, missing]);
 }

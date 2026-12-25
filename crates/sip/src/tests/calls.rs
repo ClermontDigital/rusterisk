@@ -705,6 +705,7 @@ fn call_from_a_leg(peer: types::Caller, lane: Lane, path: Path, context: &mut Co
         to: "<sip:0400000000@192.168.1.12>".into(),
         more: Vec::new(),
         sdp: &sdp(OFFER),
+        signer: None,
     };
     Leg::call(call, context)
 }

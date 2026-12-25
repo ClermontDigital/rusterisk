@@ -16,6 +16,7 @@ mod ports;
 mod registering;
 mod room;
 mod rounds;
+mod signed;
 mod signing_in;
 mod strangers;
 mod unread;
