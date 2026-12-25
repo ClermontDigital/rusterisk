@@ -68,8 +68,8 @@ export function describe(entry: AuditEntry): Line {
 
 function withoutTime(entry: AuditEntry): string {
   return (
-    "This did happen, but nobody knows when, because a clock was wrong then or is wrong now. The " +
-    `clock said ${dateAndTime(timeOf(entry))}.`
+    "It is not known when this was, because the clock was wrong then or is wrong now. The clock " +
+    `said ${dateAndTime(timeOf(entry))}.`
   );
 }
 
@@ -183,12 +183,11 @@ function emergency(entry: AuditEntry): string {
   const number = entry.number ?? "an emergency number";
   switch (entry.action) {
     case "emergency_call":
-      return `${from} called ${number}, and the call connected`;
+      return `${from} called ${number}, and the call was answered`;
     case "emergency_call_tried":
       return (
-        `${from} called ${number}. A phone line was tried. If somebody answered, another entry ` +
-        "says so, or a later one counts the call. Without either, it is not known here if " +
-        "somebody answered"
+        `${from} called ${number}. A phone line was tried. If it was answered, another entry ` +
+        "says so, or an entry counts it. Without either, it is not known here if it was answered"
       );
     case "emergency_call_failed":
       return (
@@ -198,14 +197,17 @@ function emergency(entry: AuditEntry): string {
     case "emergency_call_unread":
       return (
         "Somebody called an emergency number. The server could not read who it was, or whether " +
-        "the call connected"
+        "the call was answered"
       );
     default:
-      return `${from} called ${number}. It is not known here if the call connected`;
+      return `${from} called ${number}. It is not known here if the call was answered`;
   }
 }
 
-function aboutCall({ call, clock_wrong, who }: AuditEntry): string[] {
+/** These say themselves whether somebody answered. Any other call can be one of those counted. */
+const SAYS_ITSELF = ["emergency_call", "emergency_call_failed"];
+
+function aboutCall({ action, call, clock_wrong, who }: AuditEntry): string[] {
   const isOnePhone = who.kind === "device";
   const connected = call?.more_connected ?? 0;
   const list: string[] = [];
@@ -213,7 +215,7 @@ function aboutCall({ call, clock_wrong, who }: AuditEntry): string[] {
     list.push("The time shown is when this was written down. The call can have been earlier.");
   }
   if (call && call.more > 0) list.push(withoutEntry(call, isOnePhone));
-  if (connected > 0) list.push(answered(connected, isOnePhone));
+  if (connected > 0) list.push(answered(connected, isOnePhone, !SAYS_ITSELF.includes(action)));
   return list;
 }
 
@@ -230,11 +232,14 @@ function withoutEntry({ more, more_tried: tried }: EmergencyCall, isOnePhone: bo
 }
 
 /** What waited to be written down when the call engine broke down is missing, so "at least". */
-function answered(count: number, isOnePhone: boolean): string {
+function answered(count: number, isOnePhone: boolean, canBeThis: boolean): string {
   if (count === 1) {
     const whose = isOnePhone ? "this phone" : "a phone that has not signed in";
-    return `At least 1 earlier call from ${whose} was answered. It is not known here when.`;
+    const which = canBeThis ? " It can be this call or another one." : "";
+    return `At least 1 call from ${whose} was answered and has no entry that says so.${which}`;
   }
   const whose = isOnePhone ? "this phone" : "phones that have not signed in";
-  return `At least ${count} earlier calls from ${whose} were answered. It is not known here when.`;
+  const which = canBeThis ? " This call can be one of them." : "";
+  const them = `At least ${count} calls from ${whose} were answered`;
+  return `${them} and have no entry that says so.${which}`;
 }
