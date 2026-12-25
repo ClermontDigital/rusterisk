@@ -454,15 +454,14 @@ fn only_a_call_for_help_with_a_good_signature_is_counted() {
 }
 
 #[test]
-fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
+fn whoever_is_no_device_asks_twenty_times_a_second_in_each_call() {
     use types::Caller::{Stranger, Trunk};
     let at = "192.168.1.77:5060";
     let given = GivenName::new(DeviceId::parse(ANNA).unwrap());
-    for (peer, has_limit) in [
-        (Stranger(WayIn::LocalNetwork), true),
-        (Stranger(WayIn::Tls(given)), true),
-        // A provider sends what all of its calls need.
-        (Trunk(TrunkId(1)), false),
+    for peer in [
+        Stranger(WayIn::LocalNetwork),
+        Stranger(WayIn::Tls(given)),
+        Trunk(TrunkId(1)),
     ] {
         let mut world = World::new();
         let phone = Caller {
@@ -495,7 +494,7 @@ fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
             world.got_one(at, code);
         };
         for n in 0..30 {
-            let is_too_much = has_limit && n >= limits::REQUESTS_PER_SECOND;
+            let is_too_much = n >= limits::REQUESTS_PER_SECOND;
             let code = if is_too_much { "500" } else { "200" };
             ask(&mut world, &calls[0], "OPTIONS", code);
         }

@@ -817,8 +817,9 @@ impl Sip {
         let may_ask = request.method == Method::Bye
             || match peer {
                 Caller::Device(device) => self.auth.may_ask(now, &device, wish),
-                Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => self.legs.may_ask(now, id),
-                Caller::Trunk(_) => true,
+                Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
+                    self.legs.may_ask(now, id)
+                }
             };
         if !may_ask {
             self.reply(500, path, request, out);
