@@ -1,9 +1,9 @@
 import { useCallback, useState } from "react";
 
 import { type AuditEntry, type AuditPage, api, type Only } from "../api.ts";
-import { describe, outOfPlace, timeOf } from "../audit.ts";
+import { byDay, describe, outOfPlace, timeOf } from "../audit.ts";
 import { sentenceList } from "../sentence.ts";
-import { clockTime, dateAndTime, day, startOfDay } from "../time.ts";
+import { clockTime, dateAndTime } from "../time.ts";
 import { Button, FormError, LoadState } from "../ui/form.tsx";
 import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
@@ -82,6 +82,7 @@ function Entries({ only }: { only: Only }) {
   if (!areJoined(data, older)) setOlder([]);
 
   const entries = [data, ...older].flatMap((page) => page?.entries ?? []);
+  const days = byDay(entries);
   const hasMore = (older.at(-1) ?? data)?.more ?? false;
   const loadOlder = useAction(async () => {
     const after = entries.at(-1)?.id ?? null;
@@ -112,8 +113,8 @@ function Entries({ only }: { only: Only }) {
             : "There is no entry about a call to an emergency number."}
         </p>
       )}
-      <OutOfPlace calls={outOfPlace(entries)} />
-      {byDay(entries).map(({ key, name, entries }) => (
+      <OutOfPlace names={outOfPlace(days).map(({ under }) => under)} />
+      {days.map(({ key, name, entries }) => (
         <section key={key} className="day">
           <h2>{name}</h2>
           <ul className="activity">
@@ -135,16 +136,15 @@ function Entries({ only }: { only: Only }) {
   );
 }
 
-/** What is new in the record has to be found, whatever its time says. */
-function OutOfPlace({ calls }: { calls: AuditEntry[] }) {
-  if (calls.length === 0) return null;
-  const now = Date.now();
-  const days = sentenceList([...new Set(calls.map((call) => day(timeOf(call), now)))]);
+/** What is new in the record has to be found. For each such call, this has the name of its day. */
+function OutOfPlace({ names }: { names: string[] }) {
+  if (names.length === 0) return null;
+  const days = sentenceList([...new Set(names)]);
   const text =
-    calls.length === 1
+    names.length === 1
       ? `A new call to an emergency number may not be at the top. Look under ${days}. Its time ` +
         "may be wrong, or it was saved late."
-      : `${calls.length} new calls to emergency numbers may not be at the top. Look under ` +
+      : `${names.length} new calls to emergency numbers may not be at the top. Look under ` +
         `${days}. Their times may be wrong, or they were saved late.`;
   return (
     <p className="once">
@@ -185,44 +185,4 @@ function Entry({ entry }: { entry: AuditEntry }) {
       {entry.address !== null && <p className="hint">From {entry.address}</p>}
     </li>
   );
-}
-
-interface Day {
-  name: string;
-  entries: AuditEntry[];
-  /** What has a wrong time and was written down before one of these. */
-  below: AuditEntry[];
-}
-
-/**
- * Each day once, the newest first. A call from just before midnight can be written down after it.
- * Within a day everything stays in the order of the record.
- *
- * What has a wrong time comes right below the day of what was written down after it. If it were at
- * the top, a clock that falls back would put all that is old above a new call for help.
- */
-function byDay(entries: AuditEntry[]): { key: string; name: string; entries: AuditEntry[] }[] {
-  const now = Date.now();
-  const days = new Map<number, Day>();
-  const first: AuditEntry[] = [];
-  let below = first;
-  for (const entry of entries) {
-    if (entry.clock_wrong) {
-      below.push(entry);
-      continue;
-    }
-    const at = timeOf(entry);
-    const start = startOfDay(Date.parse(at));
-    const one: Day = days.get(start) ?? { name: day(at, now), entries: [], below: [] };
-    days.set(start, one);
-    one.entries.push(entry);
-    below = one.below;
-  }
-  const name = "Time not known";
-  const sorted = [...days].sort(([a], [b]) => b - a);
-  const all = sorted.flatMap(([start, one]) => [
-    { key: `${start}`, name: one.name, entries: one.entries },
-    { key: `below ${start}`, name, entries: one.below },
-  ]);
-  return [{ key: "first", name, entries: first }, ...all].filter((one) => one.entries.length > 0);
 }
