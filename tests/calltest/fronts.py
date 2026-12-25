@@ -25,15 +25,22 @@ from .results import WORK, Failed, check, wait_until
 CROWD = 4
 SHARE = [PLACES // CROWD, UNFINISHED // CROWD]
 FULL_FOR = 2  # seconds
-# Of the 128 MB that it may have. Outside a container it was 43, with what the kernel holds for it.
+# Then the server lets go of whoever reads nothing, and it is not full any more.
+FULL_WITHIN = 30  # seconds
+LOOKED_WITHIN = 3  # seconds. The one who watches the memory looks several times in each
+# Of the 128 MB that it may have. The first run had 44.
 FRONT_MB = 64
+# The kernel holds 64 KB for each client that does not read, which is 17 MB for all of them. If it had
+# only what they have sent, that would be 5 at most. The first run had 20.
+WAITS_MB = 15
 NEWCOMER_WAITS = 1  # seconds
 LET_GO = 1  # seconds. A front that does not notice who hangs up holds on for 5 or more
 BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
 ENGINE_AWAY = 5  # seconds that a front waits for whoever is behind it
 # What the kernel counts for a container, in this order: the memory of its program, files that were
-# read, what waits in connections over TCP, and what else it holds, also what waits in Unix sockets.
+# read, what waits in connections over TCP, and what else it holds. What waits in a Unix socket is in
+# the last one, and counts for whoever has sent it.
 PARTS = {"anon": "of its own", "file": "files", "sock": "TCP", "kernel": "kernel"}
 
 
@@ -44,20 +51,20 @@ def every_place_is_taken(office, again):
     office.agree(again)
     asset, size = the_largest(office)
     office.hang_up()  # or it would have one of the places
-    host("watch")
-    host("clients", "crowd", str(CROWD), "front", asset, str(UNFINISHED))
+    began = states()
     try:
-        wait_until(lambda: taken()[0] >= FULL_FOR, 40, "every place to be taken")
-    except Failed as e:
-        last = [them[-1]["holds"] for them in crowd() if them]
-        raise Failed(f"{e}. Each should hold {SHARE}, and they hold {last}") from e
-    else:
+        host("watch")
+        host("clients", "crowd", str(CROWD), "front", asset, str(UNFINISHED))
+        wait_until_every_place_is_taken()
         took = somebody_else("front", asset)
         host("healthcheck", "server")
+        ended, ended_at = states(), time.time()
     finally:
         host("clients-go")
+    # The kernel counts anew for a program that was started again, so only Docker knows of that.
+    check(ended == began, f"first Docker says {began}, and then {ended}")
     seconds, since, until = taken()
-    detail = memory(since, until)
+    detail = memory(since, until, ended_at)
     office.agree(again)
     return (f"all {PLACES} and {UNFINISHED} were taken for {seconds:.1f} s, by clients that ask for "
             f"{size} bytes again and again\nsomebody else had a page after {took * 1000:.0f} ms\n"
@@ -73,6 +80,21 @@ def somebody_else(front, path):
     check(status == 200, f"somebody else gets {status}")
     check(took < NEWCOMER_WAITS, f"somebody else waits {took:.1f} s for a page")
     return took
+
+
+def states():
+    """Whether each of them runs and since when, how often Docker had to start it again, and whether
+    it was killed for want of memory.
+    """
+    return {who: host("state", who) for who in ("front", "server")}
+
+
+def wait_until_every_place_is_taken():
+    try:
+        wait_until(lambda: taken()[0] >= FULL_FOR, FULL_WITHIN, "every place to be taken")
+    except Failed as e:
+        last = [them[-1]["holds"] for them in crowd() if them]
+        raise Failed(f"{e}. Each should hold {SHARE}, and they hold {last}") from e
 
 
 def the_largest(office):
@@ -113,8 +135,10 @@ def taken():
     return longest
 
 
-def memory(since, until):
+def memory(since, until, ended_at):
     seen = lines(SEEN)
+    ago = ended_at - seen[-1]["at"] if seen else float("inf")
+    check(ago < LOOKED_WITHIN, f"nobody has looked at the memory for the last {ago:.1f} s")
     full = [each for each in seen if since <= each["at"] <= until]
     check(len(full) > 3, f"the kernel was asked only {len(full)} times while all were there")
     text = []
@@ -128,6 +152,9 @@ def memory(since, until):
     check(seen[-1]["front"]["swap"] == "0", "the front may use the swap")
     text = "\n".join(text)
     check(seen[-1]["front"]["peak"] < FRONT_MB * 1e6, f"the front had more than {FRONT_MB} MB\n{text}")
+    # Or it is small only because little was asked of it.
+    waits = max(each["front"]["parts"]["sock"] for each in full) / 1e6
+    check(waits > WAITS_MB, f"only {waits:.1f} MB wait for clients that do not read\n{text}")
     return text
 
 

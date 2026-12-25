@@ -16,3 +16,4 @@ mod record;
 mod round;
 
 pub use exchange::{Exchange, Input, Output, Settings};
+pub use record::Earlier;

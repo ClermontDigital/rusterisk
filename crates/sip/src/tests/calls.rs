@@ -22,6 +22,7 @@ fn a_whole_call() {
         record: name,
         from,
         address,
+        is_at_home,
         dialled,
         unknown: None,
         shown: None,
@@ -32,6 +33,8 @@ fn a_whole_call() {
     };
     assert_eq!(from, types::Caller::Device(DeviceId::parse(ANNA).unwrap()));
     assert_eq!(address.to_string(), "192.168.1.11");
+    // It has not signed in anywhere.
+    assert!(!is_at_home);
     assert_eq!(dialled.as_str(), "102");
     assert_eq!((a.maker, a.lane), (Maker::Signalling, Lane::Ordinary));
     assert_eq!(offer, Some(sdp(OFFER)));
@@ -379,6 +382,7 @@ fn every_cause_has_a_reply_before_the_answer() {
         (Cause::NoAnswer, "480"),
         (Cause::Offline, "480"),
         (Cause::Full, "503"),
+        (Cause::DeviceFull, "503"),
         (Cause::NotAllowed, "403"),
         (Cause::NoCodec, "488"),
         (Cause::AnsweredElsewhere, "480"),
@@ -1517,6 +1521,8 @@ fn emergency_calls_have_a_lane_and_room_of_their_own() {
         };
         assert_eq!(leg.lane, Lane::Emergency, "{number}");
         assert!(dialled.emergency().is_some());
+        world.end(leg, Cause::NoTrunk);
+        world.got_one(ANNA_AT, "503");
     }
 }
 

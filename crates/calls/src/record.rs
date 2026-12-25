@@ -3,11 +3,20 @@
 use std::{net::IpAddr, time::Duration};
 
 use link::{Entry, Party, Tried};
-use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, TrunkId};
+use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, Timestamp, TrunkId};
 
 pub use crowd::Crowd;
 
 mod crowd;
+
+/// An entry about a call for help from before the start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    pub at: Timestamp,
+    pub entry: Entry,
+    /// Whether signalling says that its device is at home at its address.
+    pub is_at_home: bool,
+}
 
 /// Apart from the call, so that it can still be written down when the call has broken.
 #[derive(Debug)]

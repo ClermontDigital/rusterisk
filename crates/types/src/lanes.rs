@@ -181,6 +181,7 @@ mod tests {
                 record: RecordId::generate(&mut Repeatable::new(1)),
                 from: Caller::Device(device()),
                 address: HERE,
+                is_at_home: false,
                 dialled: dialled(),
                 unknown: None,
                 shown: None,
@@ -397,6 +398,7 @@ mod tests {
             record: RecordId::generate(&mut Repeatable::new(1)),
             from: Caller::Stranger(WayIn::LocalNetwork),
             address: HERE,
+            is_at_home: false,
             dialled: Dialled::parse("000").unwrap(),
             count: 1,
         };
@@ -424,6 +426,7 @@ mod tests {
             Cause::NoAnswer,
             Cause::Offline,
             Cause::Full,
+            Cause::DeviceFull,
             Cause::NotAllowed,
             Cause::NoCodec,
             Cause::AnsweredElsewhere,
