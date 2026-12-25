@@ -15,6 +15,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/calls/Cargo.toml crates/calls/
 COPY crates/engine/Cargo.toml crates/engine/
+COPY crates/front/Cargo.toml crates/front/
 COPY crates/link/Cargo.toml crates/link/
 COPY crates/messages/Cargo.toml crates/messages/
 COPY crates/office/Cargo.toml crates/office/
@@ -44,4 +45,7 @@ COPY --from=build /src/target/release/rusterisk-engine /
 COPY --from=build --chown=10002:10002 /empty /run/engine
 COPY --from=build --chown=10002:10002 /empty /var/lib/engine
 USER 10002:10002
+# In the first minute, for which an update waits, Docker asks once a second until it says yes.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=1s \
+  CMD ["/rusterisk-engine", "healthcheck"]
 ENTRYPOINT ["/rusterisk-engine"]
