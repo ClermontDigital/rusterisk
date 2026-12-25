@@ -1852,6 +1852,7 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
         disk,
         voicemail: voicemail::begin().0,
         changing: tokio::sync::Mutex::default(),
+        tickets: Tickets::default(),
     };
     (Arc::new(desk), tasks, thread)
 }

@@ -1,4 +1,4 @@
-use dimpl::{Dtls13CipherSuite, ProtocolVersion};
+use dimpl::{ProtocolVersion, crypto::Dtls13CipherSuite};
 
 use super::*;
 
