@@ -1899,7 +1899,12 @@ fn the_journal_says_who_has_called() {
 #[test]
 fn news_for_later_stages_disturbs_no_call() {
     let mut bench = Bench::talking();
-    let asked = [Presence::Replied, Presence::Gone, Presence::Mute];
+    let asked = [
+        Presence::Replied,
+        Presence::Gone,
+        Presence::Outside,
+        Presence::Mute,
+    ];
     let asked = asked.map(|phone| SignalEvent::Asked { leg: B, phone });
     let trying = SignalEvent::Trying { leg: B };
     for event in asked.into_iter().chain([trying]) {
