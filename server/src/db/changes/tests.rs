@@ -1,5 +1,3 @@
-use std::net::{IpAddr, Ipv4Addr};
-
 use jiff::tz::TimeZone;
 use sqlx::{Row, sqlite::SqliteRow};
 use tempfile::TempDir;
@@ -16,7 +14,6 @@ use crate::types::{
     DisplayName, ExtensionNumber, MailAddress, SecretHash, SipDigest, new_device_id, new_password,
 };
 
-const ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const HOME: OfficeId = OfficeId(1);
 
 fn to(area_code: &str) -> Change {
