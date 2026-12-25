@@ -56,6 +56,20 @@ impl Peer {
         }
     }
 
+    /// Whether this can stand in an SDP as its address. A phone can write anything.
+    ///
+    /// With 0.0.0.0 a line puts the call on hold, so it has to be up. In a call to 000 it can also
+    /// be any other address that does not count, if we know from its sound where it is.
+    pub fn may_say(&self, address: Option<IpAddr>, is_up: bool, is_found: bool) -> bool {
+        let Self::Line { is_emergency, .. } = self else {
+            return true;
+        };
+        if address.is_some_and(|address| address.is_unspecified()) {
+            return is_up;
+        }
+        self.named(address).is_some() || *is_emergency && is_found
+    }
+
     /// Where its sound goes as long as none has come from it. `named` is what `named` has given.
     pub fn at_first(&self, named: Option<IpAddr>) -> Option<IpAddr> {
         match self {

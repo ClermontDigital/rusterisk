@@ -281,6 +281,30 @@ fn an_answer_that_names_no_place_for_sound_is_of_no_use() {
     }
 }
 
+/// Whoever has answered a call for help and is heard already must not lose it because of that.
+#[test]
+fn in_a_call_for_help_a_line_that_is_heard_already_can_name_any_address() {
+    for is_emergency in [false, true] {
+        for address in ["10.1.2.3", "sound.example"] {
+            let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
+            assert!(call.is_heard(LINE_AT));
+            let answer = sdp(address, 9002, "8");
+            if !is_emergency {
+                call.answers_in_vain(&answer, Unusable::Malformed);
+                assert_eq!(call.to(), None);
+                continue;
+            }
+            // Nobody can hear the caller at this one.
+            call.answers_in_vain(&sdp("0.0.0.0", 9000, "8"), Unusable::Malformed);
+            call.answers(&answer);
+            call.bench.make_answer(A, B);
+            assert_eq!(call.to().as_deref(), Some(LINE_AT), "{address}");
+            assert!(call.is_heard(LINE_AT), "{address}");
+            assert!(!call.is_heard("10.1.2.3:9002"), "{address}");
+        }
+    }
+}
+
 /// It could also name one of these later. Then its sound stays where it is.
 #[test]
 fn a_line_that_moves_to_such_an_address_gets_no_sound_there() {

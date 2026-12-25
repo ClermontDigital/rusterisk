@@ -485,11 +485,11 @@ impl Leg {
 
     /// Can come twice for one offer as well, and the last one counts.
     ///
-    /// Whoever calls a line is connected with it by this. So it has to say where it wants its
-    /// sound, and that has to be a place where we may send it. Only a call that is up already can
-    /// be put on hold with 0.0.0.0 in place of that.
+    /// Whoever calls a line is connected with it by this. So we have to know where it wants its
+    /// sound, and that has to be a place where we may send it.
     pub fn take_answer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
         let is_up = self.before.as_ref().is_some_and(Round::is_agreed);
+        let is_found = self.sound.found().is_some();
         let round = go_on(&mut self.round, id, Side::Us)?;
         let ours = round.ours.as_ref().ok_or(Problem::OutOfOrder)?;
         let theirs = sdp::read(sdp.as_str()).and_then(|mut theirs| {
@@ -497,10 +497,8 @@ impl Leg {
             if !theirs.formats.has_sound() {
                 return Err(Unusable::NoCommonCodec);
             }
-            let address = theirs.address;
-            let holds = is_up && address.is_some_and(|address| address.is_unspecified());
-            if self.peer.named(address).is_none() && !holds {
-                tell_of(self.id, address);
+            if !self.peer.may_say(theirs.address, is_up, is_found) {
+                tell_of(self.id, theirs.address);
                 return Err(Unusable::Malformed);
             }
             Ok(theirs)
