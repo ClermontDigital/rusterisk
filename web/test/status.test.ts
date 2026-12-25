@@ -288,6 +288,21 @@ test("the question goes on when what it is about has gone meanwhile", async () =
   await focusOn("H1");
 });
 
+test("a list that changes all the time is not read out each time", async () => {
+  const phone = { username: "d1", extension: "101", address: "192.0.2.7" };
+  const second_places = [{ ...phone, also_at: "198.51.100.4" }];
+  const said = REAL["GET status"].busy.engine_status;
+  const status = { ...FINE, engine_status: said, second_places };
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees("A desk phone signs in from two places");
+  const lists = [...document.querySelectorAll(".notice ul")];
+  // The list of what the engine warns of is read out as before.
+  assert.deepEqual(
+    lists.map((list) => list.getAttribute("aria-live")),
+    [null, "off"],
+  );
+});
+
 test("a screen reader hears a new notice, and not all of them again", async () => {
   let status = real("previous");
   const page = open("/", server({ "GET status": () => status }));
