@@ -161,8 +161,16 @@ impl Found {
         let seconds = i64::try_from(passed.as_secs()).unwrap_or(i64::MAX);
         let is_off = by_the_clock.abs_diff(seconds) > CLOCK_IS_OFF;
         let [new, old] = [&self.places, &last.places];
-        let has_moved = new.phones.iter().map(place).ne(old.phones.iter().map(place));
-        let is_elsewhere = new.homes.iter().map(address).ne(old.homes.iter().map(address));
+        let has_moved = new
+            .phones
+            .iter()
+            .map(place)
+            .ne(old.phones.iter().map(place));
+        let is_elsewhere = new
+            .homes
+            .iter()
+            .map(address)
+            .ne(old.homes.iter().map(address));
         is_off || passed >= TIMES_EVERY || has_moved || is_elsewhere
     }
 }
