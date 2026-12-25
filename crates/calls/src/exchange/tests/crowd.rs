@@ -184,6 +184,7 @@ fn after_a_restart_the_counts_go_on() {
             connected: false,
             more: 0,
             more_tried: 0,
+            more_connected: 0,
             waited: 0,
         };
         Earlier {
@@ -294,5 +295,55 @@ fn a_record_that_breaks_costs_no_call_and_no_entry_of_it() {
             assert_eq!(orders(out).len(), if caught == 5 { 4 } else { 0 });
         }
         assert!(bench.is_empty());
+    }
+}
+
+/// Also if it breaks half way, each call is written or counted, and none of them twice.
+#[test]
+fn a_record_that_breaks_half_way_loses_nothing() {
+    type Act = fn(&mut Bench, u64) -> Vec<Short>;
+    let steps: [(u64, Act); 5] = [
+        (0, |bench, _| entries(&bench.wait(60))),
+        (0, |bench, _| entries(&bench.handle(Input::Stop))),
+        (0, |bench, _| {
+            let site = site_without(&[("101", 1), ("102", 1)]);
+            entries(&bench.handle(site))
+        }),
+        // This one waits.
+        (1, |bench, n| dial(bench, n, &phone("101"), AT_HOME)),
+        // This one is written at once, and speaks for those before it.
+        (1, |bench, n| {
+            bench.now += Duration::from_secs(60);
+            dial(bench, n, &phone("101"), AT_HOME)
+        }),
+    ];
+    for (place, (more_calls, step)) in steps.into_iter().enumerate() {
+        for fuse in 0.. {
+            let mut bench = Bench::new();
+            let mut written = Vec::new();
+            let mut calls = 0;
+            for from in [phone("101"), phone("102"), STRANGER] {
+                for _ in 0..WHOLE + 2 {
+                    calls += 1;
+                    written.extend(dial(&mut bench, calls, &from, AT_HOME));
+                }
+            }
+            bench.exchange.breaks_in_the_count = Some(fuse);
+            written.extend(step(&mut bench, calls + 1));
+            calls += more_calls;
+            let has_broken = bench.exchange.breaks_in_the_count.take().is_none();
+            assert_eq!(bench.exchange.caught(), u64::from(has_broken));
+            written.extend(entries(&bench.handle(Input::Stop)));
+
+            let records: BTreeSet<_> = written.iter().map(|(record, ..)| record).collect();
+            assert_eq!(records.len(), written.len(), "step {place}, fuse {fuse}");
+            let more: u32 = written.iter().map(|(_, more, _)| more).sum();
+            let all = written.len() as u64 + u64::from(more);
+            assert_eq!(all, calls, "step {place}, fuse {fuse}");
+            if !has_broken {
+                assert!(fuse >= 1, "step {place}");
+                break;
+            }
+        }
     }
 }
