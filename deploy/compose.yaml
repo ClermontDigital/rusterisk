@@ -107,7 +107,7 @@ services:
       core: 0
     logging:
       driver: json-file
-      # More room than the others have, because every stranger who tries the port writes a line.
+      # More room than the others have.
       options:
         max-size: 10m
         max-file: "5"
