@@ -23,6 +23,7 @@ mod network;
 mod panics;
 mod queue;
 mod settings;
+mod share;
 mod sound;
 #[cfg(test)]
 mod test_support;
@@ -265,6 +266,7 @@ impl Opened {
         settings::allow_open_files(settings.sound_ports.len())?;
         let socket = settings::open_port(listen, settings.phone_port)?;
         mark([&socket], Mark::Signalling);
+        share::make_room(&socket);
         let ports = Ports::open(listen, settings.sound_ports.clone())?;
         Ok(Self {
             office,
@@ -533,6 +535,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             signalling: self.signalling,
             clock: self.clock,
             socket: self.socket,
+            has_room: share::half_is_free,
             rung: network_rung,
             orders: network_orders,
             to_exchange,

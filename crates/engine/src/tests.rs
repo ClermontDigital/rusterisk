@@ -123,6 +123,10 @@ impl Signalling for StandIn {
         false
     }
 
+    fn knows(&self, _: IpAddr) -> bool {
+        false
+    }
+
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
         Vec::new()
     }
