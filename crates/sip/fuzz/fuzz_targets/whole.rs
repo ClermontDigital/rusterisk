@@ -187,7 +187,7 @@ fn new_sip(site: Arc<Site>) -> Sip {
         office: "192.168.1.2:5060".parse().unwrap(),
         public: None,
         local: vec![local()],
-        emergency_without_sign_in: false,
+        emergency_without_sign_in: true,
     };
     Sip::new(settings, site, Box::new(Repeatable::new(7)))
 }
