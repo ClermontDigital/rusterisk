@@ -27,7 +27,7 @@ use std::{
 };
 
 use link::{PhoneStatus, Site};
-use tracing::{debug, error, field::display, info, warn};
+use tracing::{debug, error, field::display, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
     Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent,
@@ -287,7 +287,7 @@ impl Sip {
             self.unreadable(now, path, why);
         } else if let Some(unsaid) = self.cannot_help.add(now) {
             let address = path.remote().map(|remote| display(remote.ip()));
-            warn!(
+            error!(
                 unsaid,
                 address, "a call to emergency services cannot be read, so nobody is called: {why}"
             );
@@ -838,8 +838,8 @@ impl Sip {
             (Ok(_), _) => {}
             (Err((code, why)), _) => {
                 if let Some(unsaid) = self.cannot_register.add(now) {
-                    let device = short(device.as_str());
-                    info!(unsaid, %device, code, "a phone could not register: {why}");
+                    let (device, address) = (short(device.as_str()), display(remote.ip()));
+                    info!(unsaid, %device, address, code, "a phone could not register: {why}");
                 }
             }
         }
