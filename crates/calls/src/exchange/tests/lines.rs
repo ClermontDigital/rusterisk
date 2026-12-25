@@ -492,9 +492,12 @@ fn a_line_is_judged_by_its_answer_and_not_by_what_it_has_said_before() {
     let mut bench = begun();
     bench.answer(ONE);
     assert_eq!(bench.unusable(ONE, U0), next);
-    let mut bench = begun();
-    let (leg, sdp) = (ONE, None);
-    assert_eq!(bench.signal(SignalEvent::Answered { leg, sdp }), next);
+    // With the same words again, or without any, there is nothing left to look at.
+    for again in [None, Some(sdp("useless"))] {
+        let mut bench = begun();
+        let (leg, sdp) = (ONE, again);
+        assert_eq!(bench.signal(SignalEvent::Answered { leg, sdp }), next);
+    }
 }
 
 /// Somebody has answered, and hangs up before the caller could be told. The other line goes on all
