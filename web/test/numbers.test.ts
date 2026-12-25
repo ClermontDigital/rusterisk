@@ -103,7 +103,7 @@ test("a block is added with everything that the form says, after a confirmation"
   const numbers = ["0755501240", "0755501241", "0755501242", "1300 975 707"];
   assert.deepEqual(await confirm(page, "Add numbers", sent), {
     line: 7,
-    numbers: numbers.map((number) => ({ number, name: null, target })),
+    numbers: numbers.map((number) => ({ number, name: null, target, when_closed: null })),
   });
   await page.sees("4 numbers were added. This version of Rusterisk does not use phone lines yet.");
 });

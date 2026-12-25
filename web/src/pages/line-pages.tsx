@@ -6,6 +6,7 @@ import { explainLines } from "../line-errors.ts";
 import type { LineRoute } from "../route.ts";
 import { AddLinePage } from "./add-line.tsx";
 import { EmergencyPage } from "./emergency.tsx";
+import { HoursPage } from "./hours.tsx";
 import { LinePage } from "./line.tsx";
 import { LinesPage } from "./lines.tsx";
 import { NumbersPage } from "./numbers.tsx";
@@ -26,6 +27,8 @@ export function LinePages({ route }: { route: LineRoute }) {
       return <AddLinePage />;
     case "numbers":
       return <NumbersPage />;
+    case "hours":
+      return <HoursPage />;
     case "offices":
       return <OfficesPage />;
     case "emergency":

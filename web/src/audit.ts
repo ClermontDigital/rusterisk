@@ -117,11 +117,14 @@ const NOTHING: Record<string, string> = {
   shows: "the main number of the line",
   office_of_phones: "nobody knew",
   own_minutes_a_day: "as many as everybody",
+  when_closed: "the same way",
 };
 
 /** Each part of a change that somebody has confirmed, such as "Calls at once: 4, now 10." */
 function whatChanged({ changes, numbers }: AuditEntry): string[] {
-  const names = numbers ? { ...FIELDS, target: "Where calls to them go" } : FIELDS;
+  const names = numbers
+    ? { ...FIELDS, target: "Where calls to them go", when_closed: "Where they go while closed" }
+    : FIELDS;
   return (changes ?? []).map(({ what, from, to }) => {
     const name = names[what] ?? what.replaceAll("_", " ");
     const nothing = NOTHING[what];
@@ -150,6 +153,7 @@ function change(entry: AuditEntry): string {
   const device = entry.device ?? "?";
   const account = entry.account ?? "?";
   const group = entry.group ?? "?";
+  const hours = entry.hours ?? "?";
   const line = entry.line ?? "?";
   const numbers = entry.numbers?.replace(/\+[0-9]+/g, shownNumber) ?? "?";
   const own = entry.who.kind === "account" && entry.who.name === entry.account;
@@ -215,6 +219,12 @@ function change(entry: AuditEntry): string {
       return `${by} changed the group ${group}`;
     case "remove_group":
       return `${by} removed the group ${group}`;
+    case "add_hours":
+      return `${by} added the hours ${hours}`;
+    case "change_hours":
+      return `${by} changed the hours ${hours}`;
+    case "remove_hours":
+      return `${by} removed the hours ${hours}`;
     case "add_office":
       return `${by} added the office ${entry.office ?? "?"}`;
     case "remove_office":

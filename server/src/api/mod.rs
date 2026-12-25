@@ -458,6 +458,7 @@ fn routes() -> Routes {
         .add(Anyone, Method::GET, "/extensions/{number}", web::page)
         .add(Anyone, Method::GET, "/groups", web::page)
         .add(Anyone, Method::GET, "/numbers", web::page)
+        .add(Anyone, Method::GET, "/hours", web::page)
         .add(Anyone, Method::GET, "/offices", web::page)
         .add(Anyone, Method::GET, "/lines", web::page)
         .add(Anyone, Method::GET, "/lines/{line}", web::page)

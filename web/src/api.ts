@@ -260,6 +260,9 @@ export interface AuditEntry {
   /** The same for a group. */
   group?: string | null;
   group_id?: number | null;
+  /** For hours. */
+  hours?: string | null;
+  hours_id?: number | null;
   /** And for a line. */
   line?: string | null;
   line_id?: number | null;
@@ -301,6 +304,12 @@ export interface LinesApplied extends Applied {
 export type NumberTarget =
   Target | { kind: "messages"; extension: string } | { kind: "closed" } | { kind: "not_in_use" };
 
+/** Where calls go while these hours are closed. */
+export interface WhenClosed {
+  hours: number;
+  target: NumberTarget;
+}
+
 /** A number of ours in the public network. */
 export interface OurNumber {
   number: string;
@@ -310,13 +319,51 @@ export interface OurNumber {
   /** Whether it is what people see who are called over its line. */
   is_main: boolean;
   target: NumberTarget;
+  /** Null: calls always go the same way. */
+  when_closed?: WhenClosed | null;
   /** The extensions that show it to people whom they call. */
   shown_by?: string[];
 }
 
 export interface NewNumbers {
   line: number;
-  numbers: { number: string; name: string | null; target: NumberTarget }[];
+  numbers: {
+    number: string;
+    name: string | null;
+    target: NumberTarget;
+    when_closed: WhenClosed | null;
+  }[];
+}
+
+export type DayName =
+  "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
+
+/** Such as "08:30" to "17:00". A day can end with "24:00". */
+export interface Opening {
+  from: string;
+  to: string;
+}
+
+/** When somebody is there. */
+export interface HoursPlan {
+  name: string;
+  /** Null: the one of the site. */
+  zone: string | null;
+  week: (Opening & { day: DayName })[];
+  /** Each of these counts in place of the day of the week. */
+  special: { date: string; name: string | null; open: Opening[] }[];
+}
+
+export interface Hours extends HoursPlan {
+  id: number;
+  /** At the moment of the answer. */
+  is_open: boolean;
+}
+
+export interface HoursList {
+  /** The time zone of the site. */
+  zone: string;
+  items: Hours[];
 }
 
 /** Where a provider looks for the number that we show. */
@@ -723,6 +770,7 @@ const seg = encodeURIComponent;
 /** Where the list of extensions and their phones is, and the voicemail of one of them. */
 const LIST = "extensions";
 const GROUPS = "groups";
+const HOURS = "hours";
 const LINES = "lines";
 const LIMITS = "limits";
 const NUMBERS = "numbers";
@@ -857,13 +905,20 @@ export const api = {
     asked<LinesApplied>("POST", NUMBERS, numbers, confirm, NUMBERS),
   changeNumbers: (
     numbers: string[],
-    change: { line?: number; target?: NumberTarget },
+    change: { line?: number; target?: NumberTarget; when_closed?: WhenClosed | null },
     confirm: Confirmation | null,
   ) => asked<LinesApplied>("PATCH", NUMBERS, { numbers, ...change }, confirm, NUMBERS),
   removeNumbers: (numbers: string[], confirm: Confirmation | null) =>
     asked<LinesApplied>("DELETE", NUMBERS, { numbers }, confirm, NUMBERS),
   nameNumber: (number: string, name: string | null) =>
     request<Applied>("PUT", `${NUMBERS}/${seg(number)}/name`, { body: { name }, shownBy: NUMBERS }),
+
+  hours: (background: boolean, signal?: AbortSignal) =>
+    request<HoursList>("GET", HOURS, { background, signal }),
+  addHours: (plan: HoursPlan) => request<NewGroup>("POST", HOURS, { body: plan, shownBy: HOURS }),
+  changeHours: (id: number, plan: HoursPlan) =>
+    request<Applied>("PUT", `${HOURS}/${id}`, { body: plan, shownBy: HOURS }),
+  removeHours: (id: number) => request<Applied>("DELETE", `${HOURS}/${id}`, { shownBy: HOURS }),
 
   offices: (background: boolean, signal?: AbortSignal) =>
     request<Office[]>("GET", OFFICES, { background, signal }),

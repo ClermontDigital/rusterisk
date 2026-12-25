@@ -457,6 +457,7 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 | `GET /extensions/{number}` | anyone | The same page, for one extension |
 | `GET /groups` | anyone | The same page, with the groups |
 | `GET /numbers` | anyone | The same page, with our numbers in the public network |
+| `GET /hours` | anyone | The same page, with the hours at which somebody is there |
 | `GET /offices` | anyone | The same page, with the offices and where the desk phones stand |
 | `GET /lines` | anyone | The same page, with the lines |
 | `GET /lines/{line}` | anyone | The same page, with one line, or with the form for a new one at `/lines/add` |

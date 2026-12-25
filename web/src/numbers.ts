@@ -1,8 +1,16 @@
 // What the pages say about our numbers in the public network, and what they work out for themselves.
 
-import { ApiError, type NumberTarget, type OurNumber, type PhoneLine } from "./api.ts";
+import {
+  ApiError,
+  type Hours,
+  type NumberTarget,
+  type OurNumber,
+  type PhoneLine,
+  type WhenClosed,
+} from "./api.ts";
 import { apart, plain } from "./extensions.ts";
 import { extensionName, fromChoice, type Places, targetName, toChoice } from "./groups.ts";
+import { hoursName } from "./hours.ts";
 import { shownNumber } from "./our-numbers.ts";
 
 /** The server's limits. */
@@ -21,6 +29,16 @@ export function goesTo(target: NumberTarget, places: Places): string {
     default:
       return `to ${targetName(target, places)}`;
   }
+}
+
+/** The same at all other times, or null if calls always go the same way. */
+export function goesWhenClosed(
+  closed: WhenClosed | null | undefined,
+  hours: Hours[],
+  places: Places,
+): string | null {
+  if (!closed) return null;
+  return `Outside ${hoursName(closed.hours, hours)}, they go ${goesTo(closed.target, places)}.`;
 }
 
 /** What a list of choices calls it, because a choice can only be text. */
@@ -117,12 +135,15 @@ export function searchNumbers(
   query: string,
   places: Places,
   lines: PhoneLine[],
+  hours: Hours[] = [],
 ): OurNumber[] {
   const words = plain(query).split(/\s+/).filter(Boolean);
-  return numbers.filter(({ number, name, target, line }) => {
+  return numbers.filter(({ number, name, target, when_closed, line }) => {
     const shown = shownNumber(number);
     const forms = [number, shown, digitsOf(shown), name ?? ""];
-    const text = plain([...forms, goesTo(target, places), lineName(line, lines)].join("\n"));
+    const closed = goesWhenClosed(when_closed, hours, places) ?? "";
+    const where = [goesTo(target, places), closed, lineName(line, lines)];
+    const text = plain([...forms, ...where].join("\n"));
     return words.every((word) => text.includes(word));
   });
 }

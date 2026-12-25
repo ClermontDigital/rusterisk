@@ -2,9 +2,17 @@
 
 import { useState } from "react";
 
-import { api, type LineList, type NumberTarget, type OurNumber, type PhoneLine } from "../api.ts";
+import {
+  api,
+  type Hours,
+  type LineList,
+  type OurNumber,
+  type PhoneLine,
+  type WhenClosed,
+} from "../api.ts";
 import { apart, inOrder } from "../extensions.ts";
 import { groupsInOrder, type Places } from "../groups.ts";
+import { hoursInOrder, hoursName } from "../hours.ts";
 import { errorAt, errorElsewhere, FIELDS, naming, saidOf } from "../lines.ts";
 import {
   AT_ONCE,
@@ -24,7 +32,7 @@ import { ConfirmStep, useTwoSteps } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { FormError, LongField, Select, Submit } from "./form.tsx";
 import { Rename } from "./line-dialogs.tsx";
-import { closeAndFocusTitle } from "./navigation.tsx";
+import { closeAndFocusTitle, Link } from "./navigation.tsx";
 import { MeansForHelp } from "./route-dialogs.tsx";
 
 interface Props {
@@ -34,6 +42,12 @@ interface Props {
 
 /** These show it themselves. Any other error stands below the form. */
 const TARGET = ["target", "numbers.target"];
+const CLOSED = [
+  "when_closed.target",
+  "numbers.when_closed.target",
+  "when_closed.hours",
+  "numbers.when_closed.hours",
+];
 
 const PROVIDER =
   "Your provider has to send calls to these numbers over this line. Ask it for that.";
@@ -41,20 +55,26 @@ const PROVIDER =
 export function AddNumbers({
   lines,
   places,
+  hours,
   onChanged,
   onClose,
-}: Props & { lines: PhoneLine[]; places: Places }) {
+}: Props & { lines: PhoneLine[]; places: Places; hours: Hours[] }) {
   const site = useSite();
   const [line, setLine] = useState(lines.length === 1 ? String(lines[0]?.id) : "");
   const [text, setText] = useState("");
   const [choice, setChoice] = useState("");
+  const [closed, setClosed] = useState<ClosedChoice>(ALWAYS);
   const [numbers, setNumbers] = useState<string[]>([]);
   const target = targetOf(choice);
   const steps = useTwoSteps(async (confirm) => {
     if (target === null) return;
     const all = numbersIn(text);
     setNumbers(all.map(withCountry));
-    const added = { line: Number(line), numbers: all.map((number) => numberTo(number, target)) };
+    const when_closed = whenClosedOf(closed);
+    const added = {
+      line: Number(line),
+      numbers: all.map((number) => ({ number, name: null, target, when_closed })),
+    };
     const answer = await naming("numbers.number", all, api.addNumbers(added, confirm));
     site.refreshStatus();
     onChanged();
@@ -64,7 +84,7 @@ export function AddNumbers({
   });
   const { error, busy } = steps.first;
   const wrong = errorAt(error, "numbers") ?? errorAt(error, "numbers.number");
-  const shown = ["numbers", "numbers.number", "line", ...TARGET];
+  const shown = ["numbers", "numbers.number", "line", ...TARGET, ...CLOSED];
   return (
     <>
       <Dialog title="Add numbers" onClose={onClose} busy={busy}>
@@ -93,6 +113,7 @@ export function AddNumbers({
             error={errorOfTarget(error)}
             none="Choose one"
           />
+          <ClosedFields {...{ hours, places, error }} value={closed} onChange={setClosed} />
           <p className="hint">{PROVIDER}</p>
           <FormError error={errorElsewhere(error, shown)} />
           <div className="buttons">
@@ -118,6 +139,7 @@ export function AddNumbers({
           <dd>{apart(lines.find(({ id }) => id === Number(line))?.name ?? "")}</dd>
           <dt>Calls to them go</dt>
           <dd>{target && goesTo(target, places)}</dd>
+          <ClosedInWords closed={whenClosedOf(closed)} {...{ hours, places }} />
         </dl>
       </ConfirmStep>
     </>
@@ -126,8 +148,6 @@ export function AddNumbers({
 
 /** With spaces at which no line ends. */
 const BLOCK = `${shownNumber("+61755501200")} to ${shownNumber("+61755501299")}`;
-
-const numberTo = (number: string, target: NumberTarget) => ({ number, name: null, target });
 
 /** Whoever confirms it has to be able to see each of them, but not all hundred at once. */
 function All({ numbers }: { numbers: string[] }) {
@@ -147,23 +167,32 @@ interface NumbersProps extends Props {
   numbers: OurNumber[];
   lines: PhoneLine[];
   places: Places;
+  hours: Hours[];
 }
 
 /** For one number or for several. What they do not have in common stays until somebody chooses. */
-export function ChangeNumbers({ numbers, lines, places, onChanged, onClose }: NumbersProps) {
+export function ChangeNumbers(props: NumbersProps) {
+  const { numbers, lines, places, hours, onChanged, onClose } = props;
   const site = useSite();
   const [before] = useState(() => ({
     choice: common(numbers, ({ target }) => choiceOf(target)) ?? "",
     line: String(common(numbers, ({ line }) => line) ?? ""),
+    closed: closedOf(numbers),
   }));
   const [choice, setChoice] = useState(before.choice);
   const [line, setLine] = useState(before.line);
+  const [closed, setClosed] = useState(before.closed);
+  const isOther = closed.hours !== before.closed.hours || closed.goesTo !== before.closed.goesTo;
   const target = choice === before.choice ? null : targetOf(choice);
   const isMoved = line !== before.line && line !== "";
   const names = numbers.map(({ number }) => number);
   const steps = useTwoSteps(async (confirm) => {
-    if (target === null && !isMoved) return onClose();
-    const change = { ...(isMoved && { line: Number(line) }), ...(target && { target }) };
+    if (target === null && !isMoved && !isOther) return onClose();
+    const change = {
+      ...(isMoved && { line: Number(line) }),
+      ...(target && { target }),
+      ...(isOther && { when_closed: whenClosedOf(closed) }),
+    };
     const answer = await naming("numbers", names, api.changeNumbers(names, change, confirm));
     site.refreshStatus();
     onChanged();
@@ -187,6 +216,7 @@ export function ChangeNumbers({ numbers, lines, places, onChanged, onClose }: Nu
             error={errorOfTarget(error)}
             none={before.choice === "" ? "As it is now" : null}
           />
+          <ClosedFields {...{ hours, places, error }} value={closed} onChange={setClosed} />
           {lines.length > 1 && !hasMain && (
             <LineField
               lines={lines}
@@ -203,7 +233,7 @@ export function ChangeNumbers({ numbers, lines, places, onChanged, onClose }: Nu
                 : "A main number is with them, so they cannot go to another line."}
             </p>
           )}
-          <FormError error={errorElsewhere(error, ["line", ...TARGET])} />
+          <FormError error={errorElsewhere(error, ["line", ...TARGET, ...CLOSED])} />
           <div className="buttons">
             <Submit action={steps.first} busy="Looking at it">
               Change
@@ -224,6 +254,7 @@ export function ChangeNumbers({ numbers, lines, places, onChanged, onClose }: Nu
               <dd>{goesTo(target, places)}</dd>
             </>
           )}
+          {isOther && <ClosedInWords closed={whenClosedOf(closed)} {...{ hours, places }} />}
           {isMoved && (
             <>
               <dt>Calls to {them} come in on</dt>
@@ -387,17 +418,115 @@ function errorOfTarget(error: unknown): unknown {
   return errorAt(error, "target") ?? errorAt(error, "numbers.target");
 }
 
+/** What is chosen for all other times. */
+interface ClosedChoice {
+  /** The ID of the hours. */
+  hours: string;
+  goesTo: string;
+}
+
+const ALWAYS: ClosedChoice = { hours: "", goesTo: "" };
+/** Several numbers that do not have the same. */
+const AS_NOW = "as now";
+
+function closedOf(numbers: OurNumber[]): ClosedChoice {
+  const said = ({ when_closed: closed }: OurNumber) =>
+    closed ? `${closed.hours} ${choiceOf(closed.target)}` : "";
+  const all = common(numbers, said);
+  if (all === null) return { hours: AS_NOW, goesTo: "" };
+  const [hours = "", ...rest] = all.split(" ");
+  return { hours, goesTo: rest.join(" ") };
+}
+
+function whenClosedOf({ hours, goesTo }: ClosedChoice): WhenClosed | null {
+  const target = targetOf(goesTo);
+  return hours === "" || target === null ? null : { hours: Number(hours), target };
+}
+
+interface ClosedProps {
+  hours: Hours[];
+  places: Places;
+  value: ClosedChoice;
+  onChange: (value: ClosedChoice) => void;
+  error: unknown;
+}
+
+/** Where calls go while nobody is there. */
+function ClosedFields({ hours, places, value, onChange, error }: ClosedProps) {
+  const [before] = useState(value.hours);
+  const at = (field: string) => errorAt(error, field) ?? errorAt(error, `numbers.${field}`);
+  if (hours.length === 0) {
+    return (
+      <p className="hint">
+        To send calls somewhere else while you are closed, add{" "}
+        <Link href="/hours">opening hours</Link> first.
+      </p>
+    );
+  }
+  const isChosen = value.hours !== "" && value.hours !== AS_NOW;
+  return (
+    <>
+      <Select
+        label="While you are closed"
+        value={value.hours}
+        onChange={(hours) => onChange({ ...value, hours })}
+        error={at("when_closed.hours")}
+      >
+        {before === AS_NOW && <option value={AS_NOW}>As it is now</option>}
+        <option value="">Calls go the same way</option>
+        {hoursInOrder(hours).map(({ id, name }) => (
+          <option key={id} value={id}>
+            Somewhere else outside the hours {name}
+          </option>
+        ))}
+      </Select>
+      {isChosen && (
+        <TargetField
+          label="Where they go then"
+          places={places}
+          value={value.goesTo}
+          onChange={(goesTo) => onChange({ ...value, goesTo })}
+          error={at("when_closed.target")}
+          none={value.goesTo === "" ? "Choose one" : null}
+          isNeeded
+        />
+      )}
+    </>
+  );
+}
+
+function ClosedInWords({
+  closed,
+  hours,
+  places,
+}: { closed: WhenClosed | null } & Pick<ClosedProps, "hours" | "places">) {
+  return (
+    <>
+      <dt>While you are closed</dt>
+      <dd>
+        {closed === null
+          ? "the same way"
+          : `outside ${hoursName(closed.hours, hours)} they go ${goesTo(closed.target, places)}`}
+      </dd>
+    </>
+  );
+}
+
 /** Rusterisk has no words of its own for them yet. */
 const HEARS: Record<string, string> = {
   closed: "Whoever calls hears from their own provider that nobody can be reached.",
   not_in_use: "Whoever calls hears from their own provider that the number is not in use.",
 };
 
-function TargetField({ places, none, ...field }: FieldProps & { label: string; places: Places }) {
+function TargetField({
+  places,
+  none,
+  isNeeded = none === "Choose one",
+  ...field
+}: FieldProps & { label: string; places: Places; isNeeded?: boolean }) {
   const { status } = useSite();
   const groups = groupsInOrder(places.groups);
   const extensions = inOrder(places.extensions);
-  const isNeeded = none === "Choose one";
   // What is chosen already has to stand there, whatever has changed since.
   const hasVoicemail = status?.voicemail.state !== "off" || field.value.startsWith("messages ");
   const hears = HEARS[field.value];
