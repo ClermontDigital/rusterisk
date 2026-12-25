@@ -516,8 +516,8 @@ fn keys_come_back_after_both_have_left_them_out() {
     assert_eq!(bench.order(make(A, our(3), Some(B))), no_news(A, our(3)));
 }
 
-/// It has gone on without them, and then the other one has given them up for it. Now it asks for our
-/// offer, so it can only answer what we name.
+/// It has gone on without them, and then the other one has given them up for it. Now it asks for
+/// our offer, so it can only answer what we name.
 #[test]
 fn a_phone_that_asks_for_our_offer_can_have_its_keys_back() {
     let formats = |sdp: &str| {
