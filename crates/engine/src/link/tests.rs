@@ -71,7 +71,6 @@ fn bench_on(
     let link = LinkThread {
         link: Link {
             path: path.clone(),
-            alone: None,
             user,
             site,
             settings: Vec::new(),

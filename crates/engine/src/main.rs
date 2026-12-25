@@ -31,7 +31,6 @@ mod world;
 
 use std::{
     env,
-    fs::File,
     io::{self, Write},
     mem,
     net::{self, IpAddr, SocketAddr},
@@ -191,6 +190,10 @@ fn run(log: &Log) -> Result<(), EngineError> {
     let listener = new_runtime()?;
     let asked = listener.block_on(async { signals() });
     let mut asked = asked.map_err(StartError::System)?;
+    // Always before the folder: if two engines that start in the same moment had one of them each,
+    // both would end. This thread has it until the engine ends.
+    let in_use = |InUse| StartError::InUse(settings.socket.clone());
+    let _alone = lock_beside(&settings.socket).map_err(in_use)?;
     let mut threads = Threads::default();
     let (disk, at_start) = threads.start_disk(settings.data.clone())?;
     let prepared = prepare(&settings, at_start, &mut asked, Clock::start);
@@ -306,7 +309,6 @@ async fn open_meanwhile<T>(
 
 /// What the engine has before it begins.
 struct Prepared {
-    alone: Option<File>,
     opened: Opened,
     early: Vec<Early>,
     clock: Clock,
@@ -319,8 +321,6 @@ impl Prepared {
         mut at_start: AtStart,
         clock: impl FnOnce() -> Clock,
     ) -> Result<Self, StartError> {
-        let in_use = |InUse| StartError::InUse(settings.socket.clone());
-        let alone = lock_beside(&settings.socket).map_err(in_use)?;
         let open = || -> Result<_, StartError> {
             let opened = Opened::new(settings)?;
             let socket = opened.socket.try_clone().map_err(StartError::System)?;
@@ -344,7 +344,6 @@ impl Prepared {
         }
         drop(begin);
         Ok(Self {
-            alone,
             opened,
             early: early.await.unwrap_or_default(),
             clock,
@@ -393,7 +392,6 @@ impl Engine<Exchange, Sip, Sound> {
     ) -> Result<Self, StartError> {
         let random = || SystemRandom::new().map_err(StartError::System);
         let Prepared {
-            alone,
             opened,
             early,
             clock,
@@ -453,7 +451,6 @@ impl Engine<Exchange, Sip, Sound> {
             ports,
             link: Link {
                 path: settings.socket.clone(),
-                alone,
                 user: server,
                 site: found.site,
                 settings: settings
