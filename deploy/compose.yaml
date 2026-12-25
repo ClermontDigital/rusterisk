@@ -189,6 +189,9 @@ services:
       RUSTERISK_URL: ${RUSTERISK_URL:-}
       RUSTERISK_WS_URL: ${RUSTERISK_WS_URL:-}
       RUSTERISK_TIMEZONE: ${RUSTERISK_TIMEZONE:-}
+      # The same two as in the engine. The pages show the one, and let nobody go beyond the other.
+      RUSTERISK_EXTERNAL_ADDRESS: ${RUSTERISK_EXTERNAL_ADDRESS:-}
+      RUSTERISK_MOST_MINUTES_A_DAY: ${RUSTERISK_MOST_MINUTES_A_DAY:-}
       # Without this address, warnings are only in the log.
       RUSTERISK_WARNING_MAIL: ${RUSTERISK_WARNING_MAIL:-}
       RUSTERISK_MAIL_FROM: ${RUSTERISK_MAIL_FROM:-}
