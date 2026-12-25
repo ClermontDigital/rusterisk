@@ -15,8 +15,10 @@ mod home;
 mod leg;
 mod legs;
 mod message;
+mod places;
 mod registrar;
 mod transaction;
+mod whose;
 
 use std::{
     borrow::Cow,
@@ -34,7 +36,6 @@ use types::{
     SignalOrder, limits,
 };
 
-pub use crate::home::Home;
 use crate::{
     asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
@@ -49,7 +50,9 @@ use crate::{
     },
     registrar::{Change, Registrar},
     transaction::{Key, Replies},
+    whose::Whose,
 };
+pub use crate::{gate::names_an_office, home::Home};
 
 /// How we call ourselves in messages.
 const NAME: &str = "Rusterisk";
@@ -162,8 +165,10 @@ pub struct Sip {
 
 impl Sip {
     pub fn new(settings: Settings, site: Arc<Site>, mut random: Box<dyn Random>) -> Self {
+        let mut gate = Gate::new(settings.local.clone());
+        gate.set_trunks(site.trunks.iter().map(|trunk| &*trunk.networks));
         Self {
-            gate: Gate::new(settings.local.clone()),
+            gate,
             auth: Auth::new(&site, &mut *random),
             registrar: Registrar::default(),
             homes: Homes::default(),
@@ -381,6 +386,8 @@ impl Sip {
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
         let devices = self.auth.set_site(&site);
+        let trunks = site.trunks.iter().map(|trunk| &*trunk.networks);
+        self.gate.set_trunks(trunks);
         self.homes
             .set_site(false, |device| self.auth.desk_phone(device));
         for (device, path) in self.registrar.sign_out(&devices) {
@@ -450,7 +457,12 @@ impl Sip {
 
     /// The phones that are signed in, for the status.
     pub fn phones(&self, now: Now) -> Vec<PhoneStatus> {
-        self.registrar.phones(now)
+        let mut phones = self.registrar.phones(now);
+        places::tell(&mut phones, |phone| {
+            let (device, address) = (&phone.device, phone.address);
+            self.homes.second_place(now.since_start, device, address)
+        });
+        phones
     }
 
     /// Where the phones are at home, to keep for a restart.
@@ -470,16 +482,21 @@ impl Sip {
 
     /// Everything to keep for a restart.
     pub fn registrations(&self, now: Now) -> Vec<Registration> {
-        self.registrar.to_keep(now.since_start)
+        // Whoever has another password now was signed out with it.
+        let signed_with = |device: &DeviceId| self.auth.signs_in_with(device);
+        self.registrar.to_keep(now.since_start, signed_with)
     }
 
-    /// What was kept can be old or damaged, so it is checked like something from outside. A phone
-    /// that has signed in since then knows better.
+    /// What was kept can be old or damaged, so it is checked like something from outside. It counts
+    /// only with the password that the phone has signed in with. A phone that has signed in since
+    /// then knows better.
     pub fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out) {
         self.begin(out);
         for kept in kept {
             let (device, address) = (kept.device.clone(), kept.address.ip());
-            let is_ours = self.auth.is_phone(&device) && self.gate.is_local(address);
+            let signs_in_with = self.auth.signs_in_with(&device);
+            let fits = signs_in_with.is_some() && kept.signed_with == signs_in_with;
+            let is_ours = fits && self.gate.is_local(address);
             let (now, random) = (now.since_start, &mut *self.random);
             if let Some(digest) = self.auth.desk_phone(&device).filter(|_| is_ours) {
                 self.homes.was_signed_in(now, &device, digest, address);
@@ -802,13 +819,13 @@ impl Sip {
         };
         if !self.auth.may_ask(now, &device, Wish::Ordinary) {
             // Its signature still says that it is there.
-            self.look_for_home(now, &device, remote.ip());
+            self.look_for_home(now, &device, remote.ip(), request);
             self.reply(500, path, request, out);
             return;
         }
         let random = &mut *self.random;
         let change = self.registrar.register(now, &device, path, request, random);
-        self.look_for_home(now, &device, remote.ip());
+        self.look_for_home(now, &device, remote.ip(), request);
         let code = change.as_ref().map_or_else(|(code, _)| *code, |_| 200);
         let contact = self.registrar.find(&device);
         let mut draft = request.echo.reply(code, &self.auth.tag(&request.echo));
@@ -846,7 +863,13 @@ impl Sip {
     }
 
     /// The device has signed a `REGISTER` at this address, whatever has come of it.
-    fn look_for_home(&mut self, now: Duration, device: &DeviceId, address: IpAddr) {
+    fn look_for_home(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        address: IpAddr,
+        request: &Request,
+    ) {
         let Some(digest) = self.auth.desk_phone(device) else {
             return;
         };
@@ -861,6 +884,8 @@ impl Sip {
                  one now"
             );
         }
+        let sign_in = (&*request.call_id, request.cseq);
+        self.homes.saw(now, device, address, Some(sign_in));
     }
 
     fn invite(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
@@ -870,9 +895,9 @@ impl Sip {
         }
         let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
         let is_emergency = request.uri.is_for_help();
-        let (lane, most) = match is_emergency {
-            true => (Lane::Emergency, limits::EMERGENCY_LEGS),
-            false => (Lane::Ordinary, limits::LEGS),
+        let lane = match is_emergency {
+            true => Lane::Emergency,
+            false => Lane::Ordinary,
         };
         let request = &*as_wanted(request, lane);
         let contact = match contact(request, path, lane) {
@@ -890,6 +915,7 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
+        self.homes.saw(now, &device, remote.ip(), None);
         // Far more than a person can dial.
         let wish = match is_emergency {
             true => Wish::CallForHelp,
@@ -903,35 +929,44 @@ impl Sip {
         let mut instead = Out::default();
         self.reply(500, path, request, &mut instead);
         self.begin_with(None, instead, out);
-        let is_full = self.legs.count_open(lane) >= most;
         let id = LegId {
             maker: Maker::Signalling,
             lane,
             n: self.next(),
         };
-        let is_at_home = self.is_at_home(&device, remote.ip());
+        let address = remote.ip();
+        let is_at_home = self.is_at_home(&device, address);
         let from = Caller::Device(device);
         let peer = from.clone();
+        let whose = Whose::new(&from, address, is_at_home).filter(|_| is_emergency);
+        let has_room = self.has_room(lane, whose.as_ref());
         #[cfg(any(test, feature = "faults"))]
         let faults = dialled.iter().filter(|it| it.as_str() == FAULT).count();
         let record = RecordId::generate(&mut *self.random);
+        // The exchange writes down each call for help, also one that has to be refused here.
+        let in_vain = dialled.clone().filter(|_| is_emergency);
+        let in_vain = in_vain.map(|dialled| SignalEvent::InVain {
+            record,
+            from: from.clone(),
+            address,
+            is_at_home,
+            dialled,
+            count: 1,
+        });
+        if let Some(begun) = &mut self.begun {
+            begun.instead.events.extend(in_vain.clone());
+        }
         let called = dialled.map(|dialled| SignalEvent::Called {
             leg: id,
             record,
             from,
-            address: remote.ip(),
+            address,
             is_at_home,
             dialled,
             unknown: None,
             shown: None,
             sdp: request.content.sdp(),
         });
-        // The exchange writes down each call for help, also one that has to be refused here.
-        let in_vain = called.iter().filter(|_| is_emergency);
-        let in_vain: Vec<SignalEvent> = in_vain.flat_map(|it| [it.clone(), broken(id)]).collect();
-        if let Some(begun) = &mut self.begun {
-            begun.instead.events.clone_from(&in_vain);
-        }
         let party = Party {
             id,
             record,
@@ -940,6 +975,7 @@ impl Sip {
             path,
         };
         let mut leg = Leg::received(now, party, request, &contact);
+        leg.whose = whose;
         #[cfg(any(test, feature = "faults"))]
         {
             leg.faults = faults;
@@ -952,7 +988,7 @@ impl Sip {
         };
         match called {
             None => leg.refuse(404, cx),
-            Some(_) if is_full => {
+            Some(_) if !has_room => {
                 leg.refuse(503, cx);
                 cx.out.events.extend(in_vain);
             }
@@ -963,6 +999,18 @@ impl Sip {
             }
         }
         self.legs.put(now, leg);
+    }
+
+    /// Whether one more leg fits. For help there are a few more than the exchange has places for, so
+    /// that it can choose who gets one.
+    fn has_room(&self, lane: Lane, whose: Option<&Whose>) -> bool {
+        let most = match lane {
+            Lane::Emergency => limits::EMERGENCY_LEGS,
+            Lane::Ordinary => limits::LEGS,
+        };
+        let nobody_can_sign_in = self.auth.nobody_can_sign_in();
+        let has_room = |whose| self.legs.have_room_for(whose, nobody_can_sign_in);
+        self.legs.count_open(lane) < most && whose.is_none_or(has_room)
     }
 
     fn response(&mut self, now: Duration, path: Path, response: &Response, out: &mut Out) {

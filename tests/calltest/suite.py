@@ -54,7 +54,9 @@ def place_calls():
 
 
 def ran_without_fault(log, restarts_of_server=0):
-    faults = re.findall(r"^.*(?:panicked(?!=false)|thread failed).*$", log, re.M)
+    # The last one is of the server, about the front. It has more places than the front ever takes.
+    signs = "panicked(?!=false)|thread failed|a fault of ours|has all of its places already"
+    faults = re.findall(rf"^.*(?:{signs}).*$", log, re.M)
     check(not faults, "its log has faults:\n" + "\n".join(faults[:5]))
     Ended().check(of_server=restarts_of_server)
     return "it stopped when it was told to, and its log has no faults"
