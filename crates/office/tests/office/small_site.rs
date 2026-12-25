@@ -12,7 +12,11 @@ use crate::common::{close, hears_that_there_is_no_line, open};
 
 /// Two phones of `newest` call for help, one of its first extension and one of its last. The small
 /// site comes from `older`, which can be the same.
+///
+/// The engine opens no line yet, so each of them is tried in vain. That has an entry for each phone
+/// and line, or one for each phone if there is no line.
 fn both_can_call_for_help(older: Site, mut newest: Site) {
+    let entries = 2 * older.trunks.len().max(1);
     let change = move |office: Site| {
         let last = newest.extensions.len() - 1;
         for (place, ours) in [0, last].into_iter().zip(office.extensions) {
@@ -32,7 +36,7 @@ fn both_can_call_for_help(older: Site, mut newest: Site) {
         assert!(hears, "phone {phone}");
     }
     let stores = office.journal.iter().map(|(store, _)| *store);
-    assert_eq!(stores.collect::<Vec<_>>(), [Store::Emergency; 2]);
+    assert_eq!(stores.collect::<Vec<_>>(), vec![Store::Emergency; entries]);
     close(office);
 }
 

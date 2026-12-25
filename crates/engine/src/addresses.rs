@@ -266,9 +266,10 @@ fe80000000000000400a0afffe800002 02 40 20 80     ens4
         fs::remove_dir(folder.path().join("if_inet6")).unwrap();
 
         let longest = usize::try_from(LONGEST).unwrap();
-        write("fib_trie", &format!("{ROUTES:longest$}"));
+        let with_length = |length: usize| ROUTES.to_owned() + &" ".repeat(length - ROUTES.len());
+        write("fib_trie", &with_length(longest));
         assert_eq!(named().unwrap(), all(&IPV4));
-        write("fib_trie", &format!("{ROUTES:0$}", longest + 1));
+        write("fib_trie", &with_length(longest + 1));
         assert!(named().is_err());
         write("fib_trie", "Main:\nLocal:\n");
         assert!(named().is_err());
