@@ -45,6 +45,8 @@ pub struct Settings {
     /// comes to `APP_SOUND_PORT` instead. They take a place here all the same, so that there are
     /// never more calls than this machine can have.
     pub ports: Vec<u16>,
+    /// What apps are told in place of `APP_SOUND_PORT`. Only in tests it is another one.
+    pub app_port: u16,
 }
 
 impl Settings {
@@ -598,7 +600,7 @@ impl Sound {
             return self.fail(id, "no port is free", out);
         };
         let port = match &peer {
-            Peer::App { .. } => APP_SOUND_PORT,
+            Peer::App { .. } => self.settings.app_port,
             Peer::Desk { .. } | Peer::Line { .. } => port,
         };
         let mut leg = Leg::new(now.since_start, id, (ours, port), peer, &mut *self.random);

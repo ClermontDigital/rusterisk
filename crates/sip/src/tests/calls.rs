@@ -3,6 +3,7 @@ use types::{FullNumber, OfferId, Refusal, Rejection, Side, ToSend, TrunkId};
 use super::{lines::urgent, *};
 use crate::{
     asking::Outside,
+    dialog::Us,
     leg::{Context, Leg, NewCall, Party},
     lines::Reach,
     message::{Parsed, parse},

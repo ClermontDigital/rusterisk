@@ -17,6 +17,7 @@ use types::{
     DeviceId, DigestSum, JournalId, Lane, LegId, Maker, RecordId, Registration, Repeatable,
     SipDigest, Timestamp, Where,
 };
+use webs::Got;
 
 use crate::{
     disk::Disk,
@@ -176,9 +177,10 @@ pub fn hear(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
 /// opens them again. The first one is even.
 pub fn free_ports(count: u16) -> (Ports, RangeInclusive<u16>) {
     loop {
-        let first = claims::claim(count);
+        // One more for the sound of apps.
+        let first = claims::claim(count + 1);
         let ports = first..=first + (count - 1);
-        if let Ok(open) = Ports::open(HERE, ports.clone()) {
+        if let Ok(open) = Ports::open(HERE, ports.clone(), first + count) {
             return (open, ports);
         }
     }
@@ -319,5 +321,80 @@ impl Server {
         }
         self.stream.set_read_timeout(Some(LONG)).unwrap();
         entries
+    }
+}
+
+/// An app or a page, as the front passes it on.
+pub struct Far {
+    stream: UnixStream,
+    unread: Vec<u8>,
+}
+
+impl Far {
+    /// Shows this of itself, once the engine has opened its socket.
+    pub fn knocks(path: &Path, shows: &str) -> Self {
+        Self::says_at_once(path, &format!("1 192.0.2.1 50000 1.3 {shows}\n"))
+    }
+
+    pub fn says_at_once(path: &Path, line: &str) -> Self {
+        let start = Instant::now();
+        let mut stream = loop {
+            match UnixStream::connect(path) {
+                Ok(stream) => break stream,
+                Err(error) => assert!(start.elapsed() < LONG, "{error}"),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        stream.set_read_timeout(Some(LONG)).unwrap();
+        stream.write_all(line.as_bytes()).unwrap();
+        let unread = Vec::new();
+        Self { stream, unread }
+    }
+
+    /// What the engine says to it, without the line feed. Empty: it has closed the connection.
+    pub fn answer(&mut self) -> String {
+        loop {
+            if let Some(end) = self.unread.iter().position(|byte| *byte == b'\n') {
+                let line = self.unread.drain(..=end).take(end).collect();
+                return String::from_utf8(line).unwrap();
+            }
+            if !self.read() {
+                return String::new();
+            }
+        }
+    }
+
+    pub fn says(&mut self, frame: &[u8]) {
+        self.stream.write_all(frame).unwrap();
+    }
+
+    pub fn message(&mut self, text: &str) {
+        self.says(&webs::browser::message(text, [1, 2, 3, 4]));
+    }
+
+    /// `None`: the connection has ended.
+    pub fn hears(&mut self) -> Option<Got> {
+        loop {
+            if let Some((got, rest)) = webs::browser::read(&self.unread) {
+                self.unread = rest.to_vec();
+                return Some(got);
+            }
+            if !self.read() {
+                return None;
+            }
+        }
+    }
+
+    fn read(&mut self) -> bool {
+        let mut bytes = [0; 4096];
+        match self.stream.read(&mut bytes) {
+            Ok(0) => false,
+            Ok(length) => {
+                self.unread.extend(&bytes[..length]);
+                true
+            }
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => false,
+            Err(error) => panic!("{error}"),
+        }
     }
 }

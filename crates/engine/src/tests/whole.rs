@@ -58,9 +58,10 @@ pub fn site(revision: u64, numbers: &[&str]) -> Site {
 
 /// Without a site, and with ports that are free.
 pub fn settings() -> Settings {
-    let (ports, all) = free_ports(9);
+    let (ports, all) = free_ports(10);
     drop(ports);
-    let (first, phone_port) = all.into_inner();
+    let (first, app_sound_port) = all.into_inner();
+    let phone_port = app_sound_port - 1;
     Settings {
         site_file: None,
         address: Some(HERE),
@@ -74,7 +75,9 @@ pub fn settings() -> Settings {
         log: "off".parse().unwrap(),
         phone_port,
         sound_ports: first..=phone_port - 1,
+        app_sound_port,
         socket: "/nowhere/engine.sock".into(),
+        apps_socket: "/nowhere/ws.sock".into(),
         data: "/nowhere".into(),
         voicemail: "/nowhere".into(),
         voicemail_bytes: u64::MAX,
@@ -177,6 +180,7 @@ impl Office {
         let settings = Settings {
             site_file,
             socket,
+            apps_socket: folder.path().join("ws.sock"),
             data: folder.path().join("data"),
             ..settings
         };
@@ -190,7 +194,8 @@ impl Office {
                 runtime.block_on(threads.give_up(disk));
                 return Ok(());
             };
-            let engine = Engine::open(&settings, prepared, disk, &runtime, own_user())?;
+            let users = (own_user(), own_user());
+            let engine = Engine::open(&settings, prepared, disk, &runtime, users)?;
             assert_eq!(engine.link.local, settings.local);
             let engine = Engine {
                 rules: change(engine.rules),
@@ -200,6 +205,7 @@ impl Office {
                 sockets: engine.sockets,
                 ports: engine.ports,
                 link: engine.link,
+                apps: engine.apps,
                 before: engine.before,
                 early: engine.early,
                 disk: engine.disk,

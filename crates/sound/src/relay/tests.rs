@@ -74,6 +74,7 @@ impl Bench {
             public: None,
             local: vec!["192.168.0.0/16".parse().unwrap()],
             ports: ports.into_iter().collect(),
+            app_port: APP_SOUND_PORT,
         };
         Self {
             sound: Sound::new(settings, Box::new(Repeatable::new(1))),

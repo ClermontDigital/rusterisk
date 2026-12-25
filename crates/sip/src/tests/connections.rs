@@ -510,9 +510,10 @@ fn the_newest_page_is_the_phone() {
     assert_eq!(world.phones().len(), 1);
 }
 
-/// While its network changes, an app can have two.
+/// While its network changes, an app can have two. Once it has signed in through the new one, the
+/// old one is closed: a dead one says nothing by itself.
 #[test]
-fn an_app_can_have_more_than_one_connection() {
+fn an_app_can_have_more_than_one_connection_until_it_has_signed_in() {
     let mut world = World::with(with_an_app());
     assert!(world.opens(9, APP) && world.opens(10, APP));
     world.wait(24.0 * HOUR);
@@ -525,11 +526,22 @@ fn an_app_can_have_more_than_one_connection() {
         app.registers(&mut world);
         world.got_one(at, "200");
         assert!(matches!(world.event(), SignalEvent::Registered { .. }));
+        let closed: &[_] = match at {
+            FIRST => &[],
+            _ => &[(9, Closing::Over)],
+        };
+        world.has_closed(closed);
     }
-    // It has signed in through the other one since.
+    // The engine hears of its end later, when nobody asks any more.
     world.closes(9, false);
     world.no_event();
     assert_eq!(world.phones().len(), 1);
+    // One that has not signed in yet takes nothing from the one that has.
+    assert!(world.opens(11, APP));
+    app.registers(&mut world);
+    world.got_one(SECOND, "200");
+    assert!(matches!(world.event(), SignalEvent::Registered { .. }));
+    world.has_closed(&[]);
 }
 
 #[test]

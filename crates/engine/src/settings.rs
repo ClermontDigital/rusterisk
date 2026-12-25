@@ -41,17 +41,21 @@ const LOG: &str = "RUSTERISK_LOG";
 const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
 const LINE_PORTS: &str = "RUSTERISK_TEST_LINE_PORTS";
 const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
+const APP_SOUND_PORT: &str = "RUSTERISK_TEST_APP_SOUND_PORT";
 const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
+const APPS_SOCKET: &str = "RUSTERISK_TEST_APPS_SOCKET";
 const DATA: &str = "RUSTERISK_TEST_DATA";
 const VOICEMAIL: &str = "RUSTERISK_TEST_VOICEMAIL";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
 const SENTENCE: &str = "RUSTERISK_TEST_SENTENCE";
-const FOR_TESTS: [&str; 9] = [
+const FOR_TESTS: [&str; 11] = [
     PHONE_PORT,
     LINE_PORTS,
     SOUND_PORTS,
+    APP_SOUND_PORT,
     SOCKET,
+    APPS_SOCKET,
     DATA,
     VOICEMAIL,
     RING_SECONDS,
@@ -61,6 +65,9 @@ const FOR_TESTS: [&str; 9] = [
 
 /// Where the server connects. The folder belongs to the engine, and the server can only read it.
 const SERVER_SOCKET: &str = "/run/engine/engine.sock";
+/// Where the front brings apps and pages. It has a folder of its own, so that the front does not see
+/// the other one.
+const FRONT_SOCKET: &str = "/run/apps/ws.sock";
 /// What the engine keeps for its next start.
 const DATA_FOLDER: &str = "/var/lib/engine";
 /// Where the messages are that callers leave. The server reads them there.
@@ -183,7 +190,10 @@ pub struct Settings {
     /// One for each line that there can be. `None`: they stay shut.
     pub line_ports: Option<RangeInclusive<u16>>,
     pub sound_ports: RangeInclusive<u16>,
+    /// For the sound of all apps and pages.
+    pub app_sound_port: u16,
     pub socket: PathBuf,
+    pub apps_socket: PathBuf,
     pub data: PathBuf,
     pub voicemail: PathBuf,
     /// So much may all messages take together.
@@ -232,7 +242,9 @@ impl Settings {
             phone_port: limits::PHONE_PORT,
             line_ports: Some(limits::TRUNK_PORTS),
             sound_ports: limits::SOUND_PORTS,
+            app_sound_port: limits::APP_SOUND_PORT,
             socket: SERVER_SOCKET.into(),
+            apps_socket: FRONT_SOCKET.into(),
             data: DATA_FOLDER.into(),
             voicemail: VOICEMAIL_FOLDER.into(),
             voicemail_bytes: limits::VOICEMAIL_BYTES,
@@ -307,8 +319,14 @@ impl Settings {
         if let Some(value) = get(SOUND_PORTS)? {
             settings.sound_ports = sound_ports(&value)?;
         }
+        if let Some(value) = get(APP_SOUND_PORT)? {
+            settings.app_sound_port = parse(APP_SOUND_PORT, &value, "a port")?;
+        }
         if let Some(value) = get(SOCKET)? {
             settings.socket = value.into();
+        }
+        if let Some(value) = get(APPS_SOCKET)? {
+            settings.apps_socket = value.into();
         }
         if let Some(value) = get(DATA)? {
             settings.data = value.into();
@@ -638,6 +656,8 @@ mod tests {
         assert!(settings.emergency_without_sign_in);
         assert_eq!(settings.phone_port, 5060);
         assert_eq!(settings.sound_ports, 10000..=10519);
+        assert_eq!(settings.app_sound_port, 3478);
+        assert_eq!(settings.apps_socket, Path::new("/run/apps/ws.sock"));
         assert_eq!(settings.line_ports, Some(limits::TRUNK_PORTS));
         assert_eq!(settings.machine, None);
         assert_eq!(settings.calls, calls::Settings::default());
@@ -661,7 +681,9 @@ mod tests {
             (PHONE_PORT, "5070"),
             (LINE_PORTS, "5072-5091"),
             (SOUND_PORTS, "10000-10039"),
+            (APP_SOUND_PORT, "3479"),
             (SOCKET, "/tmp/engine.sock"),
+            (APPS_SOCKET, "/tmp/ws.sock"),
             (DATA, "/tmp/data"),
             (VOICEMAIL, "/tmp/voicemail"),
             (RING_SECONDS, "3"),
@@ -683,7 +705,9 @@ mod tests {
             phone_port: 5070,
             line_ports: Some(5072..=5091),
             sound_ports: 10000..=10039,
+            app_sound_port: 3479,
             socket: "/tmp/engine.sock".into(),
+            apps_socket: "/tmp/ws.sock".into(),
             data: "/tmp/data".into(),
             voicemail: "/tmp/voicemail".into(),
             voicemail_bytes: 500_000_000,
