@@ -134,9 +134,9 @@ pub const STRANGERS_COUNTED: usize = DEVICES;
 pub const IN_VAIN_EVERY: Duration = Duration::from_secs(1);
 /// How often the log has a line about calls that could not be taken or read.
 pub const EMERGENCY_LOG_EVERY: Duration = MINUTE;
-/// How many addresses on local networks a line can name, all its networks together. Those are no
-/// phones, unless one has signed in from there. If there are more, they are most likely an office.
-pub const LOCAL_ADDRESSES_PER_TRUNK: usize = 16;
+/// How many addresses on local networks a line can name, all its networks together. If there are
+/// more, they are most likely an office. This is only about calls for help without a sign-in.
+pub const LOCAL_ADDRESSES_PER_TRUNK: usize = 4;
 
 // Which line gets such a call, and when.
 

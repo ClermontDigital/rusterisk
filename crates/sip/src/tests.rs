@@ -11,6 +11,7 @@ mod odd;
 mod places;
 mod ports;
 mod registering;
+mod room;
 mod rounds;
 mod upkeep;
 

@@ -1521,6 +1521,8 @@ fn emergency_calls_have_a_lane_and_room_of_their_own() {
         };
         assert_eq!(leg.lane, Lane::Emergency, "{number}");
         assert!(dialled.emergency().is_some());
+        world.end(leg, Cause::NoTrunk);
+        world.got_one(ANNA_AT, "503");
     }
 }
 

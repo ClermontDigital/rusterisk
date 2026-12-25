@@ -789,10 +789,10 @@ fn a_call_for_help_that_breaks_at_once_is_told_all_the_same() {
     let out = breaks(&mut world, Out::default(), |sip, now, out| {
         sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
     });
-    let [SignalEvent::Called { leg, .. }, end] = &out.events[..] else {
+    // The exchange has not heard of a leg, so it hears of none.
+    let [SignalEvent::InVain { count: 1, .. }] = &out.events[..] else {
         panic!("{out:?}");
     };
-    assert_eq!(*end, gone(*leg, Gone::Broken));
     let [(_, reply)] = &out.packets[..] else {
         panic!("{out:?}");
     };
