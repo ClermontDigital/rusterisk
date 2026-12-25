@@ -1064,7 +1064,7 @@ fn a_page_is_not_kept_for_a_restart() {
 // Trunks on local networks.
 
 /// The site of all these tests, with a trunk that names this network.
-fn with_a_trunk(network: &str) -> Arc<Site> {
+pub fn with_a_trunk(network: &str) -> Arc<Site> {
     let mut site = Site::clone(&site(PEOPLE));
     site.trunks.push(Trunk {
         id: TrunkId(1),
