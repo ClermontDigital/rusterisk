@@ -10,6 +10,8 @@ ARG CARGO_BUILD_JOBS
 # Set for a release. The build then fails as long as something is missing that a release has to have,
 # or something is in it that only tests may have.
 ARG RUSTERISK_RELEASE
+# This takes longer to build, and makes a smaller program.
+ENV CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 WORKDIR /src
 
 # Build the dependencies on their own first, so that a change to our code does not repeat it.
