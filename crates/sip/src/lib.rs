@@ -565,7 +565,7 @@ impl Sip {
     /// begin any more. No two legs have the same name, so it does not matter for how long it is
     /// kept here.
     fn remember_end(&mut self, leg: LegId) {
-        if leg.maker != Maker::Exchange || self.legs.has(leg) {
+        if self.legs.has(leg) {
             return;
         }
         if self.ended_early.len() >= limits::ENDED_CALLS {

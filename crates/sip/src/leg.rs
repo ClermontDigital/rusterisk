@@ -402,10 +402,10 @@ impl Leg {
 
     /// Asks the phone whether it is still there. That goes out once nothing else is under way, or
     /// it would overtake an `INVITE` that got lost, and the phone would refuse that one. Gives
-    /// whether this is a new question. While there is one, that is enough.
+    /// whether this is a new question. While one is out, that is enough.
     pub fn ask(&mut self, now: Duration) -> bool {
         let mut methods = self.requests.iter().map(|sent| &sent.method);
-        let is_asked = self.must_ask || methods.any(|method| *method == Method::Options);
+        let is_asked = methods.any(|method| *method == Method::Options);
         if !self.is_connected() || is_asked {
             return false;
         }
