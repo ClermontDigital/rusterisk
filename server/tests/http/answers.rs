@@ -536,6 +536,10 @@ async fn about_a_used_line() -> (Answers, Value, Value) {
     let is_ready = json!("ready");
     let said =
         |right: bool| json!({"both_heard": true, "number_shown": true, "address_right": right});
+    let phones = read(&test, &mut alice, "extensions").await;
+    let phone = phones[0]["devices"][0]["username"].as_str();
+    let phone = DeviceId::parse(phone.unwrap()).unwrap();
+    test.engine.has_signed_in(&[phone]);
     test.engine.has_line("Reception", in_trouble());
     once(&test, &mut alice, &is_ready).await;
     let trouble = read(&test, &mut alice, "lines").await;
