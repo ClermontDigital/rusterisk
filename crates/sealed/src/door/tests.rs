@@ -201,9 +201,16 @@ fn a_browser_can_be_early() {
     assert_eq!(world.shake(), Ok(Got::Nothing));
     assert!(!world.browser.is_ready());
 
+    // Now we can ask whether it is there, and do not wait for its next question.
     world.tell();
-    world.wait(0.3);
-    world.ask();
+    assert!(world.door.next_due().is_some_and(|due| due <= world.now));
+    let mut out = Vec::new();
+    assert_eq!(world.door.due(world.now, &mut out), Ok(Got::Nothing));
+    assert_eq!(out.len(), 1);
+    world.goes(out).unwrap();
+    assert_eq!(world.heard.last(), Some(&Heard::Question));
+    assert!(world.door.has_proven(world.now, at(HOME)));
+    assert_eq!(world.door.next_due(), None);
     let mut got = Got::Nothing;
     for _ in 0..40 {
         world.wait(0.05);
@@ -294,6 +301,57 @@ fn an_answer_needs_our_question_and_the_password() {
     world.ask();
     assert_eq!(world.sent.len(), 3);
     assert_ne!(Message::read(&world.sent[1].1).unwrap().id, id);
+}
+
+/// Our question or its answer can get lost, and a browser that has its answer asks again only
+/// seconds later.
+#[test]
+fn our_question_goes_again_until_it_is_answered() {
+    let mut world = World::new();
+    world.browser.answers = false;
+    world.ask();
+    let asked = world.sent[0].clone();
+    assert_eq!(asked.0, at(HOME));
+    world.sent.clear();
+    let begun = world.now;
+    let mut after = Vec::new();
+    while let Some(due) = world.door.next_due() {
+        assert!(due > world.now);
+        world.now = due;
+        let mut out = Vec::new();
+        assert_eq!(world.door.due(world.now, &mut out), Ok(Got::Nothing));
+        // The same one, so that an answer to any of them counts.
+        assert_eq!(out, [asked.clone()]);
+        after.push((world.now - begun).as_millis());
+    }
+    assert_eq!(after, [250, 500, 1000, 1500, 2500, 3500]);
+    assert_eq!(after.len(), usize::from(CHECKS_AGAIN));
+    assert!(!world.door.has_proven(world.now, at(HOME)));
+
+    // Each question of theirs begins it anew, and an answer ends it.
+    world.ask();
+    assert_eq!(world.sent[0], asked);
+    assert_eq!(world.door.next_due(), Some(world.now + REPEAT_AFTER));
+    world.browser.answers = true;
+    world.now += REPEAT_AFTER;
+    let mut out = Vec::new();
+    world.door.due(world.now, &mut out).unwrap();
+    world.goes(out).unwrap();
+    assert!(world.door.has_proven(world.now, at(HOME)));
+    assert_eq!(world.door.next_due(), None);
+}
+
+/// Nothing goes on to an address from which nothing has come for too long.
+#[test]
+fn our_question_does_not_go_to_whoever_is_silent() {
+    let mut world = World::unknown();
+    world.ask();
+    world.wait(APP_ADDRESS_GOOD_FOR.as_secs_f64());
+    world.tell();
+    let mut out = Vec::new();
+    assert_eq!(world.door.due(world.now, &mut out), Ok(Got::Nothing));
+    assert_eq!(out, []);
+    assert_eq!(world.door.next_due(), None);
 }
 
 #[test]

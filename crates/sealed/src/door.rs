@@ -10,7 +10,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use types::{
     Random,
-    limits::{APP_ADDRESS_GOOD_FOR, APP_ADDRESSES_PER_LEG, UNPROVEN_PACKETS},
+    limits::{APP_ADDRESS_GOOD_FOR, APP_ADDRESSES_PER_LEG, CHECKS_AGAIN, UNPROVEN_PACKETS},
 };
 
 use crate::{
@@ -21,6 +21,9 @@ use crate::{
 
 /// After an answer, the same address is not asked again for so long.
 const ASK_AGAIN: Duration = Duration::from_secs(4);
+/// Our question can get lost, and so can its answer. It goes again after this time, and then
+/// less and less often.
+const REPEAT_AFTER: Duration = Duration::from_millis(250);
 /// Of what somebody else has made up. The RFC allows as much.
 const LONGEST: usize = 256;
 
@@ -113,8 +116,11 @@ struct Place {
     heard: Duration,
     /// When it answered one of ours.
     proven: Option<Duration>,
-    /// Our question, and since when it waits.
+    /// Our question, as long as it waits for its answer.
     asked: Option<Id>,
+    /// How often it has gone since they asked last, and when it goes again.
+    asks: u8,
+    again_at: Option<Duration>,
     /// Beside questions and answers, before it has proven anything.
     sent: usize,
     /// When it was said that ours should go there. The last one counts.
@@ -128,6 +134,14 @@ impl Place {
             Some(at) => is_new(at),
             None => is_new(self.heard) && self.sent < UNPROVEN_PACKETS,
         }
+    }
+
+    /// Our question has gone to it once more.
+    fn is_asked(&mut self, now: Duration) {
+        // Twice after each time, and then after twice the time.
+        let wait = REPEAT_AFTER * (1 << (self.asks / 2).min(2));
+        self.asks = self.asks.saturating_add(1);
+        self.again_at = (self.asks <= CHECKS_AGAIN).then_some(now + wait);
     }
 }
 
@@ -210,6 +224,11 @@ impl Door {
     /// What the SDP of the other side says. Another certificate means another handshake.
     pub fn knows(&mut self, theirs: Words, print: Print) {
         self.newest.theirs = Some(theirs);
+        // Whoever has asked before we knew these words has not been asked yet. `due` does it.
+        let waiting = self.places.iter_mut();
+        for place in waiting.filter(|place| place.asked.is_some() && place.asks == 0) {
+            place.again_at = Some(Duration::ZERO);
+        }
         let is_known = self.handshake.as_ref();
         if is_known.is_none_or(|handshake| handshake.expected() != print) {
             self.handshake = Some(Handshake::new(&self.identity, print));
@@ -262,12 +281,16 @@ impl Door {
         let is_fresh = place
             .proven
             .is_some_and(|at| now.saturating_sub(at) < ASK_AGAIN);
-        // Ours goes first, so that its answer is here before anything else comes from there.
-        if let Some(words) = round.theirs.as_ref().filter(|_| !is_fresh) {
+        if !is_fresh {
             // The same one until it is answered.
             let id = *place.asked.get_or_insert(fresh);
-            let names = (words.name.as_str(), round.ours.name.as_str());
-            out.push((from, stun::ask(id, names, &words.password)));
+            (place.asks, place.again_at) = (0, None);
+            // Ours goes first, so that its answer is here before anything else comes from there.
+            if let Some(words) = &round.theirs {
+                let names = (words.name.as_str(), round.ours.name.as_str());
+                out.push((from, stun::ask(id, names, &words.password)));
+                place.is_asked(now);
+            }
         }
         out.push((from, stun::answer(message.id, from, &round.ours.password)));
         Some(Asked { gone })
@@ -288,7 +311,7 @@ impl Door {
             return false;
         };
         place.proven = Some(now);
-        place.asked = None;
+        (place.asked, place.asks, place.again_at) = (None, 0, None);
         true
     }
 
@@ -317,6 +340,8 @@ impl Door {
             heard: now,
             proven: None,
             asked: None,
+            asks: 0,
+            again_at: None,
             sent: 0,
             nominated: None,
         });
@@ -402,16 +427,40 @@ impl Door {
     }
 
     pub fn next_due(&self) -> Option<Duration> {
-        self.handshake.as_ref()?.next_due()
+        let handshake = self.handshake.as_ref().and_then(Handshake::next_due);
+        let questions = self.places.iter().filter_map(|place| place.again_at);
+        questions.chain(handshake).min()
     }
 
-    /// Repeats what the other side has not confirmed.
+    /// Our question goes again to every address that has not answered it in time.
+    fn asks_again(&mut self, now: Duration, out: &mut Vec<(SocketAddr, Vec<u8>)>) {
+        let round = self.before.as_ref().unwrap_or(&self.newest);
+        for place in &mut self.places {
+            if place.again_at.take_if(|at| *at <= now).is_none() {
+                continue;
+            }
+            let (Some(id), Some(words)) = (place.asked, &round.theirs) else {
+                continue;
+            };
+            // Not to one that has said nothing for too long.
+            if now.saturating_sub(place.heard) < APP_ADDRESS_GOOD_FOR {
+                let names = (words.name.as_str(), round.ours.name.as_str());
+                out.push((place.address, stun::ask(id, names, &words.password)));
+                place.is_asked(now);
+            }
+        }
+    }
+
+    /// Repeats what the other side has not confirmed or answered.
     pub fn due(
         &mut self,
         now: Duration,
         out: &mut Vec<(SocketAddr, Vec<u8>)>,
     ) -> Result<Got, Failed> {
-        let Some(handshake) = &mut self.handshake else {
+        self.asks_again(now, out);
+        let handshake = self.handshake.as_mut();
+        let is_due = |it: &&mut Handshake| it.next_due().is_some_and(|at| at <= now);
+        let Some(handshake) = handshake.filter(is_due) else {
             return Ok(Got::Nothing);
         };
         let mut replies = Vec::new();

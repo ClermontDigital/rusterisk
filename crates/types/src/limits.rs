@@ -412,6 +412,9 @@ pub const SOUND_PACKET_BYTES: usize = 1500;
 pub const SOUND_PACKETS_PER_SECOND: usize = 150;
 /// To an address of an app that has not answered our check yet.
 pub const UNPROVEN_PACKETS: usize = 10;
+/// How often our check goes again to such an address, for each question that has come from there,
+/// as long as nothing answers it.
+pub const CHECKS_AGAIN: u8 = 6;
 pub const APP_ADDRESSES_PER_LEG: usize = 20;
 /// An address of an app that has been silent for so long gets nothing any more, or our sound could
 /// go on to somebody who has the address by then (RFC 7675).
