@@ -8,8 +8,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CallId, ContactId, DeviceId, Dialled, FullNumber, Lane, LegId, OfferId, RecordId, Sdp, ToSend,
-    TrunkId,
+    CallId, ContactId, DeviceId, Dialled, DigestSum, FullNumber, Lane, LegId, OfferId, RecordId,
+    Sdp, ToSend, TrunkId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -383,6 +383,9 @@ pub struct Registration {
     pub contact: Box<str>,
     pub address: SocketAddr,
     pub seconds_left: u32,
+    /// The digest that the phone has signed in with. `None`: nobody has written it down, so this
+    /// place does not count.
+    pub signed_with: Option<DigestSum>,
 }
 
 #[cfg(test)]
