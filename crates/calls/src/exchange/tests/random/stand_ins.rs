@@ -656,10 +656,11 @@ impl Sound {
         is_good
     }
 
-    /// A line can say something before it answers, and something else when it does. If the first
-    /// is of no use, there is nothing left to answer. If only the second is, the first still counts.
+    /// A line can say something before it answers, and something else when it does. What is of no
+    /// use changes nothing: our first offer stays open, and what was agreed still counts.
     fn takes_from_line(&mut self, leg: LegId, id: OfferId, sdp: Sdp) -> bool {
         let it = self.legs.get_mut(&leg).unwrap();
+        let has_agreed = it.has_agreed();
         let round = it.round.as_mut().filter(|round| round.id == id);
         let Some(round) = round else {
             self.fails(leg);
@@ -669,9 +670,12 @@ impl Sound {
         let is_good = !both(codecs(&sdp), codecs(ours)).is_empty();
         let event = if is_good {
             round.theirs = Some(sdp);
+            round.is_left = false;
             SoundEvent::Agreed { leg, id }
         } else {
-            if round.theirs.is_none() {
+            if round.theirs.is_some() {
+                round.is_left = true;
+            } else if has_agreed {
                 it.withdraw(id);
                 if let Some(last) = &mut it.round {
                     last.is_left = true;
