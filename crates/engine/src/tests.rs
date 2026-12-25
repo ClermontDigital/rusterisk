@@ -103,6 +103,10 @@ impl Signalling for StandIn {
         None
     }
 
+    fn not_heard(&mut self, _: Now, _: SignalEvent, _: &mut sip::Out) {}
+
+    fn tell_all(&mut self, _: Now, _: &mut sip::Out) {}
+
     fn site(&mut self, _: Now, _: Arc<Site>, _: ComesFrom, _: &mut sip::Out) {}
 
     fn phones(&self, _: Now) -> Vec<::link::PhoneStatus> {
