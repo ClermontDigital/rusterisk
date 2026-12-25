@@ -506,6 +506,7 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 - **To add them,** each is written as people dial it from the office of the line, and comes back as `+61755501235`. A number that begins with 13, 1300 or 1800 is fine here, because nobody has to show it. `target` is the same as in a line, and `name` is null or up to 40 letters. New ones need the three settings that a new line needs. To change or to remove some never does.
 - **To change or to remove them,** they are written as the list has them. Each is there once.
 - **All of them or none.** If one of them is wrong, nothing is changed.
+- **A number for the messages of somebody who takes none** rings the extension instead. The status has a problem that says so.
 - **A main number stays on its line.** Whoever wants to move or remove it chooses another one for the line first. Until then the answer is `409 in_use`, with the kind `line` and `main_number` for `why`.
 - **The codes,** with `field` and `at` as above: `400` with `invalid_numbers` if there are none, more than 100 or one twice, `invalid_number`, `invalid_name`, `invalid_target` or `invalid_line`. `404 number_not_found`. `409` with `number_exists`, or without a field with `numbers_full`, `setting_missing` or `in_use`.
 - **The mail and the record** have the numbers themselves, five at most, and how many more there were.

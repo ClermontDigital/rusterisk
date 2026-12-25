@@ -5,6 +5,7 @@ import { APPS } from "../engine.ts";
 import { ifUnanswered } from "../errors.ts";
 import { exactPhoneName, phoneName, platformName } from "../extensions.ts";
 import { afterRinging, targetName } from "../groups.ts";
+import { leadingTo } from "../our-numbers.ts";
 import { useSite } from "../site.ts";
 import { date, dateAndTime } from "../time.ts";
 import { CloseButton, Dialog } from "../ui/dialog.tsx";
@@ -37,6 +38,7 @@ export function ExtensionPage({ number }: { number: string }) {
   const loaded = useLoad(api.extensions);
   const { data, reload } = loaded;
   const groups = useLoad(api.groups);
+  const numbers = useLoad(api.numbers);
   const loadVoicemail = useCallback(
     (background: boolean, signal: AbortSignal) => api.voicemail(number, background, signal),
     [number],
@@ -79,6 +81,7 @@ export function ExtensionPage({ number }: { number: string }) {
   }
   const { name, devices, seconds, next = null } = extension;
   const places = { extensions: data ?? [], groups: groups.data ?? [] };
+  const leading = leadingTo(number, numbers.data ?? []);
   return (
     <>
       <p className="back">
@@ -122,6 +125,18 @@ export function ExtensionPage({ number }: { number: string }) {
         <Button onClick={() => setOpen({ dialog: "pair" })}>Pair a mobile phone</Button>
       </div>
       {!APPS.canConnect && <p className="hint">Mobile phones cannot take calls yet.</p>}
+
+      {(leading !== null || numbers.error !== null) && (
+        <>
+          <h2>Numbers outside</h2>
+          {leading !== null && (
+            <p>
+              {leading} <Link href="/numbers">Look at the numbers</Link>
+            </p>
+          )}
+          <LoadState loaded={numbers} />
+        </>
+      )}
 
       {seconds !== undefined && (
         <>

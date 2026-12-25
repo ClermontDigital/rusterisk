@@ -2,6 +2,7 @@
 // for lines, so that nobody else has to wait for them.
 
 import type { ApiError } from "./api.ts";
+import { shownNumber } from "./our-numbers.ts";
 import { sentenceList } from "./sentence.ts";
 
 const TEXTS: Record<string, string> = {
@@ -47,6 +48,10 @@ const TEXTS: Record<string, string> = {
     "is a landline or a mobile number, because people cannot see a call from a 13, 1300, 1800 or " +
     "190 number.",
   "number_exists main_number": "Another line has this number already. Enter a different one.",
+  invalid_numbers: "Enter 1 to 100 numbers at once.",
+  too_many_numbers: "This is more than 100 numbers. Enter the first 100, and then the others.",
+  invalid_line: "This line is not there any more. Load the page again and choose another.",
+  invalid_name: "Use up to 40 letters, digits, spaces, dots, apostrophes and hyphens.",
   line_unanswered:
     "The server did not answer in time, so this page cannot tell whether the line was added. Look " +
     "at the lines before you try again.",
@@ -76,5 +81,37 @@ export function explainLines({ code, details }: ApiError): string | null {
       "a box there, say so below. If not, look for the right one in its letter."
     );
   }
+  const value = typeof details.value === "string" ? shownNumber(details.value) : "One of these";
+  if (code === "invalid_block") {
+    return (
+      `"${value}" is not a block of numbers. The second number has to be higher, and as long as ` +
+      "the first one. It can also be only its last digits."
+    );
+  }
+  if (code === "number_not_found") return `${value} is not there any more. Load the page again.`;
+  switch (`${code} ${details.field}`) {
+    case "invalid_number numbers.number":
+      return `${value} cannot be a number of yours. Enter it as you dial it, such as 07 5550 1234.`;
+    case "number_exists numbers.number":
+      return `${value} is there already. Take it out, or look for it in the list.`;
+    case "invalid_numbers numbers.number":
+      return `${value} is in here twice. Take one of them out.`;
+  }
+  if (code === "in_use" && isMainNumber(details.used_by)) {
+    return (
+      "A main number is with them, and it stays as long as its line. Choose another main number " +
+      "for that line first."
+    );
+  }
+  if (code === "breaks_rule" && String(details.rule).startsWith("Messages can only go")) {
+    return (
+      "This extension takes no messages, so calls cannot go straight to its voicemail. Switch " +
+      "that on first, or choose something else."
+    );
+  }
   return TEXTS[`${code} ${details.field}`] ?? TEXTS[code] ?? null;
+}
+
+function isMainNumber(uses: unknown): boolean {
+  return Array.isArray(uses) && uses.some((use) => use?.why === "main_number");
 }

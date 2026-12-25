@@ -191,6 +191,7 @@ export function server(answers: Server = {}): Server {
     "GET groups": () => [],
     "GET lines": () => NO_LINES,
     "GET limits": () => null,
+    "GET numbers": () => [],
     "GET offices": () => [{ id: 1, name: "Head office", area_code: "07", lines: [] }],
     "GET extensions/101/voicemail": () => VOICEMAIL,
     "GET accounts": () => [ACCOUNT],

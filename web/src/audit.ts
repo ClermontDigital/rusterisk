@@ -2,6 +2,7 @@
 
 import type { AuditEntry, EmergencyCall } from "./api.ts";
 import { FIELDS, recorded } from "./lines.ts";
+import { shownNumber } from "./our-numbers.ts";
 import { dateAndTime, day, startOfDay } from "./time.ts";
 
 export type Kind = "change" | "refused" | "emergency";
@@ -112,9 +113,10 @@ export function describe(entry: AuditEntry): Line {
 }
 
 /** Each part of a change that somebody has confirmed, such as "Calls at once: 4, now 10." */
-function whatChanged({ changes }: AuditEntry): string[] {
+function whatChanged({ changes, numbers }: AuditEntry): string[] {
+  const names = numbers ? { ...FIELDS, target: "Where calls to them go" } : FIELDS;
   return (changes ?? []).map(({ what, from, to }) => {
-    const name = FIELDS[what] ?? what.replaceAll("_", " ");
+    const name = names[what] ?? what.replaceAll("_", " ");
     // The server says only that it is another one, such as with a password.
     if (from === null && to === null) return `${name}: a new one, which is not shown.`;
     if (from === null) return `${name}: ${recorded(what, to)}.`;
@@ -137,6 +139,7 @@ function change(entry: AuditEntry): string {
   const account = entry.account ?? "?";
   const group = entry.group ?? "?";
   const line = entry.line ?? "?";
+  const numbers = entry.numbers?.replace(/\+[0-9]+/g, shownNumber) ?? "?";
   const own = entry.who.kind === "account" && entry.who.name === entry.account;
   switch (entry.action) {
     case "create_extension":
@@ -212,6 +215,14 @@ function change(entry: AuditEntry): string {
       return `${by} removed the phone line ${line}`;
     case "order_lines":
       return `${by} changed the order of the phone lines`;
+    case "add_numbers":
+      return `${by} added ${numbers} to the phone line ${line}`;
+    case "change_numbers":
+      return `${by} changed ${numbers}`;
+    case "rename_number":
+      return `${by} changed the name of ${numbers}`;
+    case "remove_numbers":
+      return `${by} removed ${numbers}`;
     case "change_limits":
       return `${by} changed the limits for calls to the outside`;
     case "use_recovery_code":
