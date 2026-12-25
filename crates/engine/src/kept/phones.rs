@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sip::Home;
-use types::{DeviceId, Now, Registration, Timestamp};
+use types::{DeviceId, DigestSum, Now, Registration, Timestamp};
 
 use crate::files::{self, Files};
 
@@ -32,6 +32,18 @@ pub struct Places {
     pub phones: Vec<Registration>,
     /// Also of phones that are signed in elsewhere or nowhere.
     pub homes: Vec<Home>,
+}
+
+impl Places {
+    /// The time that each phone has left went on for so long while nobody looked. For how long one
+    /// was missing at its home did not.
+    pub fn go_on(&mut self, time: Duration) {
+        let seconds = u32::try_from(time.as_secs()).unwrap_or(u32::MAX);
+        self.phones.retain_mut(|phone| {
+            phone.seconds_left = phone.seconds_left.saturating_sub(seconds);
+            phone.seconds_left > 0
+        });
+    }
 }
 
 /// A newer engine can say more in it.
@@ -84,8 +96,7 @@ pub struct Phones {
 }
 
 impl Phones {
-    /// Where the last engine has seen phones, with the time that each of them has left. That time
-    /// went on while the engine was gone. For how long a phone was missing at its home did not.
+    /// Where the last engine has seen phones, with the time that each of them has left.
     pub fn read(files: &impl Files, now: Timestamp) -> io::Result<Places> {
         let content: Option<Content<Vec<Registration>>> =
             files::read_json(files, FILE, FILE_BYTES)?;
@@ -104,17 +115,10 @@ impl Phones {
         };
         // Below nothing, the clock is wrong, as on a machine that forgets the time without power.
         // Then the phones keep the time they had, which is an hour at most.
-        let gone_for = now.duration_since(written_at).as_secs().max(0);
-        let gone_for = u32::try_from(gone_for).unwrap_or(u32::MAX);
-        let phones = phones.into_iter().filter_map(|phone| {
-            let seconds_left = phone.seconds_left.checked_sub(gone_for)?;
-            (seconds_left > 0).then_some(Registration {
-                seconds_left,
-                ..phone
-            })
-        });
-        let phones = phones.collect();
-        Ok(Places { phones, homes })
+        let gone_for = Duration::try_from(now.duration_since(written_at)).unwrap_or_default();
+        let mut places = Places { phones, homes };
+        places.go_on(gone_for);
+        Ok(places)
     }
 
     /// The engine has failed with them again and again.
@@ -175,8 +179,9 @@ impl Found {
     }
 }
 
-fn place(phone: &Registration) -> (&DeviceId, &str, SocketAddr) {
-    (&phone.device, &phone.contact, phone.address)
+fn place(phone: &Registration) -> (&DeviceId, &str, SocketAddr, Option<DigestSum>) {
+    let (device, contact) = (&phone.device, &phone.contact);
+    (device, contact, phone.address, phone.signed_with)
 }
 
 fn address(home: &Home) -> (&DeviceId, IpAddr) {
@@ -193,12 +198,17 @@ fn was_at_home(phone: &Registration) -> Home {
 
 #[cfg(test)]
 mod tests {
-    use types::Repeatable;
+    use types::{Repeatable, SipDigest};
 
     use super::*;
     use crate::files::made_up::MadeUp;
 
     const DAY: u64 = 24 * 60 * 60;
+
+    fn password(n: u8) -> Option<DigestSum> {
+        let digest = SipDigest::parse(&format!("{n:032x}")).unwrap();
+        Some(DigestSum::of(&digest))
+    }
 
     fn phone(n: u8, seconds_left: u32) -> Registration {
         Registration {
@@ -206,6 +216,7 @@ mod tests {
             contact: format!("sip:{n}@192.168.1.{n}").into(),
             address: ([192, 168, 1, n], 5060).into(),
             seconds_left,
+            signed_with: password(n),
         }
     }
 
@@ -296,6 +307,31 @@ mod tests {
         }
     }
 
+    /// Then no place counts, and nothing else is lost.
+    #[test]
+    fn a_file_need_not_say_what_the_phones_have_signed_in_with() {
+        let mut phones = serde_json::to_value([phone(1, 60)]).unwrap();
+        let removed = phones[0].as_object_mut().unwrap().remove("signed_with");
+        assert!(removed.is_some());
+        let files = MadeUp::default();
+        let homes = [home(1, 7), home(2, 0)];
+        let content = Content {
+            written_at: at(0, 1000).wall,
+            phones,
+            homes: Some(homes.iter().map(HomeInFile::from).collect()),
+        };
+        files::replace_json(&files, FILE, &content).unwrap();
+        let found = Phones::read(&files, at(0, 1000).wall).unwrap();
+        assert_eq!(found.homes, homes);
+        let [found] = &found.phones[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(
+            (&found.device, found.signed_with),
+            (&phone(1, 0).device, None)
+        );
+    }
+
     #[test]
     fn it_is_written_when_it_is_news() {
         let files = MadeUp::default();
@@ -333,6 +369,13 @@ mod tests {
             false
         ));
         assert!(is_written(at(90, 90), vec![other.clone()], false));
+        // At the same place with a new password.
+        let signed_with = password(9);
+        let other = Registration {
+            signed_with,
+            ..other
+        };
+        assert!(is_written(at(92, 92), vec![other.clone()], false));
         // Somebody has set the clock, one way or the other.
         assert!(is_written(at(95, 5000), vec![other.clone()], false));
         assert!(is_written(at(100, 50), vec![other.clone()], false));
