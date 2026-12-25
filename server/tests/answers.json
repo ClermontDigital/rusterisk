@@ -8,6 +8,10 @@
   "DELETE groups/1": {
     "applied": true
   },
+  "DELETE lines/1/emergency": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
   "DELETE numbers": {
     "applied": true,
     "lines": "not_used_yet"
@@ -343,6 +347,48 @@
     "our_address": "198.51.100.7",
     "settings_missing": []
   },
+  "GET lines, nobody can be rung": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 4,
+        "domain": null,
+        "emergency_missing": [
+          "not_used_yet",
+          "callback_has_no_phone",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
+        "state": "not_used_yet",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "not_used_yet",
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
   "GET lines, one signs in": {
     "items": [
       {
@@ -422,6 +468,48 @@
           "register": true,
           "user": "0755509999"
         },
+        "state": "not_used_yet",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "not_used_yet",
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, one without a route": {
+    "items": [
+      {
+        "callback": null,
+        "calls": 4,
+        "domain": null,
+        "emergency_missing": [
+          "not_used_yet",
+          "route",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
         "state": "not_used_yet",
         "target": {
           "extension": "101",
@@ -516,6 +604,7 @@
   },
   "GET status": {
     "busy": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -576,7 +665,64 @@
         "state": "ready"
       }
     },
+    "callback_without_phone": {
+      "callback_without_phone": [
+        {
+          "extension": "102",
+          "id": 1,
+          "name": "Reception"
+        }
+      ],
+      "disk": {
+        "free_percent": 50
+      },
+      "emergency": [
+        {
+          "name": "Office",
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
+        "takes_apps": false,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "line_password": [],
+      "mail": "failing",
+      "older_copy": null,
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "second_places": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
     "emergency_only": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -636,6 +782,7 @@
       }
     },
     "failing": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -687,6 +834,7 @@
       }
     },
     "fine": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -736,6 +884,7 @@
       }
     },
     "goes_back": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -793,6 +942,7 @@
       }
     },
     "held": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -846,6 +996,7 @@
       }
     },
     "left_out": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -900,6 +1051,7 @@
       }
     },
     "line_password": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -954,6 +1106,7 @@
       }
     },
     "no_voicemail": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1003,6 +1156,7 @@
       }
     },
     "nonsense": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1039,6 +1193,7 @@
       }
     },
     "not_known_yet": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1072,6 +1227,7 @@
       }
     },
     "not_taken": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1130,6 +1286,7 @@
       }
     },
     "older_copy": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1181,6 +1338,7 @@
       }
     },
     "other_database": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1237,6 +1395,7 @@
       }
     },
     "other_version": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1289,6 +1448,7 @@
       }
     },
     "previous": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1357,6 +1517,7 @@
       }
     },
     "second_places": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1425,6 +1586,7 @@
       }
     },
     "silent": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1461,6 +1623,7 @@
       }
     },
     "unreachable": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1497,6 +1660,7 @@
       }
     },
     "unreadable": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1546,6 +1710,7 @@
       }
     },
     "unsaved": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1601,6 +1766,7 @@
       }
     },
     "wrong_user": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1744,6 +1910,10 @@
   "PUT extensions/101/unanswered": {
     "applied": true
   },
+  "PUT lines/1/emergency": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
   "PUT numbers/+61755501235/name": {
     "applied": true
   },
@@ -1865,6 +2035,75 @@
       "numbers": "+61755501235, +611300975707",
       "office": null,
       "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entries of routes": [
+    {
+      "account": null,
+      "action": "set_emergency_route",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "102",
+          "what": "callback"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "id": 5,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": null,
+      "office": "Office",
+      "office_id": 1,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "remove_emergency_route",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "102",
+          "to": null,
+          "what": "callback"
+        },
+        {
+          "from": "Office",
+          "to": null,
+          "what": "emergency_offices"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "id": 7,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": null,
+      "office": "Office",
+      "office_id": 1,
       "refused": false,
       "who": {
         "kind": "account",
@@ -2113,6 +2352,12 @@
           "phones": 2
         },
         "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": []
+        },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
     },
@@ -2193,6 +2438,111 @@
             "why": "main_number"
           }
         ]
+      }
+    }
+  ],
+  "errors about routes": [
+    {
+      "error": {
+        "code": "invalid_callback",
+        "field": "callback",
+        "message": "Emergency services can only call back to an extension that exists."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": []
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": []
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "code": "last_route",
+        "message": "This takes away the last route for calls to emergency services of an office. Nothing was changed.",
+        "offices": [
+          {
+            "id": 1,
+            "kind": "office",
+            "name": "Office",
+            "shown": {
+              "id": 1,
+              "name": "Office"
+            },
+            "why": "route_removed"
+          }
+        ]
+      }
+    },
+    {
+      "error": {
+        "code": "last_route",
+        "message": "This takes away the last route for calls to emergency services of an office. Nothing was changed.",
+        "offices": [
+          {
+            "id": 1,
+            "kind": "office",
+            "name": "Office",
+            "shown": null,
+            "why": "line_removed"
+          }
+        ]
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [
+            {
+              "id": 1,
+              "name": "Office",
+              "shown": {
+                "id": 1,
+                "name": "Office"
+              }
+            }
+          ]
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [
+            {
+              "id": 1,
+              "name": "Office",
+              "shown": null
+            }
+          ]
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
       }
     }
   ],
