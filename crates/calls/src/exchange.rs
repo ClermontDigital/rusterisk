@@ -8,8 +8,8 @@ use std::{
 use link::{Entry, Event, Site, Store};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, Gone,
-    Lane, LegId, Now, OfferId, Random, RecordId, Rejection, SignalEvent, SignalOrder, SipDigest,
-    SoundEvent, SoundOrder, TrunkId, WayIn, Where, limits,
+    Lane, LegId, Now, OfferId, Random, RecordId, Rejection, ScheduleId, SignalEvent, SignalOrder,
+    SipDigest, SoundEvent, SoundOrder, TrunkId, WayIn, Where, limits,
 };
 
 use crate::{
@@ -54,6 +54,10 @@ pub enum Input {
     Sound(SoundEvent),
     /// A site that has passed `link::check`.
     Site(Arc<Site>),
+    /// The schedules that are closed now. It takes the place of the list before it, and one that is
+    /// not in it is open. Whoever says this looks at the clock after each new site and at each full
+    /// minute, because there is no clock of the world in here.
+    Closed(Vec<ScheduleId>),
     ServerHere(bool),
     /// What the disk has of calls to emergency services from before the start, so that the counts go
     /// on and calls back find their way. It comes once and all in one, the oldest first: a call
@@ -306,8 +310,8 @@ impl Exchange {
             Input::Attempts(entries) => {
                 self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
-            // For later stages.
-            Input::ServerHere(_) | Input::Drain(_) => {}
+            // For later stages. No call goes by the hours yet, so nobody asks which are closed.
+            Input::Closed(_) | Input::ServerHere(_) | Input::Drain(_) => {}
         }
     }
 
@@ -818,13 +822,6 @@ impl Exchange {
             self.no_answer(now, record, "which line is next");
         }
         let whose = whose.as_ref();
-        if let Some(whose) = whose.filter(|_| report.hears_sentence != has_listened) {
-            let listens = report.hears_sentence;
-            self.count(now, out, |crowd, _| match listens {
-                true => crowd.listens(now, whose),
-                false => crowd.has_listened(now, whose),
-            });
-        }
         let is_over = after != After::GoesOn;
         if !is_over {
             for new in &report.tries {
@@ -846,6 +843,14 @@ impl Exchange {
             is_over,
         };
         self.write(now, heard, out);
+        // Whoever calls for the first time is known only now.
+        if let Some(whose) = whose.filter(|_| report.hears_sentence != has_listened) {
+            let listens = report.hears_sentence;
+            self.count(now, out, |crowd, _| match listens {
+                true => crowd.listens(now, whose),
+                false => crowd.has_listened(now, whose),
+            });
+        }
         if !report.steps.is_empty()
             && !self.site.trunks.is_empty()
             && let Some(left_out) = self.faults.help.add(now)
