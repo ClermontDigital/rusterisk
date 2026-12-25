@@ -155,6 +155,47 @@ fn only_the_owner_can_read_what_is_kept() {
     assert!(folder.append("sites/log", b"three").is_err());
 }
 
+/// Messages are for the server as well. The group is handed down by the folder of whoever has made
+/// it, so the engine leaves the rights of that one alone.
+#[test]
+fn the_group_can_read_what_is_for_it() {
+    let place = TempDir::new().unwrap();
+    fs::set_permissions(place.path(), Permissions::from_mode(0o2750)).unwrap();
+    let folder = Folder::open_for_group(place.path());
+    folder.make_folder("box").unwrap();
+    folder.make_folder("box").unwrap();
+    folder.create("box/message.part").unwrap();
+    folder.append("box/message.part", b"0000 sound").unwrap();
+    folder.write_over("box/message.part", b"head").unwrap();
+    folder.save("box/message.part").unwrap();
+    folder
+        .rename("box/message.part", "box/message.wav")
+        .unwrap();
+
+    let at = |path: &str| place.path().join(path);
+    assert_eq!(fs::read(at("box/message.wav")).unwrap(), b"head sound");
+    assert_eq!(mode(place.path()), 0o2750);
+    assert_eq!(mode(at("box")) & 0o777, 0o750);
+    assert_eq!(mode(at("box/message.wav")), 0o640);
+    assert_eq!(folder.names("").unwrap(), ["box"]);
+
+    assert_eq!(folder.size("box/message.wav").unwrap(), Some(10));
+    symlink(at("box/message.wav"), at("box/link")).unwrap();
+    for other in ["box", "box/link", "box/none", "no/where"] {
+        assert_eq!(folder.size(other).unwrap(), None, "{other}");
+    }
+    assert!(folder.write_over("box/none", b"head").is_err());
+    assert!(folder.write_over("box/link", b"head").is_err());
+
+    assert!(folder.remove_folder("box").is_err());
+    folder.remove("box/link").unwrap();
+    folder.remove("box/message.wav").unwrap();
+    folder.remove_folder("box").unwrap();
+    folder.remove_folder("box").unwrap();
+    assert!(!at("box").exists());
+    assert!(folder.free().unwrap() > 0);
+}
+
 #[test]
 fn a_file_that_is_too_long_is_not_read() {
     let (place, folder) = folder();
@@ -252,5 +293,6 @@ fn without_a_folder_everything_says_why_it_fails() {
         let error = replace(&folder, FILE, b"content").unwrap_err().to_string();
         assert!(error.contains(why), "{error}");
         assert!(folder.save("").is_err());
+        assert!(folder.free().is_err());
     }
 }

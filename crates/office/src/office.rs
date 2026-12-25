@@ -20,6 +20,7 @@ use types::{
 
 use crate::{
     line::{Line, Provider},
+    mailbox::{Keeps, Mailbox},
     message::{Message, Start},
     network::{Network, Packet, Weather},
     phone::{Call, GIVE_UP, Login, Phone, State},
@@ -99,6 +100,8 @@ pub struct Setup {
     /// Where the engine is seen from outside, as behind the router of a data centre. `None`: it has
     /// its own address there as well.
     pub public: Option<Ipv4Addr>,
+    /// What whoever keeps the messages says when somebody would leave one.
+    pub keeps: Keeps,
     /// Whatever a test wants otherwise in the site.
     pub change: Changes,
 }
@@ -113,6 +116,7 @@ impl Default for Setup {
             sound_legs: 20,
             providers: Vec::new(),
             public: None,
+            keeps: Keeps::default(),
             change: Box::new(|site| site),
         }
     }
@@ -131,6 +135,7 @@ enum Queue {
     ToSound,
     SipToCalls,
     SoundToCalls,
+    KeeperToCalls,
 }
 
 /// What the engine begins with, each time that it starts.
@@ -157,7 +162,9 @@ impl Engine {
         let site = &self.site;
         (
             Sip::new(self.sip.clone(), site.clone(), random()),
-            Exchange::new(MINUTES, site.clone(), random()).with_sentence(true),
+            Exchange::new(MINUTES, site.clone(), random())
+                .with_sentence(true)
+                .with_messages(true),
             Sound::new(self.sound.clone(), random()),
         )
     }
@@ -187,6 +194,7 @@ pub struct Office {
     /// When the last message of each queue arrives. The next one cannot overtake it.
     queues: BTreeMap<(Queue, bool), Duration>,
     sound_ports: Vec<u16>,
+    pub mailbox: Mailbox,
     referee: Referee,
     pub journal: Vec<(Store, Entry)>,
     /// The calls for help in it, and when each was written.
@@ -336,6 +344,7 @@ impl Setup {
             steps_now: 0,
             queues: BTreeMap::new(),
             sound_ports,
+            mailbox: Mailbox::new(self.keeps, chance),
             referee: Referee::default(),
             journal: Vec::new(),
             for_help: Vec::new(),
@@ -440,6 +449,7 @@ impl Office {
         (self.sip, self.exchange, self.sound) = self.engine.start();
         self.started = self.now;
         self.referee.begin_anew();
+        self.mailbox.begins_anew();
         for line in &mut self.lines {
             line.engine_begins_anew();
         }
@@ -520,6 +530,13 @@ impl Office {
         for found in self.engine.names.clone() {
             self.with_sip(|sip, now, _| sip.line_is_at(now, &found));
         }
+    }
+
+    /// The extension with this number.
+    pub fn id_of(&self, number: &str) -> ExtensionId {
+        let mut extensions = self.engine.site.extensions.iter();
+        let it = extensions.find(|it| it.number.as_str() == number);
+        it.expect("an extension with this number").id
     }
 
     pub fn line(&self, line: LineId) -> &Line {
@@ -711,6 +728,10 @@ impl Office {
                 self.astray.push(format!("{who} still count {count} legs"));
             }
         }
+        let unended = self.mailbox.unended();
+        if unended > 0 {
+            self.astray.push(format!("{unended} messages have no end"));
+        }
         // Each leg with sound has a report to send some time.
         let [_, _, sound] = self.parts_due();
         if let Some(at) = sound {
@@ -761,6 +782,7 @@ impl Office {
             caught => Some(format!("calls caught {caught} faults of its own")),
         };
         let all = phones.chain(&self.referee.fouls).chain(&self.astray);
+        let all = all.chain(&self.mailbox.complaints);
         let all = all.chain(&caught);
         let all = all.chain(jumps).chain(unheard.map(|(_, what)| what));
         all.cloned().collect()
@@ -987,6 +1009,9 @@ impl Office {
                 Output::Sound(order) => {
                     self.say(format_args!("calls > sound  {order:?}"));
                     self.referee.calls_order_sound(&order);
+                    if let SoundOrder::TakeMessage { leg } = order {
+                        self.mailbox.begins(leg);
+                    }
                     let lane = order.lane();
                     self.pass_on(Queue::ToSound, lane, Event::ToSound(order));
                 }
@@ -998,8 +1023,14 @@ impl Office {
                     }
                     self.journal.push((store, entry));
                 }
-                // Nobody takes messages here.
-                Output::Message(order) => self.say(format_args!("calls > nobody {order:?}")),
+                Output::Message(order) => {
+                    self.say(format_args!("calls > keeper {order:?}"));
+                    if let Some(event) = self.mailbox.order(order) {
+                        self.say(format_args!("keeper > calls {event:?}"));
+                        let event = Event::ToCalls(Input::Message(event));
+                        self.pass_on(Queue::KeeperToCalls, Lane::Ordinary, event);
+                    }
+                }
                 Output::Tell(event) => self.say(format_args!("calls > server {event:?}")),
             }
         }
@@ -1013,6 +1044,9 @@ impl Office {
                 self.astray.push(format!("sound sends from port {port}"));
             }
             self.send(SocketAddr::from((OFFICE, port)), to, bytes);
+        }
+        for recorded in &out.recorded {
+            self.mailbox.hears(recorded);
         }
         for event in out.events {
             self.say(format_args!("sound > calls  {event:?}"));

@@ -7,6 +7,7 @@ mod common;
 mod help;
 mod homes;
 mod lines;
+mod messages;
 mod odd;
 mod rounds;
 mod small_site;
