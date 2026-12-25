@@ -129,10 +129,15 @@ impl Way {
     /// place that fits better to what the phone said takes over, but only until the first one is
     /// sure. Behind a router, the port that a phone named can belong to someone else, who could
     /// listen in like that at any time.
-    pub fn takes(&mut self, now: Duration, from: SocketAddr) -> bool {
+    ///
+    /// No router is in front of a line, so there the place that it has named takes over at any
+    /// time. Whoever forges a packet from there only brings our sound to where the line wants it.
+    /// Otherwise a late stream of an older call could keep the line out.
+    pub fn takes(&mut self, now: Duration, from: SocketAddr, is_line: bool) -> bool {
+        let is_open = is_line && self.named == Some(from) || !self.is_sure(now);
         match self.found {
             Some(found) if found == from => self.came = self.came.saturating_add(1),
-            Some(found) if self.is_sure(now) || self.fit(from) <= self.fit(found) => return false,
+            Some(found) if !is_open || self.fit(from) <= self.fit(found) => return false,
             None if self.left == Some(from) && self.fit(from) == 0 => {}
             _ => {
                 self.found = Some(from);
