@@ -831,7 +831,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 |---|---|
 | Legs in all | 200, which is 100 calls between two people. 60 more are only for emergency calls |
 | One leg | 512 KB of memory |
-| Calls that a device starts | 4 at once. 2 of them to the outside, and two that it has joined and left count for as long as they last |
+| Calls that a device starts | 4 at once, while it is in them. **Planned:** 2 of them to the outside. Two calls to the outside that it has joined and left count among these 2 for as long as they last, and not among the 4 |
 | Ringing outside | 2 minutes, but never for 000 or a transfer to it |
 | Our own requests over UDP | 1,300 bytes |
 | Phones that ring for one call | `min(32, free, max(5, free - 40))`, where `free` is how many of the 200 legs are free. The caller gets 503 only if none is |
