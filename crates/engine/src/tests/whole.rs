@@ -629,8 +629,11 @@ fn whoever_calls_for_help_while_the_disk_does_not_answer_waits_in_the_port() {
     let caller = Caller000::new(office.phones);
     let error = caller.dial(Duration::from_millis(100)).unwrap_err();
     assert_ne!(error.kind(), io::ErrorKind::ConnectionRefused);
-    // Only its ports are open. Its threads have not begun, and the health check goes by those.
-    assert!(!office.folder.path().join("engine.sock").exists());
+    // Only its ports are open. Its threads have not begun, and the health check goes by those. The
+    // file of the socket is still there from the engine before, but nobody listens on it.
+    let socket = office.folder.path().join("engine.sock");
+    let error = std::os::unix::net::UnixStream::connect(socket).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
 
     drop(answers);
     let answer = caller.hear(LONG).unwrap();
