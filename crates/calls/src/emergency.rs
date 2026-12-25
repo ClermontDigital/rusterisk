@@ -147,8 +147,8 @@ impl Help {
             SoundEvent::Unusable { .. } | SoundEvent::Failed { .. } => {
                 return Err(Cause::NoTrunk);
             }
-            SoundEvent::Quiet { .. } => self.listener.is_quiet = true,
-            SoundEvent::FirstSound { .. } => self.listener.is_quiet = false,
+            SoundEvent::Quiet { .. } => self.listener.falls_quiet(office.now),
+            SoundEvent::FirstSound { .. } => self.listener.is_heard(),
             SoundEvent::Direction { .. } | SoundEvent::Played { .. } | SoundEvent::Digit { .. } => {
             }
         }
