@@ -79,6 +79,11 @@ pub enum Event {
         /// after it has run for a minute, also when either of the two programs starts again.
         set_aside: Option<u64>,
         journal: JournalId,
+        /// Whether it can make and take calls on every trunk that `check` accepts. An engine that
+        /// says nothing about it cannot. This is about the program and not about any trunk, so it
+        /// stays the same as long as the engine runs. How each trunk is comes in `EngineStatus`.
+        #[serde(default)]
+        uses_lines: bool,
     },
     Alive,
     /// `saved` is false when the site is in use but could not be written to the disk.
@@ -184,6 +189,9 @@ pub enum Entry {
         why: Cause,
         /// The number in the provider's reply if it has refused, such as 403.
         code: Option<u16>,
+        /// Where the line wanted its sound, if that is not in its `networks`. An ordinary call ends
+        /// because of it, and one to emergency services goes on.
+        unlisted: Option<IpAddr>,
     },
     /// Someone tried to reach emergency services. Once for each trunk when it is tried, and again
     /// for the one that has answered. If no trunk could be tried, once.
@@ -384,10 +392,29 @@ pub struct LineStatus {
     pub minutes: u32,
     /// Where the provider sees us, if it says so.
     pub seen_at: Option<IpAddr>,
-    /// Addresses of the provider that are missing in the networks of the trunk. The last ones.
+    /// And at which port. Some providers say only one of the two.
+    #[serde(default)]
+    pub seen_port: Option<u16>,
+    /// Addresses of the provider that are missing in the networks of the trunk. The last ones. The
+    /// server sends one mail a day for each trunk with all of them, and not one for each address.
     pub unlisted: Vec<IpAddr>,
     /// Numbers that were called and are none of the site. The last ones.
     pub unknown: Vec<Dialled>,
+    /// See `Trunk::lacks_password`. The server sends the password once it can read it again.
+    #[serde(default)]
+    pub lacks_password: bool,
+    /// The provider says that somebody else is signed in with the same name. Calls ring there too,
+    /// or only there.
+    #[serde(default)]
+    pub signed_in_elsewhere: bool,
+    /// It does not sign in, because this machine may be a copy of the one that does. No call comes
+    /// in then. Calls to the outside go on, also those to emergency services.
+    #[serde(default)]
+    pub held_back: bool,
+    /// Why `state` is `SignInFailed`: words of ours, at most `limits::WHY_FAILED_CHARACTERS`. Of
+    /// what the provider has said, only the code is in it.
+    #[serde(default)]
+    pub why_failed: Option<Box<str>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

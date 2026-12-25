@@ -22,6 +22,8 @@ mod lines;
 mod message;
 mod pace;
 mod places;
+#[cfg_attr(not(test), expect(dead_code, reason = "no line signs in yet"))]
+mod provider;
 mod registrar;
 mod transaction;
 mod whose;
@@ -441,6 +443,7 @@ impl Sip {
                 to,
                 shown,
                 call,
+                may_be_help: _,
                 sdp,
             } => match to {
                 _ if self.legs.has(leg) => {

@@ -34,15 +34,15 @@ jobs:
       # The fuzz targets are not in the workspace.
       - run: |
           bad=0
-          for part in front link preface sip sound; do
+          for part in front link names preface sip sound types; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
           exit $bad
       # The first three have no sockets, no clock, no threads and no async, so that a whole office
       # can be tested in fake time. Whoever adds a name here has to know that it keeps to that. The
-      # last two use nothing: `preface` is read before anything else about a stranger, and `steady`
-      # is for programs that must not depend on the engine.
+      # last three use nothing: `names` and `preface` read what a stranger has sent, and `steady` is
+      # for programs that must not depend on the engine.
       - name: What these crates may use
         run: |
           uses() {
@@ -51,7 +51,7 @@ jobs:
           }
           for part in "calls:link tracing types" \
             "sip:hmac link md5 sha2 subtle tracing types" \
-            "sound:tracing types" "preface:" "steady:"; do
+            "sound:tracing types" "names:" "preface:" "steady:"; do
             found=$(uses "${part%%:*}")
             if [ "$found" != "${part#*:}" ]; then
               echo "::error::crates/${part%%:*} uses: $found"
@@ -98,6 +98,19 @@ jobs:
             echo "::error::crates/front/crates.txt does not say what the front is built from"
             exit 1
           fi
+      # This program has the key of each certificate and talks with the internet. So it is listed in
+      # the same way.
+      - name: What the certificate program is built from
+        if: ${{ !cancelled() }}
+        run: |
+          cargo tree --locked --package certificates --edges normal,build \
+            --target x86_64-unknown-linux-musl --no-dedupe --prefix none --format '{p} [{f}]' |
+            awk '{ split(substr($2, 2), v, "."); print $1, (v[1] == "0" ? v[1] "." v[2] : v[1]), $NF }' |
+            LC_ALL=C sort -u > "$RUNNER_TEMP/crates"
+          if ! diff crates/certificates/crates.txt "$RUNNER_TEMP/crates"; then
+            echo "::error::crates/certificates/crates.txt does not say what the program is built from"
+            exit 1
+          fi
 
   lints:
     name: Engine lints
@@ -116,10 +129,12 @@ jobs:
       # has to build without that.
       - run: cargo clippy --locked --package front --all-targets -- -D warnings
         if: ${{ !cancelled() }}
+      - run: cargo clippy --locked --package certificates --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
       - if: ${{ !cancelled() }}
         run: |
           bad=0
-          for part in front link preface sip sound; do
+          for part in front link names preface sip sound types; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
@@ -161,8 +176,9 @@ jobs:
           done
       - if: ${{ !cancelled() }}
         run: |
-          cargo test --locked --package office --no-run
-          .github/quietly.sh 10 cargo test --locked --package office --no-fail-fast
+          office=(cargo test --locked --config .github/office.toml --package office)
+          "${office[@]}" --no-run
+          .github/quietly.sh 10 "${office[@]}" --no-fail-fast
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
@@ -249,6 +265,23 @@ jobs:
           cargo test --locked --package front --test limits --
           --ignored --test-threads 1 --nocapture
         if: ${{ !cancelled() }}
+
+  certificates:
+    name: Certificates from an authority
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck crates/certificates/tests/pebble.sh
+      - run: docker build --file crates/front/Dockerfile --target web --tag web-to-try .
+      - run: docker build --file crates/certificates/Dockerfile --tag certificates-to-try .
+      # An order as it goes on an installed machine: the proof over the front, the rights of the
+      # files, a restart, the next certificate, a kill in the middle and a name that is not ours.
+      # The authority is Pebble, which is made for tests and runs on this machine. Neither Let's
+      # Encrypt nor its server for tests is asked.
+      - run: crates/certificates/tests/pebble.sh web-to-try certificates-to-try
 
   service:
     name: Server
@@ -477,7 +510,7 @@ jobs:
       # not have it. So only this check allows it.
       - run: |
           sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
-          for part in front link preface sip sound; do
+          for part in front link names preface sip sound types; do
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done

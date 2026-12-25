@@ -1,11 +1,137 @@
-//! Where the packets of a phone really come from, which is also where ours have to go. A router can
-//! change the port that the phone named.
+//! Where the packets of a phone or a line may come from, and where they really do, which is also
+//! where ours have to go. A router can change the port that a phone named.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+use types::{Net, Private, Unusable, may_be_named};
 
 /// A place is sure when a second is over since its first packet, and as many packets have come from
 /// there as sound needs in a second. Many can come at once, and a few say little.
 const SURE: (Duration, u8) = (Duration::from_secs(1), 50);
+
+/// Who is at the other end of a leg, and which addresses count for it.
+#[derive(Debug)]
+pub enum Peer {
+    Desk {
+        signed_in_from: IpAddr,
+        /// Where else a phone may be, if it says so.
+        local: Arc<[Net]>,
+    },
+    Line {
+        /// By the site. Too much can be in it, such as a whole office.
+        networks: Vec<Net>,
+        /// In a call to 000, the address that the line names counts as well, because it must not
+        /// stay silent only because `networks` is not complete.
+        is_emergency: bool,
+        /// The addresses of this machine. Never one of these, also if it is in `networks`.
+        ours: Arc<[IpAddr]>,
+        /// Where phones are. A line can be there only if that is in `networks`.
+        local: Arc<[Net]>,
+    },
+}
+
+impl Peer {
+    /// Where it is by what it has said. Anyone can write anything there, so not each address
+    /// counts.
+    pub fn named(&self, address: Option<IpAddr>) -> Option<IpAddr> {
+        match self {
+            Self::Desk {
+                signed_in_from,
+                local,
+            } => {
+                let address = address.filter(|ip| is_in(local, *ip));
+                Some(address.unwrap_or(*signed_in_from))
+            }
+            Self::Line {
+                is_emergency,
+                ours,
+                local,
+                ..
+            } => address.filter(|ip| {
+                let may_be = || may_be_named(*ip, ours, local, Private::Refused);
+                self.is_listed(*ip) || *is_emergency && may_be()
+            }),
+        }
+    }
+
+    /// Whether somebody has written down that it can be there. For a phone nobody has to.
+    ///
+    /// A line can be in a private network, such as an adapter in the office or a provider with a
+    /// connection of its own to us. But nothing in the list makes it one of our own addresses, or
+    /// one that no other machine has.
+    pub fn is_listed(&self, address: IpAddr) -> bool {
+        match self {
+            Self::Desk { .. } => true,
+            Self::Line { networks, .. } => is_in(networks, address) && self.can_be_listed(address),
+        }
+    }
+
+    /// Whether it would help to write it down.
+    fn can_be_listed(&self, address: IpAddr) -> bool {
+        match self {
+            Self::Desk { .. } => true,
+            Self::Line { ours, .. } => may_be_named(address, ours, &[], Private::Listed),
+        }
+    }
+
+    /// This machine has other addresses now.
+    pub fn is_not_at(&mut self, addresses: &Arc<[IpAddr]>) {
+        if let Self::Line { ours, .. } = self {
+            *ours = Arc::clone(addresses);
+        }
+    }
+
+    /// Whether this can stand in an SDP as its address, and what is wrong with it if not. A phone
+    /// can write anything.
+    ///
+    /// With 0.0.0.0 a line puts the call on hold, so it has to be up. In a call to 000 it can also
+    /// be any other address that does not count, if we know where the line is all the same.
+    pub fn may_say(
+        &self,
+        address: Option<IpAddr>,
+        is_up: bool,
+        is_found: bool,
+    ) -> Result<(), Unusable> {
+        let Self::Line { is_emergency, .. } = self else {
+            return Ok(());
+        };
+        let is_hold = address.is_some_and(|address| address.is_unspecified());
+        let is_good = match is_hold {
+            true => is_up,
+            false => self.named(address).is_some() || *is_emergency && is_found,
+        };
+        if is_good {
+            return Ok(());
+        }
+        let unlisted = address.filter(|address| self.can_be_listed(*address));
+        Err(unlisted.map_or(Unusable::Malformed, Unusable::Unlisted))
+    }
+
+    /// Where its sound goes as long as none has come from it. `named` is what `named` has given.
+    pub fn at_first(&self, named: Option<IpAddr>) -> Option<IpAddr> {
+        match self {
+            Self::Desk { signed_in_from, .. } => Some(*signed_in_from),
+            Self::Line { .. } => named,
+        }
+    }
+
+    /// Whether its sound may come from there.
+    pub fn may_be_at(&self, address: IpAddr, named: Option<IpAddr>) -> bool {
+        let is_known = match self {
+            Self::Desk { signed_in_from, .. } => *signed_in_from == address,
+            Self::Line { .. } => self.is_listed(address),
+        };
+        is_known || named == Some(address)
+    }
+}
+
+fn is_in(networks: &[Net], address: IpAddr) -> bool {
+    networks.iter().any(|net| net.contains(address))
+}
 
 /// There is one for sound and one for reports.
 #[derive(Debug, Default)]
@@ -20,27 +146,43 @@ pub struct Way {
     since: Duration,
     came: u8,
     /// Where they came from until the phone named another port. It goes on sending from there until
-    /// it has our answer, so these packets are heard but do not say where it is.
+    /// it has our answer, so these packets are heard but do not say where it is. The same if the
+    /// address that a line names does not count.
     left: Option<SocketAddr>,
+    /// Nobody knows where a line is now, so ours still goes to where it was. That is never so for a
+    /// phone, because it could have named a place from which nothing has ever come.
+    is_lost: bool,
 }
 
 impl Way {
     /// Another round counts. The next packet shows again where the phone is, also when it names
     /// the same place as before, because a router may have changed the port since.
-    pub fn begin(&mut self, named: Option<SocketAddr>) {
+    ///
+    /// Reports can be without a place although the address counts: there is no port behind the
+    /// last one. Then they go nowhere until one has come, and nobody is lost.
+    pub fn begin(&mut self, named: Option<SocketAddr>, is_lost: bool) {
         let port = |place: SocketAddr| place.port();
         let has_moved = self.named.is_some() && self.named.map(port) != named.map(port);
-        let left = self.found.or(self.named).filter(|_| has_moved);
+        let left = self.found().or(self.named);
+        let left = left.filter(|_| has_moved || named.is_none());
         *self = Self {
             named,
             left,
+            is_lost,
             ..Self::default()
         };
     }
 
-    /// `None` as long as nothing has come in this round.
+    /// `None` as long as nothing has come in this round. But if nobody knows where a line is now,
+    /// this is where it was before.
     pub fn found(&self) -> Option<SocketAddr> {
-        self.found
+        self.found.or_else(|| self.before())
+    }
+
+    /// Where a line was before it named an address that does not count. `None` if its last one
+    /// does.
+    pub fn before(&self) -> Option<SocketAddr> {
+        self.left.filter(|_| self.is_lost)
     }
 
     /// Whether a packet from there is one of the phone.
@@ -49,10 +191,15 @@ impl Way {
     /// place that fits better to what the phone said takes over, but only until the first one is
     /// sure. Behind a router, the port that a phone named can belong to someone else, who could
     /// listen in like that at any time.
-    pub fn takes(&mut self, now: Duration, from: SocketAddr) -> bool {
+    ///
+    /// No router is in front of a line, so there the place that it has named takes over at any
+    /// time. Whoever forges a packet from there only brings our sound to where the line wants it.
+    /// Otherwise a late stream of an older call could keep the line out.
+    pub fn takes(&mut self, now: Duration, from: SocketAddr, is_line: bool) -> bool {
+        let is_open = is_line && self.named == Some(from) || !self.is_sure(now);
         match self.found {
             Some(found) if found == from => self.came = self.came.saturating_add(1),
-            Some(found) if self.is_sure(now) || self.fit(from) <= self.fit(found) => return false,
+            Some(found) if !is_open || self.fit(from) <= self.fit(found) => return false,
             None if self.left == Some(from) && self.fit(from) == 0 => {}
             _ => {
                 self.found = Some(from);

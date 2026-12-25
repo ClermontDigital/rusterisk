@@ -11,7 +11,7 @@ use std::{
 
 use types::{
     TrunkId,
-    limits::{ROOM_GUESSED_EVERY, ROOM_KEPT, STRANGER_DISPLACES_EVERY},
+    limits::{ROOM_AFTER_LAST_CALL, ROOM_GUESSED_EVERY, ROOM_KEPT, STRANGER_DISPLACES_EVERY},
 };
 
 /// There is a new place only if no other one is free on that line. So a line never has more than
@@ -23,6 +23,8 @@ pub struct Rooms {
     guessed: BTreeMap<TrunkId, Duration>,
     /// When one has ended for somebody who has not signed in, on any line.
     for_strangers: Option<Duration>,
+    /// When we have ended a call there for the last time, for whatever reason.
+    ended: BTreeMap<TrunkId, Duration>,
 }
 
 #[derive(Debug)]
@@ -89,6 +91,17 @@ impl Rooms {
         }
     }
 
+    /// We have ended a call on this line.
+    pub fn has_ended(&mut self, now: Duration, trunk: TrunkId) {
+        self.ended.insert(trunk, now);
+    }
+
+    /// Whether the provider may still count a call that we have ended.
+    pub fn has_just_ended(&self, now: Duration, trunk: TrunkId) -> bool {
+        let ended = self.ended.get(&trunk);
+        ended.is_some_and(|at| now < at.saturating_add(ROOM_AFTER_LAST_CALL))
+    }
+
     /// This call for help is over.
     pub fn over(&mut self, now: Duration, n: u64) {
         for it in &mut self.places {
@@ -125,5 +138,6 @@ impl Rooms {
     pub fn keep_only(&mut self, lines: &BTreeSet<TrunkId>) {
         self.places.retain(|it| lines.contains(&it.trunk));
         self.guessed.retain(|trunk, _| lines.contains(trunk));
+        self.ended.retain(|trunk, _| lines.contains(trunk));
     }
 }

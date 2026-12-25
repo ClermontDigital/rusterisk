@@ -8,6 +8,7 @@
 // Tests have addresses of this machine, and no names.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+mod addresses;
 mod complaints;
 mod disk;
 mod early;
@@ -19,6 +20,8 @@ mod kept;
 mod link;
 mod log;
 mod memory;
+#[cfg_attr(not(test), expect(dead_code, reason = "no line has a name yet"))]
+mod names;
 mod network;
 mod panics;
 mod queue;
@@ -43,6 +46,7 @@ use std::{
 };
 
 use crate::{
+    addresses::Lookout,
     disk::{AtStart, Before, Disk, Found},
     early::Early,
     exchange::{ExchangeThread, Rules, bell},
@@ -312,8 +316,11 @@ impl Opened {
 
     fn say(&self, settings: &Settings) {
         let local: Vec<String> = settings.local.iter().map(ToString::to_string).collect();
+        let external = settings.external.map(|address| address.to_string());
         info!(
             address = %self.office,
+            // Lines outside are told this one.
+            external_address = external.as_deref().unwrap_or("not set"),
             listen = %settings.listen.map_or(self.office.ip(), IpAddr::from),
             place = ?settings.place,
             ?local,
@@ -433,6 +440,7 @@ struct Engine<R, S, B> {
     disk: Disk,
     journal: Journal,
     used: Used,
+    lookout: Lookout,
 }
 
 impl Engine<Exchange, Sip, Sound> {
@@ -507,6 +515,7 @@ impl Engine<Exchange, Sip, Sound> {
             journal: Journal::new(book, disk.clone()),
             disk,
             used: memory::used,
+            lookout: Lookout::begin(addresses::here, clock),
         })
     }
 }
@@ -555,6 +564,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             ports: self.ports,
             orders: sound_orders,
             to_exchange: sound_to_exchange,
+            addresses: self.lookout.news(),
         };
         let network = NetworkThread {
             signalling: self.signalling,
@@ -606,17 +616,25 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             threads,
             stop,
             meter,
+            lookout: self.lookout,
             disk: self.disk,
         })
     }
 }
 
-/// Looks after the threads and the memory. Ends when a thread hangs, and gives its name.
-async fn look_after(watchdog: &mut Watchdog, meter: &Meter, every: Duration) -> &'static str {
+/// Looks after the threads, the memory and the addresses of this machine. Ends when a thread hangs,
+/// and gives its name.
+async fn look_after(
+    watchdog: &mut Watchdog,
+    meter: &Meter,
+    lookout: &mut Lookout,
+    every: Duration,
+) -> &'static str {
     loop {
         // Counted from the last look, so that after a pause there are not several at once.
         time::sleep(every).await;
         meter.look();
+        lookout.look();
         if let Some(thread) = watchdog.look() {
             return thread;
         }
@@ -707,6 +725,7 @@ struct Work {
     threads: Threads,
     stop: oneshot::Sender<()>,
     meter: Meter,
+    lookout: Lookout,
     disk: Disk,
 }
 
@@ -722,6 +741,7 @@ impl Work {
             threads,
             stop,
             meter,
+            mut lookout,
             disk,
         } = self;
         let Threads {
@@ -739,7 +759,9 @@ impl Work {
             }
             // The others follow.
             _ = ended.recv() => None,
-            thread = look_after(&mut watchdog, &meter, patience.look_every) => Some(thread),
+            thread = look_after(&mut watchdog, &meter, &mut lookout, patience.look_every) => {
+                Some(thread)
+            }
         };
         // Its thread goes on as long as there is a copy of this.
         drop(disk);
