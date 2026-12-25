@@ -42,7 +42,7 @@ if test "$ok" = yes && { test "$code" = 0 || test "$code" = 9; }; then
   sed "s|^$name=.*|$name=$new|" .env > .env.new; sync; mv .env.new .env; sync           # only now: .env has the last one that worked
 else
   if test "$ok $new" = "yes $old"; then next='The engine runs, and it is the one that .env names, so there is no other to go back to. It is not started again. What is missing stands above, and the reason is in: docker compose logs server   Look again: docker compose exec server rusterisk-server calls   And let two phones call each other.'; false; fi
-  next="Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $new   It runs already, so that ends no call. To go back: $back"; test "$ok $code" != 'yes 1' || false
+  next="Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $new   It runs already, so that ends no call, whatever its question says. To go back: $back"; test "$ok $code" != 'yes 1' || false
   next="A call to 000 is up, so the new $service stays. When that call is over, type: $back"; ! held || false
   next="$service may be down. Type now: $back"
   if test "$new" != "$old"; then echo 'The new one does not work. The old one comes back.'; use "$old" || false; echo 'The old one runs again.'; exit 1; fi
