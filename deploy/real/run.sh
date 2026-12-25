@@ -8,7 +8,8 @@
 # removes containers and restarts Docker. Everywhere else it refuses.
 #
 # The first four parts run on a compose file of their own, compose.yaml in this folder. The part
-# "compose" runs on the compose file of an installation, deploy/compose.yaml, as it is.
+# "compose" runs on the compose file of an installation, deploy/compose.yaml, as it is. For
+# one look it puts a small network of its own beside the machine, and takes it away again.
 #
 # It says WRONG if a script does not do what it says, or if the way that it names does not lead to
 # a good end. A line that begins with "Docker:" says what the real docker did at a place where the
@@ -1949,6 +1950,40 @@ if [ "$part" = compose ]; then
   want 'each bridge has the network that the file names' \
     "$(for n in phones web server; do docker network inspect "rusterisk_$n" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'; done | tr '\n' ' ')" \
     '198.18.0.0/28 198.18.0.16/28 198.18.0.32/28 '
+
+  section 'What leaves a bridge'
+  # A machine of ours outside this one: a network of its own at the end of a cable, with a listener.
+  # It knows no way back to a network that is not its own, as nobody on the internet knows one to
+  # the networks of the bridges.
+  ip netns add outside
+  ip link add out0 type veth peer name out1 netns outside
+  ip addr add 192.0.2.1/30 dev out0
+  ip link set out0 up
+  ip -n outside addr add 192.0.2.2/30 dev out1
+  ip -n outside link set out1 up
+  install -d -m 0755 "$W/outside"
+  (cd "$W/outside" && exec ip netns exec outside python3 -m http.server 8080 --bind 192.0.2.2 > /dev/null 2>&1) &
+  listener=$!
+  for _ in $(seq 50); do
+    if curl --silent --output /dev/null --max-time 1 http://192.0.2.2:8080/; then break; fi
+    sleep 0.2
+  done
+  # SERVICE: whether a connection from its container to that machine gets an answer within 3 s.
+  out() {
+    if docker compose exec -T "$1" timeout 5 wget -q -T 3 -O /dev/null http://192.0.2.2:8080/ < /dev/null > /dev/null 2>&1; then
+      echo answer
+    else
+      echo none
+    fi
+  }
+  want 'this machine gets an answer from the one outside' \
+    "$(curl --silent --output /dev/null --max-time 3 http://192.0.2.2:8080/ && echo answer || echo none)" answer
+  want 'a connection that the server opens to it gets an answer' "$(out server)" answer
+  want 'one that the front for pages opens gets none' "$(out web)" none
+  want 'one that the front for desk phones opens gets none' "$(out phones)" none
+  kill "$listener" 2> /dev/null
+  ip link del out0
+  ip netns del outside
 
   section 'A folder or a file that is missing'
   docker compose rm -sf server > /dev/null 2>&1
