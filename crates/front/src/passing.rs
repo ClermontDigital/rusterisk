@@ -424,6 +424,7 @@ mod tests {
         time::Duration,
     };
 
+    use rustix::net::sockopt;
     use rustls::{ClientConnection, Stream, pki_types::ServerName};
     use tokio::{net::TcpSocket, runtime, time::sleep};
 
@@ -527,6 +528,11 @@ mod tests {
                 panic!("the handshake has failed");
             };
             let (backend, mut behind) = Behind::pair().unwrap();
+            // Behind the front the kernel keeps much as well. By itself it keeps less than
+            // one round on some systems, and then it would not be the front that decides.
+            let much = 1024 * 1024;
+            sockopt::set_socket_send_buffer_size(&backend, much).unwrap();
+            sockopt::set_socket_recv_buffer_size(&behind, much).unwrap();
             backend.set_nonblocking(true).unwrap();
             behind.set_nonblocking(true).unwrap();
             let backend = UnixStream::from_std(backend).unwrap();
