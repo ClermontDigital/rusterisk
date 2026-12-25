@@ -733,6 +733,8 @@ fn an_answer_that_would_be_too_long() {
     bench.take_offer(A, &too_long_to_answer());
     let events = bench.order(make(A, THEIRS, None));
     assert_eq!(events, unusable(A, THEIRS, Unusable::Malformed));
+    bench.close(A);
+    assert!(bench.is_empty());
 }
 
 fn numbered(lane: Lane, n: u64) -> LegId {

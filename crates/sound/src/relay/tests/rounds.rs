@@ -425,6 +425,7 @@ fn a_second_answer_that_fails_leaves_the_first_one() {
         let events = bench.order(make(a, their(1), Some(c)));
         assert_eq!(events, unusable(a, their(1), no_codec));
         bench.hear_each_other(7000, 6000);
+        bench.ours(a, their(1), Some(b));
 
         // And the one of the phone.
         let [good, useless] = ["8", "18"].map(|formats| sdp(B_IP, 7100, formats));

@@ -199,6 +199,7 @@ fn goes_on_after_a_panic(lanes: [Lane; 2]) {
     });
     let events = std::mem::take(&mut bench.out.events);
     assert_eq!(events, unusable(caller, id, Unusable::Malformed));
+    assert_eq!(bench.order(make(caller, id, Some(trunk))), []);
     bench.hear_each_other(6000, 6000);
 
     // What was agreed in it before the step stays.
