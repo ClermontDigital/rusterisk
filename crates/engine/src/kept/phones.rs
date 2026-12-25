@@ -326,7 +326,10 @@ mod tests {
         let [found] = &found.phones[..] else {
             panic!("{found:?}");
         };
-        assert_eq!((&found.device, found.signed_with), (&phone(1, 0).device, None));
+        assert_eq!(
+            (&found.device, found.signed_with),
+            (&phone(1, 0).device, None)
+        );
     }
 
     #[test]
