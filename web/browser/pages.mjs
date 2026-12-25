@@ -55,8 +55,6 @@ const REFUSED = [
   /^DELETE .*\/pairing: 404$/,
   // A link with a key that nobody was given.
   /^GET .*\/voicemail-link: 403$/,
-  // The page hears that way that someone has signed out elsewhere.
-  /^GET .*\/status: 401$/,
 ];
 page.on("console", (message) => {
   // The answers below say the same of a request, and which one it was.
@@ -409,6 +407,8 @@ async function run() {
     await press("Add a desk phone");
     await sees("The password is shown once.");
     const password = await page.getByLabel("Password", { exact: true }).innerText();
+    // From here on, the page hears that nobody is signed in any more.
+    REFUSED.push(/^GET .*\/status: 401$/);
     // As another tab does it.
     const status = await page.evaluate(async () => {
       const headers = { "Content-Type": "application/json" };
@@ -419,7 +419,9 @@ async function run() {
     assert.ok(!(await page.content()).includes(password), "the password is not in the page");
     await fits("covered");
     await stays("Set up a desk phone for 101");
-    await press("Remove it without showing it");
+    // The second click of the two comes to the question, and must not answer it.
+    await button("Remove it without showing it").dblclick({ position: { x: 4, y: 20 } });
+    await dialog("Remove this without showing it?").waitFor();
     await fits("removing");
     await press("Remove it for good");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
