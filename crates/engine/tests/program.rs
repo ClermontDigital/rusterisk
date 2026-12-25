@@ -431,6 +431,11 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     let said = String::from_utf8(stdout).unwrap();
     let expected = format!("another engine uses {} already", site.data().display());
     assert!(said.contains(&expected), "{said}");
+    // Also if its ports are the same, as when somebody starts the same thing twice.
+    let Output { status, stdout, .. } = site.command().output().unwrap();
+    assert_eq!(status.code(), Some(3));
+    let said = String::from_utf8(stdout).unwrap();
+    assert!(said.contains(&expected), "{said}");
 
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");

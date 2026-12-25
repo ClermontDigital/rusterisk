@@ -242,18 +242,21 @@ pub struct AtStart {
     opened: oneshot::Receiver<Result<(), InUse>>,
     read: oneshot::Sender<(Clock, bool)>,
     found: oneshot::Receiver<Found>,
+    /// For all answers together, because whoever calls meanwhile waits as well.
     patience: Duration,
 }
 
 impl AtStart {
     /// Fails if another engine has the folder.
     pub async fn open(&mut self) -> Result<(), InUse> {
-        if let Ok(Ok(opened)) = time::timeout(self.patience, &mut self.opened).await {
-            return opened;
+        let start = Instant::now();
+        let opened = time::timeout(self.patience, &mut self.opened).await;
+        self.patience = self.patience.saturating_sub(start.elapsed());
+        match opened {
+            Ok(Ok(opened)) => opened,
+            // Without an answer, the engine goes on by itself.
+            _ => Ok(()),
         }
-        // The phones have waited long enough for it.
-        self.patience = Duration::ZERO;
-        Ok(())
     }
 
     /// Counts as a start, unless the site comes from elsewhere. `None`: the disk does not answer.
