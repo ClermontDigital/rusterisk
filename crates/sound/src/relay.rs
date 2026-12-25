@@ -145,9 +145,7 @@ impl Sound {
                 });
             }
             SoundOrder::MakeAnswer { leg, id, like } => {
-                self.round(leg, id, like, out, |leg, like| {
-                    leg.make_answer(id, like).map(Some)
-                });
+                self.round(leg, id, like, out, |leg, like| leg.make_answer(id, like));
             }
             SoundOrder::TakeOffer { leg, id, sdp } => {
                 self.round(leg, id, None, out, |leg, _| {
@@ -298,7 +296,7 @@ impl Sound {
             let done = work(leg, like.as_deref());
             let has_failed = matches!(done, Err(Problem::Unusable(_) | Problem::NoNews));
             if has_failed && !is_agreed {
-                leg.withdraw(id);
+                leg.give_up(id);
             }
             leg.follow();
             (done, leg.turned())
@@ -308,7 +306,7 @@ impl Sound {
             // that has failed.
             let stays = self.step(leg, None, out, |leg, _, _| {
                 if !is_agreed {
-                    leg.withdraw(id);
+                    leg.give_up(id);
                 }
                 leg.follow();
             });

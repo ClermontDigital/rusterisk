@@ -315,6 +315,47 @@ fn an_offer_in_an_open_round_is_an_error_in_the_log_once_for_each_call() {
     }
 }
 
+/// The exchange can ask for our answer before it hears that nobody can use the offer.
+#[test]
+fn a_round_that_nobody_can_use_needs_no_answer() {
+    let (good, no_codec) = (sdp(A_IP, 5004, "8"), sdp(A_IP, 5004, "18"));
+    let long = too_long_to_answer();
+    let (first, bad, next) = (their(0), their(1), their(2));
+    let look = |leg, has_agreed, offer: &str| {
+        let mut bench = Bench::new([10000]);
+        bench.open(leg, A_IP);
+        if has_agreed {
+            assert_eq!(bench.order(take_offer(leg, first, &good)), []);
+            bench.ours(leg, first, None);
+        }
+        let answer = || make(leg, bad, None);
+        let mut events = Vec::new();
+        let errors = errors_of(|| {
+            for order in [take_offer(leg, bad, offer), answer(), answer()] {
+                events.extend(bench.order(order));
+            }
+        });
+        let is_told = matches!(events[..], [SoundEvent::Unusable { id, .. }] if id == bad);
+        assert!(is_told && errors == 0, "{errors} {events:?}");
+        assert_eq!(bench.sound.legs[&leg].has_agreed(), has_agreed);
+
+        // Once another round has begun, it is a mistake.
+        assert_eq!(bench.order(take_offer(leg, next, &good)), []);
+        let errors = errors_of(|| events = bench.order(answer()));
+        let told = match has_agreed && leg == CALLER {
+            true => unusable(leg, bad, Unusable::Malformed),
+            false => [SoundEvent::Failed { leg }],
+        };
+        assert_eq!((errors, events), (1, told.to_vec()));
+    };
+    for offer in ["hello", &no_codec, &long] {
+        for has_agreed in [false, true] {
+            look(A, has_agreed, offer);
+            look(CALLER, has_agreed, offer);
+        }
+    }
+}
+
 /// Whoever calls dials again. Only in a call for help is that too much to ask.
 #[test]
 fn in_an_ordinary_call_a_second_offer_in_an_open_round_ends_the_leg() {
