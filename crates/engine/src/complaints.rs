@@ -34,8 +34,13 @@ impl Complaints {
 
 /// The first ones of these, and how many more there are.
 pub fn first_names(names: impl IntoIterator<Item = impl Display>) -> String {
+    first_few(NAMES, names)
+}
+
+/// The same for names that are long.
+pub fn first_few(most: usize, names: impl IntoIterator<Item = impl Display>) -> String {
     let mut names = names.into_iter();
-    let first = names.by_ref().take(NAMES).map(|name| name.to_string());
+    let first = names.by_ref().take(most).map(|name| name.to_string());
     let mut text = first.collect::<Vec<_>>().join(", ");
     let more = names.count();
     if more > 0 {
@@ -112,6 +117,8 @@ mod tests {
             first_names(1..=500),
             "1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 490 more"
         );
+        assert_eq!(first_few(2, ["one", "two"]), "one, two");
+        assert_eq!(first_few(2, ["one", "two", "three"]), "one, two and 1 more");
     }
 
     #[test]

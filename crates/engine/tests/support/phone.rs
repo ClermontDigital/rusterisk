@@ -307,7 +307,7 @@ impl Phone {
     }
 
     /// Up to the answer to the password.
-    fn register(&mut self) {
+    pub fn register(&mut self) {
         let own = self.id.clone();
         let mut dialog = self.dialog(&own, format!("sip:{}", self.engine));
         let expires = "Expires: 300\r\n";

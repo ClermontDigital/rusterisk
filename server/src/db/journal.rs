@@ -8,8 +8,9 @@ use sqlx::{Row, SqliteConnection};
 
 use super::{
     Db, DbError,
-    audit::{Counted, EmergencyCall, Outcome},
+    audit::{Counted, EmergencyCall, Outcome, latest},
 };
+use crate::calls::LastEmergency;
 
 /// One entry as it came.
 #[derive(Debug, Clone)]
@@ -52,18 +53,26 @@ fn name(store: Store) -> &'static str {
 
 impl Db {
     /// When somebody last tried to call emergency services.
-    pub async fn last_emergency(&self) -> Result<Option<Timestamp>, DbError> {
+    pub async fn last_emergency(&self) -> Result<LastEmergency, DbError> {
         // The one that came last can be older, if the engine was without its disk for a while.
+        let latest = latest();
         let row = sqlx::query(
-            "SELECT max(ifnull(called_at, at)) AS at FROM audit WHERE kind = 'emergency'",
+            "WITH calls AS \
+             (SELECT id, ifnull(called_at, at) AS called FROM audit WHERE kind = 'emergency') \
+             SELECT (SELECT called FROM calls ORDER BY id DESC LIMIT 1) AS came_last, \
+             (SELECT max(called) FROM calls WHERE called <= ?) AS newest",
         );
-        let row = row.fetch_one(&self.pool).await?;
-        let at: Option<i64> = row.try_get("at")?;
-        let Some(at) = at else {
-            return Ok(None);
-        };
-        let at = Timestamp::from_second(at);
-        Ok(Some(at.map_err(|_| DbError::Corrupt("time of a call"))?))
+        let row = row.bind(latest).fetch_one(&self.pool).await?;
+        let came_last: Option<i64> = row.try_get("came_last")?;
+        let newest: Option<i64> = row.try_get("newest")?;
+        Ok(match (came_last, newest) {
+            (None, _) => LastEmergency::Never,
+            (Some(came_last), Some(newest)) if came_last <= latest => {
+                let at = Timestamp::from_second(newest);
+                LastEmergency::At(at.map_err(|_| DbError::Corrupt("time of a call"))?)
+            }
+            _ => LastEmergency::WrongClock,
+        })
     }
 
     pub async fn journal_seen(&self, journal: JournalId) -> Result<Seen, DbError> {
@@ -173,6 +182,7 @@ impl Db {
                 connected,
                 more,
                 more_tried,
+                more_connected,
                 waited,
                 ..
             }) => EmergencyCall {
@@ -192,7 +202,9 @@ impl Db {
                 counted: Some(Counted {
                     at: called_at(entry.at.into(), *waited),
                     more: *more,
-                    more_tried: *more_tried,
+                    // They are some of those, whatever the engine says.
+                    more_tried: (*more_tried).min(*more),
+                    more_connected: *more_connected,
                 }),
             },
             Err(_) if entry.store == Store::Emergency => EmergencyCall {
