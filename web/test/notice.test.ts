@@ -84,6 +84,10 @@ test("before a script runs, and when none ever does, the page is not without wor
       "may be too old for Rusterisk.",
   );
   assert.match(root, /<aside [^>]*aria-label="Emergency calls"/);
+  const icons = readFileSync(new URL("../src/ui/icons.tsx", import.meta.url), "utf8");
+  const lines = [...root.matchAll(/\sd="([^"]+)"/g)].map(([, line]) => line ?? "");
+  assert.equal(lines.length, 3);
+  for (const line of lines) assert.ok(icons.includes(`d="${line}"`), "it is the same drawing");
   assert.match(html, /<html lang="en-AU">/);
 });
 

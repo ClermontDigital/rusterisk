@@ -209,16 +209,32 @@ main:focus {
   stroke: var(--ground);
   stroke-width: 2.2;
 }
+.icon-gap {
+  stroke: var(--cut, var(--ground));
+  stroke-width: 4;
+}
+.icon-slash {
+  stroke: currentColor;
+  stroke-width: 2;
+}
 
 /* The top of every page */
 
 /* Nothing on a page is worse than this, so nothing else is as wide and as bright. */
 .no-line {
+  --cut: var(--signal);
   padding-block: 0.75rem;
   background: var(--signal);
   color: var(--on-signal);
   font-size: 1.125rem;
   line-height: 1.4;
+}
+/* In the line, so that on a narrow phone the words go on below it. */
+.no-line .icon {
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-right: 0.5rem;
+  vertical-align: -0.375rem;
 }
 .no-line p {
   max-width: 60rem;
