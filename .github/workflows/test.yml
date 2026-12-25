@@ -676,7 +676,9 @@ jobs:
           BREAKS: ${{ matrix.breaks }}
 
   # The same scripts with the real docker, on a machine of GitHub that is thrown away afterwards.
-  # The images are stand-ins that the job builds. Four jobs, so that none of them takes long.
+  # The images are stand-ins that the job builds. Five jobs, so that none of them takes long. The
+  # fifth is for the compose file of an installation: what Compose reads from it, what Docker
+  # starts from it, and each script once on it.
   real:
     name: Scripts for the host with the real docker
     runs-on: ubuntu-24.04
@@ -685,7 +687,7 @@ jobs:
       # What one part finds says nothing about the others.
       fail-fast: false
       matrix:
-        part: [update-server, back-server, replace, docker]
+        part: [update-server, back-server, replace, docker, compose]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -701,7 +703,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54,"compose":30}')[matrix.part] }}
 
   calls:
     name: Calls between softphones

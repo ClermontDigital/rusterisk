@@ -1,11 +1,14 @@
 #!/bin/bash
 # The three scripts in deploy/, as they are, with the real docker and with stand-in images.
 #
-#   sudo deploy/real/run.sh update-server|back-server|replace|docker
+#   sudo deploy/real/run.sh update-server|back-server|replace|docker|compose
 #
 # ONLY on a machine that was made for this run and is thrown away after it, such as a runner that
 # GitHub hosts. It writes /etc/rusterisk and /var/lib/rusterisk, takes port 80 for a registry,
 # removes containers and restarts Docker. Everywhere else it refuses.
+#
+# The first four parts run on a compose file of their own, compose.yaml in this folder. The part
+# "compose" runs on the compose file of an installation, deploy/compose.yaml, as it is.
 #
 # It says WRONG if a script does not do what it says, or if the way that it names does not lead to
 # a good end. A line that begins with "Docker:" says what the real docker did at a place where the
@@ -18,9 +21,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 from=$(dirname "$here")
 part=${1:-}
 case $part in
-  update-server | back-server | replace | docker) ;;
+  update-server | back-server | replace | docker | compose) ;;
   *)
-    echo 'Which part: update-server, back-server, replace or docker?'
+    echo 'Which part: update-server, back-server, replace, docker or compose?'
     exit 2
     ;;
 esac
@@ -110,6 +113,8 @@ short() { # the name that the test knows an image by
 env_file() {
   printf 'RUSTERISK_NAME=pbx.example\nRUSTERISK_PLACE=office\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\n' \
     "$O" "$E" "$H"
+  # The compose file of an installation has a fourth service, and the same stand-in does for it.
+  if [ "$part" = compose ]; then echo "WEB_IMAGE=$H"; fi
 }
 
 # The same once more, right before the first command that changes the machine: a copy of this
@@ -160,6 +165,14 @@ install -d -m 0700 -o 10002 -g 10002 "$top/engine"
 install -m 0600 -o 10001 -g 10001 /dev/null "$seen/starts"
 install -m 0700 "$from/update-server" "$from/back-server" "$from/replace" /etc/rusterisk/
 install -m 0600 "$here/compose.yaml" /etc/rusterisk/compose.yaml
+if [ "$part" = compose ]; then
+  # The compose file of an installation as it is, and the other folders that it names.
+  install -m 0600 "$from/compose.yaml" /etc/rusterisk/compose.yaml
+  install -d -m 0755 "$top/tls"
+  install -d -m 2750 -o 10005 -g 10004 "$top/tls/phones"
+  install -d -m 2750 -o 10005 -g 10003 "$top/tls/web"
+  install -d -m 0755 -o 10005 -g 10005 "$top/certificates-state"
+fi
 install -m 0600 /dev/null /etc/rusterisk/.env
 cd /etc/rusterisk || exit 1
 for s in update-server back-server replace; do
@@ -1833,6 +1846,122 @@ if [ "$part" = docker ]; then
     swap yes engine "$F"
     want "$signal: and the new one after that" "$? $(engine)" '0 yes f f'
   done
+fi
+
+# ---- The compose file of an installation, as Docker reads it and starts it ----
+
+if [ "$part" = compose ]; then
+  # And once more for this part alone, where the run has made an installation of its own.
+  if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || [ "$(id -u)" != 0 ]; then
+    echo 'Only as root on a runner that GitHub hosts.'
+    exit 2
+  fi
+  # The list in compose.jq, for what Compose prints. The lines of .env are what jq has around it,
+  # and nothing else is.
+  read_by_compose() {
+    docker compose config --format json 2> "$W/out" |
+      env -i PATH="$PATH" $(grep -E '^[A-Z_]+=' .env) jq -r --arg by compose --arg keys no -f "$from/compose.jq" 2>&1
+  }
+  # SERVICE: what Docker has made of its container, in one line.
+  made() {
+    docker inspect $(containers "$1") | jq -c '.[0] | [
+      .Config.User, .HostConfig.ReadonlyRootfs, .HostConfig.CapDrop, .HostConfig.SecurityOpt, .HostConfig.Privileged,
+      .HostConfig.Memory, .HostConfig.MemorySwap, .HostConfig.PidsLimit, .HostConfig.NanoCpus, .HostConfig.CpuShares,
+      .HostConfig.OomScoreAdj, .HostConfig.RestartPolicy.Name, .HostConfig.NetworkMode, (.HostConfig.PortBindings | length),
+      .HostConfig.LogConfig.Type, (.HostConfig.LogConfig.Config | to_entries | sort_by(.key) | map("\(.key)=\(.value)")),
+      (.HostConfig.Ulimits | map("\(.Name) \(.Soft) \(.Hard)")),
+      (.Mounts | map("\(.Destination) \(if .Type == "volume" then .Name else .Source end) \(if .RW then "written" else "read" end)") | sort),
+      (.Config.Env | map(select(test("^RUSTERISK_(PHONES_)?NAME="))) | sort)]'
+  }
+  every='true,["ALL"],["no-new-privileges:true"],false'
+  mb=1048576
+
+  section 'What Compose reads from the compose file of an installation'
+  fresh
+  cmp -s "$from/compose.yaml" compose.yaml
+  want 'the compose file of this installation is deploy/compose.yaml as it is' $? 0
+  docker compose config --quiet > "$W/out" 2>&1
+  want 'Compose takes it with a .env that has the four images, the place of the machine and a name' $? 0
+  want 'what Compose reads from it is what the list has, and nothing else' "$(read_by_compose)" ''
+  if [ -n "$(read_by_compose)" ]; then
+    echo '       What Compose prints for it:'
+    docker compose config --format json | jq -c . | sed 's/^/       | /'
+  fi
+  printf '%s\n' RUSTERISK_PHONES_NAME=phones.pbx.example RUSTERISK_URL=https://pbx.example \
+    RUSTERISK_LOCAL_NETS=10.8.0.0/24 RUSTERISK_WARNING_MAIL=sam@pbx.example RUSTERISK_LOG=debug >> .env
+  want 'and so it is with more lines in .env' "$(read_by_compose)" ''
+  printf 'services:\n  web:\n    privileged: true\n' > compose.override.yaml
+  want 'a second file that Compose reads with it, and that gives a service one more key, is found' \
+    "$(read_by_compose)" 'services > web > privileged is true, and the list does not name it'
+  rm compose.override.yaml
+  fresh
+  sed -i '/^RUSTERISK_PLACE=/d' .env
+  docker compose config --quiet > "$W/out" 2>&1
+  end=$?
+  want 'without the place of the machine Compose takes no command' "$([ $end != 0 ] && echo refused)" refused
+  has 'and Docker names the line' "$W/out" RUSTERISK_PLACE
+  fresh
+  sed -i '/^WEB_IMAGE=/d' .env
+  docker compose config --quiet > "$W/out" 2>&1
+  end=$?
+  want 'without the image of one service Compose takes no command' "$([ $end != 0 ] && echo refused)" refused
+  has 'and Docker names the service' "$W/out" web
+
+  section 'What Docker starts from it'
+  fresh
+  echo RUSTERISK_PHONES_NAME=phones.pbx.example >> .env
+  docker compose rm -sf server engine > /dev/null 2>&1
+  start server
+  start engine
+  start web
+  start phones
+  want 'all four services run, and Docker calls each of them healthy' \
+    "$(of server) $(of engine) $(of web) $(of phones)" 'yes o yes e yes h yes h'
+  limits=$(docker info --format '{{.SwapLimit}}')
+  echo "Docker: on this machine it can limit swap: $limits."
+  want 'this machine can limit swap, so that the limit is seen' "$limits" true
+  want 'the engine, as Docker has made it' "$(made engine)" \
+    "[\"10002:10002\",$every,$((512 * mb)),$((512 * mb)),64,0,0,-900,\"unless-stopped\",\"host\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/run/engine rusterisk_run written\",\"/run/phones rusterisk_phones written\",\"/var/lib/engine /var/lib/rusterisk/engine written\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+  want 'the front for desk phones' "$(made phones)" \
+    "[\"10004:10004\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,-900,\"unless-stopped\",\"rusterisk_phones\",0,\"json-file\",[\"max-file=5\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-phones written\",\"/run/phones rusterisk_phones read\",\"/tls /var/lib/rusterisk/tls/phones read\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+  want 'the front for pages' "$(made web)" \
+    "[\"10003:10003\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,300,\"unless-stopped\",\"rusterisk_web\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-web written\",\"/run/web rusterisk_web read\",\"/tls /var/lib/rusterisk/tls/web read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+  want 'the server' "$(made server)" \
+    "[\"10001:10001\",$every,$((512 * mb)),$((512 * mb)),1024,1000000000,256,500,\"unless-stopped\",\"rusterisk_server\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\",\"mode=non-blocking\"],[\"core 0 0\"],[\"/certificates-state /var/lib/rusterisk/certificates-state read\",\"/data /var/lib/rusterisk/server written\",\"/problem/phones rusterisk_problem-phones read\",\"/problem/web rusterisk_problem-web read\",\"/run/engine rusterisk_run read\",\"/run/rusterisk /run/rusterisk read\",\"/run/web rusterisk_web written\",\"/trial /var/lib/rusterisk/trial read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+  want 'no port of the machine leads to a front' \
+    "$(docker ps --format '{{.Ports}}' --filter label=com.docker.compose.project=rusterisk | tr -d '\n')" ''
+
+  section 'A folder that is missing'
+  docker compose rm -sf server > /dev/null 2>&1
+  rmdir "$top/trial"
+  docker compose up -d --no-deps server > "$W/out" 2>&1
+  end=$?
+  want 'Docker does not start the server without the folder of a trial' "$([ $end != 0 ] && echo refused)" refused
+  want 'and does not make that folder' "$([ -e "$top/trial" ] && echo made || echo none)" none
+  docker compose rm -sf server > /dev/null 2>&1
+  install -d -m 0755 "$top/trial"
+  rmdir /run/rusterisk
+  docker compose up -d --no-deps --wait server > "$W/out" 2>&1
+  want 'without the folder of the ID of the machine it starts' "$? $(of server)" '0 yes o'
+  want 'and Docker has made that folder' "$([ -d /run/rusterisk ] && echo made || echo none)" made
+
+  section 'The three scripts on it'
+  fresh
+  start web
+  swap yes web "$I"
+  want 'replace web' $? 0
+  want 'the new front runs, and .env names it' "$(of web) $(in_env WEB)" 'yes i i'
+  swap yes engine "$F"
+  want 'replace engine' $? 0
+  want 'the new engine runs, and .env names it' "$(engine)" 'yes f f'
+  update
+  want 'update-server' $? 0
+  want 'the new server is on trial' "$(state)" "${NEW}trial"
+  want 'its pages are shut' "$(pages)" shut
+  back
+  want 'back-server' $? 0
+  want 'it leads back' "$(state)" "$OLD"
+  want 'the pages are open' "$(pages)" open
 fi
 
 if [ "$part" = update-server ] || [ "$part" = back-server ]; then
