@@ -483,9 +483,14 @@ impl<F: Files> Shelf<F> {
 
     fn remove_done(&mut self, book: &Mutex<Book>, store: Store, now: Duration) -> io::Result<()> {
         let done = self.done(book, store, now);
+        let mut told = Ok(());
         if !done.is_empty() && open(book).has_unsaved_losses() {
             // Without the files, nobody could count any more what was lost with them.
-            self.write_names(book, true)?;
+            told = self.write_names(book, true);
+        }
+        // A full disk may need their room for a call for help, which is worth more than a number.
+        if told.as_ref().is_err_and(|error| !reserve::is_full(error)) {
+            return told;
         }
         let files = &self.files;
         let mut result = Ok(());
@@ -500,6 +505,11 @@ impl<F: Files> Shelf<F> {
                 None => true,
             }
         });
+        if told.is_err() {
+            // Some systems have the room only then.
+            result = result.and(self.files.save(folder(store)));
+            result = result.and(self.write_names(book, true));
+        }
         result
     }
 }

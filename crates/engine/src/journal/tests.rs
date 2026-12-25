@@ -720,6 +720,26 @@ fn a_file_stays_as_long_as_the_disk_does_not_know_what_is_lost_with_it() {
     }
 }
 
+/// Something else has filled it, and our own files have the last room there is. The server has them
+/// already, so they go first, and then the disk hears how many are lost.
+#[test]
+fn a_full_disk_gets_the_room_of_old_files_for_a_call_for_help() {
+    let mut world = World::new();
+    for count in [400; 25].into_iter().chain([200, 200]) {
+        world.add(CALLS, count);
+        world.catch_up();
+    }
+    world.talk_to_the_end();
+    world.files.limit(world.files.used());
+    world.add(Store::Emergency, 1);
+    for _ in 0..2 {
+        world.catch_up();
+    }
+    assert_eq!(world.files_of("emergency"), 1);
+    // With the entry that says that the engine has started.
+    assert_eq!(lost_after_a_crash(&world.files, CALLS), 401);
+}
+
 #[test]
 fn what_the_server_has_goes_from_the_disk_except_calls_for_help_of_a_day() {
     let mut world = World::new();
