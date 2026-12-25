@@ -1325,7 +1325,7 @@ if [ "$part" = replace ]; then
       "$? $(of "$service") $(in_env "$(echo "$service" | tr '[:lower:]' '[:upper:]')")" \
       "0 yes $(short "$old") $(short "$old")"
     has "$who: and the script says what it did" "$W/out" 'It does not run yet. It is started once more.'
-    has "$who: and its last line names the test" "$W/out" "call each other. If they do not hear each other: ./replace $service $old"
+    has "$who: and its last line names the test, and the log in place of the same command" "$W/out" "call each other. If they do not hear each other: docker compose logs $service"
     sleep 9
     want "$who: and it still runs 9 s later" "$(of "$service")" "yes $(short "$old")"
   done
@@ -1383,14 +1383,15 @@ if [ "$part" = replace ]; then
   fresh
   failing 'compose up' swap yes engine "$F"
   want 'replace when nothing starts' $? 1
-  has 'the way back is named' "$W/out" "Type now: ./replace engine $E"
+  has 'the log is named, and then the way back' "$W/out" \
+    "The reason is in the lines above or in: docker compose logs engine   Put it right, then: ./replace engine $E"
   swap yes engine "$E"
   want 'then what it says' "$? $(engine)" '0 yes e e'
   for f in 'compose ps --quiet' 'inspect --format'; do
     fresh
     failing "$f" swap yes engine "$F"
     want "replace when '$f' fails: what Docker does not say does not count as good" "$? $(in_env ENGINE)" '1 e'
-    has 'the way back is named' "$W/out" "Type now: ./replace engine $E"
+    has 'the way back is named' "$W/out" "Put it right, then: ./replace engine $E"
     swap yes engine "$E"
     want 'then what it says' "$? $(engine)" '0 yes e e'
   done
@@ -1415,7 +1416,9 @@ if [ "$part" = replace ]; then
   silent swap yes engine "$F"
   want 'an old engine that is not healthy either: the script does not say that it runs' \
     "$? $(grep -c 'The old one runs again' "$W/out")" '1 0'
-  has 'the way back is named' "$W/out" "Type now: ./replace engine $E"
+  want 'its last line says so, what that means for a call to 000, where the reason is, and then the command' "$(tail -n 1 "$W/out")" \
+    "The old one does not work either. While no engine runs, no phone of this system can call 000: use a mobile. The reason is in the lines above or in: docker compose logs engine   Put it right, then: ./replace engine $E"
+  want 'and nothing says to type that command now' "$(grep -c 'Type now' "$W/out")" 0
   forget
   swap yes engine "$E"
   want 'then what it says' "$? $(engine)" '0 yes e e'
