@@ -23,6 +23,7 @@ use crate::{
     mail::{Caretaker, Letter, Mailer},
     shut::{Gate, Shut, Trial, Waits},
     time::rfc3339,
+    types::DisplayName,
 };
 
 /// The words about an engine that this server does not work with. All of them are over at once.
@@ -100,6 +101,8 @@ pub enum Warning {
     Certificate(Front, Trouble),
     /// Only so many percent are free.
     Disk(u8),
+    /// Nobody can read any more what these lines sign in with.
+    LinePassword(Vec<DisplayName>),
 }
 
 impl Warning {
@@ -127,6 +130,7 @@ impl Warning {
                 (_, Trouble::RefusedByPhones { .. }) => "refused_by_phones",
             },
             Self::Disk(_) => "disk",
+            Self::LinePassword(_) => "line_password",
         }
     }
 
@@ -292,6 +296,12 @@ impl Warnings {
         let free = free_percent(&self.data_dir).await;
         let is_low = |free: &u8| *free < self.rules.least_free;
         found.extend(free.filter(is_low).map(Warning::Disk));
+        // If the database cannot be read, others say so.
+        let lines = self.db.lines_without_password().await.unwrap_or_default();
+        if !lines.is_empty() {
+            let names = lines.into_iter().map(|line| line.name);
+            found.push(Warning::LinePassword(names.collect()));
+        }
         found
     }
 

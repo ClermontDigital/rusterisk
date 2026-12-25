@@ -304,6 +304,24 @@ impl Caretaker {
                      Make some room on it, or make it larger.\n\n"
                 ),
             ),
+            Warning::LinePassword(lines) => {
+                let names: Vec<_> = lines.iter().map(DisplayName::as_str).collect();
+                (
+                    "The password of a phone line has to be entered again",
+                    format!(
+                        "The server cannot read any more what these phone lines sign in with: {}. \
+                         The file \"totp-key\" in the folder with the server's data is not the one \
+                         that it was saved with.\n\n\
+                         The call engine goes on with the password that it has, as long as it has \
+                         one. If it loses that, nobody can call on these lines any more, and calls \
+                         to emergency services may not get through. In an emergency, call from a \
+                         mobile phone.\n\n\
+                         Put the file back from a backup, or enter the password on the page of each \
+                         line. It is in the letter of the provider.\n\n",
+                        names.join(", ")
+                    ),
+                )
+            }
         };
         text += "This mail comes once a day until then.\n";
         Letter {
@@ -490,6 +508,9 @@ impl Caretaker {
         let one = |value: &Option<String>| value.clone().unwrap_or_else(|| "not set".into());
         let line = |field: &Field| {
             let what = field.what.in_words();
+            if field.from.is_none() && field.to.is_none() {
+                return format!("- {what}: a new one, which is not shown here\n");
+            }
             let (from, to) = (one(&field.from), one(&field.to));
             match changed.action {
                 Action::AddLine => format!("- {what}: {to}\n"),
@@ -825,6 +846,27 @@ mod tests {
             text.contains("emergency, call from a mobile phone"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_password_of_a_line_that_nobody_can_read() {
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: None,
+            zone: TimeZone::UTC,
+        };
+        let names = ["Reception", "Sales"].map(|name| DisplayName::parse(name).unwrap());
+        let letter = caretaker.warning(&Warning::LinePassword(names.to_vec()));
+        for part in [
+            "what these phone lines sign in with: Reception, Sales. ",
+            "goes on with the password that it has",
+            "calls to emergency services may not get through",
+            "emergency, call from a mobile phone",
+            "Put the file back",
+            "once a day",
+        ] {
+            assert!(letter.text.contains(part), "{part:?}: {}", letter.text);
+        }
     }
 
     /// Whoever reads it has to know what stops, and what to do on the machine.

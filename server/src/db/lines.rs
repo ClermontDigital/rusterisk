@@ -7,7 +7,7 @@
 use std::{net::Ipv4Addr, time::SystemTime};
 
 use ::types::{
-    Dialled, FullNumber, GroupId, Net, NumberKind, OfficeId, Private, TrunkId,
+    Dialled, FullNumber, GroupId, Net, NumberKind, OfficeId, Private, Secret, TrunkId,
     limits::{
         CALLS_PER_TRUNK, LOCAL_ADDRESSES_PER_TRUNK, NETWORKS_PER_TRUNK, NUMBERS,
         TRUNK_NETWORK_BITS, TRUNK_PORTS, TRUNKS,
@@ -20,13 +20,14 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use super::{
     Action, Caller, Db, DbError,
     changes::{Changed, LineIs, Made, What},
-    extension_id_from, found,
+    extension_id_from, found, from_unix_seconds,
     groups::{Use, User, Uses, Why},
     offices::{Office, office},
     problem, text, unix_seconds,
 };
 use crate::{
     config::MOST_MINUTES,
+    signin::vault::{SealedPassword, Vault},
     types::{AreaCode, DisplayName, ExtensionId, ExtensionNumber, Host, LineUser},
 };
 
@@ -38,11 +39,37 @@ pub struct Line {
     pub our_port: u16,
     pub main_number: FullNumber,
     pub provider: Provider,
+    /// `None` if the provider knows us by our address.
+    pub sign_in: Option<LineSignIn>,
     /// How many it takes at once.
     pub calls: u16,
     pub minutes_a_day: u32,
     /// Who is rung when emergency services call back.
     pub callback: Option<ExtensionId>,
+}
+
+/// How we sign in at the provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSignIn {
+    pub user: LineUser,
+    /// Whoever wants to know it has to ask the provider. No page and no answer says it.
+    pub password: SealedPassword,
+    pub password_since: SystemTime,
+    /// Whether we tell the provider where we are, or only sign our calls.
+    pub register: bool,
+}
+
+impl Line {
+    /// Whether it has a password that nobody can read any more, because the key of this machine is
+    /// gone or is another one.
+    pub fn is_unreadable(&self, vault: Option<&Vault>) -> bool {
+        let sign_in = self.sign_in.as_ref();
+        sign_in.is_some_and(|sign_in| {
+            let server = &self.provider.server;
+            let opened = vault.and_then(|it| it.open_password(self.id, server, &sign_in.password));
+            opened.is_none()
+        })
+    }
 }
 
 /// What stands in the letter of the provider.
@@ -189,6 +216,66 @@ impl LineRules {
     }
 }
 
+/// What a change goes by that is not in the database.
+#[derive(Clone, Copy)]
+pub(super) struct Given<'a> {
+    pub rules: &'a LineRules,
+    pub vault: Option<&'a Vault>,
+    pub now: SystemTime,
+}
+
+impl Given<'_> {
+    fn seal(
+        &self,
+        line: TrunkId,
+        server: &Host,
+        new: &NewSignIn,
+        password: &Secret,
+    ) -> Result<LineSignIn, DbError> {
+        let vault = self.vault.ok_or(LineError::NoKey)?;
+        Ok(LineSignIn {
+            user: new.user.clone(),
+            password: vault.seal_password(line, server, password),
+            password_since: self.now,
+            register: new.register,
+        })
+    }
+
+    /// What the line has after this. A password goes only to the provider that it was entered for,
+    /// so another server needs it again. So no line is without one, and a slip does not end calls
+    /// to emergency services on it.
+    fn sign_in_after(
+        &self,
+        before: &Line,
+        server: &Host,
+        new: Option<&Option<NewSignIn>>,
+    ) -> Result<Option<LineSignIn>, DbError> {
+        let is_same_server = before.provider.server.is_same(server);
+        let had = before.sign_in.as_ref().filter(|_| is_same_server);
+        match new {
+            None if before.sign_in.is_some() && !is_same_server => {
+                Err(LineError::PasswordNeeded.into())
+            }
+            None => Ok(before.sign_in.clone()),
+            Some(None) => Ok(None),
+            Some(Some(new)) => {
+                if let Some(password) = &new.password {
+                    return Ok(Some(self.seal(before.id, server, new, password)?));
+                }
+                // The engine goes on with the one that it has only for the same name.
+                let is_kept =
+                    |had: &&LineSignIn| had.user == new.user || !before.is_unreadable(self.vault);
+                let had = had.filter(is_kept).ok_or(LineError::PasswordNeeded)?;
+                Ok(Some(LineSignIn {
+                    user: new.user.clone(),
+                    register: new.register,
+                    ..had.clone()
+                }))
+            }
+        }
+    }
+}
+
 /// Why a change to lines cannot be made. A place in a list is counted from 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineError {
@@ -221,6 +308,10 @@ pub enum LineError {
     TooManyPrivate,
     /// A provider in a network of our own, by its name.
     NeedsAddress,
+    /// It goes to another server, or nobody can read the one that is stored.
+    PasswordNeeded,
+    /// The key of this machine cannot be read, so nothing can be sealed.
+    NoKey,
     /// The first line brings the limits, and no other does.
     Limits,
     /// Not each line once.
@@ -262,6 +353,7 @@ pub struct NewLine {
     /// For an office that has none yet.
     pub area_code: Option<AreaCode>,
     pub provider: Provider,
+    pub sign_in: Option<NewSignIn>,
     pub calls: u16,
     pub minutes_a_day: u32,
     pub main_number: Dialled,
@@ -269,6 +361,15 @@ pub struct NewLine {
     pub callback: Option<ExtensionNumber>,
     /// With the first line.
     pub limits: Option<Limits>,
+}
+
+/// What a line signs in with from now on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSignIn {
+    pub user: LineUser,
+    /// `None`: the one that is stored stays. A new line has none yet.
+    pub password: Option<Secret>,
+    pub register: bool,
 }
 
 /// What is `None` stays as it is.
@@ -281,6 +382,7 @@ pub struct LineChange {
     pub inside: Option<bool>,
     pub domain: Option<Option<Host>>,
     pub from_user: Option<Option<LineUser>>,
+    pub sign_in: Option<Option<NewSignIn>>,
     pub shown_in: Option<ShownIn>,
     pub sends: Option<NumberFormat>,
     pub calls: Option<u16>,
@@ -289,7 +391,8 @@ pub struct LineChange {
 }
 
 impl LineChange {
-    /// All of it but the main number, which has to be looked up.
+    /// All of it but the main number, which has to be looked up, and the sign-in, which has to be
+    /// sealed.
     fn apply_to(&self, line: &mut Line) {
         fn put<T: Clone>(to: &mut T, new: Option<&T>) {
             if let Some(new) = new {
@@ -312,6 +415,21 @@ impl LineChange {
 }
 
 impl Db {
+    pub(super) fn given(&self, now: SystemTime) -> Given<'_> {
+        Given {
+            rules: &self.rules,
+            vault: self.vault(),
+            now,
+        }
+    }
+
+    /// The lines with a password that nobody can read any more.
+    pub async fn lines_without_password(&self) -> Result<Vec<Line>, DbError> {
+        let mut lines = read_lines(&mut *self.pool.acquire().await?, &mut Vec::new()).await?;
+        lines.retain(|line| line.is_unreadable(self.vault()));
+        Ok(lines)
+    }
+
     /// The port that a new line would get. `None` if there is no room for one.
     pub async fn next_port(&self) -> Result<Option<u16>, DbError> {
         free_port(&mut *self.pool.acquire().await?).await
@@ -343,10 +461,10 @@ impl Db {
 /// Adds one, with its main number, and with what its office and the site need for it.
 pub(super) async fn add_line(
     connection: &mut SqliteConnection,
-    rules: &LineRules,
+    given: &Given<'_>,
     new: &NewLine,
-    now: SystemTime,
 ) -> Result<Changed, DbError> {
+    let rules = given.rules;
     rules.may_open()?;
     let row = sqlx::query(
         "SELECT (SELECT count(*) FROM lines) AS lines, (SELECT count(*) FROM numbers) AS numbers, \
@@ -381,13 +499,20 @@ pub(super) async fn add_line(
     is_new_number(connection, &main_number, Place::field("main_number")).await?;
     put_first_limits(connection, rules, new.limits.as_ref(), &mut changed).await?;
 
+    let id = next_id(connection, given.now).await?;
+    let sign_in = new.sign_in.as_ref().map(|new_one| {
+        let password = new_one.password.as_ref();
+        let password = password.ok_or(LineError::PasswordNeeded)?;
+        given.seal(id, &new.provider.server, new_one, password)
+    });
     let line = Line {
-        id: next_id(connection, now).await?,
+        id,
         name: new.name.clone(),
         office: home.id,
         our_port: free_port(connection).await?.ok_or(LineError::LinesFull)?,
         main_number,
         provider: new.provider.clone(),
+        sign_in: sign_in.transpose()?,
         calls: new.calls,
         minutes_a_day: new.minutes_a_day,
         callback: callback(connection, new.callback.as_ref()).await?,
@@ -457,10 +582,11 @@ fn our_number(
 /// Changes what a line has, but not its name.
 pub(super) async fn change_line(
     connection: &mut SqliteConnection,
-    rules: &LineRules,
+    given: &Given<'_>,
     id: TrunkId,
     to: &LineChange,
 ) -> Result<Changed, DbError> {
+    let rules = given.rules;
     let before = line(connection, id).await?;
     let mut after = before.clone();
     to.apply_to(&mut after);
@@ -473,6 +599,8 @@ pub(super) async fn change_line(
     if after.provider != before.provider {
         check_provider(&after.provider)?;
     }
+    let new = to.sign_in.as_ref();
+    after.sign_in = given.sign_in_after(&before, &after.provider.server, new)?;
     let home = office_of_line(connection, after.office).await?;
     if home.area_code.is_none() && after.office != before.office {
         return Err(LineError::NoAreaCode.into());
@@ -497,6 +625,15 @@ pub(super) async fn change_line(
     let mut words = InWords { connection };
     let (from, to) = (words.line(&before).await?, words.line(&after).await?);
     changed.note_all(Some(from), Some(to));
+    if let (Some(before), Some(after)) = (&before.sign_in, &after.sign_in) {
+        if before.user != after.user {
+            changed.note_only(What::User);
+        }
+        // Also if it is the same as before, because nobody finds out here what it was.
+        if before.password != after.password {
+            changed.note_only(What::Password);
+        }
+    }
     changed.office = Some((home.id, home.name.to_string()));
     changed.line = Some(LineIs::of(&after));
     Ok(changed)
@@ -848,10 +985,11 @@ async fn insert_line(
 async fn update_line(connection: &mut SqliteConnection, line: &Line) -> Result<(), DbError> {
     let provider = &line.provider;
     let networks: Vec<_> = provider.networks.iter().map(Net::to_string).collect();
+    let sign_in = line.sign_in.as_ref();
     let result = sqlx::query(
         "UPDATE lines SET office = ?, server = ?, port = ?, networks = ?, inside = ?, domain = ?, \
-         from_user = ?, shown_in = ?, sends = ?, main_number = ?, calls = ?, minutes_a_day = ? \
-         WHERE id = ?",
+         from_user = ?, user = ?, password = ?, password_since = ?, register = ?, shown_in = ?, \
+         sends = ?, main_number = ?, calls = ?, minutes_a_day = ? WHERE id = ?",
     )
     .bind(line.office.0)
     .bind(provider.server.as_str())
@@ -860,6 +998,10 @@ async fn update_line(connection: &mut SqliteConnection, line: &Line) -> Result<(
     .bind(provider.inside)
     .bind(provider.domain.as_ref().map(Host::as_str))
     .bind(provider.from_user.as_ref().map(LineUser::as_str))
+    .bind(sign_in.map(|it| it.user.as_str()))
+    .bind(sign_in.map(|it| it.password.as_bytes()))
+    .bind(sign_in.map(|it| unix_seconds(it.password_since)))
+    .bind(sign_in.map(|it| it.register))
     .bind(provider.shown_in.word())
     .bind(provider.sends.word())
     .bind(line.main_number.as_str())
@@ -966,6 +1108,7 @@ impl InWords<'_> {
             None => None,
         };
         let yes_or_no = |yes: bool| if yes { "yes" } else { "no" };
+        let register = line.sign_in.as_ref().map(|it| yes_or_no(it.register));
         Ok(vec![
             (What::Office, Some(office.name.to_string())),
             (What::Server, Some(provider.server.to_string())),
@@ -977,6 +1120,8 @@ impl InWords<'_> {
                 What::FromUser,
                 provider.from_user.as_ref().map(LineUser::to_string),
             ),
+            (What::SignIn, Some(yes_or_no(line.sign_in.is_some()).into())),
+            (What::Register, register.map(Into::into)),
             (What::ShownIn, Some(provider.shown_in.word().into())),
             (What::Sends, Some(provider.sends.word().into())),
             (What::MainNumber, Some(line.main_number.to_string())),
@@ -1099,7 +1244,7 @@ pub(super) async fn read_lines(
 fn line_from(row: &SqliteRow) -> Result<Result<Line, &'static str>, DbError> {
     let number = |name| row.try_get::<Option<i64>, _>(name);
     let word = |name| text(row, name);
-    let provider = provider_from(row)?;
+    let (provider, sign_in) = (provider_from(row)?, sign_in_from(row)?);
     let (id, our_port) = (number("id")?, number("our_port")?);
     let (office, calls) = (number("office")?, number("calls")?);
     let (minutes, callback) = (number("minutes_a_day")?, word("callback")?);
@@ -1115,6 +1260,7 @@ fn line_from(row: &SqliteRow) -> Result<Result<Line, &'static str>, DbError> {
             main_number: FullNumber::parse(main_number.unwrap_or_default())
                 .map_err(|_| "main number")?,
             provider: provider?,
+            sign_in: sign_in?,
             calls: small(calls).ok_or("number of calls")?,
             minutes_a_day: whole(minutes).ok_or("minutes")?,
             callback: match callback {
@@ -1124,6 +1270,26 @@ fn line_from(row: &SqliteRow) -> Result<Result<Line, &'static str>, DbError> {
         })
     };
     Ok(line())
+}
+
+/// Whether the password can be read is another question, and never keeps a line out.
+fn sign_in_from(row: &SqliteRow) -> Result<Result<Option<LineSignIn>, &'static str>, DbError> {
+    let password: Option<Vec<u8>> = row.try_get("password")?;
+    let since: Option<i64> = row.try_get("password_since")?;
+    let register: Option<bool> = row.try_get("register")?;
+    Ok(match (text(row, "user")?, password, since, register) {
+        (None, None, None, None) => Ok(None),
+        (Some(user), Some(password), Some(since), Some(register)) => match LineUser::parse(user) {
+            Ok(user) => Ok(Some(LineSignIn {
+                user,
+                password: SealedPassword::from_bytes(password),
+                password_since: from_unix_seconds(since),
+                register,
+            })),
+            Err(_) => Err("name for signing in"),
+        },
+        _ => Err("sign-in"),
+    })
 }
 
 fn provider_from(row: &SqliteRow) -> Result<Result<Provider, &'static str>, DbError> {

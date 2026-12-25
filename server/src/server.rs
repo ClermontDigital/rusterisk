@@ -31,7 +31,7 @@ use crate::{
     mail::{Caretaker, MailState, Mailer, Receivers, SMTP_SERVER, WARNING_MAIL},
     push::{Network, PushSettings, Pusher},
     shut::{CannotOpen, Gate},
-    signin::SignIn,
+    signin::{self, SignIn},
     site::Facts,
     voicemail::{Keeper, NotYet, Voicemail, keep_running},
     wake::{self, Calls},
@@ -101,6 +101,10 @@ impl Server {
             source,
         })?;
         let (gate, db) = Gate::open(&config).await?;
+        let trial = gate.trial().await;
+        // The engine gets the passwords of lines with the first site, so their key comes first.
+        let vault = signin::vault(&config, trial);
+        let db = db.with_vault(vault.as_ref().ok().cloned());
         let waits = gate.waits().is_some();
         // Whoever would get them may have been removed since.
         let push = if waits {
@@ -139,7 +143,7 @@ impl Server {
         let timing = config.timing.push.clone();
         let pusher = Arc::new(Pusher::new(&push, timing, network));
         engine.set_reach(pusher.reach());
-        let sign_in = SignIn::start(&config, &db, gate.trial().await).await;
+        let sign_in = SignIn::start(&config, &db, vault, trial).await;
         let web = WebFiles::load(&config.web_dir).unwrap_or_else(|error| {
             let dir = config.web_dir.display();
             error!(%error, %dir, "the web GUI is off, because its files cannot be read");
