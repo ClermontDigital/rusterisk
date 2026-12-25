@@ -10,8 +10,10 @@
 //! it is good for limits, for records and to show it. It is never a local one, chooses no office,
 //! and proves nobody.
 //!
-//! [`problem`] is the other thing that a front says: the file about its certificate.
+//! The line for an app or a page says more, see [`app`]. [`problem`] is the other thing that a
+//! front says: the file about its certificate.
 
+pub mod app;
 pub mod problem;
 
 use std::{
@@ -53,12 +55,17 @@ impl Display for NoPreface {
 impl Error for NoPreface {}
 
 pub fn write(preface: Preface) -> String {
+    begin(preface) + "\n"
+}
+
+/// The words that every line begins with.
+fn begin(preface: Preface) -> String {
     let Preface { client, tls } = preface;
     let tls = match tls {
         Tls::V1_2 => "1.2",
         Tls::V1_3 => "1.3",
     };
-    format!("{VERSION} {} {} {tls}\n", client.ip(), client.port())
+    format!("{VERSION} {} {} {tls}", client.ip(), client.port())
 }
 
 /// Reads what has come so far. Also gives how many bytes the line has, because what the client sends
@@ -78,7 +85,12 @@ pub fn read(bytes: &[u8]) -> Result<Option<(Preface, usize)>, NoPreface> {
 
 fn parse(line: &[u8]) -> Option<Preface> {
     let line = str::from_utf8(line).ok()?;
-    let mut words = line.split(' ').skip(1);
+    let preface = parse_client(&mut line.split(' ').skip(1))?;
+    // So there is one form only, also of a port: +80 and 080 are none.
+    (write(preface).strip_suffix('\n') == Some(line)).then_some(preface)
+}
+
+fn parse_client<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Preface> {
     let address: Ipv4Addr = words.next()?.parse().ok()?;
     let port = words.next()?.parse().ok()?;
     let tls = match words.next()? {
@@ -87,9 +99,7 @@ fn parse(line: &[u8]) -> Option<Preface> {
         _ => return None,
     };
     let client = SocketAddrV4::new(address, port);
-    let preface = Preface { client, tls };
-    // So there is one form only, also of a port: +80 and 080 are none.
-    (write(preface).strip_suffix('\n') == Some(line)).then_some(preface)
+    Some(Preface { client, tls })
 }
 
 #[cfg(test)]

@@ -34,7 +34,7 @@ jobs:
       # The fuzz targets are not in the workspace.
       - run: |
           bad=0
-          for part in front link names preface sip sound types; do
+          for part in front link names preface sip sound types webs; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
@@ -51,8 +51,8 @@ jobs:
           }
           for part in "calls:link tracing types" \
             "sip:hmac link md5 sha2 subtle tracing types" \
-            "sound:tracing types" "messages:serde serde_json types" \
-            "names:" "preface:" "steady:"; do
+            "sound:sealed tracing types" "messages:serde serde_json types" \
+            "webs:preface" "names:" "preface:" "steady:"; do
             found=$(uses "${part%%:*}")
             if [ "$found" != "${part#*:}" ]; then
               echo "::error::crates/${part%%:*} uses: $found"
@@ -135,7 +135,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           bad=0
-          for part in front link names preface sip sound types; do
+          for part in front link names preface sip sound types webs; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
@@ -511,7 +511,7 @@ jobs:
       # not have it. So only this check allows it.
       - run: |
           sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
-          for part in front link names preface sip sound types; do
+          for part in front link names preface sip sound types webs; do
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done
