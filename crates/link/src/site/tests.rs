@@ -179,6 +179,92 @@ fn a_very_deep_target_does_not_use_up_the_stack() {
     assert!(deep(10_000).is_err());
 }
 
+/// The server says so before it saves such a change, and the engine ends the calls. Both ask here.
+#[test]
+fn a_trunk_with_another_provider_loses_its_calls() {
+    let with = |networks: &[&str]| Trunk {
+        server: "sip.example".into(),
+        port: Some(5060),
+        networks: networks.iter().map(|net| net.parse().unwrap()).collect(),
+        ..small().trunks[0].clone()
+    };
+    let old = with(&["198.51.100.0/24", "203.0.113.0/26", "203.0.113.128/25"]);
+    assert!(!old.loses_its_calls(&old));
+    let ends: [fn(&mut Trunk); 5] = [
+        |it| it.server = "sip.other.example".into(),
+        |it| it.port = Some(5099),
+        |it| it.port = None,
+        |it| it.inside = !it.inside,
+        |it| it.our_port += 1,
+    ];
+    let goes_on: [fn(&mut Trunk); 11] = [
+        // The same machine.
+        |it| it.server = "SIP.Example".into(),
+        |it| it.name = DisplayName::parse("Another name").unwrap(),
+        |it| it.office = OfficeId(99),
+        |it| it.sign_in = None,
+        |it| it.domain = Some("other.example".into()),
+        |it| it.from_user = Some("other".into()),
+        |it| it.shown_in = ShownIn::Nowhere,
+        |it| it.main_number = FullNumber::parse("+61733339999").unwrap(),
+        |it| it.sends = NumberFormat::International,
+        |it| it.calls += 1,
+        |it| it.minutes_a_day += 1,
+    ];
+    let ends = ends.map(|change| (change, true));
+    for (change, ends) in ends.into_iter().chain(goes_on.map(|it| (it, false))) {
+        let mut new = old.clone();
+        change(&mut new);
+        assert_ne!(new, old);
+        assert_eq!(old.loses_its_calls(&new), ends, "{new:?}");
+    }
+    let networks: [(&[&str], bool); 9] = [
+        (
+            &["203.0.113.128/25", "203.0.113.0/26", "198.51.100.0/24"],
+            false,
+        ),
+        // One more.
+        (
+            &[
+                "198.51.100.0/24",
+                "203.0.113.0/26",
+                "203.0.113.128/25",
+                "192.0.2.0/24",
+            ],
+            false,
+        ),
+        // One that has two of the old ones in it.
+        (&["198.51.100.0/24", "203.0.113.0/24"], false),
+        // The same ones in other words.
+        (
+            &["198.51.100.7/24", "203.0.113.1/26", "203.0.113.129/25"],
+            false,
+        ),
+        (&["203.0.113.0/26", "203.0.113.128/25"], true),
+        // Narrower, and in two halves.
+        (
+            &["198.51.100.0/24", "203.0.113.0/26", "203.0.113.128/26"],
+            true,
+        ),
+        (
+            &["198.51.100.0/25", "198.51.100.128/25", "203.0.113.0/24"],
+            true,
+        ),
+        (&["192.0.2.0/24"], true),
+        (&[], true),
+    ];
+    for (networks, ends) in networks {
+        assert_eq!(old.loses_its_calls(&with(networks)), ends, "{networks:?}");
+    }
+    // The new ones are looked at one by one, so both halves together are not the old one.
+    let (whole, halves) = (
+        with(&["10.0.0.0/23"]),
+        with(&["10.0.0.0/24", "10.0.1.0/24"]),
+    );
+    assert!(whole.loses_its_calls(&halves));
+    assert!(!halves.loses_its_calls(&whole));
+}
+
 fn phone(device: &DeviceId, address: Where) -> PhoneStatus {
     PhoneStatus {
         device: device.clone(),
