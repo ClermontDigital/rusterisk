@@ -358,7 +358,10 @@ test("an invitation waits", async () => {
   assert.ok(page.dialog());
   making.release();
   await page.sees("the-setup-code");
-  assert.ok(page.says("change your password. That cancels it."));
+  assert.ok(page.says("change your password. That cancels it, unless it has been used."));
+  assert.ok(page.says('So look at "People who can sign in" as well.'));
+  const titles = [...document.querySelectorAll("h2")].map((title) => words(title));
+  assert.ok(titles.includes("People who can sign in"), "that is on the same page");
   await tryToLoseIt(page);
   assert.ok(page.says("the-setup-code"));
 });
