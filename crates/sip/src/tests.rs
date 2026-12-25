@@ -604,7 +604,11 @@ struct Caller {
 
 impl Caller {
     fn calls(world: &mut World, number: &str) -> Self {
-        let mut phone = Phone::anna();
+        Self::calls_with(Phone::anna(), world, number)
+    }
+
+    /// The same with another phone, but at the same address.
+    fn calls_with(mut phone: Phone, world: &mut World, number: &str) -> Self {
         let invite = phone.invite(world, number);
         world.got_one(ANNA_AT, "100");
         let SignalEvent::Called { leg, .. } = world.event() else {

@@ -15,8 +15,7 @@ use types::{DeviceId, Random};
 use crate::{
     Out, Path,
     complaints::{Complaints, short},
-    dialog::{Dialog, branch, contact},
-    host,
+    dialog::{Dialog, branch},
     message::{Method, Response},
     transaction::RequestSent,
 };
@@ -214,24 +213,10 @@ impl Asking {
     fn ask(&mut self, now: Duration, uri: &str, path: Path, office: SocketAddr, out: &mut Out) {
         self.next = now.saturating_add(EVERY);
         self.count = self.count.saturating_add(1);
-        let (tag, host) = (&self.tag, host(office));
-        let dialog = Dialog {
-            call_id: format!("{tag}@{host}").into(),
-            ours: format!("<sip:rusterisk@{host}>;tag={tag}").into(),
-            theirs: format!("<{uri}>").into(),
-            their_tag: None,
-            answer_tag: None,
-            target: uri.into(),
-            routes: Vec::new(),
-            cseq: self.count,
-        };
-        let (method, branch) = (Method::Options, branch(tag, self.count));
-        let request = dialog
-            .draft(&method, &branch, dialog.cseq, office)
-            .header("Contact", contact(office))
-            .header("Accept", "application/sdp")
-            .finish(None);
-        let open = RequestSent::new(now, branch.into(), method, path, request, out);
+        let branch = branch(&self.tag, self.count);
+        let dialog = Dialog::outside(&self.tag, uri, self.count, office);
+        let request = dialog.question(&branch, office).finish(None);
+        let open = RequestSent::new(now, branch.into(), Method::Options, path, request, out);
         self.open = Some(open);
     }
 }

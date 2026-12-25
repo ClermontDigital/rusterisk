@@ -8,7 +8,7 @@ use types::{Gone, Maker, OfferId, Random, Rejection, Sdp, Side, SignalEvent, lim
 
 use crate::{
     Path,
-    dialog::contact,
+    dialog::{Dialog, contact},
     leg::{Cancel, Context, Invite, Leg, named},
     message::{ALLOW, Content, Method, Request, Response},
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key},
@@ -102,11 +102,14 @@ impl Leg {
             Invite::Received(invite) => invite.is_done(),
             Invite::Sent(invite) => invite.is_done(),
         };
-        if !self.is_open() || !is_done {
+        if !self.is_open() {
             return;
         }
-        if std::mem::take(&mut self.must_ask) {
+        if (is_done || self.is_asked_outside) && std::mem::take(&mut self.must_ask) {
             self.send_question(cx);
+        }
+        if !is_done {
+            return;
         }
         let (id, sdp, waited) = loop {
             let Some((id, sdp, since)) = self.rounds.waiting.pop_front() else {
@@ -133,9 +136,16 @@ impl Leg {
     }
 
     fn send_question(&mut self, cx: &mut Context<'_>) {
-        self.dialog.cseq = self.dialog.cseq.saturating_add(1);
-        let (cseq, branch) = (self.dialog.cseq, self.next_branch());
-        let draft = self.dialog.draft(&Method::Options, &branch, cseq, cx.us);
+        let branch = self.next_branch();
+        let draft = if self.is_asked_outside {
+            let name = format!("{}-outside", self.tag);
+            Dialog::outside(&name, &self.dialog.target, self.branches, cx.us)
+                .question(&branch, cx.us)
+        } else {
+            self.dialog.cseq = self.dialog.cseq.saturating_add(1);
+            let cseq = self.dialog.cseq;
+            self.dialog.draft(&Method::Options, &branch, cseq, cx.us)
+        };
         self.send(branch, Method::Options, draft, cx);
     }
 
