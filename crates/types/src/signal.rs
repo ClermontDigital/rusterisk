@@ -145,7 +145,7 @@ pub enum SignalEvent {
     Trying {
         leg: LegId,
     },
-    /// May come several times.
+    /// Comes the first time that it rings, and again with each new sound.
     Rings {
         leg: LegId,
         early: Option<Sdp>,
@@ -346,7 +346,7 @@ pub enum Gone {
 
 /// Whether a phone in a call is still there. Some never reply to a question, or not during a call.
 /// So only `Gone` can end an ordinary call, or give the place of a call to emergency services to
-/// somebody else. For a new call of the same phone, `Mute` is enough.
+/// somebody else. For a new call of the same phone, `Outside` or `Mute` is enough.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Presence {
     /// Whatever it said. Of a line, only a yes counts.
@@ -358,7 +358,11 @@ pub enum Presence {
     /// know this call (481). For somebody without a sign-in, and for a line in a call for help, 481
     /// alone is enough.
     Gone,
-    /// It does not reply, or it is a line that says no, and nothing says that it is gone.
+    /// No reply in the call, but one outside of it since we asked, at the address of the call.
+    /// Signing in there counts as well.
+    Outside,
+    /// Nothing that counts has come back, and nothing says that it is gone. A no from a line does
+    /// not count.
     Mute,
 }
 

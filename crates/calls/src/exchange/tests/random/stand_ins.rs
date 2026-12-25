@@ -140,8 +140,8 @@ impl Sip {
         let event = SignalEvent::Called {
             leg,
             record: record_of(leg),
+            address: whence(&from, place("101", 1).address),
             from,
-            address: place("101", 1).address,
             is_at_home,
             dialled,
             unknown: None,
