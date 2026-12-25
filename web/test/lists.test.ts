@@ -445,6 +445,16 @@ test("newer activity does not leave a gap above older entries", async () => {
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(asked, 2);
   assert.ok(page.says("extension 104"));
+  assert.ok(page.says("newer activity does not appear here by itself"));
+  await page.click("Show the newest");
+  await page.sees("extension 110");
+  assert.ok(!page.says("extension 101"), "there would be a gap");
+  assert.ok(!page.says("does not appear here by itself"));
+  await focusOn("H1");
+  // From now on it does so again.
+  newest = 112;
+  page.comeBack();
+  await page.sees("extension 112");
 });
 
 test("this tab notices when another one signed in as someone else, or out", async () => {

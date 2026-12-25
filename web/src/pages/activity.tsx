@@ -7,7 +7,7 @@ import { clockTime, dateAndTime, day, startOfDay } from "../time.ts";
 import { Button, FormError, LoadState } from "../ui/form.tsx";
 import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
-import { PageTitle } from "../ui/navigation.tsx";
+import { focusTitle, PageTitle } from "../ui/navigation.tsx";
 
 export function ActivityPage() {
   const [only, setOnly] = useState<Only>(null);
@@ -66,9 +66,23 @@ function Entries({ only }: { only: Only }) {
     const page = await api.audit(only, entries.at(-1)?.id ?? null);
     setOlder((older) => [...older, page]);
   });
+  const showNewest = () => {
+    setOlder([]);
+    loaded.reload();
+    // The button goes, and the list begins again below the title.
+    focusTitle();
+  };
   return (
     <>
       <LoadState loaded={loaded} />
+      {older.length > 0 && (
+        <>
+          <p>While older activity is shown, newer activity does not appear here by itself.</p>
+          <div className="buttons">
+            <Button onClick={showNewest}>Show the newest</Button>
+          </div>
+        </>
+      )}
       {data !== null && entries.length === 0 && (
         <p>
           {only === null
