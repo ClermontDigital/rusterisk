@@ -1,6 +1,6 @@
 use std::time::SystemTime;
 
-use ::types::limits::BROKEN_ROWS_TOLD;
+use ::types::limits::{BROKEN_ROWS_TOLD, SECOND_PLACES_TOLD};
 use axum::{
     Json,
     extract::{Path, State},
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AppState, Body, NewCredentials, Outcome, error::ApiError, to_the_end};
 use crate::{
-    db::{Caller, DbError, Device, Extension, Removed},
+    db::{Caller, Db, DbError, Device, Extension, Removed},
     time::rfc3339,
     types::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -38,6 +38,9 @@ pub struct StatusView {
     /// Those that are signed in all the same, because the engine does not have the newest site.
     /// Null while nobody knows.
     removed_phones: Option<Vec<RemovedView>>,
+    /// Desk phones that sign in from two places, so that two of them may have one password. Null
+    /// while nobody knows.
+    second_places: Option<Vec<SecondPlaceView>>,
     /// Whether what the engine writes down about calls gets into the database.
     journal: &'static str,
     push: PushView,
@@ -106,6 +109,14 @@ struct RemovedView {
 }
 
 #[derive(Serialize)]
+struct SecondPlaceView {
+    username: String,
+    extension: String,
+    address: String,
+    also_at: String,
+}
+
+#[derive(Serialize)]
 struct ProblemView {
     /// Such as `extension 101`.
     row: String,
@@ -169,6 +180,26 @@ impl From<Removed> for RemovedView {
     }
 }
 
+/// In the order of the engine. One that was removed is among the removed phones.
+async fn second_places(status: &EngineStatus, db: &Db) -> Result<Vec<SecondPlaceView>, DbError> {
+    let phones = status.phones.iter();
+    let phones: Vec<_> = phones
+        .filter_map(|phone| Some((phone, phone.also_at?)))
+        .take(SECOND_PLACES_TOLD)
+        .collect();
+    let devices = phones.iter().map(|(phone, _)| phone.device.clone());
+    let numbers = db.numbers_of(&devices.collect::<Vec<_>>()).await?;
+    let places = phones.into_iter().filter_map(|(phone, also_at)| {
+        Some(SecondPlaceView {
+            username: phone.device.to_string(),
+            extension: numbers.get(&phone.device)?.to_string(),
+            address: phone.address.to_string(),
+            also_at: also_at.to_string(),
+        })
+    });
+    Ok(places.collect())
+}
+
 fn emergency(status: &EngineStatus) -> Vec<OfficeView> {
     let offices = status.offices.iter().map(|office| OfficeView {
         office: office.office.0,
@@ -222,6 +253,10 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         }
         None => None,
     };
+    let second_places = match &status {
+        Some(status) => second_places(status, &state.db).await.ok(),
+        None => None,
+    };
     let voicemail = state.voicemail.health();
     let problems = state.engine.problems().into_iter();
     let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
@@ -238,6 +273,7 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         set_aside,
         older_copy,
         removed_phones,
+        second_places,
         journal: if state.engine.saves_journal() {
             "ready"
         } else {
