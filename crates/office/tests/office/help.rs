@@ -2,7 +2,7 @@
 //! `src/referee/help.rs`, and most of the storms here are for that.
 
 use link::{Entry, Store};
-use office::{End, Office, PhoneId, Setup, State, Way, Weather};
+use office::{End, Office, PhoneId, Setup, State, Weather};
 use types::limits::{EMERGENCY_CALLS, EMERGENCY_LEGS_PER_DEVICE, SENTENCE_HEARD_AFTER};
 
 use crate::common::{
@@ -104,24 +104,21 @@ fn everybody_calls_for_help_at_once() {
     }
 }
 
-/// The phone does not say that it has heard of the end of its calls, so signalling still has them
-/// and has no room for one more. That one is in the journal like all others.
+/// They come before the exchange can end any of them, so signalling has no room for the last one.
+/// That one is in the journal like all others.
 #[test]
 fn a_call_for_help_that_signalling_refuses_is_written_down() {
     let mut office = open(Setup::default());
-    office.lose(|way, message| way == Way::To(0) && message.method() == "BYE");
-    for _ in 0..EMERGENCY_LEGS_PER_DEVICE {
+    for _ in 0..=EMERGENCY_LEGS_PER_DEVICE {
         office.call_for_help(0, HELP);
-        office.run(2 * SECOND);
-        assert!(is(&office, 0, State::Talking));
     }
-    office.call_for_help(0, HELP);
-    office.wait("the call to end", SECOND, |o| has_ended(o, 0));
-    assert!(is(&office, 0, State::Ended(End::Refused(503))));
-    office.run(SECOND);
+    office.run(2 * SECOND);
+    let last = EMERGENCY_LEGS_PER_DEVICE;
+    assert_eq!(state(&office, 0, last), State::Ended(End::Refused(503)));
+    for call in [last - 2, last - 1] {
+        assert_eq!(state(&office, 0, call), State::Talking);
+    }
     assert_eq!(written(&office), 4);
-    office.lose(|_, _| false);
-    office.run(10 * SECOND);
     hang_up_all(&mut office);
     close(office);
 }

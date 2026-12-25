@@ -190,7 +190,8 @@ fn what_asks_a_phone_whether_it_is_there_begins_with_its_method() {
     let mut world = World::new();
     world.phones_say_yes = false;
     let (leg, _) = talk_to_ben(&mut world, 1);
-    world.wait(35.0);
+    // The first one comes within a minute, and the call has none of its own until somebody asks.
+    world.wait(65.0);
     let mut questions = world.got(BEN_AT);
     assert!(!questions.is_empty());
     world.order(SignalOrder::Ask { leg });

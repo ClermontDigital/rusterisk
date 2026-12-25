@@ -1,5 +1,8 @@
 //! What holds for each call to emergency services as long as no line can take one.
 //!
+//! While sound still gets a line ready, whoever calls waits for that. This does not say for how long
+//! that may go on.
+//!
 //! Whoever calls hears the sentence or gets a 503, in time. That ends only if somebody hangs up or
 //! dials again, if a new call takes the place, after two minutes, or with the engine. Each such call
 //! is in the journal, in an entry of its own or as a number in one. One that signalling has refused
@@ -41,10 +44,15 @@ type Asked = (String, u64);
 /// Somebody who has called for help, until that call is over.
 #[derive(Debug)]
 struct Plea {
+    record: RecordId,
     who: Who,
     address: Where,
     /// When the exchange has heard of it.
     since: Duration,
+    /// The legs on lines that are tried for it.
+    tries: BTreeSet<LegId>,
+    /// Since when no line is tried any more.
+    alone_since: Duration,
     /// A voice is of no use to whoever has dialled 106.
     is_text: bool,
     /// The phone says only after our offer where it listens.
@@ -104,7 +112,7 @@ pub struct Help {
     /// Devices that have an entry, at home or elsewhere.
     known: BTreeSet<(Caller, bool)>,
     /// The first call of a device has to be written at once.
-    first: Option<RecordId>,
+    first: BTreeSet<RecordId>,
     heard: u32,
     written: u32,
 
@@ -187,9 +195,12 @@ impl Help {
                 }
                 self.asks((record, from, address, dialled), *is_at_home, 1);
                 let plea = Plea {
+                    record: *record,
                     who: who(from, *address, *is_at_home),
                     address: *address,
                     since: now,
+                    tries: BTreeSet::new(),
+                    alone_since: now,
                     is_text: number.to_send() == "106",
                     wants_offer: sdp.is_none(),
                     has_place: true,
@@ -262,7 +273,7 @@ impl Help {
         self.need(is_new, "sip", "two calls for help with one name", &text);
         // Those who have not signed in are all counted together.
         if is_device(from) && self.known.insert((from.clone(), is_at_home)) {
-            self.first = Some(*record);
+            self.first.insert(*record);
         }
     }
 
@@ -361,7 +372,7 @@ impl Help {
     fn can_end(&mut self, now: Duration, leg: LegId, plea: &Plea, why: Cause) -> bool {
         match why {
             Cause::NoTrunk => {
-                let is_over = now >= plea.since + SENTENCE_TIME;
+                let is_over = now >= plea.alone_since + SENTENCE_TIME;
                 let is_of_no_use = plea.is_text && !plea.plays;
                 self.has_stopped || is_over || is_of_no_use || plea.has_failed
             }
@@ -396,9 +407,23 @@ impl Help {
                 let text = format!("{order:?}");
                 self.need(is_right, "calls", "this is not the sentence", &text);
             }
+            SoundOrder::MakeOffer {
+                leg,
+                like: Some(caller),
+                ..
+            } => {
+                if let Some(plea) = self.pleas.get_mut(caller) {
+                    plea.tries.insert(*leg);
+                }
+            }
             SoundOrder::Silence { leg } | SoundOrder::Close { leg } => {
                 if let Some(plea) = self.pleas.get_mut(leg) {
                     plea.plays = false;
+                }
+                if matches!(order, SoundOrder::Close { .. }) {
+                    for plea in self.pleas.values_mut() {
+                        plea.tries.remove(leg);
+                    }
                 }
             }
             _ => {}
@@ -420,7 +445,7 @@ impl Help {
             return;
         };
         self.written += 1 + more;
-        self.first.take_if(|first| first == record);
+        self.first.remove(record);
         let call = self.unwritten.remove(record);
         let is_right = call.is_some_and(|call| call == (by.clone(), *address, dialled.clone()));
         let text = format!("{entry:?}");
@@ -438,12 +463,17 @@ impl Help {
 
     pub fn look(&mut self, now: Duration) -> Vec<String> {
         let mut wrong = Vec::new();
-        for (leg, plea) in &self.pleas {
-            if !plea.plays {
+        for (leg, plea) in &mut self.pleas {
+            if !plea.plays && !plea.tries.is_empty() {
+                plea.alone_since = now;
+                if let Some(by) = &mut plea.goes_on_by {
+                    *by = now + SENTENCE_READY_WITHIN;
+                }
+            } else if !plea.plays {
                 wrong.push((*leg, "neither the sentence nor a 503"));
             } else if plea.goes_on_by.is_some_and(|by| by < now) {
                 wrong.push((*leg, "the sentence has not begun in time"));
-            } else if plea.since + SENTENCE_TIME < now {
+            } else if plea.alone_since + SENTENCE_TIME < now {
                 wrong.push((*leg, "the sentence goes on for more than two minutes"));
             }
         }
@@ -478,7 +508,12 @@ impl Help {
             self.answered.insert(asked);
         }
 
-        if let Some(record) = self.first.take() {
+        // One that waits for a line gets its entry with the first one that is called, or without any.
+        let waits = self.pleas.values().filter(|plea| !plea.tries.is_empty());
+        let waits: BTreeSet<_> = waits.map(|plea| plea.record).collect();
+        let late: Vec<_> = self.first.difference(&waits).copied().collect();
+        for record in late {
+            self.first.remove(&record);
             let text = format!("{record:?}");
             self.need(false, "calls", "the first call has no entry", &text);
         }
