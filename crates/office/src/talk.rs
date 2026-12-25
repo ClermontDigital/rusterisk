@@ -284,6 +284,15 @@ fn read_payload(codec: u8, sound: &[u8]) -> Option<(u16, u32, u32)> {
     (sound == payload(codec, who, sent, passed)).then_some((who, sent, passed))
 }
 
+/// Whether a phone has said this, in either kind of G.711.
+fn is_of_a_phone(sound: &[u8]) -> bool {
+    [ULAW, ALAW].into_iter().any(|codec| {
+        let said = payload(codec, 0, 0, 0);
+        let mut mark = sound.iter().zip(&said).take(2 * MARK.len());
+        mark.all(|(heard, said)| heard == said)
+    })
+}
+
 /// What a phone heard of one other phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heard {
@@ -352,7 +361,7 @@ impl Ear {
     /// stream that goes on with the time, also after the phone was on hold.
     pub fn recording(&mut self, now: Duration, codec: u8, packet: &[u8]) -> Result<(), String> {
         let (sequence, timestamp, source, sound) = parts(codec, packet)?;
-        if sound.len() != SAMPLES as usize || sound.starts_with(MARK) {
+        if sound.len() != SAMPLES as usize || is_of_a_phone(sound) {
             return Err("nothing that the engine plays".into());
         }
         let heard = self.recording.get_or_insert(Recording {
@@ -539,9 +548,14 @@ mod tests {
         assert!(ear.recording(now + LATER, ALAW, &good).is_err());
         assert!(ear.recording(now, ULAW, &good).is_err());
         assert!(ear.recording(now, ALAW, &good[..171]).is_err());
-        // Another phone cannot be heard there.
-        let (of_a_phone, _) = voice().due(Duration::ZERO, false).unwrap();
-        assert!(ear.recording(now, ALAW, &of_a_phone).is_err());
+        // Another phone cannot be heard there, whichever kind its sound comes in.
+        for codec in [ALAW, ULAW] {
+            let mut of_a_phone = good.clone();
+            of_a_phone.truncate(12);
+            of_a_phone.extend(payload(codec, 7, 0, 0));
+            let why = ear.recording(now, ALAW, &of_a_phone).unwrap_err();
+            assert_eq!(why, "nothing that the engine plays");
+        }
     }
 
     /// The other side may exchange the two kinds of G.711, but then the sound has to be the same.
