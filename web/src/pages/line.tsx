@@ -189,7 +189,7 @@ function Now({ line, list }: { line: PhoneLine; list: LineList }) {
           />
           <Unlisted
             what="These numbers were called on this line, and are not among your numbers here:"
-            items={now.unknown}
+            items={now.unknown.map(shownNumber)}
           />
         </>
       )}
