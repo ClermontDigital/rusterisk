@@ -410,7 +410,10 @@ impl<F: Files> Kept<F> {
         if let Some(warning) = self.whose.warning.filter(|_| has_lines || !may) {
             warn!("{warning}");
         }
-        self.catch_up(Duration::ZERO);
+        // Nothing else yet, because the site that is in use can be from elsewhere.
+        if let Err(error) = self.whose.save(&self.files) {
+            self.falls_behind(Duration::ZERO, &error);
+        }
         may
     }
 
@@ -961,15 +964,18 @@ impl<F: Files> Kept<F> {
             },
             self.phones.save(&self.files),
         ];
-        let failed = results.into_iter().find_map(Result::err);
-        match &failed {
-            Some(error) if self.again.is_none() => {
-                error!(%error, "the engine cannot write to its disk. It tries again");
-            }
-            None if self.again.is_some() => info!("everything is on the disk again"),
-            _ => {}
+        match results.into_iter().find_map(Result::err) {
+            Some(error) => self.falls_behind(now, &error),
+            None if self.again.take().is_some() => info!("everything is on the disk again"),
+            None => {}
         }
-        self.again = failed.map(|_| now.saturating_add(TRY_AGAIN));
+    }
+
+    fn falls_behind(&mut self, now: Duration, error: &io::Error) {
+        if self.again.is_none() {
+            error!(%error, "the engine cannot write to its disk. It tries again");
+        }
+        self.again = Some(now.saturating_add(TRY_AGAIN));
     }
 
     /// The sites that were left out are of no more use once a whole one is good. A new start does
