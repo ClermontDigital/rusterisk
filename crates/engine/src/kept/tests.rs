@@ -1524,10 +1524,12 @@ fn with_only_a_small_site_it_tries_the_last_ones_again() {
     assert!(!files.all().iter().any(|path| path == CURRENT));
 }
 
+/// The small site of the format before.
+const BEFORE: &str = "sites/0/emergency.json";
+
 /// An update has brought it, and the server is not there.
 #[test]
 fn the_first_start_with_a_new_format_takes_the_small_site_of_the_one_before() {
-    const BEFORE: &str = "sites/0/emergency.json";
     let of_before = two_sites();
     let read = |files: &MadeUp, path| files::read(files, path, SITE_BYTES).unwrap();
     let files = MadeUp::default();
@@ -1556,6 +1558,38 @@ fn the_first_start_with_a_new_format_takes_the_small_site_of_the_one_before() {
     fail_until(&files, |_, site| site.is_none());
     assert_eq!(found(&files), None);
     assert_eq!(read(&files, BEFORE), small);
+}
+
+/// Somebody has gone back to the older engine for a while, or this format has a site that nobody
+/// can read.
+#[test]
+fn a_line_that_was_taken_away_does_not_come_back_with_the_format_before() {
+    let small = files::read(&two_sites(), EMERGENCY, SITE_BYTES).unwrap();
+    let add = |files: &MadeUp, path: &str, content: &[u8]| {
+        files::replace(files, path, content).unwrap();
+    };
+    let add_small = |files: &MadeUp| add(files, BEFORE, small.as_ref().unwrap());
+    let mut without_line = site();
+    without_line.trunks.clear();
+    let files = MadeUp::default();
+    let (mut kept, _) = start(&files);
+    kept.uses(at(5), sent(Arc::new(without_line)));
+    add_small(&files);
+    break_file(&files, CURRENT);
+    assert_eq!(found(&files), None);
+
+    for path in Place::ALL.iter().flat_map(|it| [it.path(), it.aside()]) {
+        let files = MadeUp::default();
+        add_small(&files);
+        assert_eq!(found(&files), only_small(2));
+        add(&files, &path, b"{}");
+        assert_eq!(found(&files), None, "{path}");
+    }
+
+    let files = MadeUp::default();
+    add_small(&files);
+    files.hide_names();
+    assert_eq!(told(start(&files).1), None);
 }
 
 #[test]
