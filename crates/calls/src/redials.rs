@@ -18,6 +18,10 @@ use crate::record::Whose;
 
 /// All strangers who come in by one way together are the one of them without a place of its own.
 /// Nothing in here is older than a minute, and after a start it is empty.
+///
+/// It has no limit of its own. `Crowd::whose` says who somebody is, and names only as many as have
+/// a place there: `DEVICES`, each of them twice, and `STRANGERS_COUNTED` of each way in. With the
+/// two for all others, that is about 4,000.
 #[derive(Debug, Default)]
 pub struct Redials(BTreeMap<Whose, Dials>);
 
