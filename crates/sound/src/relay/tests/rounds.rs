@@ -569,6 +569,23 @@ fn a_phone_that_asks_for_our_offer_can_have_its_keys_back() {
     }
 }
 
+/// A has gone on without keys, and is asked only because B wants longer packets.
+#[test]
+fn a_phone_that_we_ask_for_another_reason_is_offered_no_keys() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8 101", "8 101");
+    assert_eq!(
+        bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "8"))),
+        []
+    );
+    bench.ours(B, our(1), Some(A));
+    bench.ours(A, their(1), Some(B));
+    let longer = sdp(B_IP, 6000, "8") + "a=ptime:30\r\n";
+    assert_eq!(bench.order(take_answer(B, our(1), &longer)), []);
+    let offer = bench.ours(A, our(1), Some(B));
+    assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 8 0");
+}
+
 /// B has no keys at first, so our offer to A names none. When B takes them, A hears of it, but only
 /// until it has said no. If it wants them later, it says so itself.
 #[test]
