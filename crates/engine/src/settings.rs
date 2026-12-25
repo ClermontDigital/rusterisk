@@ -256,8 +256,7 @@ impl Settings {
         Ok(settings)
     }
 
-    /// For the log and for the status. A call that ends after a minute is hard to explain
-    /// otherwise.
+    /// A call that ends after a minute is hard to explain otherwise.
     pub fn warning(&self) -> Option<Box<str>> {
         let names = self.for_tests.join(", ");
         let text = "Settings are used that are only for tests, and an office must not have them:";
