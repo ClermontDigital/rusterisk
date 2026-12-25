@@ -540,6 +540,10 @@ impl Caretaker {
                     format!("- {what}: {to}\n")
                 }
                 Action::RemoveLine | Action::RemoveNumbers => format!("- {what}: {from}\n"),
+                // They are the same as before. Only where they stand is new.
+                Action::PlaceDeskPhones if field.what == What::DeskPhones => {
+                    format!("- {what}: {to}\n")
+                }
                 _ => format!("- {what}: {to}. Before: {from}\n"),
             }
         };
