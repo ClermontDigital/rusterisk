@@ -59,16 +59,20 @@ class Browser:
         self.left = b""
         self.sent, self.went_at = 0, time.monotonic()
 
+    def send(self):
+        """One piece, if there is room for it on the way."""
+        self.left = self.left or self.requests
+        went = self.connection.send(self.left)
+        self.left, self.sent = self.left[went:], self.sent + went
+        self.went_at = time.monotonic()
+
     def ask(self):
         """Sends as much as goes, and goes itself once that was enough. Returns whether nothing has
         been sent for a second.
         """
         try:
             while self.sent < ENOUGH:
-                self.left = self.left or self.requests
-                went = self.connection.send(self.left)
-                self.left, self.sent = self.left[went:], self.sent + went
-                self.went_at = time.monotonic()
+                self.send()
             self.connection.close()
         except OSError:
             pass  # there is no room, or the front has let it go, and is_open sees that
