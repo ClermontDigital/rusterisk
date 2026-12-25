@@ -457,6 +457,82 @@ test("newer activity does not leave a gap above older entries", async () => {
   await page.sees("extension 112");
 });
 
+test("older entries that come after the list has begun again leave no gap", async () => {
+  const entry = (id: number): AuditEntry => ({
+    id,
+    at: "2026-01-31T09:30:00Z",
+    refused: false,
+    action: "delete_extension",
+    who: { kind: "account", name: "anna" },
+    extension: String(id),
+    address: null,
+    device: null,
+    account: null,
+    number: null,
+    call: null,
+  });
+  let newest = 110;
+  let asked = 0;
+  let slow: "newest" | "older" | null = null;
+  let answers = held(() => null);
+  const page = open(
+    "/activity",
+    server({
+      "GET audit": async (_body, _headers, query) => {
+        asked += 1;
+        const before = query?.get("before") ?? null;
+        const top = before === null ? newest : Number(before) - 1;
+        if (slow === (before === null ? "newest" : "older")) await answers.answer({}, {});
+        return { entries: [entry(top), entry(top - 1)], more: true };
+      },
+    }),
+  );
+  const shown = () =>
+    [...document.querySelectorAll(".activity li")]
+      .map((li) => /xtension (\d+)/.exec(words(li))?.[1])
+      .join();
+  const arrives = async () => {
+    answers.release();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  };
+  await until("the newest", () => shown() === "110,109");
+  await page.click("Show older activity");
+  await until("older ones", () => shown() === "110,109,108,107");
+
+  // The person goes back while more are on their way.
+  slow = "older";
+  await page.click("Show older activity");
+  await until("it is asking", () => asked === 3);
+  await page.click("Show the newest");
+  await until("the newest again", () => shown() === "110,109");
+  await arrives();
+  assert.equal(shown(), "110,109");
+
+  // Something new comes first.
+  answers = held(() => null);
+  asked = 0;
+  await page.click("Show older activity");
+  await until("it is asking again", () => asked === 1);
+  newest = 112;
+  page.comeBack();
+  await until("what is new", () => shown() === "112,111");
+  await arrives();
+  assert.equal(shown(), "112,111");
+
+  // Something new comes last.
+  answers = held(() => null);
+  asked = 0;
+  slow = "newest";
+  newest = 114;
+  page.comeBack();
+  await until("it looks for it", () => asked === 1);
+  await page.click("Show older activity");
+  await until("older ones again", () => shown() === "112,111,110,109");
+  await arrives();
+  await until("only what is new", () => shown() === "114,113");
+  assert.ok(!page.has("Show the newest"));
+});
+
 test("this tab notices when another one signed in as someone else, or out", async () => {
   let session: SessionState = ANNA;
   const page = open("/", server({ "GET session": () => session }));
@@ -729,7 +805,7 @@ test("a call whose time puts it far down is named above the list", async () => {
     number: isCall ? "000" : null,
     call: isCall ? { at: time, more: 0, more_tried: 0 } : null,
   });
-  const SAYS = "written down later than entries that stand above";
+  const SAYS = "may not be at the top";
   const openWith = (entries: AuditEntry[]) =>
     open("/activity", server({ "GET audit": () => ({ entries, more: false }) }));
   let page = openWith([entry(2, at(31), true), entry(1, at(20), false)]);
@@ -737,14 +813,14 @@ test("a call whose time puts it far down is named above the list", async () => {
   assert.ok(!page.says(SAYS), "it is at the top");
 
   page = openWith([entry(2, at(20), true), entry(1, at(31), false)]);
-  await page.sees(`A call to an emergency number was ${SAYS} it.`);
+  await page.sees(`A new call to an emergency number ${SAYS}.`);
   /** The names of the days, from the top. */
   const days = () => [...document.querySelectorAll(".day h2")].map((title) => words(title));
   assert.ok(page.says(`Look under ${days()[1]}. Its time may be wrong,`));
 
   const calls = [entry(4, at(20), true), entry(3, at(20), true), entry(2, at(10), true)];
   page = openWith([...calls, entry(1, at(31), false)]);
-  await page.sees(`3 calls to emergency numbers were ${SAYS} them.`);
+  await page.sees(`3 new calls to emergency numbers ${SAYS}.`);
   assert.ok(page.says(`Look under ${days()[1]} and ${days()[2]}. Their times may be wrong,`));
 });
 
