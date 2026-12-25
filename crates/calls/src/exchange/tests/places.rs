@@ -850,7 +850,9 @@ fn nobody_takes_a_place_while_something_can_come_of_a_line() {
             let call = 100 + after;
             let out = bench.dial_only(call, &stranger(6));
             if out != [(call, Cause::Full)] {
-                assert_eq!(out, [(1, Cause::MadeRoom)]);
+                // If its line still has a call, that one ends as well.
+                let callers = out.iter().filter(|(n, _)| *n != lines[0].n);
+                assert!(callers.eq(&[(1, Cause::MadeRoom)]), "{out:?}");
                 break;
             }
             bench.pass(REST);
