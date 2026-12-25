@@ -403,9 +403,11 @@ fn a_call_for_help_that_breaks_is_over() {
             assert_eq!(bench.exchange.legs(Lane::Emergency), is_up);
             assert_eq!(bench.exchange.timers.len(), 1 + is_up);
             assert_eq!(bench.exchange.legs(Lane::Ordinary), 2);
-            // And the next call hears the sentence. Whoever dials again gives up the one before.
+            // And the next call hears the sentence. If it broke before the first one had a place, that
+            // one was let in without any, and whoever dials again has given it up.
             let mut expected = Vec::new();
-            if is_up == 1 {
+            let mut calls = bench.exchange.help.values();
+            if calls.any(|help| !help.listener.has_place) {
                 expected.extend([end(HELP, Cause::MadeRoom), close(HELP)]);
             }
             expected.extend(speaks(urgent(2)));
