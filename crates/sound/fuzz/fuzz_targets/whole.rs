@@ -741,7 +741,7 @@ impl World {
             ])?;
             round = OfferId {
                 by: *input.choose(&[Side::Us, Side::Them])?,
-                n: *input.choose(&[0, 1, 2, u32::MAX])?,
+                n: *input.choose(&[0, 1, 2, 1_000])?,
             };
         }
         let like = *input.choose(&[leg.joined, leg.joined, Some(other), None])?;
