@@ -9,6 +9,7 @@ use crate::Home;
 
 const HOME: &str = "192.168.1.12";
 const THERE: &str = "192.168.1.99";
+const LEAVES: &str = "Contact: *\r\nExpires: 0\r\n";
 const PEOPLE: &[(&str, &str)] = &[(ANNA, "anna's"), (BEN, "ben's")];
 
 fn is_ben_at_home(world: &World, at: &str) -> bool {
@@ -30,7 +31,8 @@ fn signs(world: &mut World, at: &str, to: &str, more: &str, code: &str) {
     // Nothing that it sends looks like something that it has sent before.
     ben.n = u32::try_from(world.now.as_millis()).unwrap();
     ben.starts = ben.n;
-    ben.signed(world, "REGISTER", "sip:192.168.1.2", &format!("<sip:{to}@a>"), more);
+    let to = format!("<sip:{to}@a>");
+    ben.signed(world, "REGISTER", "sip:192.168.1.2", &to, more);
     world.got_one(at, code);
     world.events.clear();
     world.wait(1.0);
@@ -39,7 +41,8 @@ fn signs(world: &mut World, at: &str, to: &str, more: &str, code: &str) {
 }
 
 fn signs_in(world: &mut World, at: &str) {
-    signs(world, at, BEN, &format!("Contact: <sip:{BEN}@{at}>\r\n"), "200");
+    let here = format!("Contact: <sip:{BEN}@{at}>\r\n");
+    signs(world, at, BEN, &here, "200");
 }
 
 fn kept(world: &mut World) -> (Vec<Home>, Vec<Registration>) {
@@ -67,7 +70,7 @@ fn a_phone_is_at_home_where_it_has_signed_in_first() {
         signs_in(&mut world, at);
         is_at_home(&world, HOME);
     }
-    signs(&mut world, "192.168.1.99:5060", BEN, "Contact: *\r\nExpires: 0\r\n", "200");
+    signs(&mut world, "192.168.1.99:5060", BEN, LEAVES, "200");
     is_at_home(&world, HOME);
     // Its time is over.
     signs_in(&mut world, "192.168.1.12:5060");
@@ -85,8 +88,7 @@ fn every_signed_register_from_home_counts_as_being_there() {
     signs_in(&mut world, "192.168.1.99:5060");
     world.wait(100.0);
     assert_eq!(missing(&mut world), 102.0);
-    let leaves = "Contact: *\r\nExpires: 0\r\n";
-    for (to, more, code) in [(BEN, leaves, "200"), (ANNA, "", "403"), (BEN, "", "200")] {
+    for (to, more, code) in [(BEN, LEAVES, "200"), (ANNA, "", "403"), (BEN, "", "200")] {
         world.wait(100.0);
         world.packets.clear();
         signs(&mut world, "192.168.1.12:40001", to, more, code);
@@ -164,6 +166,62 @@ fn a_home_is_kept_for_a_restart() {
     let mut world = World::new();
     world.act(|sip, now, out| sip.restore(now, phones, out));
     is_at_home(&world, THERE);
+}
+
+/// The disk can be slow at a start.
+#[test]
+fn a_home_that_was_kept_may_come_after_the_first_sign_in() {
+    let mut world = World::new();
+    signs_in(&mut world, "192.168.1.12:5060");
+    let (homes, phones) = kept(&mut world);
+    let mut world = World::new();
+    signs_in(&mut world, "192.168.1.99:5060");
+    is_at_home(&world, THERE);
+    // Where it was signed in says nothing about its home.
+    world.act(|sip, now, out| sip.restore(now, phones, out));
+    is_at_home(&world, THERE);
+    world.act(|sip, now, _| sip.restore_homes(now, homes));
+    is_at_home(&world, HOME);
+    // It rings where it is now.
+    assert_eq!(world.phones().len(), 1);
+    assert_eq!(world.phones()[0].address, THERE.parse::<IpAddr>().unwrap());
+    signs_in(&mut world, "192.168.1.99:5060");
+    is_at_home(&world, HOME);
+    // A new password ends this one like any other.
+    let other = [PEOPLE[0], (BEN, "another")];
+    world.act(|sip, now, out| sip.site_from_server(now, site(&other), out));
+    is_at_home(&world, "nowhere");
+}
+
+/// Whoever reads that has to look for a move of long ago, and not for one of today.
+#[test]
+fn the_log_says_why_a_home_has_moved() {
+    let mut world = World::new();
+    let home = Home {
+        device: DeviceId::parse(BEN).unwrap(),
+        address: HOME.parse().unwrap(),
+        missing: limits::HOME_MISSING,
+    };
+    world.act(|sip, now, _| sip.restore_homes(now, vec![home]));
+    let lines = Lines::default();
+    let mut moved = Vec::new();
+    with_log(&lines, || {
+        while moved.is_empty() && world.now < 2 * limits::HOME_STAYS {
+            signs_in(&mut world, "192.168.1.99:5060");
+            moved = std::mem::take(&mut *lines.lock().unwrap());
+            moved.retain(|line| line.contains("home"));
+            is_at_home(&world, if moved.is_empty() { HOME } else { THERE });
+            world.wait(200.0);
+            world.packets.clear();
+        }
+    });
+    let [line] = &moved[..] else {
+        panic!("not one: {moved:?}");
+    };
+    let days = limits::HOME_MISSING.as_secs() / (24 * 60 * 60);
+    let why = format!("not signed in at its old address for {days} days, so its home is this one");
+    assert!(line.contains(&why), "{line}");
+    assert!(line.contains("address=192.168.1.99"), "{line}");
 }
 
 /// One from the disk can be older, and may not have all phones.
