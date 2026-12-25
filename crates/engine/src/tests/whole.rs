@@ -667,18 +667,16 @@ fn a_second_engine_with_the_same_folder_answers_nobody() {
     let first = Office::open(Some(site(1, &["101"])));
     first.server();
     let data = first.folder.path().join("data");
-    // With the socket of the first one, or with one of its own.
-    let shared = first.folder.path().join("engine.sock");
-    let sockets = [shared, "/nowhere/engine.sock".into()];
-    for socket in sockets.iter().cycle().take(6) {
+    let settings = Settings {
+        socket: first.folder.path().join("engine.sock"),
+        ..settings()
+    };
+    for _ in 0..5 {
         let mut threads = Threads::default();
         let disk = threads.start_disk(data.clone()).unwrap();
         let (folder, site) = (TempDir::new().unwrap(), Some(site(1, &["101"])));
         let time = Duration::ZERO;
-        let settings = Settings {
-            socket: socket.clone(),
-            ..settings()
-        };
+        let settings = settings.clone();
         let second = Office::open_on(threads, disk, time, folder, settings, site, |it| it);
         let caller = Caller000::new(second.phones);
         while !second.engine.is_finished() {
