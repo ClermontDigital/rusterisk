@@ -232,7 +232,10 @@ async fn an_office_is_called_something_else() {
     assert!(renamed.applied());
     let offices = test.admin("GET", "/api/v1/offices", Value::Null).await;
     assert_eq!(offices.json()[0]["name"], "Brisbane");
-    assert_eq!(&*test.engine.site().unwrap().offices[0].name, "Brisbane");
+    assert_eq!(
+        test.engine.site().unwrap().offices[0].name.as_str(),
+        "Brisbane"
+    );
     let record = test.admin("GET", "/api/v1/audit", Value::Null).await.json();
     let entry = &record["entries"][0];
     assert_eq!(
