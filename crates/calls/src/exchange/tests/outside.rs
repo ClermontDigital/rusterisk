@@ -221,11 +221,13 @@ fn it_goes_where_the_site_says_for_its_number() {
         (nobody(), None, &[]),
         (nobody(), Some(Target::Messages(id_of("104"))), &[]),
         (Target::Messages(id_of("102")), None, &[]),
+        (Target::Say(Prompt::Closed), None, &[]),
         (Target::Say(Prompt::NotInUse), None, &[]),
         // The site came apart.
         (Target::Group(GroupId(9)), None, &[]),
     ] {
         let context = format!("{target:?} {then:?}");
+        let is_in_use = target != Target::Say(Prompt::NotInUse);
         let mut site = site_to(target);
         site.groups = vec![super::group("600", &["101", "102"], None)];
         site.extensions[3].then = then;
@@ -234,13 +236,13 @@ fn it_goes_where_the_site_says_for_its_number() {
         let expected: Vec<_> = rings.iter().map(|(it, n)| device(it, *n)).collect();
         assert_eq!(bench.phones(A), expected, "{context}");
         if rings.is_empty() {
-            assert_eq!(
-                bench.record(&out),
-                (None, 0, 0, Cause::Offline),
-                "{context}"
-            );
+            let why = match is_in_use {
+                true => Cause::Offline,
+                false => Cause::NotFound,
+            };
+            assert_eq!(bench.record(&out), (None, 0, 0, why), "{context}");
             let out = orders(out);
-            assert!(out.contains(&end(A, Cause::Offline)), "{context}: {out:?}");
+            assert!(out.contains(&end(A, why)), "{context}: {out:?}");
             assert!(bench.is_empty(), "{context}");
         }
     }

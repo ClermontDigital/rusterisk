@@ -738,6 +738,8 @@ For everything that comes over TLS, so also for apps and browsers, the first one
 
 **Which of our numbers was called:** the Request-URI, if it names a number of the site and does not only repeat our `Contact` or sign-in name. Else `To`. Else the main number of the line, and the page "Lines" shows the number that is not in the site. **Who calls** is in `P-Asserted-Identity`, then `Remote-Party-ID`, then `From`, and `Privacy: id` hides it.
 
+**A number that rings nobody.** The engine has no recordings yet that say why. So it refuses the call, and whoever calls hears what their own provider says then: `404` for a number that is not in use, and `480` if the office is closed or the call is for a mailbox. **Planned:** recordings for both, and messages, see "Voicemail".
+
 ### Which number is shown, and which line a call takes
 
 The call shows what the extension `shows`, or else the main number of the first line of the caller's office, or of the site if that office has none. It takes the line of that number, and then the others in the order of the site: at most 3 lines and 12 seconds in all. On another line it shows the main number of that line. If nobody answers for 2 minutes, it ends.
