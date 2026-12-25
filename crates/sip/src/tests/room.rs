@@ -495,9 +495,9 @@ fn talks(world: &mut World, n: usize, peer: &types::Caller, at: &str) -> (Caller
     (phone, ok)
 }
 
-/// Nobody can see whether the phone of a stranger has begun anew.
+/// Nobody can see whether the phone of a stranger has begun anew, or the machine of a provider.
 #[test]
-fn only_a_stranger_is_gone_with_a_481_alone() {
+fn whoever_has_no_sign_in_is_gone_with_a_481_alone() {
     use types::Caller::{Device, Stranger, Trunk};
     let phone = "192.168.1.77:5060";
     let anna = DeviceId::parse(ANNA).unwrap();
@@ -509,7 +509,7 @@ fn only_a_stranger_is_gone_with_a_481_alone() {
             Presence::Gone,
         ),
         (Device(anna), phone, Presence::Replied),
-        (Trunk(TrunkId(1)), "1/192.168.1.77:5060", Presence::Replied),
+        (Trunk(TrunkId(1)), "1/192.168.1.77:5060", Presence::Gone),
     ] {
         let mut world = World::with(with_a_trunk("192.168.1.77"));
         let (Caller { leg, .. }, _) = talks(&mut world, 1, &peer, at);
