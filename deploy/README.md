@@ -46,6 +46,10 @@ The folders with data are no volumes of Docker. They lie below `/var/lib/rusteri
 makes them before the first start. Docker makes none of them, so a folder that is missing stops
 its service, and no empty one takes its place.
 
+Only `compose.yaml` and `.env` count. `.env` names the compose file, so Compose reads no second
+file that lies beside it, and the scripts take no setting and nothing about Compose from the shell.
+Each bridge has a fixed network that no phone is on.
+
 The four keys of the server are files in `/etc/rusterisk` from the first day, with owner 10001 and
 mode 0400, and empty until they are used. The server reads one only when `.env` names its place.
 So the compose file is the same on every machine, and a new one takes its place whole.

@@ -49,6 +49,9 @@ if [ "${1:-}" = breaks ]; then
   broken 'a stop leaves its copies behind' update-server 's/^made=yes; //'
   broken '.env is renamed before it is saved' update-server 's/> .env.new; sync; mv/> .env.new; mv/'
   broken 'a variable of the shell counts' update-server '/^unset/d'
+  broken 'a setting of the shell counts' update-server 's/ "\${!RUSTERISK_@}"//'
+  broken 'what the shell says about Compose counts' update-server 's/ "\${!COMPOSE_@}"//'
+  broken 'Docker is not told which compose file counts' update-server 's/; export COMPOSE_FILE=compose\.yaml//'
   broken 'nobody looks whether the engine has a site' update-server '/^test "\$code"/d'
   broken 'a call to 000 stops an update of the server' update-server 's/ || test "\$code" = 9 .*//'
   broken 'the image that runs is an update' update-server '/^if grep -qxF "SERVER_IMAGE/d'
@@ -84,6 +87,9 @@ if [ "${1:-}" = breaks ]; then
   broken 'the pages open before the old server is there' back-server 's/^docker compose up.*/rm -f "${trial:?}"; &/; s/^rm "/rm -f "/'
   broken '.env is renamed before it is saved' back-server 's/> .env.new; sync; mv/> .env.new; mv/'
   broken 'a variable of the shell counts' back-server '/^unset/d'
+  broken 'a setting of the shell counts' back-server 's/ "\${!RUSTERISK_@}"//'
+  broken 'what the shell says about Compose counts' back-server 's/ "\${!COMPOSE_@}"//'
+  broken 'Docker is not told which compose file counts' back-server 's/; export COMPOSE_FILE=compose\.yaml//'
   broken 'the same advice for everything' back-server 's/^next=.*/next="Nothing is lost. Run the same command again."/; s/^gone=.*/gone="Nothing is lost. Run the same command again."/'
   broken 'a copy that no trial was made for' back-server '/^  if grep -qxFf/d'
   broken 'a copy of an update that never started its server is said to have gone' back-server 's/^\(  if grep -qxFf "\$copies\/image" .env; then\) next=[^;]*;/\1/'
@@ -168,6 +174,9 @@ if [ "${1:-}" = breaks ]; then
   broken 'one that does not run gets the words of one that runs' replace 's/^if runs; then cuts=yes;/if true; then cuts=yes;/'
   broken 'the hour is asked of one that does not run' replace 's/^else cuts=no; hour= /else cuts=no; hour="Not within an hour after a call to 000. " /'
   broken 'nobody looks after the question whether something of the service runs now' replace '/^next="Nothing was changed. Something of \$service runs now/d'
+  broken 'a setting of the shell counts' replace 's/ "\${!RUSTERISK_@}"//'
+  broken 'what the shell says about Compose counts' replace 's/ "\${!COMPOSE_@}"//'
+  broken 'Docker is not told which compose file counts' replace 's/; export COMPOSE_FILE=compose\.yaml//'
   broken 'a second replace works beside the first' replace '/^lock  *#/d'
   broken 'replace keeps the lock while it waits for its yes' replace '/^flock -u 9/d'
   broken 'replace does not take the lock again after the yes' replace 's/^lock; next="Nothing was changed. .env names another/next="Nothing was changed. .env names another/'
@@ -298,6 +307,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'example.env lacks a line that the compose file reads' $y '/^RUSTERISK_SMTP_CA_FILE=$/d'
   broken 'example.env has a line that nothing reads' $y "s/^RUSTERISK_LOG=\$/&${nl}RUSTERISK_EXTRA=/"
   broken 'example.env gives a setting a value' $y 's/^RUSTERISK_PLACE=$/RUSTERISK_PLACE=office/'
+  broken 'example.env does not name the compose file' $y '/^COMPOSE_FILE=/d'
+  broken 'example.env lets Compose read a second file' $y 's/^COMPOSE_FILE=compose.yaml$/COMPOSE_FILE=compose.yaml:compose.override.yaml/'
   echo "$n breaks, bash $BASH_VERSION"; exit $bad
 fi
 
@@ -307,6 +318,8 @@ O=r/s@sha256:$(h 1); N=r/n@sha256:$(h 2); E=r/e@sha256:$(h 3); F=r/f@sha256:$(h 
 P=r/p@sha256:$(h 8); Q=r/q@sha256:$(h 9); C=r/c@sha256:$(h 10); D=r/d@sha256:$(h 11)
 cat > "$top/bin/docker" <<'END'
 #!/bin/bash
+for v in "${!RUSTERISK_@}" "${!COMPOSE_@}"; do [ "$v=${!v}" = COMPOSE_FILE=compose.yaml ] || echo "$v=${!v}" >> "$W/shell"; done   # what Compose would take from the shell, where it beats .env
+[ "${COMPOSE_FILE:-}" = compose.yaml ] || echo 'no COMPOSE_FILE' >> "$W/shell"                                                     # and whether it is told which compose file counts
 if [ "$*" = 'compose config --quiet' ] && [ -z "${BAD_FILE:-}" ]; then exit 0; fi   # it only reads, and what it reads is right
 echo "docker $*" >> "$W/log"; d=$W/top/server; db=$d/rusterisk.db; j=$db-journal
 if [ -n "${BAD_FILE:-}" ] && [[ "$*" == compose* ]]; then echo 'required variable RUSTERISK_PLACE is missing a value' >&2; exit 1; fi   # with such a file no compose command works
@@ -509,6 +522,7 @@ want 'nothing else lies beside the database' "$(ls "$d" | tr '\n' ' ')" 'machine
 echo "$L" >> "$W/local"; "$BASH" "$W/update-server" "$L" > "$W/out" 2>&1; want 'no second trial' $? 1; has 'and it names both ways' "$W/out" "Nothing was changed. A trial is on, the pages are shut. Good: rm $t && sync   Not good: ./back-server"; want 'and nothing happened' "$(state)" "${NEW}trial"
 fresh; export AWAY=1; echo "$N" >> "$W/local"; update; want 'an image that is here needs no registry' $? 0
 fresh; export SERVER_IMAGE=$L; update; want 'a variable of the shell does not count' "$(state)" "${NEW}trial"
+fresh; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; update; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(state) $(cat "$W/shell" 2> /dev/null | tr '\n' ' ')" "${NEW}trial "
 fresh; export CALLS=9; update; want 'a call to 000 does not stop it' $? 0
 fresh; export CALLS=1; update; want 'an engine without a site does' $? 1; has 'and it names the log before the way back' "$W/out" 'is in its log, which going back throws away: docker compose logs server   Then: ./back-server'
 fresh; export CALLS=10; update; want 'the same during a call to 000' $? 1; has 'and it says' "$W/out" ./back-server
@@ -572,6 +586,7 @@ fresh; update; rm "${t:?}"; : > "$d/rusterisk.db-journal"; export MEANWHILE_AT=q
 fresh; update; rm "${t:?}"; export MEANWHILE_AT=question MEANWHILE=busy; back restore; want 'another script is at work when restore gets its yes: restore puts nothing back' "$? $(state)" "1 $NEW"; want 'and its last line says to wait for that one' "$(tail -1 "$W/out")" "$wait_for"
 fresh; update; for x in restor -h now; do back "$x"; want "back-server $x" $? 1; want 'and nothing happened' "$(state)" "${NEW}trial"; done
 fresh; update; rm "${t:?}"; export SERVER_IMAGE=$L; back restore; want 'a variable of the shell does not count' "$(state)" "${OLD}waits"
+fresh; update; rm "${t:?}"; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; back restore; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(state) $(cat "$W/shell" 2> /dev/null | tr '\n' ' ')" "${OLD}waits "
 
 fi
 if only replace; then
@@ -614,6 +629,7 @@ for x in 9 10; do fresh; export SICK=1 CALLS=$x FROM_ASK=3; swap yes engine "$F"
 again; unset SICK FROM_ASK; swap yes engine "$E"; want 'and then what it says' "$? $(engine)" '0 r/e r/e'
 fresh; export FAIL='compose up'; swap yes engine "$F"; want 'nothing starts' $? 1; has 'the log is named, and then the way back' "$W/out" "The reason is in the lines above or in: docker compose logs engine   Put it right, then: ./replace engine $E"
 fresh; export ENGINE_IMAGE=$L; swap yes engine "$F"; want 'a variable of the shell does not count' "$(engine)" 'r/f r/f'
+fresh; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; swap yes engine "$F"; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(engine) $(cat "$W/shell" 2> /dev/null | tr '\n' ' ')" 'r/f r/f '
 fresh; swap yes phones "$I"; want 'the same for phones' "$? $(phones) $(engine)" '0 r/i r/i r/e r/e'; want 'it looks once more after 12 s' "$(cat "$W/slept")" 12; has 'and it says what that closes' "$W/out" 'This closes the connection of every desk phone. They connect again by themselves.'; has 'and which phones to try' "$W/out" "Let two phones outside the office call each other. If they do not hear each other: ./replace phones $H"
 swap yes phones "$H"; want 'and back' "$? $(phones)" '0 r/h r/h'
 fresh; swap yes web "$Q"; want 'the same for web' "$? $(of web) $(engine)" '0 r/q r/q r/e r/e'; has 'and it says what that closes' "$W/out" 'This closes every page that is open. It touches no call and no desk phone.'; has 'and what to try' "$W/out" "Open the pages and an app. If one of them does not open: ./replace web $P"
@@ -705,8 +721,9 @@ want 'nothing in it sets a health check, a time to end, an order between service
 want 'nothing in it is a setting for tests or for development' "$(grep -cE 'RUSTERISK_(TEST_|DEV_LISTEN|SITE_FILE)' "$f")" 0
 want 'no container has the folder of the scripts, the one of the copies or the socket of Docker' "$(grep -cE '^ *(source|file): (/|/etc|/etc/rusterisk|/run|/var/run|/var/lib/rusterisk|/var/lib/rusterisk/copies|.*docker\.sock)$' "$f")" 0
 want 'the server has the folder that the scripts copy the database from, and only reads the one with the file of a trial' "$(cat "$from/update-server" "$from/back-server" | grep -c '^top=/var/lib/rusterisk; data=\$top/server; copies=\$top/copies; trial=\$top/trial/trial$') $(as_written < "$f" | jq -c '.services.server.volumes | map(select(.target == "/data" or .target == "/trial") | [.source, .target, .read_only])' 2>&1)" '2 [["/var/lib/rusterisk/server","/data",null],["/var/lib/rusterisk/trial","/trial",true]]'
-want 'example.env names every line that the compose file reads, and no other' "$(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$from/example.env" | sort | tr '\n' ' ')" "$(grep -o '\${[A-Z_]*' "$f" | tr -d '${' | sort -u | tr '\n' ' ')"
-want 'and gives none of them a value' "$(grep -cvE '^(#.*|[A-Z_]+=)?$' "$from/example.env")" 0
+want 'example.env names every line that the compose file reads, and no other but the one for Compose itself' "$(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$from/example.env" | grep -vx COMPOSE_FILE | sort | tr '\n' ' ')" "$(grep -o '\${[A-Z_]*' "$f" | tr -d '${' | sort -u | tr '\n' ' ')"
+want 'and gives none of them a value' "$(grep -cvE '^(#.*|[A-Z_]+=|COMPOSE_FILE=compose\.yaml)?$' "$from/example.env")" 0
+want 'its one line with a value names the compose file, so that Compose reads no second one beside it' "$(grep -c '^COMPOSE_FILE=' "$from/example.env") $(grep -cx 'COMPOSE_FILE=compose.yaml' "$from/example.env")" '1 1'
 want 'the compose file at the top of the repository says that it is for development' "$(sed -n 1p "$here/../compose.yaml" | cut -c1-17) $(grep -c '^# The compose file of an installation is deploy/compose.yaml\.$' "$here/../compose.yaml")" '# For development 1'
 want 'the compose file says what the list has, and nothing else' "$(as_written < "$f" | list file)" ''
 # What the list finds, whatever it is: a key or a setting that it does not name, one that is missing, and one that differs.
