@@ -76,7 +76,7 @@ fn use_up(bench: &mut Bench, first: u64, from: &Caller) -> [Short; 1] {
 
 #[test]
 fn whoever_dials_again_and_again_hides_nobody() {
-    let stranger = Caller::Stranger;
+    let stranger = STRANGER;
     for (floods, calls) in [
         ((phone("101"), AT_HOME), (phone("102"), [192, 168, 1, 2])),
         // Somebody else has the password of this phone.
@@ -120,7 +120,7 @@ fn whoever_dials_again_and_again_hides_nobody() {
 /// written at once. The entry about the last call comes later, and says when that call was.
 #[test]
 fn an_entry_that_is_written_later_says_when_the_call_was() {
-    for (from, at_once) in [(phone("101"), WHOLE), (Caller::Stranger, 5)] {
+    for (from, at_once) in [(phone("101"), WHOLE), (STRANGER, 5)] {
         let mut bench = Bench::new();
         let mut written = Vec::new();
         let last = at_once + 2;
@@ -212,6 +212,30 @@ fn signing_in_elsewhere_changes_no_count() {
     let out = entries(&bench.handle(Input::Stop));
     let elsewhere = record_of(theirs(3000));
     assert_eq!(out, [(here, more, 0), (elsewhere, 1000 - WHOLE as u32, 0)]);
+}
+
+/// Those that signalling could not take count like all others.
+#[test]
+fn a_call_that_was_not_taken_counts_where_it_comes_from() {
+    let not_taken = |bench: &mut Bench, n, address: [u8; 4]| {
+        let out = bench.signal(SignalEvent::InVain {
+            record: record_of(theirs(n)),
+            from: phone("101"),
+            address: address.into(),
+            is_at_home: address != SOMEWHERE,
+            dialled: Dialled::parse("000").unwrap(),
+            count: 1,
+        });
+        entries(&out)
+    };
+    for (here, there) in [(AT_HOME, SOMEWHERE), (SOMEWHERE, AT_HOME)] {
+        let mut bench = Bench::new();
+        for n in 1..=WHOLE {
+            assert_eq!(dial(&mut bench, n, &phone("101"), here), whole(n));
+        }
+        assert_eq!(not_taken(&mut bench, 101, here), []);
+        assert_eq!(not_taken(&mut bench, 102, there), whole(102));
+    }
 }
 
 #[test]

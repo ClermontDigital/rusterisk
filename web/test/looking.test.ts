@@ -133,6 +133,10 @@ test("a refusal is an alarm as soon as the last good news is old", async (t) => 
     assert.ok(page.says(NONE), refusal.code);
     const seconds = steps / 2;
     assert.ok(seconds >= 18 && seconds < 20, `${refusal.code}: after ${seconds} seconds`);
+    // The page does not leave people with the alarm for as long as the server asks it to wait.
+    answer = WELL;
+    for (let steps = 0; steps < 32; steps += 1) await half();
+    assert.ok(!page.says(ALARM) && !page.says(NONE), `${refusal.code}: 16 seconds later`);
   }
 });
 
