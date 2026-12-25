@@ -8,6 +8,7 @@ mod home;
 mod hostile;
 mod log;
 mod odd;
+mod places;
 mod ports;
 mod registering;
 mod rounds;
