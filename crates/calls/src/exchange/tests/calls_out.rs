@@ -465,6 +465,209 @@ fn a_line_that_has_rung_has_the_call() {
     }
 }
 
+// What a line plays before anybody answers.
+
+fn plays(what: &str) -> SignalEvent {
+    let (leg, early) = (B, Some(sdp(what)));
+    SignalEvent::Rings { leg, early }
+}
+
+fn looks_at(what: &str) -> [Output; 1] {
+    let (leg, id, sdp) = (B, U0, sdp(what));
+    [Output::Sound(SoundOrder::TakeAnswer { leg, id, sdp })]
+}
+
+fn makes_reply() -> [Output; 1] {
+    let (leg, id, like) = (A, T0, Some(B));
+    [Output::Sound(SoundOrder::MakeAnswer { leg, id, like })]
+}
+
+/// The caller hears the line, and has been told nothing else.
+fn hears_the_line() -> [Output; 2] {
+    let early = Some(sdp("ours"));
+    [
+        Output::Sound(SoundOrder::Join { a: A, b: B }),
+        Output::Signal(SignalOrder::Progress { leg: A, early }),
+    ]
+}
+
+impl Bench {
+    /// The line says where its sound is, and sound can use it.
+    fn is_heard(&mut self, what: &str) {
+        assert_eq!(self.signal(plays(what)), looks_at(what));
+        let (leg, id) = (B, U0);
+        assert_eq!(self.sound(SoundEvent::Agreed { leg, id }), makes_reply());
+        assert_eq!(self.ours(A, T0), hears_the_line());
+    }
+
+    fn is_useless(&mut self) -> Vec<Output> {
+        let (leg, id, why) = (B, U0, Unusable::NoCommonCodec);
+        self.sound(SoundEvent::Unusable { leg, id, why })
+    }
+
+    fn is_agreed(&mut self) -> Vec<Output> {
+        self.sound(SoundEvent::Agreed { leg: B, id: U0 })
+    }
+}
+
+/// Many providers say in words why nobody can be reached, and refuse only after that. Whoever has
+/// heard it gets the same reason as without it, and no other line plays it again.
+#[test]
+fn the_caller_hears_what_a_line_says_before_it_refuses() {
+    for rings_first in [false, true] {
+        let mut bench = Bench::for_calls_out(open_site(2));
+        bench.dials_out(DIALLED);
+        if rings_first {
+            assert_eq!(bench.signal(rings(B)), ring_back());
+        }
+        bench.is_heard("nobody has this number");
+        assert_eq!(bench.wait(20), []);
+        let out = bench.refuses_with(404, Refusal::NotFound);
+        assert_eq!(bench.record(&out).3, Cause::NotFound);
+        assert!(bench.is_empty());
+        assert_eq!(bench.used(&Budget::Site), 0);
+    }
+}
+
+/// With the answer, sound looks at everything once more, because the line can say something else in
+/// it. The minutes only begin then.
+#[test]
+fn a_line_that_was_heard_before_it_answers_has_the_call() {
+    for says_it_again in [false, true] {
+        let mut bench = Bench::for_calls_out(open_site(2));
+        bench.dials_out(DIALLED);
+        bench.is_heard("their tone");
+        assert_eq!(bench.used(&Budget::Site), 0);
+        let answer = says_it_again.then(|| sdp("their tone"));
+        let out = bench.signal(SignalEvent::Answered {
+            leg: B,
+            sdp: answer,
+        });
+        assert_eq!(
+            orders(out),
+            [looks_at("their tone"), makes_reply()].concat()
+        );
+        assert_eq!(bench.is_agreed(), []);
+        let out = orders(bench.ours(A, T0));
+        let (leg, shown, sdp) = (A, None, sdp("ours"));
+        let expected = [
+            Output::Sound(SoundOrder::Join { a: A, b: B }),
+            Output::Signal(SignalOrder::Answer { leg, shown, sdp }),
+        ];
+        assert_eq!(out, expected);
+        assert_eq!(bench.used(&Budget::Site), 2);
+        let out = bench.gone(A, Gone::HungUp);
+        assert_eq!(bench.record(&out).3, Cause::HungUp);
+    }
+}
+
+/// Whatever sound has not looked at yet when the line answers.
+#[test]
+fn a_line_can_answer_before_the_caller_hears_it() {
+    // Nothing yet.
+    let mut bench = Bench::for_calls_out(open_site(2));
+    bench.dials_out(DIALLED);
+    bench.signal(plays("their tone"));
+    bench.answer(B);
+    assert_eq!(bench.is_agreed(), []);
+    assert_eq!(bench.is_agreed(), []);
+    assert_eq!(bench.ours(A, T0).len(), 3);
+    assert!(bench.exchange.calls.values().all(Call::is_joined));
+
+    // The first reply is made from what the line said before, so it does not count.
+    let mut bench = Bench::for_calls_out(open_site(2));
+    bench.dials_out(DIALLED);
+    bench.signal(plays("their tone"));
+    bench.is_agreed();
+    bench.answer(B);
+    assert_eq!(bench.ours(A, T0), []);
+    assert_eq!(bench.is_agreed(), []);
+    assert_eq!(bench.ours(A, T0).len(), 3);
+    assert!(bench.exchange.calls.values().all(Call::is_joined));
+
+    // What it said before was of no use, and the answer is.
+    let mut bench = Bench::for_calls_out(open_site(2));
+    bench.dials_out(DIALLED);
+    bench.signal(plays("their tone"));
+    bench.answer(B);
+    assert_eq!(bench.is_useless(), []);
+    assert_eq!(bench.is_agreed(), []);
+    assert_eq!(bench.ours(A, T0).len(), 3);
+    assert!(bench.exchange.calls.values().all(Call::is_joined));
+
+    // And the other way round. Somebody was there, so no other line is called.
+    let mut bench = Bench::for_calls_out(open_site(2));
+    bench.dials_out(DIALLED);
+    bench.signal(plays("their tone"));
+    bench.answer(B);
+    assert_eq!(bench.is_agreed(), []);
+    let out = bench.is_useless();
+    assert_eq!(bench.record(&out).3, Cause::NoCodec);
+    assert!(bench.is_empty());
+}
+
+/// It may still answer with something that can be used, and until then it rings.
+#[test]
+fn a_line_that_plays_something_useless_rings() {
+    let mut bench = Bench::for_calls_out(open_site(2));
+    bench.dials_out(DIALLED);
+    assert_eq!(bench.signal(plays("a film")), looks_at("a film"));
+    assert_eq!(bench.is_useless(), ring_back());
+    // It is said only once.
+    assert_eq!(bench.signal(plays("a play")), looks_at("a play"));
+    assert_eq!(bench.is_useless(), []);
+    bench.is_heard("their tone");
+    bench.answer(B);
+    bench.is_agreed();
+    assert_eq!(bench.ours(A, T0).len(), 3);
+}
+
+/// Then the phone makes the tone itself. If the line has more to say, that is heard again.
+#[test]
+fn a_line_that_was_heard_can_ring_without_sound() {
+    let mut bench = Bench::for_calls_out(open_site(1));
+    bench.dials_out(DIALLED);
+    bench.is_heard("please wait");
+    assert_eq!(bench.signal(rings(B)), ring_back());
+    bench.is_heard("please wait");
+    bench.is_heard("nobody answers");
+}
+
+/// The time is the one for a line that has replied.
+#[test]
+fn a_line_that_only_plays_something_is_given_up_in_the_end() {
+    let mut bench = Bench::for_calls_out(open_site(2));
+    bench.dials_out(DIALLED);
+    bench.is_heard("their music");
+    let most = limits::OUTSIDE_RINGS.as_secs();
+    assert_eq!(bench.wait(most - 1), []);
+    let out = bench.wait(1);
+    assert_eq!(bench.record(&out).3, Cause::NoAnswer);
+    assert!(bench.is_empty());
+}
+
+/// It gets our offer with the answer, so before that there is nothing to agree on.
+#[test]
+fn a_caller_without_an_offer_hears_only_that_it_rings() {
+    let mut bench = Bench::for_calls_out(open_site(1));
+    let (leg, from) = (A, caller());
+    bench.signal(SignalEvent::Called {
+        leg,
+        record: record_of(leg),
+        address: whence(&from, place("101", 1).address),
+        from,
+        is_at_home: true,
+        dialled: Dialled::parse(DIALLED).unwrap(),
+        unknown: None,
+        shown: None,
+        sdp: None,
+    });
+    bench.is_sent(A).unwrap();
+    assert_eq!(bench.signal(plays("their tone")), ring_back());
+    bench.signal(SignalEvent::Answered { leg: B, sdp: None });
+    assert_eq!(bench.ours(A, T0).len(), 3);
+}
+
 /// Somebody was there and pays for it, so nobody else is called.
 #[test]
 fn after_an_answer_that_is_of_no_use_the_call_ends() {

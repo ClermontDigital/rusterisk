@@ -70,12 +70,16 @@ pub struct Call {
     ring_until: Duration,
     /// Why no phone has answered that has stopped ringing. The reason that says most.
     unanswered: Cause,
+    /// The last thing that the caller was told is that it rings.
     hears_ringing: bool,
     /// Has answered. The others go on ringing until the caller can be told, because the sound of
     /// this one may turn out to be of no use.
     first: Option<Called>,
     /// What the caller will be told, which sound makes for each `first`.
     reply: Reply,
+    /// How often sound was asked for that and has not said anything yet. Only the last one counts,
+    /// because it knows of everything that was said before.
+    asked: u32,
     /// The caller has been told, and the two phones are joined.
     is_joined: bool,
     ends: Duration,
@@ -102,6 +106,9 @@ struct Called {
     call: Option<CallId>,
     /// What it said about its sound while it rang.
     early: Option<Sdp>,
+    /// How often sound still has to say whether that can be used. Only for a line, because no phone
+    /// has anything to say before somebody answers.
+    looks: u32,
     /// What it said when it answered.
     answer: Option<Sdp>,
 }
@@ -110,6 +117,8 @@ struct Called {
 enum Reply {
     NotAsked,
     Asked,
+    /// So that the caller hears what this line plays before anybody answers.
+    Early(LegId),
     /// An offer for a caller who made none. The phone that it was made for has gone since, and
     /// sound makes only one in a round, so it is for the next one.
     Offer(Sdp),
@@ -138,6 +147,7 @@ impl Call {
             hears_ringing: false,
             first: None,
             reply: Reply::NotAsked,
+            asked: 0,
             is_joined: false,
             ends: Duration::ZERO,
         }
@@ -383,6 +393,7 @@ impl Call {
             },
             call: None,
             early: None,
+            looks: 0,
             answer: None,
         });
         self.dialling = Some(Dialling {
@@ -499,6 +510,7 @@ impl Call {
                 shown: self.shown.clone(),
                 call: Some(call),
                 early: None,
+                looks: 0,
                 answer: None,
             });
         }
@@ -544,25 +556,72 @@ impl Call {
         self.round(leg, office, |party, _, _| party.no_news(id))
     }
 
+    /// A line often plays its ringing tone itself, and it says in words why nobody can be reached.
+    /// So the caller hears a line before anybody has answered, if both can use the sound.
     pub fn rings(&mut self, leg: LegId, early: Option<Sdp>, office: &mut Office) -> Outcome {
-        if self.is_on_a_line(leg) {
+        let is_line = self.is_on_a_line(leg);
+        if is_line {
             self.trying(leg, office)?;
             self.dialling = None;
         }
-        if let Some(phone) = self.phone(leg) {
-            phone.early = early.or(phone.early.take());
-            if let Some(time) = self.ring_for.take() {
-                self.ring_until = office.now.saturating_add(time);
-            }
-            if !self.hears_ringing {
-                self.hears_ringing = true;
-                office.signal(SignalOrder::Progress {
-                    leg: self.caller.leg.id,
-                    early: None,
-                });
-            }
+        // A caller who has made no offer gets ours with the answer. And on a line it is not sure
+        // that somebody is there who wants to hear anything.
+        let can_hear = is_line && self.has_offered && self.is_confirmed;
+        let Some(phone) = self.phone(leg) else {
+            return Ok(());
+        };
+        let looks_at = early.clone().filter(|_| can_hear);
+        phone.early = early.or(phone.early.take());
+        phone.looks = phone.looks.saturating_add(looks_at.is_some().into());
+        if let Some(time) = self.ring_for.take() {
+            self.ring_until = office.now.saturating_add(time);
+        }
+        match looks_at {
+            Some(sdp) => office.sound(SoundOrder::TakeAnswer { leg, id: OURS, sdp }),
+            None => self.tell_that_it_rings(office),
         }
         Ok(())
+    }
+
+    fn tell_that_it_rings(&mut self, office: &mut Office) {
+        if !mem::replace(&mut self.hears_ringing, true) {
+            let (leg, early) = (self.caller.leg.id, None);
+            office.signal(SignalOrder::Progress { leg, early });
+        }
+    }
+
+    /// Sound can use what a line has said.
+    pub fn agreed(&mut self, leg: LegId, id: OfferId, office: &mut Office) {
+        if id == OURS && self.has_looked(leg) && self.rings_still(leg) {
+            self.reply = Reply::Early(leg);
+            self.ask_for_reply(leg, office);
+        }
+    }
+
+    /// Sound has looked at something that this line has said before anybody has answered.
+    fn has_looked(&mut self, leg: LegId) -> bool {
+        let mut called = self.ringing.iter_mut().chain(&mut self.first);
+        let Some(line) = called.find(|it| it.party.leg.id == leg && it.looks > 0) else {
+            return false;
+        };
+        line.looks = line.looks.saturating_sub(1);
+        true
+    }
+
+    fn rings_still(&self, leg: LegId) -> bool {
+        let mut ringing = self.ringing.iter();
+        ringing.any(|it| it.party.leg.id == leg && it.answer.is_none())
+    }
+
+    /// What it hears of its own has an end with that.
+    fn hears_line(&mut self, line: LegId, sdp: Sdp, office: &mut Office) {
+        if self.rings_still(line) {
+            let leg = self.caller.leg.id;
+            office.sound(SoundOrder::Join { a: leg, b: line });
+            let early = Some(sdp);
+            office.signal(SignalOrder::Progress { leg, early });
+            self.hears_ringing = false;
+        }
     }
 
     /// The first one wins, if its sound is of any use.
@@ -603,20 +662,34 @@ impl Call {
         if let Reply::Offer(sdp) = mem::replace(&mut self.reply, Reply::Asked) {
             return self.connect(sdp, None, office);
         }
+        self.ask_for_reply(like, office);
+        Ok(())
+    }
+
+    fn ask_for_reply(&mut self, like: LegId, office: &mut Office) {
+        self.asked = self.asked.saturating_add(1);
         let (leg, id, like) = (self.caller.leg.id, THEIRS, Some(like));
         office.sound(if self.has_offered {
             SoundOrder::MakeAnswer { leg, id, like }
         } else {
             SoundOrder::MakeOffer { leg, id, like }
         });
-        Ok(())
     }
 
     fn can_reply(&mut self, sdp: Sdp, office: &mut Office) -> Outcome {
-        if !matches!(self.reply, Reply::Asked) {
+        self.asked = self.asked.saturating_sub(1);
+        if self.asked > 0 {
             return Ok(());
         }
-        self.reply = Reply::NotAsked;
+        match self.reply {
+            Reply::Asked => self.reply = Reply::NotAsked,
+            Reply::Early(line) => {
+                self.reply = Reply::NotAsked;
+                self.hears_line(line, sdp, office);
+                return Ok(());
+            }
+            Reply::NotAsked | Reply::Offer(_) => return Ok(()),
+        }
         if self.first.is_some() {
             return self.connect(sdp, Some(OURS), office);
         }
@@ -817,6 +890,13 @@ impl Call {
     /// still counts.
     pub fn unusable(&mut self, leg: LegId, id: OfferId, office: &mut Office) -> Outcome {
         if !self.is_joined {
+            // It has not answered, or not with this. So it goes on, only not to be heard.
+            if id == OURS && self.has_looked(leg) {
+                if self.rings_still(leg) {
+                    self.tell_that_it_rings(office);
+                }
+                return Ok(());
+            }
             return self.lost(leg, Cause::NoCodec, office);
         }
         if let Some(party) = self.party(leg) {

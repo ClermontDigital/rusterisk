@@ -145,7 +145,8 @@ pub enum SignalEvent {
     Trying {
         leg: LegId,
     },
-    /// Comes the first time that it rings, and again with each new sound.
+    /// Comes the first time that it rings, again with each new sound, and after a sound also if it
+    /// says that it rings and has none.
     Rings {
         leg: LegId,
         early: Option<Sdp>,
