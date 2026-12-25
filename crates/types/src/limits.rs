@@ -126,6 +126,10 @@ pub const STRANGER_LEGS_WITHOUT_LIST: usize = 22;
 /// New calls: for a device, twice, and for all strangers.
 pub const EMERGENCY_DIALS_PER_SECOND: usize = 20;
 pub const DIALS_PER_SECOND_OF_STRANGER: usize = 2;
+/// One of a stranger who has had one within `STRANGER_IS_NEW_AFTER` counts only while there were
+/// fewer than this many of all strangers in that second. All 20 are for the others.
+pub const DIALS_PER_SECOND_OF_KNOWN_STRANGERS: usize = EMERGENCY_DIALS_PER_SECOND / 2;
+pub const STRANGER_IS_NEW_AFTER: Duration = Duration::from_secs(30);
 /// How many strangers are counted one by one, on local networks and over TLS each. The exchange and
 /// signalling both have such a table. If it is full, whoever has a place keeps it, a new one counts
 /// only together with all others, and nobody loses a call. Estimated, not measured: about 0.7 KB
