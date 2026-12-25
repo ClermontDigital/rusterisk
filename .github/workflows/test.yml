@@ -612,7 +612,8 @@ jobs:
   host:
     name: Scripts for the host
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # It has needed 13.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -626,6 +627,7 @@ jobs:
       # A number that changes means that somebody has taken a check out or put one in. The number
       # changes with it, so that whoever reads the change sees it.
       - name: Every way through them, with stand-ins for docker
+        if: ${{ !cancelled() }}
         run: |
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
