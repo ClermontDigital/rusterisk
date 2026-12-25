@@ -858,14 +858,17 @@ impl Leg {
     /// Of somebody without a sign-in nobody can see whether they have begun anew, so there 481 is
     /// enough, and so it is for a line in a call for help. It ends no call by itself.
     ///
-    /// A question outside of the call names none, so there 481 is a reply like every other one.
+    /// Before our yes the phone may not know the call yet, and the question names none. So there it
+    /// has to have been away as well.
     fn is_forgotten(&self, code: u16) -> bool {
         let is_enough = match &self.peer {
-            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => true,
+            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => {
+                self.was_away || !self.is_asked_outside
+            }
             Caller::Trunk(_) => self.id.lane == Lane::Emergency,
             Caller::Device(_) => self.has_begun_anew && self.was_away,
         };
-        code == 481 && is_enough && !self.is_asked_outside
+        code == 481 && is_enough
     }
 
     /// What it means that the phone has not replied to our question.
