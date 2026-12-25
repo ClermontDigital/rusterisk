@@ -964,19 +964,25 @@ fn nothing_can_be_signed_in_the_name_of_a_page() {
                 page.invite(&mut world, number);
                 answers.push(world.got(BEN_AT));
             }
-            world.no_event();
-            answers
+            (answers, world.event())
         });
         let lines = lines.lock().unwrap().clone();
         (answers, lines)
     };
     // An empty password, an empty digest, and the digest of an empty text.
     for digest in [None, Some(""), Some("d41d8cd98f00b204e9800998ecf8427e")] {
-        let (answers, lines) = tries(with_a_page(), digest);
+        let ((answers, event), lines) = tries(with_a_page(), digest);
         let codes: Vec<&str> = answers.iter().flatten().map(Got::what).collect();
-        // Ten before the brake, one after it, and the one for the call for help.
-        assert_eq!(codes, ["401"; 12]);
+        // Ten before the brake, and one after it. The call for help is one of a stranger.
+        assert_eq!(codes[..11], ["401"; 11]);
+        assert_eq!(codes[11..], ["100"]);
+        let SignalEvent::Called { from, .. } = &event else {
+            panic!("{event:?}");
+        };
+        let nobody = types::Caller::Stranger(types::WayIn::LocalNetwork);
+        assert_eq!(*from, nobody);
         assert_eq!(lines.len(), 1, "{lines:?}");
+        let answers = (answers, event);
         // A device that does not exist gets the same, byte for byte, and the log calls it the same.
         assert_eq!(tries(site(PEOPLE), digest), (answers, lines));
     }

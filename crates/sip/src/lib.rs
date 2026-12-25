@@ -4,8 +4,10 @@
 //! threads. `crates/engine` gives it those.
 //!
 //! A packet passes `gate`, then `message` reads it, and only a phone that has shown its password can
-//! begin something that is kept (`transaction`, `leg`).
+//! begin something that is kept (`transaction`, `leg`). For a call for help it is enough to answer a
+//! challenge, and `dials` says how often that is.
 
+mod answers;
 mod asking;
 mod auth;
 mod complaints;
@@ -41,6 +43,7 @@ use types::{
 };
 
 use crate::{
+    answers::Answer,
     asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
     complaints::{Complaints, Strangers, clean, short},
@@ -137,6 +140,8 @@ pub struct Settings {
     pub public: Option<IpAddr>,
     /// Where desk phones may be.
     pub local: Vec<Net>,
+    /// Whether a phone there can call for help without a sign-in. Until there is a whole site, it
+    /// can in any case.
     pub emergency_without_sign_in: bool,
 }
 
@@ -161,6 +166,13 @@ struct Begun {
     packets: usize,
     events: usize,
     close: usize,
+}
+
+/// Who has sent a request.
+enum Sender {
+    Device(DeviceId),
+    /// It has not signed in and calls for help, from where a phone can be.
+    Stranger(Answer),
 }
 
 pub struct Sip {
@@ -189,6 +201,8 @@ pub struct Sip {
     breaks: Complaints,
     cannot_call: Complaints,
     refuses_ordinary: bool,
+    /// Whether the site is only what was left of one. Its revision is 0 then.
+    is_rest: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
 }
@@ -219,6 +233,7 @@ impl Sip {
             breaks: Complaints::default(),
             cannot_call: Complaints::default(),
             refuses_ordinary: false,
+            is_rest: site.revision == 0,
             made: 0,
             settings,
             site,
@@ -521,6 +536,7 @@ impl Sip {
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
         let devices = self.auth.set_site(&site);
+        self.is_rest = site.revision == 0;
         self.gate.set_lines(&site.trunks);
         lines::tell_who_waits(&site.trunks);
         self.site = Arc::clone(&site);
@@ -585,6 +601,12 @@ impl Sip {
         let mut open: Vec<LegId> = open.map(|leg| leg.id).collect();
         open.sort_by_key(|leg| leg.lane);
         open
+    }
+
+    /// Whether phones on local networks can call for help without a sign-in, although the settings
+    /// say that they cannot. That is so until there is a whole site.
+    pub fn strangers_may_call_anyway(&self) -> bool {
+        self.is_rest && !self.settings.emergency_without_sign_in
     }
 
     /// Who has sent the most to where they may not send anything, and at least how many packets.
@@ -944,7 +966,26 @@ impl Sip {
         }
     }
 
-    /// `None` if the phone got a reply already, or gets none.
+    /// Asks for a signature. With a new challenge in place of a stale one, a phone tries again by
+    /// itself.
+    fn challenge(
+        &mut self,
+        now: Duration,
+        path: Path,
+        request: &Request,
+        is_stale: bool,
+        out: &mut Out,
+    ) {
+        let Some(remote) = path.remote() else { return };
+        let challenge = self.auth.challenge(now, remote.ip(), is_stale);
+        let echo = &request.echo;
+        let draft = echo.reply(401, &self.auth.tag(echo));
+        let draft = draft.header("WWW-Authenticate", challenge);
+        reply_to_stranger(path, echo, draft, out);
+    }
+
+    /// `None` if the phone got a reply already, or gets none. Only a call for help can come from a
+    /// stranger.
     fn sign_in(
         &mut self,
         now: Duration,
@@ -952,63 +993,70 @@ impl Sip {
         request: &Request,
         is_emergency: bool,
         out: &mut Out,
-    ) -> Option<(DeviceId, Where)> {
+    ) -> Option<(Sender, Where)> {
         let (remote, address) = (path.remote()?, path.address()?);
         let echo = &request.echo;
         // A call for help is worth a try, whatever else the phone wants from it.
         let refusal = self.wants_too_much(request).filter(|_| !is_emergency);
-        let draft = match refusal {
-            Some(draft) => {
-                let required = request.headers.all(Name::Require).next();
-                let required = clean(required.unwrap_or_default(), 40);
-                self.unreadable(now, path, &format!("it requires {required}"));
-                draft
+        if let Some(draft) = refusal {
+            let required = request.headers.all(Name::Require).next();
+            let required = clean(required.unwrap_or_default(), 40);
+            self.unreadable(now, path, &format!("it requires {required}"));
+            reply_to_stranger(path, echo, draft, out);
+            return None;
+        }
+        let why = match self.auth.check(now, remote.ip(), request, is_emergency) {
+            Ok(device) => {
+                self.registrar.heard(now, &device, path, out);
+                return Some((Sender::Device(device), address));
             }
-            None => match self.auth.check(now, remote.ip(), request, is_emergency) {
-                Ok(device) => {
-                    self.registrar.heard(now, &device, path, out);
-                    return Some((device, address));
-                }
-                Err(NotSignedIn::TooOften) => return None,
-                Err(NotSignedIn::NoList) => {
-                    if is_emergency && let Some(unsaid) = self.not_taken.add(now) {
-                        let address = display(remote.ip());
-                        error!(
-                            unsaid,
-                            address,
-                            "a call to emergency services was not taken: the engine knows of no \
-                             phone that may sign in"
-                        );
-                    }
-                    if let Some(unsaid) = self.no_list.add(now) {
-                        error!(
-                            unsaid,
-                            "nobody can sign in, because the engine knows of no phone that may"
-                        );
-                    }
-                    // After a refusal some phones wait for 20 minutes. Without a reply they ask
-                    // again soon, and once there is a list, that signs them in.
-                    if request.method == Method::Register {
-                        return None;
-                    }
-                    echo.reply(503, &self.auth.tag(echo))
-                }
-                Err(why) => {
-                    let is_stale = why == NotSignedIn::Stale;
-                    let challenge = self.auth.challenge(now, remote.ip(), is_stale);
-                    if request.method == Method::Register
-                        && let Some(device) = registrar::named(request)
-                    {
-                        let (call_id, cseq) = (&request.call_id, request.cseq);
-                        self.homes.asked(&device, address, call_id, cseq);
-                    }
-                    let draft = echo.reply(401, &self.auth.tag(echo));
-                    draft.header("WWW-Authenticate", challenge)
-                }
-            },
+            Err(why) => why,
         };
-        reply_to_stranger(path, echo, draft, out);
+        match why {
+            NotSignedIn::TooOften => {}
+            NotSignedIn::Wrong(answer) | NotSignedIn::NoList(answer)
+                if is_emergency && self.gate.may_be_a_phone(remote.ip()) =>
+            {
+                return Some((Sender::Stranger(answer), address));
+            }
+            NotSignedIn::NoList(_) => {
+                if is_emergency && let Some(unsaid) = self.not_taken.add(now) {
+                    let address = display(remote.ip());
+                    error!(
+                        unsaid,
+                        address,
+                        "a call to emergency services was not taken: the engine knows of no phone \
+                         that may sign in"
+                    );
+                }
+                if let Some(unsaid) = self.no_list.add(now) {
+                    error!(
+                        unsaid,
+                        "nobody can sign in, because the engine knows of no phone that may"
+                    );
+                }
+                // After a refusal some phones wait for 20 minutes. Without a reply they ask again
+                // soon, and once there is a list, that signs them in.
+                if request.method != Method::Register {
+                    self.reply(503, path, request, out);
+                }
+            }
+            NotSignedIn::Unproven | NotSignedIn::Stale | NotSignedIn::Wrong(_) => {
+                if request.method == Method::Register
+                    && let Some(device) = registrar::named(request)
+                {
+                    let (call_id, cseq) = (&request.call_id, request.cseq);
+                    self.homes.asked(&device, address, call_id, cseq);
+                }
+                self.challenge(now, path, request, why == NotSignedIn::Stale, out);
+            }
+        }
         None
+    }
+
+    /// Whether a phone on a local network can call for help without a sign-in.
+    fn strangers_may_call(&self) -> bool {
+        self.settings.emergency_without_sign_in || self.strangers_may_call_anyway()
     }
 
     fn register(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
@@ -1017,7 +1065,8 @@ impl Sip {
             out.packets.push((path, reply.to_vec()));
             return;
         }
-        let Some((device, address)) = self.sign_in(now, path, request, false, out) else {
+        let sender = self.sign_in(now, path, request, false, out);
+        let Some((Sender::Device(device), address)) = sender else {
             return;
         };
         if !self.auth.may_ask(now, &device, Wish::Ordinary) {
@@ -1118,31 +1167,43 @@ impl Sip {
         let no = leg::code_for(Cause::Broken, lane);
         self.reply(no, path, request, &mut instead);
         self.begin_with(None, instead, out);
-        let Some((device, address)) = self.sign_in(now, path, request, is_emergency, out) else {
+        let Some((sender, address)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
         // That a phone is back is said only once, so it is said also if its call breaks.
         if let Some(begun) = &mut self.begun {
             begun.events = out.events.len();
         }
-        self.homes.saw(now, &device, address, None);
-        // Far more than a person can dial.
-        if !is_emergency && !self.auth.may_ask(now, &device, Wish::Ordinary) {
-            self.reply(500, path, request, out);
-            return;
-        }
+        let (from, is_at_home, answer) = match sender {
+            Sender::Device(device) => {
+                self.homes.saw(now, &device, address, None);
+                // Far more than a person can dial.
+                if !is_emergency && !self.auth.may_ask(now, &device, Wish::Ordinary) {
+                    self.reply(500, path, request, out);
+                    return;
+                }
+                let is_at_home = self.is_at_home(&device, address);
+                (Caller::Device(device), is_at_home, None)
+            }
+            Sender::Stranger(answer) => {
+                (Caller::Stranger(WayIn::LocalNetwork), false, Some(answer))
+            }
+        };
         let id = LegId {
             maker: Maker::Signalling,
             lane,
             n: self.next(),
         };
-        let is_at_home = self.is_at_home(&device, address);
-        let from = Caller::Device(device);
         let peer = from.clone();
         let whose = Whose::new(&from, address, is_at_home).filter(|_| is_emergency);
         let record = RecordId::generate(&mut *self.random);
-        let dial = whose.as_ref().map(|whose| self.dials.take(now, whose));
+        let dial = whose.as_ref();
+        let dial = dial.map(|whose| self.dials.take(now, whose, answer));
         let dial = dial.unwrap_or(Dial::Taken);
+        if dial == Dial::Again {
+            self.challenge(now, path, request, true, out);
+            return;
+        }
         // The exchange writes down each call for help, also one that has to be refused here.
         let in_vain = whose.clone().zip(dialled.clone());
         let in_vain = in_vain.map(|(whose, dialled)| InVain {
@@ -1160,10 +1221,18 @@ impl Sip {
         if let Some(begun) = &mut self.begun {
             begun.in_vain = in_vain.clone().map(|call| (now, call));
         }
-        if dial != Dial::Taken {
-            self.reply(503, path, request, out);
+        // The limits come first, so that the record stays short also for calls that nobody may make.
+        let may_call = answer.is_none() || self.strangers_may_call();
+        if dial != Dial::Taken || !may_call {
+            let why = if may_call {
+                self.reply(503, path, request, out);
+                "there are too many within a second"
+            } else {
+                self.challenge(now, path, request, false, out);
+                "it was not signed, and the settings want that"
+            };
             if let Some(call) = in_vain {
-                self.in_vain(now, "there are too many within a second", call, out);
+                self.in_vain(now, why, call, out);
             }
             return;
         }
