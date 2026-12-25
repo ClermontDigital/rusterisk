@@ -10,9 +10,9 @@ import {
   isUnderstood,
   NUMBER,
   smallProblem,
-  THEN,
   triesAgain,
   usesAllChanges,
+  wholeRow,
 } from "./engine.ts";
 import { apart } from "./extensions.ts";
 import { shownNumber } from "./our-numbers.ts";
@@ -467,7 +467,7 @@ function rows(id: "problems" | "small-problems", all: Problem[], text: string): 
 
 function someOf(all: Problem[]): string {
   if (all.every(({ row }) => row.startsWith(NUMBER))) return "Some numbers";
-  const hasGroup = all.some(({ row }) => row.replace(THEN, "").startsWith(GROUP));
+  const hasGroup = all.some(({ row }) => wholeRow(row).startsWith(GROUP));
   return hasGroup ? "Some extensions, groups or phones" : "Some extensions or phones";
 }
 
@@ -491,7 +491,7 @@ const ROWS: Record<string, string> = { device: "The phone", trunk: "The phone li
  */
 function rowName(row: string): string {
   if (hasNoNumber(row)) return "An extension whose number is not known";
-  const [kind = "", ...name] = row.replace(THEN, "").split(" ");
+  const [kind = "", ...name] = wholeRow(row).split(" ");
   if (row.startsWith(NUMBER)) return `Number ${shownNumber(name.join(" "))}`;
   return [ROWS[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1), ...name].join(" ");
 }

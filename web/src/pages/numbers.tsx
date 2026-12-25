@@ -4,6 +4,7 @@ import { api, type OurNumber, type PhoneLine } from "../api.ts";
 import type { Places } from "../groups.ts";
 import { AT_ONCE, goesTo, lineName, MOST_NUMBERS, searchNumbers } from "../numbers.ts";
 import { shownNumber } from "../our-numbers.ts";
+import { whoShows } from "../outside.ts";
 import { Button, Field, LoadState } from "../ui/form.tsx";
 import { useLoad } from "../ui/hooks.ts";
 import { Link, PageTitle } from "../ui/navigation.tsx";
@@ -197,6 +198,7 @@ interface RowProps {
 function NumberRow({ number, lines, places, isChosen, onChoose, onOpen }: RowProps) {
   const shown = shownNumber(number.number);
   const where = lineName(number.line, lines);
+  const shows = whoShows(number, places.extensions);
   const what = (
     <>
       {shown}
@@ -225,6 +227,7 @@ function NumberRow({ number, lines, places, isChosen, onChoose, onOpen }: RowPro
         <p>Calls go {goesTo(number.target, places)}.</p>
         {number.is_main && <p>It is the main number of {where}.</p>}
         {!number.is_main && lines.length > 1 && <p>It is on {where}.</p>}
+        {shows !== null && <p>{shows}</p>}
       </div>
       {isChosen === null && onOpen !== null && (
         <div className="buttons">

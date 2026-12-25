@@ -57,6 +57,8 @@ fn extension(n: u32, devices: Vec<Device>) -> Extension {
         name: DisplayName::parse("Reception").unwrap(),
         devices,
         takes_messages: true,
+        shows: None,
+        minutes_a_day: None,
         nearly_full: false,
         seconds: RingSeconds::default(),
         then: None,
@@ -894,7 +896,12 @@ fn nobody_gets_more_minutes_than_the_setting_allows() {
         most_minutes_a_day: Some(150),
         ..facts()
     };
-    let described = describe(database(), with_lines(), &facts);
+    let mut office = with_lines();
+    office.extensions[0].minutes_a_day = Some(151);
+    office.extensions[1].minutes_a_day = Some(0);
+    let described = describe(database(), office, &facts);
+    let minutes = described.site.extensions.iter().map(|it| it.minutes_a_day);
+    assert_eq!(minutes.collect::<Vec<_>>(), [Some(150), Some(0)]);
     let minutes = described.site.trunks.iter().map(|it| it.minutes_a_day);
     assert_eq!(minutes.collect::<Vec<_>>(), [150, 150]);
     let spending = described.site.spending.unwrap();
@@ -902,7 +909,12 @@ fn nobody_gets_more_minutes_than_the_setting_allows() {
     assert_eq!(minutes, (150, 100));
     assert_eq!(
         rows(&described.left_out),
-        ["line Reception", "line Sales", "limits"]
+        [
+            "line Reception",
+            "line Sales",
+            "limits",
+            "minutes of extension 101"
+        ]
     );
     let rule = "Has 150 minutes a day and not 300: RUSTERISK_MOST_MINUTES_A_DAY allows no more.";
     assert_eq!(&*described.left_out[0].rule, rule);
@@ -916,6 +928,65 @@ fn nobody_gets_more_minutes_than_the_setting_allows() {
     let spending = site.spending.unwrap();
     let minutes = (spending.minutes_a_day, spending.extension_minutes_a_day);
     assert_eq!((minutes, site.allowed), ((0, 0), Vec::new()));
+}
+
+/// Whatever is wrong with the number that an extension shows, its phones stay.
+#[test]
+fn a_number_that_nobody_can_see_is_left_out_alone() {
+    let shows = |numbers: [Option<&str>; 2]| {
+        let mut office = with_lines();
+        for (extension, number) in office.extensions.iter_mut().zip(numbers) {
+            extension.devices = vec![device(DeviceKind::Desk)];
+            extension.shows = number.map(|number| FullNumber::parse(number).unwrap());
+            extension.minutes_a_day = Some(60);
+        }
+        office
+    };
+    let shown = |described: &Described| {
+        let extensions = described.site.extensions.iter();
+        assert!(extensions.clone().all(|it| it.devices.len() == 1));
+        assert!(extensions.clone().all(|it| it.minutes_a_day == Some(60)));
+        let shown = extensions.map(|it| it.shows.as_ref().map(FullNumber::to_string));
+        shown.collect::<Vec<_>>()
+    };
+    let second = "+61755501235";
+    let both = || shows([Some(second), Some(OTHER)]);
+    let described = describe(database(), both(), &facts());
+    assert_eq!(described.left_out, []);
+    assert_eq!(shown(&described), [Some(second.into()), Some(OTHER.into())]);
+
+    // It is on no line, or its provider shows only the main number.
+    let gone = shows([Some("+61755501299"), Some(OTHER)]);
+    let mut nowhere = both();
+    nowhere.lines[0].provider.shown_in = ShownIn::Nowhere;
+    let mut no_line = both();
+    no_line.numbers[2].line = TrunkId(9);
+    for office in [gone, nowhere, no_line] {
+        let described = describe(database(), office, &facts());
+        assert_eq!(rows(&described.left_out), ["shown by extension 101"]);
+        assert_eq!(described.unusable, []);
+        assert_eq!(shown(&described), [None, Some(OTHER.into())]);
+    }
+
+    // An engine that does not like it says the same.
+    let mut described = describe(database(), both(), &facts());
+    let row = |n| refusal(&format!("shown by extension {}", extension_id(n)));
+    described.leave_out(&[row(102), row(109), refusal("shown by extension 102")]);
+    assert_eq!(rows(&described.left_out), ["shown by extension 102"]);
+    assert_eq!(shown(&described), [Some(second.into()), None]);
+
+    // Without lines there is nobody to show it to, and nothing to say about it.
+    let no_lines = Facts {
+        uses_lines: false,
+        ..facts()
+    };
+    let described = describe(database(), both(), &no_lines);
+    assert_eq!(described.left_out, []);
+    let extensions = described.site.extensions.iter();
+    let own: Vec<_> = extensions
+        .map(|it| (it.shows.clone(), it.minutes_a_day))
+        .collect();
+    assert_eq!(own, [(None, None), (None, None)]);
 }
 
 /// The rules count the routes. Without the first one, what is wrong with the second would look like

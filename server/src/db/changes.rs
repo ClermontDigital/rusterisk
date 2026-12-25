@@ -15,6 +15,7 @@ use super::{
     mail::insert_line_notice,
     numbers::{NewNumbers, NumbersChange, add_numbers, change_numbers, remove_numbers},
     offices::office,
+    outside::{Outside, Unseen, change_outside},
     routes::{Emergency, Routes, WhyNoRoute, change_callback},
     sent::ROUTE_REMOVED,
 };
@@ -60,6 +61,11 @@ pub enum Change {
     AddNumbers(NewNumbers),
     ChangeNumbers(NumbersChange),
     RemoveNumbers(Vec<FullNumber>),
+    /// What people see whom this extension calls, and for how long it can call them.
+    Outside {
+        extension: ExtensionNumber,
+        to: Outside,
+    },
 }
 
 /// What one has done, for the audit record and for the mail about it. All names are those of then.
@@ -68,12 +74,17 @@ pub struct Changed {
     pub action: Action,
     pub office: Option<(OfficeId, String)>,
     pub line: Option<LineIs>,
+    /// Its number and its name.
+    pub extension: Option<(String, String)>,
     /// The numbers that this is about, if they are not all of those on a line.
     pub numbers: Vec<String>,
     /// Only what is different now.
     pub fields: Vec<Field>,
-    /// How many extensions and phones can call outside with the first line, once it is used.
+    /// How many extensions and phones can call outside after this that could not before, once lines
+    /// are used.
     pub can_call_outside: Option<(i64, i64)>,
+    /// Whether an extension can call outside for longer.
+    pub has_more_minutes: bool,
     /// What it means for calls to emergency services, if anything.
     pub emergency: Option<Emergency>,
     pub made: Option<Made>,
@@ -135,6 +146,9 @@ pub enum What {
     SiteMinutesADay,
     ExtensionMinutesADay,
     Allowed,
+    Shows,
+    /// Of one extension.
+    OwnMinutesADay,
 }
 
 impl What {
@@ -166,6 +180,8 @@ impl What {
             Self::SiteMinutesADay => "site_minutes_a_day",
             Self::ExtensionMinutesADay => "extension_minutes_a_day",
             Self::Allowed => "allowed",
+            Self::Shows => "shows",
+            Self::OwnMinutesADay => "own_minutes_a_day",
         }
     }
 
@@ -199,6 +215,17 @@ impl What {
             Self::SiteMinutesADay => "Minutes a day for all calls to the outside",
             Self::ExtensionMinutesADay => "Minutes a day for one extension",
             Self::Allowed => "Kinds of numbers that can be called",
+            Self::Shows => "Number that people see who are called",
+            Self::OwnMinutesADay => "Minutes a day for calls to the outside",
+        }
+    }
+
+    /// What it means that there is nothing.
+    pub fn if_nothing(self) -> &'static str {
+        match self {
+            Self::Shows => "the main number of the line",
+            Self::OwnMinutesADay => "as many as everybody has",
+            _ => "not set",
         }
     }
 }
@@ -209,9 +236,11 @@ impl Changed {
             action,
             office: None,
             line: None,
+            extension: None,
             numbers: Vec::new(),
             fields: Vec::new(),
             can_call_outside: None,
+            has_more_minutes: false,
             emergency: None,
             made: None,
         }
@@ -286,15 +315,17 @@ impl DbError {
 }
 
 impl Change {
-    /// Makes it, unless an office would lose its last route to emergency services and nobody has
-    /// said that this is meant.
+    /// Makes it, unless an extension would show a number that nobody can see any more, or an office
+    /// would lose its last route to emergency services and nobody has said that this is meant.
     pub(super) async fn make(
         &self,
         connection: &mut SqliteConnection,
         given: &Given<'_>,
     ) -> Result<Changed, DbError> {
+        let unseen = Unseen::read(connection).await?;
         let before = Routes::read(connection).await?;
         let mut changed = self.make_alone(connection, given).await?;
+        unseen.may_become(Unseen::read(connection).await?)?;
         let after = Routes::read(connection).await?;
         changed.emergency = before.until(&after);
         let lost = changed.emergency.iter().flat_map(|it| &it.offices);
@@ -338,7 +369,8 @@ impl Change {
             | Self::Limits(_)
             | Self::AddNumbers(_)
             | Self::ChangeNumbers(_)
-            | Self::RemoveNumbers(_) => (WhyNoRoute::RouteRemoved, false),
+            | Self::RemoveNumbers(_)
+            | Self::Outside { .. } => (WhyNoRoute::RouteRemoved, false),
         }
     }
 
@@ -363,6 +395,9 @@ impl Change {
             Self::AddNumbers(new) => add_numbers(connection, given, new).await,
             Self::ChangeNumbers(to) => change_numbers(connection, to).await,
             Self::RemoveNumbers(numbers) => remove_numbers(connection, numbers).await,
+            Self::Outside { extension, to } => {
+                change_outside(connection, given, extension, to).await
+            }
         }
     }
 }

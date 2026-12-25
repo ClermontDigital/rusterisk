@@ -496,7 +496,54 @@ async fn about_numbers() -> Answers {
     let gone = json!({"numbers": both});
     let removed = confirmed(&test, &mut anna, "DELETE", NUMBERS, gone).await;
     entries.push(newest_entry(&test, &mut anna).await);
+
+    // The extension 101 shows a number of its own, and could call nobody for a while.
+    let add_again = add(&[number("07 5550 1235", None, &to("101"))]);
+    confirmed(&test, &mut anna, "POST", NUMBERS, add_again).await;
+    let outside = "/api/v1/extensions/101/outside";
+    let of = |shows: Value, minutes: Value| json!({"shows": shows, "minutes_a_day": minutes});
+    let shown = json!("+61755501235");
+    let mut about_outside = Vec::new();
+    for body in [
+        of(json!("+61755501299"), Value::Null),
+        of(Value::Null, json!(2001)),
+    ] {
+        let answer = anna.call(&test, "PUT", outside, body).await;
+        assert!(matches!(answer.status, 404 | 409), "{answer:?}");
+        about_outside.push(answer.json());
+    }
+    let nobody = of(shown.clone(), json!(0));
+    let put = confirmed(&test, &mut anna, "PUT", outside, nobody).await;
+    let mut calls_outside = vec![newest_entry(&test, &mut anna).await];
+    let hidden = json!({"numbers": [shown]});
+    for (method, path, body) in [
+        ("DELETE", NUMBERS, hidden),
+        ("PUT", outside, of(Value::Null, json!(90))),
+    ] {
+        let answer = anna.call(&test, method, path, body).await;
+        assert!(matches!(answer.status, 403 | 409), "{answer:?}");
+        about_outside.push(answer.json());
+    }
+    let shown_by = read(&test, &mut anna, "numbers").await;
+    let extensions = read(&test, &mut anna, "extensions").await;
+    confirmed(
+        &test,
+        &mut anna,
+        "PUT",
+        outside,
+        of(Value::Null, Value::Null),
+    )
+    .await;
+    calls_outside.push(newest_entry(&test, &mut anna).await);
     vec![
+        ("PUT extensions/101/outside", put),
+        ("GET numbers, one is shown", shown_by),
+        ("GET extensions, one shows a number", extensions),
+        ("errors about calls to the outside", about_outside.into()),
+        (
+            "audit entries of calls to the outside",
+            calls_outside.into(),
+        ),
         ("GET numbers", all),
         ("POST numbers", added),
         ("PATCH numbers", changed),

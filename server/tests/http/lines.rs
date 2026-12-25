@@ -890,6 +890,7 @@ async fn nobody_adds_a_line_without_the_settings_or_without_an_account() {
         ("DELETE", "/api/v1/lines/1/emergency"),
         ("PUT", "/api/v1/lines/order"),
         ("PUT", LIMITS),
+        ("PUT", "/api/v1/extensions/101/outside"),
     ] {
         let refused = test.admin(method, path, first()).await;
         assert_eq!(refused.refusal(), (403, json!({"code": "needs_account"})));

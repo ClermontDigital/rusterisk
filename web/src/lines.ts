@@ -381,6 +381,8 @@ export const FIELDS: Record<string, string> = {
   site_minutes_a_day: "Minutes a day for all calls to the outside",
   extension_minutes_a_day: "Minutes a day for one extension",
   allowed: "Kinds of numbers that can be called",
+  shows: "Number that people see who are called",
+  own_minutes_a_day: "Minutes a day for calls to the outside",
 };
 
 /** One field of a line, as people read it. */
@@ -450,7 +452,7 @@ function signInDifferences(
 /** What the record says about one field, in the words of these pages. */
 export function recorded(field: string, value: string | null): string {
   if (value === null) return "nothing";
-  if (field === "main_number") return shownNumber(value);
+  if (field === "main_number" || field === "shows") return shownNumber(value);
   if (field === "shown_in" || field === "sends") return inWords(field, value, []);
   const isAmount = /^[0-9]+$/.test(value) && field.endsWith("minutes_a_day");
   return isAmount ? count(Number(value)) : value;

@@ -217,6 +217,8 @@ mod tests {
                     "seconds",
                     "then_extension",
                     "then_group",
+                    "shows",
+                    "minutes_a_day",
                 ],
             ),
         ),

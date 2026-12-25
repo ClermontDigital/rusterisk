@@ -1,8 +1,6 @@
 // What is around every page once someone is signed in.
 
 import {
-  type ComponentType,
-  lazy,
   type MouseEvent,
   Suspense,
   useCallback,
@@ -17,7 +15,6 @@ import { notices } from "./notices.ts";
 import { ExtensionPage } from "./pages/extension.tsx";
 import { ExtensionsPage } from "./pages/extensions.tsx";
 import { GroupsPage } from "./pages/groups.tsx";
-import { NotLoadedPage } from "./pages/not-loaded.tsx";
 import { UnknownPage } from "./pages/unknown.tsx";
 import type { Route } from "./route.ts";
 import { SessionEnd } from "./session-end.tsx";
@@ -27,6 +24,7 @@ import { EmergencyWarning } from "./ui/emergency.tsx";
 import { FormError } from "./ui/form.tsx";
 import { useAction } from "./ui/hooks.ts";
 import { DoneIcon } from "./ui/icons.tsx";
+import { later } from "./ui/later.tsx";
 import { Link, usePath } from "./ui/navigation.tsx";
 import { Notices } from "./ui/notices.tsx";
 import type { Farewell } from "./visitor.tsx";
@@ -53,17 +51,6 @@ const PAGES = [
   { path: "/activity", label: "Activity", pages: ["activity"] },
   { path: "/account", label: "Account", pages: ["account"] },
 ];
-
-/** A page that is opened seldom comes only when somebody goes there. README.md says why. */
-function later<Props>(load: () => Promise<ComponentType<Props>>) {
-  return lazy(async () => {
-    try {
-      return { default: await load() };
-    } catch {
-      return { default: NotLoadedPage };
-    }
-  });
-}
 
 const AccountPage = later(async () => (await import("./pages/account.tsx")).AccountPage);
 const ActivityPage = later(async () => (await import("./pages/activity.tsx")).ActivityPage);

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { Suspense, useCallback, useState } from "react";
 
 import { api, type Device, type Extension } from "../api.ts";
 import { APPS } from "../engine.ts";
@@ -19,6 +19,7 @@ import { Button, FormError, LoadState, Submit } from "../ui/form.tsx";
 import { ChangeUnanswered } from "../ui/group-dialogs.tsx";
 import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
+import { later, PartNotLoaded } from "../ui/later.tsx";
 import { closeAndFocusTitle, Link, navigate, PageTitle } from "../ui/navigation.tsx";
 import { NewPerson } from "../ui/new-person-dialog.tsx";
 import { useOnce } from "../ui/once.tsx";
@@ -32,6 +33,8 @@ type Open =
   | { dialog: "pair" }
   | { dialog: "unanswered" }
   | { dialog: "remove"; device: Device };
+
+const OutsideOf = later(async () => (await import("./line-pages.tsx")).OutsideOf, PartNotLoaded);
 
 export function ExtensionPage({ number }: { number: string }) {
   const site = useSite();
@@ -157,6 +160,10 @@ export function ExtensionPage({ number }: { number: string }) {
       )}
 
       <VoicemailOf extension={extension} loaded={voicemail} />
+
+      <Suspense fallback={<p className="loading">Loading</p>}>
+        <OutsideOf extension={extension} onChanged={reload} />
+      </Suspense>
 
       {open?.dialog === "rename" && (
         <RenameExtension extension={extension} onChanged={reload} onClose={close} />
