@@ -151,6 +151,9 @@ pub fn unfit(site: &Site, message: &Got) -> Option<String> {
     ];
     const METHODS: [&str; 6] = ["INVITE", "ACK", "CANCEL", "BYE", "OPTIONS", "REGISTER"];
     let text = &message.text;
+    if message.what().starts_with(['5', '6']) {
+        return Some(format!("the code {}", message.what()));
+    }
     let (head, _) = text.split_once("\r\n\r\n").unwrap();
     let mut names = head.split("\r\n").skip(1).map(|line| {
         let (name, _) = line.split_once(": ").unwrap();
@@ -234,6 +237,11 @@ fn what_no_line_may_read() {
             "INVITE sip:0491570156@203.0.113.10",
             "SIP/2.0 200",
             "who is at our end",
+        ),
+        (
+            "INVITE sip:0491570156@203.0.113.10 SIP/2.0",
+            "SIP/2.0 503 No",
+            "the code 503",
         ),
         (">\r\nCall-ID", ">;tag=1\r\nCall-ID", "who is at our end"),
         (
@@ -1050,7 +1058,7 @@ fn a_leg_on_a_line_cannot_be_called_twice() {
 // Who is heard on the port of a line.
 
 /// Another line of the same provider.
-fn second() -> Trunk {
+pub fn second() -> Trunk {
     Trunk {
         id: TrunkId(3),
         our_port: 5064,
@@ -1144,12 +1152,20 @@ fn strangers_on_the_port_of_a_line_have_their_own_place_in_the_log() {
 }
 
 #[test]
-fn nobody_begins_a_call_on_a_line_and_nobody_signs_in_there() {
-    let codes = [Some("480"), Some("480"), None, Some("200"), Some("481")];
+fn nobody_calls_for_help_on_a_line_and_nobody_signs_in_there() {
+    let codes = [Some("100"), Some("100"), None, Some("200"), Some("481")];
     let mut world = world(vec![line(), adapter()]);
     let mut phone = Phone::anna();
     phone.register(&mut world);
-    for at in [PROVIDER, ADAPTER] {
+    // An ordinary call from whoever is at the other end of this line, whatever is written in it.
+    let comes_in = |world: &mut World, line: u32| {
+        let SignalEvent::Called { leg, from, .. } = world.event() else {
+            panic!("no call");
+        };
+        assert_eq!(from, types::Caller::Trunk(TrunkId(line)));
+        assert_eq!(leg.lane, Lane::Ordinary);
+    };
+    for (at, id) in [(PROVIDER, 1), (ADAPTER, 2)] {
         let lines = Lines::default();
         with_log(&lines, || {
             for (message, code) in beginnings().iter().zip(codes) {
@@ -1160,6 +1176,9 @@ fn nobody_begins_a_call_on_a_line_and_nobody_signs_in_there() {
                 };
                 let reply = world.got_one(at, code);
                 assert!(reply.all("WWW-Authenticate").is_empty(), "{}", reply.text);
+                if code == "100" {
+                    comes_in(&mut world, id);
+                }
             }
             // Not with the right password either.
             let uri = "sip:000@192.168.1.2";
@@ -1167,24 +1186,22 @@ fn nobody_begins_a_call_on_a_line_and_nobody_signs_in_there() {
             let signed = phone.request("INVITE", uri, "<sip:000@a>", &more);
             assert!(signed.contains("Authorization: "));
             world.send(at, &signed);
-            world.got_one(at, "480");
+            world.got_one(at, "100");
+            comes_in(&mut world, id);
             // And nobody calls for help here, whatever becomes of the message.
-            for (from, to, code) in [
-                ("SIP/2.0", "SIP/3.0", "505"),
-                ("INVITE ", "INVITE  ", "400"),
-            ] {
+            for (from, to) in [("SIP/2.0", "SIP/3.0"), ("INVITE ", "INVITE  ")] {
                 world.send(at, &signed.replacen(from, to, 1));
-                world.got_one(at, code);
+                world.got_one(at, "400");
             }
             let too_long = "x".repeat(limits::SIP_BYTES_UDP);
             world.send(at, &signed.replace("<sip:000@a>", &too_long));
             world.nothing_went_out();
         });
         world.no_event();
-        world.no_leg_is_left();
         let said = lines.lock().unwrap().join("");
         assert!(!said.contains("emergency"), "{said}");
     }
+    assert_eq!(world.sip.legs(Lane::Emergency), 0);
     assert_eq!(world.phones().len(), 1);
 }
 

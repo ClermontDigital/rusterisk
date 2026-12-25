@@ -255,7 +255,7 @@ fn a_call_ends_where_it_was_whatever_becomes_of_its_line() {
         // The last one is still a line, and the others are shut.
         world.send(PROVIDER, &beginnings()[1]);
         match n {
-            3 => _ = world.got_one(PROVIDER, "480"),
+            3 => _ = world.got_one(PROVIDER, "100"),
             _ => assert_eq!(dropped(&world, PROVIDER), 1),
         }
         world.nothing_went_out();
