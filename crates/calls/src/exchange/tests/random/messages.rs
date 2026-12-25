@@ -207,6 +207,11 @@ impl House {
                     let leg = *leg.get(&asked);
                     let says = &mut self.sound.says[index(leg.lane)];
                     says.push_back(SoundEvent::FirstSound { leg });
+                } else if recorded.is_empty() && !self.sound.legs.is_empty() {
+                    let legs: Vec<_> = self.sound.legs.keys().copied().collect();
+                    let (leg, since) = (*leg.get(&legs), self.bench.now);
+                    let says = &mut self.sound.says[index(leg.lane)];
+                    says.push_back(SoundEvent::Quiet { leg, since });
                 } else if !recorded.is_empty() {
                     let (leg, since) = (*leg.get(&recorded), self.bench.now);
                     let digit = |digit| SoundEvent::Digit { leg, digit };
