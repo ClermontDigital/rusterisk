@@ -216,7 +216,7 @@ fn a_few_calls_come_in_although_memory_is_short() {
         world.wait(0.2);
         world.packets.clear();
         world.send(PROVIDER, &usual(n));
-        let (_, got) = world.packets.last().unwrap();
+        let (_, got) = world.packets.back().unwrap();
         let is_taken = got.start().contains(" 100 ");
         assert_eq!(is_taken, !got.start().contains(" 486 "), "{}", got.start());
         is_taken.then(|| comes_in(world, 1))
