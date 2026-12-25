@@ -574,15 +574,15 @@ impl Db {
             _ => self.keep.changes,
         };
         // Finds nothing until there are more than `keep`. Of calls to emergency services, the
-        // first and the last one stay as well: of each phone, of all that have not signed in, and
-        // of those that nobody could read.
+        // first and the last one stay as well: of each phone, of all phones together that were not
+        // in the database, of all that have not signed in, and of those that nobody could read.
         sqlx::query(
-            "DELETE FROM audit WHERE kind = ?1 AND id <= \
+            "WITH callers AS (SELECT min(id) AS first, max(id) AS last FROM audit WHERE kind = ?3 \
+             GROUP BY iif(device IS NULL OR extension IS NOT NULL, device, ''), action = ?4) \
+             DELETE FROM audit WHERE kind = ?1 AND id <= \
              (SELECT id FROM audit WHERE kind = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2) \
              AND (kind <> ?3 OR id NOT IN \
-             (SELECT min(id) FROM audit WHERE kind = ?3 GROUP BY device, action = ?4 \
-              UNION ALL \
-              SELECT max(id) FROM audit WHERE kind = ?3 GROUP BY device, action = ?4))",
+             (SELECT first FROM callers UNION ALL SELECT last FROM callers))",
         )
         .bind(entry.kind)
         .bind(keep)
@@ -725,15 +725,12 @@ mod tests {
             emergencies: 2,
             ..Keep::default()
         };
-        let one = add(&db, "101").await.unwrap();
-        let removed = new_device_id();
+        let phones = [
+            add(&db, "101").await.unwrap(),
+            add(&db, "102").await.unwrap(),
+        ];
         let before = db.audit(None, 100).await.unwrap().0.len();
-        for (device, outcome, times) in [
-            (Some(&one), Outcome::Tried, 3),
-            (None, Outcome::Failed, 3),
-            (None, Outcome::Unknown, 3),
-            (Some(&removed), Outcome::Tried, 5),
-        ] {
+        let calls = async |device: Option<&DeviceId>, outcome, times| {
             for _ in 0..times {
                 let call = EmergencyCall {
                     device,
@@ -749,18 +746,26 @@ mod tests {
                 recorded.await.unwrap();
                 tx.commit().await.unwrap();
             }
-        }
-        let (left, _) = db.audit(None, 100).await.unwrap();
-        let offset = i64::try_from(before).unwrap();
-        let calls = left.iter().filter(|entry| entry.number.is_some());
-        let calls: Vec<_> = calls.map(|entry| entry.id - offset).collect();
+        };
+        let left = async || {
+            let (all, _) = db.audit(None, 100).await.unwrap();
+            let calls = all.iter().filter(|entry| entry.number.is_some());
+            let offset = i64::try_from(before).unwrap();
+            let calls: Vec<_> = calls.map(|entry| entry.id - offset).collect();
+            assert_eq!(all.len(), calls.len() + before, "nothing else has gone");
+            calls
+        };
+        calls(Some(&phones[0]), Outcome::Tried, 3).await;
+        calls(None, Outcome::Failed, 3).await;
+        calls(None, Outcome::Unknown, 3).await;
+        calls(Some(&phones[1]), Outcome::Tried, 5).await;
         // The newest two are 14 and 13.
-        assert_eq!(calls, [14, 13, 10, 9, 7, 6, 4, 3, 1]);
-        assert_eq!(
-            left.len(),
-            calls.len() + before,
-            "and nothing else has gone"
-        );
+        assert_eq!(left().await, [14, 13, 10, 9, 7, 6, 4, 3, 1]);
+        // Phones that are not in the database count as one, whatever the engine calls them.
+        for _ in 0..9 {
+            calls(Some(&new_device_id()), Outcome::Tried, 1).await;
+        }
+        assert_eq!(left().await, [23, 22, 15, 14, 10, 9, 7, 6, 4, 3, 1]);
     }
 
     /// Otherwise only somebody who reads the record would know that a password is in other hands.
