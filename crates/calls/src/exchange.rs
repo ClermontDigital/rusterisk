@@ -18,7 +18,7 @@ use crate::{
     emergency::Help,
     leg::{End, Leg, Office, Place},
     places::{Listener, New, Room, Who},
-    plan::{OrdinaryPlan, can_hear, emergency, nobody_can_sign_in, office, owner, plan},
+    plan::{OrdinaryPlan, can_hear, emergency, office, owner, plan},
     record::{Attempt, Crowd, Earlier, Record, Whose},
     round::Party,
 };
@@ -685,7 +685,7 @@ impl Exchange {
         };
         let room = self.ask(now, record, "who has a place", |exchange| {
             let calls = exchange.help.iter().map(|(n, help)| (*n, &help.listener));
-            new.room(calls, nobody_can_sign_in(&exchange.site))
+            new.room(calls, exchange.site.nobody_can_sign_in())
         });
         // Whatever breaks here, they can hear it as long as there is a leg.
         let (has_place, gives_way) = match room.unwrap_or(Room::OnlyToListen) {
