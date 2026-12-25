@@ -8,7 +8,9 @@ use std::{
 use tokio::{sync::oneshot, time};
 use types::{Net, limits::SIP_BYTES_UDP};
 
-/// How many calls wait, and how many of one address. Behind it can be several phones.
+/// What waits: calls, and that a caller has hung up again.
+const KEPT: [&[u8]; 2] = [b"INVITE ", b"CANCEL "];
+/// How many of each kind wait, and how many of one address. Behind it can be several phones.
 const MOST: usize = 100;
 const MOST_OF_ONE: usize = 8;
 /// How often it reads, and how much each time. That is more than phones send, also when all of them
@@ -16,7 +18,7 @@ const MOST_OF_ONE: usize = 8;
 const EVERY: Duration = Duration::from_millis(10);
 const PACKETS_IN_A_ROW: usize = 64;
 
-/// The first message of a call, and who has sent it.
+/// What somebody has sent, and from where.
 pub type Early = (SocketAddr, Box<[u8]>);
 
 /// Until the engine begins, it reads the port, or phones that want to sign in would fill it and a
@@ -44,12 +46,22 @@ pub async fn read(
     calls
 }
 
-/// A phone repeats a message as it was, so the same call is there once.
-fn keep(calls: &mut Vec<Early>, call: Early) {
-    let of_one = calls.iter().filter(|(from, _)| from.ip() == call.0.ip());
-    let has_room = calls.len() < MOST && of_one.count() < MOST_OF_ONE;
-    if has_room && call.1.starts_with(b"INVITE ") && !calls.contains(&call) {
-        calls.push(call);
+/// `None`: it does not wait. Phones may send blank lines in front.
+fn kind(packet: &[u8]) -> Option<&'static [u8]> {
+    let packet = packet.trim_ascii_start();
+    KEPT.into_iter().find(|kind| packet.starts_with(kind))
+}
+
+/// A phone repeats a message as it was, so the same one is there once.
+fn keep(calls: &mut Vec<Early>, new: Early) {
+    let Some(its_kind) = kind(&new.1) else {
+        return;
+    };
+    let same = || calls.iter().filter(|(_, old)| kind(old) == Some(its_kind));
+    let of_one = same().filter(|(from, _)| from.ip() == new.0.ip());
+    let has_room = same().count() < MOST && of_one.count() < MOST_OF_ONE;
+    if has_room && !calls.contains(&new) {
+        calls.push(new);
     }
 }
 
@@ -108,6 +120,18 @@ mod tests {
     }
 
     #[test]
+    fn a_call_waits_and_so_does_its_end() {
+        let from = SocketAddr::from(([192, 168, 1, 5], 5060));
+        let mut calls = Vec::new();
+        let kept = ["\r\n\r\nINVITE sip:1", "CANCEL sip:1", "INVITE sip:2"];
+        let others = ["", "\r\n\r\n", "\r\nREGISTER sip:a", "BYE sip:1", "INVITE"];
+        for packet in kept.iter().chain(&others).chain(&kept) {
+            keep(&mut calls, (from, packet.as_bytes().into()));
+        }
+        assert_eq!(calls, kept.map(|packet| (from, packet.as_bytes().into())));
+    }
+
+    #[test]
     fn nobody_takes_the_room_of_all_others() {
         let mut calls = Vec::new();
         let call = |of: u8, n: u16| {
@@ -120,7 +144,12 @@ mod tests {
             }
         }
         let first = (0..30).flat_map(|of| (0..8).map(move |n| (of, n)));
-        let first: Vec<_> = first.map(|(of, n)| call(of, n)).take(100).collect();
+        let mut first: Vec<_> = first.map(|(of, n)| call(of, n)).take(100).collect();
+        assert_eq!(calls, first);
+        // However many calls there are, the end of one of them has room.
+        let end = (call(0, 0).0, b"CANCEL sip:0".as_slice().into());
+        first.push(end);
+        keep(&mut calls, first[100].clone());
         assert_eq!(calls, first);
     }
 }
