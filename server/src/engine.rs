@@ -61,6 +61,9 @@ const WAITING_WAKES: usize = 1024;
 /// catch up after the server was away.
 const READ_AT_ONCE: usize = 128 * 1024;
 
+/// An engine that is lost three times within this time comes and goes.
+const LOST_WITHIN: Duration = Duration::from_secs(60 * 60);
+
 /// When the engine has not read yet what it was told before.
 const ASK_AGAIN: Duration = Duration::from_millis(50);
 
@@ -262,9 +265,10 @@ const NOT_SAVED: &str = "The call engine uses the changes, but cannot save them 
 /// Changes are counted. One is in effect once the count that was applied reaches it.
 #[derive(Debug)]
 struct Progress {
-    /// `None` while it is connected.
-    away_since: Option<Instant>,
+    link: Link,
     link_trouble: Option<LinkTrouble>,
+    /// When the engine was lost last, with the newest one first.
+    lost: [Option<Instant>; 3],
     wanted: u64,
     tried: u64,
     applied: u64,
@@ -283,6 +287,42 @@ struct Progress {
 }
 
 impl Progress {
+    fn new(reach: Reach) -> Self {
+        Self {
+            link: Link::new(false),
+            link_trouble: None,
+            lost: [None; 3],
+            wanted: 1,
+            tried: 0,
+            applied: 0,
+            since: SystemTime::now(),
+            reason: None,
+            unsaved_since: None,
+            reach,
+            problems: Vec::new(),
+            set_aside: None,
+            status: None,
+            journal_fails: false,
+        }
+    }
+
+    /// The time goes on from the last change, whatever happens again.
+    fn set_link(&mut self, is_up: bool) {
+        if self.link.is_up != is_up {
+            self.link = Link::new(is_up);
+        }
+    }
+
+    fn end(&mut self, trouble: &Trouble) {
+        // Where there is no kind, this server has ended the connection itself.
+        if self.link.is_up && trouble.kind().is_some() {
+            let [newest, second, _] = self.lost;
+            self.lost = [Some(Instant::now()), newest, second];
+        }
+        self.set_link(false);
+        self.status = None;
+    }
+
     fn want(&mut self) -> u64 {
         if self.applied == self.wanted {
             self.since = SystemTime::now();
@@ -306,6 +346,48 @@ pub struct Pending {
 pub struct LinkTrouble {
     pub kind: &'static str,
     pub reason: Cow<'static, str>,
+}
+
+/// What a try to reach the engine has shown of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    Nothing,
+    /// Something is there. It can also be an engine that ends while it starts.
+    Unsure,
+    /// It has greeted, so it is only this server that it does not work with.
+    Runs,
+}
+
+impl LinkTrouble {
+    pub fn sign(&self) -> Sign {
+        match self.kind {
+            "unreachable" | "silent" => Sign::Nothing,
+            "other_version" | "other_database" => Sign::Runs,
+            _ => Sign::Unsure,
+        }
+    }
+}
+
+/// Whether the engine is there, and since when that has been so without a break.
+#[derive(Debug, Clone, Copy)]
+pub struct Link {
+    pub is_up: bool,
+    pub since: SystemTime,
+    began: Instant,
+}
+
+impl Link {
+    fn new(is_up: bool) -> Self {
+        Self {
+            is_up,
+            since: SystemTime::now(),
+            began: Instant::now(),
+        }
+    }
+
+    pub fn lasts(&self) -> Duration {
+        self.began.elapsed()
+    }
 }
 
 /// How things are, for whoever wants to replace the engine or this server.
@@ -357,21 +439,7 @@ impl Engine {
         settings: EngineSettings,
         timing: EngineTiming,
     ) -> (Self, mpsc::Receiver<WakeEvent>, JoinHandle<()>) {
-        let progress = Arc::new(watch::Sender::new(Progress {
-            away_since: Some(Instant::now()),
-            link_trouble: None,
-            wanted: 1,
-            tried: 0,
-            applied: 0,
-            since: SystemTime::now(),
-            reason: None,
-            unsaved_since: None,
-            reach: settings.facts.reach,
-            problems: Vec::new(),
-            set_aside: None,
-            status: None,
-            journal_fails: false,
-        }));
+        let progress = Arc::new(watch::Sender::new(Progress::new(settings.facts.reach)));
         let look = Arc::<Notify>::default();
         let engine = Self {
             progress: progress.clone(),
@@ -447,7 +515,17 @@ impl Engine {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.progress.borrow().away_since.is_none()
+        self.link().is_up
+    }
+
+    pub fn link(&self) -> Link {
+        self.progress.borrow().link
+    }
+
+    /// Whether it is lost again and again, however long it is there in between.
+    pub fn comes_and_goes(&self) -> bool {
+        let [.., oldest] = self.progress.borrow().lost;
+        oldest.is_some_and(|at| at.elapsed() < LOST_WITHIN)
     }
 
     /// How things are now. The engine is asked at once how it is, or called at once if it is gone,
@@ -461,8 +539,8 @@ impl Engine {
             emergency: status.emergency_legs,
         });
         Look {
-            away: progress.away_since.map(|since| since.elapsed()),
-            has_site: progress.away_since.is_none() && progress.applied == progress.wanted,
+            away: (!progress.link.is_up).then(|| progress.link.lasts()),
+            has_site: progress.link.is_up && progress.applied == progress.wanted,
             legs,
         }
     }
@@ -503,6 +581,14 @@ impl Engine {
         progress.status.as_ref().map(|(status, _)| status.clone())
     }
 
+    /// Those that are signed in over an encrypted connection. `None` if nobody knows.
+    pub fn encrypted_phones(&self) -> Option<Vec<DeviceId>> {
+        let progress = self.progress.borrow();
+        let (status, _) = progress.status.as_ref()?;
+        let encrypted = status.phones.iter().filter(|phone| phone.encrypted);
+        Some(encrypted.map(|phone| phone.device.clone()).collect())
+    }
+
     /// Nothing of the journal is lost when this is false. The engine keeps it until it is saved.
     pub fn saves_journal(&self) -> bool {
         !self.progress.borrow().journal_fails
@@ -523,6 +609,68 @@ impl Engine {
                 sleep(timing.warn_every).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Engine {
+    /// Without a loop, so that a test says how things are.
+    pub fn for_tests() -> Self {
+        Self {
+            progress: Arc::new(watch::Sender::new(Progress::new(Reach::default()))),
+            look: Arc::default(),
+            wait: Duration::ZERO,
+        }
+    }
+
+    /// It has been like this for so long.
+    pub fn has_link(&self, is_up: bool, lasts: Duration) {
+        let link = Link {
+            is_up,
+            since: SystemTime::now() - lasts,
+            began: Instant::now() - lasts,
+        };
+        self.progress.send_modify(|progress| progress.link = link);
+    }
+
+    /// Three times, and the first of them so long ago.
+    pub fn was_lost(&self, ago: Duration) {
+        let now = Instant::now();
+        self.progress
+            .send_modify(|progress| progress.lost = [Some(now), Some(now), Some(now - ago)]);
+    }
+
+    pub fn has_trouble(&self, kind: impl Into<Option<&'static str>>) {
+        let trouble = kind.into().map(|kind| LinkTrouble {
+            kind,
+            reason: "Something is wrong.".into(),
+        });
+        self.progress
+            .send_modify(|progress| progress.link_trouble = trouble);
+    }
+
+    /// These are signed in.
+    pub fn has_phones(&self, phones: Vec<link::PhoneStatus>) {
+        let status = EngineStatus {
+            version: "0.1.0".into(),
+            revision: 1,
+            saved: true,
+            takes_apps: false,
+            legs: 0,
+            emergency_legs: 0,
+            memory_kb: 0,
+            processor_ms: 0,
+            phones,
+            lines: Vec::new(),
+            offices: Vec::new(),
+            minutes: 0,
+            overseas_minutes: 0,
+            dropped: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let status = Some((Box::new(status), Instant::now()));
+        self.progress
+            .send_modify(|progress| progress.status = status);
     }
 }
 
@@ -652,8 +800,7 @@ impl Worker {
             self.tried_at = Instant::now();
             let trouble = self.talk().await;
             self.progress.send_modify(|progress| {
-                progress.away_since.get_or_insert_with(Instant::now);
-                progress.status = None;
+                progress.end(&trouble);
             });
             self.settles = None;
             let again = self.failed(target, &trouble);
@@ -732,7 +879,7 @@ impl Worker {
         self.refused.clear();
         let mut is_waiting = false;
         self.progress.send_modify(|progress| {
-            progress.away_since = None;
+            progress.set_link(true);
             progress.link_trouble = None;
             if !has_it && progress.applied == progress.wanted {
                 progress.want();
@@ -1071,7 +1218,10 @@ impl Worker {
             reason: trouble.reason(),
         });
         self.progress.send_modify(|progress| {
-            progress.link_trouble = link_trouble;
+            // Whether the database can be read says nothing about the engine.
+            if !matches!(trouble, Trouble::Db(_)) {
+                progress.link_trouble = link_trouble;
+            }
             is_waiting = progress.applied < progress.wanted;
             if is_waiting {
                 progress.tried = progress.tried.max(target);

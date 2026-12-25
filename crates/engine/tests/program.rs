@@ -5,6 +5,7 @@
 mod support;
 
 use std::{
+    fs::DirEntry,
     io::Read,
     net::{Ipv4Addr, UdpSocket},
     os::unix::net::UnixStream,
@@ -206,8 +207,8 @@ fn whatever_takes_a_site_refuses_such_a_line() {
             "sites/1/current.aside.json",
             "sites/1/previous.json",
             "sites/1/previous.aside.json",
-            "emergency.json",
-            "emergency.aside.json",
+            "sites/1/emergency.json",
+            "sites/1/emergency.aside.json",
         ] {
             refuses(file, because, &|| site.has_kept(file, json));
         }
@@ -298,6 +299,8 @@ fn without_a_file_it_waits_for_the_server() {
     assert!(warns("no site yet, so there are no phones"), "{said}");
     // This test has some settings that an office must not have.
     assert!(warns(", RUSTERISK_TEST_SOUND_PORTS, "), "{said}");
+    assert!(warns(" with ports for 2 legs in all,"), "{said}");
+    assert!(said.contains(" enough_for=\"2 legs in all\""), "{said}");
 }
 
 /// The server may be down for days. This is the largest one that the rules allow.
@@ -419,6 +422,29 @@ fn it_stops_when_asked_although_nobody_reads_the_log() {
     assert!(is_well);
 }
 
+/// Somebody ends it by force, or the machine breaks down. The next engine still has to know whom to
+/// ring when emergency services call back.
+#[test]
+fn a_call_for_help_is_on_the_disk_within_a_second() {
+    let site = small_site();
+    let running = Running::start(&site);
+    let [mut first, _] = phones(&site);
+    let help = first.call("000");
+    let refused = first.expect("SIP/2.0 503");
+    first.accept_refusal(&help, &refused);
+    std::thread::sleep(Duration::from_secs(1));
+    running.signal(Signal::KILL);
+    running.end();
+    let files = std::fs::read_dir(site.data().join("emergency")).unwrap();
+    let read = |file: std::io::Result<DirEntry>| std::fs::read_to_string(file.unwrap().path());
+    let entries: String = files.map(|file| read(file).unwrap()).collect();
+    assert_eq!(
+        entries.matches("\"dialled\":\"000\"").count(),
+        1,
+        "{entries}"
+    );
+}
+
 /// Both would write into the same files.
 #[test]
 fn a_second_engine_with_the_same_volume_ends_at_once() {
@@ -431,11 +457,18 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     let said = String::from_utf8(stdout).unwrap();
     let expected = format!("another engine uses {} already", site.data().display());
     assert!(said.contains(&expected), "{said}");
-    // Also if its ports are the same, as when somebody starts the same thing twice.
-    let Output { status, stdout, .. } = site.command().output().unwrap();
-    assert_eq!(status.code(), Some(3));
-    let said = String::from_utf8(stdout).unwrap();
-    assert!(said.contains(&expected), "{said}");
+    // It has the socket as well. With the same ports, somebody has started the same thing twice.
+    let mut with_its_socket = other.command();
+    with_its_socket.env("RUSTERISK_TEST_SOCKET", site.socket());
+    let expected = format!("another engine uses {} already", site.socket().display());
+    for mut third in [with_its_socket, site.command()] {
+        let Output { status, stdout, .. } = third.output().unwrap();
+        assert_eq!(status.code(), Some(3));
+        let said = String::from_utf8(stdout).unwrap();
+        assert!(said.contains(&expected), "{said}");
+    }
+    // It has not touched a folder of its own.
+    assert!(!other.data().join("lock").exists());
     // The first one still has the socket for its server.
     UnixStream::connect(site.socket()).unwrap();
 
@@ -499,7 +532,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     let small = serde_json::to_string(&small.for_emergency()).unwrap();
     site.has_kept_whole(SITE.as_bytes());
     site.has_kept("sites/1/previous.json", older.as_bytes());
-    site.has_kept("emergency.json", small.as_bytes());
+    site.has_kept("sites/1/emergency.json", small.as_bytes());
     let phones = r#"{"written_at":"2026-01-01T00:00:00Z","phones":[]}"#;
     site.has_kept("registrations.json", phones.as_bytes());
     let mut command = site.command();
@@ -527,7 +560,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     for file in [
         "sites/1/current.aside.json",
         "sites/1/previous.aside.json",
-        "emergency.aside.json",
+        "sites/1/emergency.aside.json",
         "devices.aside.json",
         "registrations.aside.json",
     ] {

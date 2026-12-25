@@ -6,6 +6,7 @@
 pub mod api;
 mod backoff;
 pub mod calls;
+pub mod certificates;
 pub mod check;
 mod complaints;
 pub mod config;
