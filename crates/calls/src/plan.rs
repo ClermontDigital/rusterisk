@@ -4,8 +4,10 @@
 use link::{Device, Extension, Site, Target};
 use types::{
     Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, OfficeId, Shown,
-    WayIn, Where,
+    TrunkId, WayIn, Where,
 };
+
+use crate::help::{Line, Room};
 
 /// A call that is not for help. Only `emergency` makes one, so nobody can forget to ask it first.
 #[derive(Debug, Clone, Copy)]
@@ -52,19 +54,41 @@ pub fn emergency<'a>(
     number.ok_or(Ordinary { from, dialled })
 }
 
-/// Whether a voice is of any use to whoever calls for help. An app hands the call over to the phone
-/// that it runs on, and whoever dials 106 has a text phone. So those hear at once that there is no
-/// line. A device that is not in the site any more counts as a desk phone.
-pub fn can_hear(site: &Site, from: &Caller, number: EmergencyNumber) -> bool {
-    let kind = match from {
-        Caller::Device(id) => owner(site, id).map(|(_, device)| device.kind),
+/// What calls for help. A device that is not in the site any more counts as a desk phone, and so
+/// does one that has not signed in.
+pub fn kind_of(site: &Site, from: &Caller) -> DeviceKind {
+    let device = match from {
+        Caller::Device(id) => owner(site, id),
         Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => None,
     };
+    device.map_or(DeviceKind::Desk, |(_, device)| device.kind)
+}
+
+/// Whether a voice is of any use to whoever calls for help. An app hands the call over to the phone
+/// that it runs on, and whoever dials 106 has a text phone. So those are told no as soon as nobody
+/// can be reached.
+pub fn can_hear(kind: DeviceKind, number: EmergencyNumber) -> bool {
     let is_desk = match kind {
-        Some(DeviceKind::Desk) | None => true,
-        Some(DeviceKind::App | DeviceKind::Browser) => false,
+        DeviceKind::Desk => true,
+        DeviceKind::App | DeviceKind::Browser => false,
     };
     is_desk && number.to_send() != "106"
+}
+
+/// All lines, in the order of the site, for a call for help. `calls` is how many each has now.
+pub fn lines(site: &Site, calls: impl Fn(TrunkId) -> usize) -> Vec<Line> {
+    let has_route = |trunk: TrunkId| site.emergency.iter().any(|route| route.trunk == trunk);
+    let lines = site.trunks.iter().map(|trunk| Line {
+        trunk: trunk.id,
+        office: trunk.office,
+        has_route: has_route(trunk.id),
+        room: if calls(trunk.id) < usize::from(trunk.calls) {
+            Room::Free
+        } else {
+            Room::Full
+        },
+    });
+    lines.collect()
 }
 
 /// What a phone shows while whoever calls for help hears that there is no line. Without that it
