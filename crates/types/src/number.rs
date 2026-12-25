@@ -720,7 +720,8 @@ mod tests {
                 prop_assert_eq!(again.as_ref(), Some(&full));
                 if full.place() != Place::Closed {
                     let national = Dialled::parse(&full.national()).unwrap();
-                    prop_assert_eq!(FullNumber::read(&national, "02").as_ref(), Some(&full));
+                    let again = FullNumber::read(&national, "02");
+                    prop_assert_eq!(again.as_ref(), Some(&full));
                     let without_zero = Dialled::parse(&full.national_without_zero()).unwrap();
                     prop_assert_eq!(FullNumber::from_line(&without_zero, "02"), Some(full));
                 }

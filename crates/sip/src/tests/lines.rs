@@ -1597,18 +1597,20 @@ fn whatever_begins_with_us_goes_to_where_the_call_went() {
 // A line that goes from the site.
 
 /// What takes the place of the first line: nothing, another one on the same port, and the same one
-/// with another port and other networks.
+/// with another port, server and networks.
 fn new_sites() -> [Vec<Trunk>; 3] {
-    let networks = vec!["198.51.100.0/28".parse().unwrap()];
+    let elsewhere = Trunk {
+        server: "198.51.100.9".into(),
+        networks: vec!["198.51.100.0/28".parse().unwrap()],
+        ..line()
+    };
     let next = Trunk {
         id: TrunkId(2),
-        networks: networks.clone(),
-        ..line()
+        ..elsewhere.clone()
     };
     let changed = Trunk {
         our_port: 5064,
-        networks,
-        ..line()
+        ..elsewhere
     };
     [Vec::new(), vec![next], vec![changed]]
 }

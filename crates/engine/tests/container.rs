@@ -445,6 +445,9 @@ fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
         everybody
     };
     let soon = Duration::from_secs(4);
+    // Once a crowd is gone, Linux gives up on its addresses. Whoever has not signed in yet can miss
+    // an answer until then. A real phone asks again, and those of these tests ask once.
+    let quiet = || std::thread::sleep(soon);
     let had_no_room = |before| assert!(looks() > before, "there was always room for everybody");
     let made_up: Vec<String> = (1..=100).map(|n: u8| there(&n.to_string())).collect();
 
@@ -468,6 +471,7 @@ fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
     }
     had_no_room(before);
     drop(everybody);
+    quiet();
 
     let look = |every: &str, addresses: &[String]| {
         // The engine may ask it meanwhile whether it is still there, and it says yes.
@@ -489,6 +493,7 @@ fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
         had_no_room(before);
     };
     look("100", &made_up);
+    quiet();
 
     let phones = gone
         .iter()
