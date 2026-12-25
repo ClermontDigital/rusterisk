@@ -622,6 +622,8 @@ fn one_call_that_works_ends_the_wait() {
 #[test]
 fn a_403_is_about_the_number_as_long_as_the_password_is_good() {
     let mut world = world(vec![account()]);
+    // The provider replies to our first question.
+    world.wait(1.0);
     for n in 1..5 {
         assert!(
             is_signed(&mut world, leg(n), mobile(), "403 Forbidden"),

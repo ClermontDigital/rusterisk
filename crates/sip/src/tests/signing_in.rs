@@ -494,7 +494,8 @@ fn a_line_stays_signed_in_while_its_provider_has_no_time() {
 fn a_packet_that_gets_lost_does_not_matter() {
     let (mut world, mut provider) = (world(vec![signs_in()]), Provider::new());
     provider.loses = 1;
-    provider.goes_on(&mut world, HOUR);
+    // The last round comes to its end as well.
+    provider.goes_on(&mut world, HOUR + 5.0);
     assert_eq!(states(&world), [Ready]);
     // Three copies of each, and nothing but those.
     for (_, _, got) in provider.requests() {
@@ -654,8 +655,11 @@ fn what_the_status_says_of_a_line() {
     assert_eq!(look(&world).seen_at, SeenAt::default());
     let via = register.header("Via").to_owned();
     let seen = via.replace(";rport;", ";received=192.0.2.5;rport=1024;");
-    world.wait(30.0);
-    let register = world.got_all(PROVIDER, &["REGISTER"]).remove(0);
+    // Until the first copy of the next one is there.
+    while world.packets.is_empty() {
+        world.wait(0.4);
+    }
+    let register = world.got_one(PROVIDER, "REGISTER");
     let own = register.header("Via").to_owned();
     let branch = own.split("branch=").nth(1).unwrap();
     let seen = format!("{}branch={branch}", seen.split("branch=").next().unwrap());

@@ -4,6 +4,7 @@ use types::{GivenName, OfferId, Presence, Rejection, Side, TrunkId, limits};
 
 use super::{registering::with_a_trunk, *};
 use crate::{
+    gate::For,
     leg::{Leg, Party},
     lines::Reach,
     message::{Parsed, parse},
@@ -476,8 +477,10 @@ fn talks(world: &mut World, n: usize, peer: &types::Caller, at: &str) -> (Caller
     };
     let mut leg = world.sip.legs.take(id).unwrap();
     leg.peer = peer.clone();
-    if matches!(peer, types::Caller::Trunk(_)) {
+    if let types::Caller::Trunk(line) = peer {
         leg.record = None;
+        // Its line lets it in.
+        world.sip.gate.keep(For::Leg(id), *line);
     }
     (leg.path, leg.invited_from) = (path(at), path(at));
     world.sip.legs.put(world.now, leg);
