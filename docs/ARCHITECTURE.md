@@ -350,6 +350,7 @@ In two cases the failure counts like any other, so the site is set aside only af
 | `0733334444`, `0011` and a country, 13, 1300 and 1800 numbers | Yes | Yes |
 | 8 digits that do not begin with 0 or 1 | With the area code of the caller's office | With that of the line's office |
 | `61733334444` | No number | Yes |
+| `733334444`, 9 digits without the 0 | No number | Yes. A few small countries have numbers that look the same without their `+`, and those are taken for ours |
 | Anything else | An extension, a feature code, 000, or no number | Stays the text that came |
 
 **What such a number costs** is decided by the longest prefix that fits in the table in [`crates/types/src/numbering.rs`](../crates/types/src/numbering.rs), when somebody calls. It is a landline, a mobile, a shared (13 and 1300) or a free (1800) number in Australia, a number in another country, or closed. `+1` goes by area code. What is not in the table is closed: satellites, numbers of no country, ranges that cost extra, and countries that nobody has looked up yet. The first table has Australia, New Zealand, the United States and Canada.
@@ -583,7 +584,7 @@ For everything that comes over TLS, so also for apps and browsers, the first one
 
 - **The provider's domain** is `domain`, or else `server`. **The name in From** is `from_user`, or else the sign-in name. A line without a sign-in has the shown number there if it has no `from_user`.
 - **`shown_in`** says where the provider looks for the number that we show: `From`, `AssertedIdentity` (`P-Asserted-Identity`), `RemotePartyId` (`Remote-Party-ID`), or `Nowhere`, when it always shows the main number.
-- **`sends`** says how numbers are written: `0733334444` and `0011` for overseas, `61733334444`, or `+61733334444`.
+- **`sends`** says how numbers are written: `0733334444`, `733334444`, `61733334444`, or `+61733334444`. The first two have `0011` in front of a number overseas, and 13, 1300 and 1800 numbers stay as people dial them.
 - **`inside`** is for a line in our own network, such as an adapter in the office. It is told the office address, and every other line the public one. No part guesses that from an address.
 - **`our_port`** stays the same as long as the line exists. Removing one line moves no other.
 - **A line that gets another provider** loses its ordinary calls, like one that is removed. That is so if `server`, `port`, `inside` or `our_port` changes, or if one of its `networks` does not lie whole inside one of the new ones. A wider network ends no call, and neither does any other field. A call to 000 goes on. `crates/link` decides it for the engine and for the server, so that a page can say it before the change is saved.
