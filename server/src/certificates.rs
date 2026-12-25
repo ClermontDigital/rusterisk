@@ -32,12 +32,12 @@ const DAY: u64 = 24 * 60 * 60;
 /// From so long before the end of a certificate on, there are mails.
 const ENDS_SOON: u64 = 14 * DAY;
 
-/// At the first look after a start, a refusal counts as new if it is younger.
-const NEW_AT_FIRST: u64 = 60 * 60;
-
 /// A phone that starts anew, or that the engine has to hear from again, is back sooner. After a
 /// day, one that is gone has another reason, such as a plug that was pulled.
 const A_WHILE: u64 = 5 * 60;
+
+/// The server hears only a little later that a phone has gone.
+const LATE: u64 = 60;
 
 /// Each has a certificate of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,9 +98,9 @@ impl Phones {
             .retain(|_, gone| gone.is_none_or(|since| now.saturating_sub(since) < DAY));
     }
 
-    fn is_gone(&self, phone: &DeviceId, now: u64) -> bool {
+    fn gone_since(&self, phone: &DeviceId, now: u64) -> Option<u64> {
         let gone = self.0.get(phone).copied().flatten();
-        gone.is_some_and(|since| now.saturating_sub(since) >= A_WHILE)
+        gone.filter(|since| now.saturating_sub(*since) >= A_WHILE)
     }
 }
 
@@ -109,8 +109,6 @@ pub struct Fronts {
     dir: PathBuf,
     /// When the log has said last that the file of this one is wrong.
     complained: HashMap<&'static str, u64>,
-    /// The second of the last refusal by a desk phone that was looked at.
-    refused_until: Option<u64>,
     phones: Phones,
 }
 
@@ -119,7 +117,6 @@ impl Fronts {
         Self {
             dir,
             complained: HashMap::new(),
-            refused_until: None,
             phones: Phones::default(),
         }
     }
@@ -142,14 +139,8 @@ impl Fronts {
             };
             found.extend(troubles(&problems, now).map(|trouble| (front, trouble)));
             if front == Front::Phones {
-                let why = self.new_refusals(&problems, now);
-                let gone = match why.is_empty() {
-                    true => Vec::new(),
-                    false => self.gone_desk_phones(db, now).await,
-                };
-                if !gone.is_empty() {
-                    found.push((front, Trouble::RefusedByPhones { why, gone }));
-                }
+                let refused = self.refused_by_phones(&problems, db, now).await;
+                found.extend(refused.map(|trouble| (front, trouble)));
             }
         }
         found
@@ -176,48 +167,40 @@ impl Fronts {
         }
     }
 
-    /// Since the last look.
-    fn new_refusals(&mut self, problems: &Problems, now: u64) -> Vec<Refusal> {
-        // One in the future is from a clock that was wrong.
-        let last = self.refused_until.filter(|last| *last <= now);
-        let last = last.unwrap_or(now.saturating_sub(NEW_AT_FIRST));
-        let mut newest = last;
-        let mut why = Vec::new();
-        for (entry, refusal) in [
+    /// Any stranger can refuse a certificate, so that alone says nothing. It counts for a desk phone
+    /// that has gone at that time or before.
+    async fn refused_by_phones(&self, problems: &Problems, db: &Db, now: u64) -> Option<Trouble> {
+        let mut refusals = Vec::new();
+        for (entry, why) in [
             (problems.phone_unknown_root, Refusal::UnknownRoot),
             (problems.phone_expired, Refusal::Ended),
             (problems.phone_bad_certificate, Refusal::Other),
         ] {
+            // One in the future is wrong.
             let second = entry.map(|entry| entry.second);
-            if let Some(second) = second.filter(|second| *second > last && *second <= now) {
-                newest = newest.max(second);
-                why.push(refusal);
+            refusals.extend(second.filter(|it| *it <= now).map(|it| (it + LATE, why)));
+        }
+        let last = refusals.iter().map(|(until, _)| *until).max()?;
+        let gone_since = |phone: &DeviceId| {
+            let since = self.phones.gone_since(phone, now);
+            since.filter(|since| *since <= last)
+        };
+        // Mostly there is none, and nothing to ask the database for.
+        self.phones.0.keys().find_map(gone_since)?;
+        let (mut gone, mut first) = (Vec::new(), now);
+        // If this fails, the next look asks again.
+        for extension in db.extensions().await.ok()?.extensions {
+            let desk_phones = extension.devices.iter();
+            let desk_phones = desk_phones.filter(|it| it.kind == DeviceKind::Desk);
+            let since = desk_phones.filter_map(|it| gone_since(&it.username)).min();
+            if let Some(since) = since {
+                gone.push(extension.number);
+                first = first.min(since);
             }
         }
-        self.refused_until = Some(newest);
-        why
-    }
-
-    /// Any stranger can refuse a certificate, so that alone says nothing.
-    async fn gone_desk_phones(&self, db: &Db, now: u64) -> Vec<ExtensionNumber> {
-        if !self
-            .phones
-            .0
-            .keys()
-            .any(|phone| self.phones.is_gone(phone, now))
-        {
-            return Vec::new();
-        }
-        let Ok(stored) = db.extensions().await else {
-            // Whoever is refused tries again, so it is noticed at a later look.
-            return Vec::new();
-        };
-        let mut extensions = stored.extensions;
-        extensions.retain(|extension| {
-            let mut devices = extension.devices.iter();
-            devices.any(|it| it.kind == DeviceKind::Desk && self.phones.is_gone(&it.username, now))
-        });
-        extensions.into_iter().map(|it| it.number).collect()
+        refusals.retain(|(until, _)| *until >= first);
+        let why = refusals.into_iter().map(|(_, why)| why).collect();
+        (!gone.is_empty()).then_some(Trouble::RefusedByPhones { why, gone })
     }
 }
 
@@ -460,60 +443,49 @@ mod tests {
             let (why, gone) = (why.to_vec(), gone.collect());
             [(Front::Phones, Trouble::RefusedByPhones { why, gone })]
         };
-        let mut now = NOW;
-        site.says(Front::Phones, refused(now));
-        assert_eq!(site.finds_at(now, Some(&[&first, &second])).await, []);
-        now += 1;
-        site.says(Front::Phones, refused(now));
-        assert_eq!(site.finds_at(now, Some(&[&second])).await, []);
+        site.says(Front::Phones, refused(NOW));
+        assert_eq!(site.finds_at(NOW, Some(&[&first, &second])).await, []);
+        assert_eq!(site.finds_at(NOW + 100, Some(&[&second])).await, []);
+        let long_enough = NOW + 100 + A_WHILE;
+        // That was before it went, but for the minute in which nobody may have noticed.
+        for (at, is_sign) in [(NOW + 39, false), (NOW + 40, true)] {
+            site.says(Front::Phones, refused(at));
+            let found = site.finds_at(long_enough, Some(&[&second])).await;
+            assert_eq!(!found.is_empty(), is_sign);
+        }
         // It may come back at once.
-        now += A_WHILE - 1;
-        site.says(Front::Phones, refused(now));
-        assert_eq!(site.finds_at(now, Some(&[&second])).await, []);
-        now += 1;
-        assert_eq!(
-            site.finds_at(now, Some(&[&second])).await,
-            [],
-            "nothing new"
-        );
+        assert_eq!(site.finds_at(long_enough - 1, None).await, []);
         // Also while nobody knows who is there.
-        site.says(Front::Phones, refused(now));
-        let found = site.finds_at(now, None).await;
+        let found = site.finds_at(long_enough, None).await;
         assert_eq!(found, sign(&[Refusal::UnknownRoot], &["101"]));
-        assert_eq!(site.finds_at(now + 1, None).await, [], "each counts once");
-
         // Pages have other clients.
-        now += 10;
         site.says(Front::Phones, "");
-        site.says(Front::Web, refused(now));
-        assert_eq!(site.finds_at(now, None).await, []);
+        site.says(Front::Web, refused(long_enough));
+        assert_eq!(site.finds_at(long_enough, None).await, []);
         site.says(Front::Web, "");
-        now += A_WHILE;
-        assert_eq!(site.finds_at(now, Some(&[])).await, []);
-        now += A_WHILE;
-        let both = format!("phone_expired 1 {now}\nphone_bad_certificate 1 {now}\n");
-        site.says(Front::Phones, both);
-        let found = site.finds_at(now, Some(&[])).await;
-        assert_eq!(
-            found,
-            sign(&[Refusal::Ended, Refusal::Other], &["101", "102"])
-        );
 
-        // One is back, and the other one was removed.
-        now += 1;
-        site.says(Front::Phones, refused(now));
+        let now = NOW + 1_000;
+        let more = format!("phone_expired 1 {now}\nphone_bad_certificate 1 {now}\n");
+        site.says(Front::Phones, refused(NOW + 40) + &more);
+        site.finds_at(now, Some(&[])).await;
+        let now = now + A_WHILE;
+        let all = [Refusal::UnknownRoot, Refusal::Ended, Refusal::Other];
+        let found = site.finds_at(now, Some(&[])).await;
+        assert_eq!(found, sign(&all, &["101", "102"]));
+        // The one that was there at the first refusal is back.
+        let found = site.finds_at(now, Some(&[&first])).await;
+        assert_eq!(found, sign(&all[1..], &["102"]));
         let by = Caller::admin();
         site.db.delete_device(&by, &second).await.unwrap();
         assert_eq!(site.finds_at(now, Some(&[&first])).await, []);
+
         // A phone that has been gone for a day has another reason.
-        assert_eq!(site.finds_at(now + 1, Some(&[])).await, []);
-        now += 24 * 60 * 60;
         site.says(Front::Phones, refused(now));
-        let found = site.finds_at(now, Some(&[])).await;
+        site.finds_at(now, Some(&[])).await;
+        let day = 24 * 60 * 60;
+        let found = site.finds_at(now + day - 1, Some(&[])).await;
         assert_eq!(found, sign(&[Refusal::UnknownRoot], &["101"]));
-        now += 1;
-        site.says(Front::Phones, refused(now));
-        assert_eq!(site.finds_at(now, Some(&[])).await, []);
+        assert_eq!(site.finds_at(now + day, Some(&[])).await, []);
     }
 
     /// Whoever goes home takes it along.
@@ -529,23 +501,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_number_in_the_file_hides_a_later_refusal() {
+    async fn a_second_in_the_future_counts_for_nothing_and_hides_nothing() {
         let mut site = Site::new().await;
         let phone = site.add_desk_phone("101").await;
         site.finds_at(NOW - 1_000, Some(&[&phone])).await;
         site.finds_at(NOW - 999, Some(&[])).await;
-        let mut finds = async |second: u64, now: u64| {
-            site.says(Front::Phones, format!("phone_bad_certificate 1 {second}\n"));
-            site.finds_at(now, None).await.len()
-        };
-        // The first look goes back for an hour.
-        assert_eq!(finds(NOW - 3_600, NOW).await, 0);
-        assert_eq!(finds(u64::MAX, NOW).await, 0);
-        assert_eq!(finds(NOW + 1, NOW).await, 0);
-        assert_eq!(finds(NOW - 3_599, NOW).await, 1);
-        // The clock was wrong, and is right again.
-        assert_eq!(finds(NOW + 10_000, NOW + 10_000).await, 1);
-        assert_eq!(finds(NOW + 1, NOW + 2).await, 1);
+        for (wrong, reasons) in [(u64::MAX, 1), (NOW + 1, 1), (NOW, 2)] {
+            let text = format!("phone_unknown_root 1 {wrong}\nphone_bad_certificate 1 {NOW}\n");
+            site.says(Front::Phones, text);
+            let found = site.finds().await;
+            let Some((_, Trouble::RefusedByPhones { why, .. })) = found.first() else {
+                panic!("{wrong}: {found:?}");
+            };
+            assert_eq!(why.len(), reasons, "{wrong}");
+        }
+        site.says(Front::Phones, format!("phone_unknown_root 1 {}\n", NOW + 1));
+        assert_eq!(site.finds().await, []);
     }
 
     #[test]
