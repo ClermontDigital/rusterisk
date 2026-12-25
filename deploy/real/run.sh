@@ -1911,6 +1911,13 @@ if [ "$part" = compose ]; then
   want 'the system takes the file for sysctl, so that the engine gets the buffer for sending that it asks for' \
     "$(sysctl -p /etc/sysctl.d/rusterisk.conf 2>&1 | tr '\n' ' ')$(sysctl -n net.core.wmem_max 2>&1)" \
     'net.core.wmem_max = 1048576 1048576'
+  # What a start of the machine does with it: another value first, then systemd reads the files of
+  # the system in their order, and sets this one only.
+  sysctl -q -w net.core.wmem_max=524288
+  between=$(sysctl -n net.core.wmem_max 2>&1)
+  /usr/lib/systemd/systemd-sysctl --prefix=/net/core/wmem_max || echo "systemd-sysctl ended with $?."
+  want 'and systemd sets it again as at a start of the machine, after the other files of the system' \
+    "$between $(sysctl -n net.core.wmem_max 2>&1)" '524288 1048576'
 
   section 'What Compose reads from the compose file of an installation'
   fresh
@@ -1924,7 +1931,8 @@ if [ "$part" = compose ]; then
     docker compose config --format json | jq -c . | sed 's/^/       | /'
   fi
   printf '%s\n' RUSTERISK_PHONES_NAME=phones.pbx.example RUSTERISK_URL=https://pbx.example \
-    RUSTERISK_LOCAL_NETS=10.8.0.0/24 RUSTERISK_WARNING_MAIL=sam@pbx.example RUSTERISK_LOG=debug >> .env
+    RUSTERISK_LOCAL_NETS=10.8.0.0/24 RUSTERISK_EXTERNAL_ADDRESS=198.51.100.7 RUSTERISK_WARNING_MAIL=sam@pbx.example \
+    RUSTERISK_LOG=debug >> .env
   want 'and so it is with more lines in .env' "$(read_by_compose)" ''
   printf 'services:\n  web:\n    privileged: true\n' > compose.override.yaml
   want 'a second file that lies beside it is not read, because .env names the one that counts' "$(read_by_compose)" ''

@@ -283,6 +283,9 @@ if [ "${1:-}" = breaks ]; then
   broken 'the front for desk phones gets the name of the pages' $y "${phones}s/^      RUSTERISK_PHONES_NAME: .*/&${nl}      RUSTERISK_NAME: \${RUSTERISK_NAME:-}/"
   broken 'the engine does not get the name of the desk phones' $y "${engine}{/^      RUSTERISK_PHONES_NAME: /d;}"
   broken 'the server does not get the name of the desk phones' $y "${server}{/^      RUSTERISK_PHONES_NAME: /d;}"
+  broken 'the engine does not get the address under which the internet reaches this machine' $y "${engine}{/^      RUSTERISK_EXTERNAL_ADDRESS: /d;}"
+  broken 'that address has a value that .env does not give' $y 's/\${RUSTERISK_EXTERNAL_ADDRESS:-}/${RUSTERISK_EXTERNAL_ADDRESS:-192.0.2.1}/'
+  broken 'the front for desk phones gets that address' $y "${phones}s/^      RUSTERISK_PHONES_NAME: .*/&${nl}      RUSTERISK_EXTERNAL_ADDRESS: \${RUSTERISK_EXTERNAL_ADDRESS:-}/"
   broken 'a missing name of the site stops every compose command' $y 's/\${RUSTERISK_NAME:-}/${RUSTERISK_NAME:?}/'
   broken 'a missing name of the site becomes localhost' $y 's/\${RUSTERISK_NAME:-}/${RUSTERISK_NAME:-localhost}/'
   broken 'a missing place of the machine counts as not set' $y 's/\${RUSTERISK_PLACE:?office or cloud}/${RUSTERISK_PLACE:-}/'
