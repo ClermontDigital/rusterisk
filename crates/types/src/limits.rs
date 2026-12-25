@@ -126,8 +126,8 @@ pub const STRANGER_LEGS_WITHOUT_LIST: usize = 22;
 /// New calls: for a device, twice, and for all strangers.
 pub const EMERGENCY_DIALS_PER_SECOND: usize = 20;
 pub const DIALS_PER_SECOND_OF_STRANGER: usize = 2;
-/// One of a stranger who has had one within `STRANGER_IS_NEW_AFTER` counts only while there were
-/// fewer than this many of all strangers in that second. All 20 are for the others.
+/// A stranger who has had one within `STRANGER_IS_NEW_AFTER` gets another one only while fewer than
+/// this many of all strangers were taken in that second. The others have all 20.
 pub const DIALS_PER_SECOND_OF_KNOWN_STRANGERS: usize = EMERGENCY_DIALS_PER_SECOND / 2;
 pub const STRANGER_IS_NEW_AFTER: Duration = Duration::from_secs(30);
 /// How many strangers are counted one by one, on local networks and over TLS each. The exchange and
