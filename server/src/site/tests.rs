@@ -841,6 +841,52 @@ fn a_number_that_leads_nowhere_is_not_in_use() {
     assert_eq!(described.site.numbers.len(), 2);
 }
 
+/// Voicemail is switched off for the extension, or this server sends no messages at all.
+#[test]
+fn a_number_for_messages_rings_where_nobody_takes_them() {
+    let row = "number +61755501235";
+    let targets = |described: &Described| {
+        let numbers = described.site.numbers.iter();
+        numbers.map(|it| it.target.clone()).collect::<Vec<_>>()
+    };
+    let rings = Target::Extension(extension_id(102));
+    let expected = [
+        Target::Say(Prompt::Closed),
+        Target::Extension(extension_id(101)),
+        rings,
+    ];
+    let mut off = with_lines();
+    off.extensions[1].takes_messages = false;
+    let described = describe(database(), off, &facts());
+    assert_eq!(rows(&described.left_out), [row]);
+    assert_eq!(
+        (targets(&described), described.unusable),
+        (expected.to_vec(), vec![])
+    );
+
+    let nobody = Facts {
+        has_voicemail: false,
+        ..facts()
+    };
+    let described = describe(database(), with_lines(), &nobody);
+    assert_eq!(rows(&described.left_out), [row]);
+    assert_eq!(targets(&described), expected);
+    // Nobody can save it like that. They would read of it only afterwards.
+    let mut off = with_lines();
+    off.extensions[1].takes_messages = false;
+    assert_eq!(rows(&broken(off).0), [row]);
+    // Without a line, it is no number at all, and there is nothing to say about it.
+    let no_lines = Facts {
+        uses_lines: false,
+        ..nobody
+    };
+    let described = describe(database(), with_lines(), &no_lines);
+    assert_eq!(
+        (described.left_out, described.site.numbers),
+        (vec![], vec![])
+    );
+}
+
 /// Somebody has lowered the setting since.
 #[test]
 fn nobody_gets_more_minutes_than_the_setting_allows() {

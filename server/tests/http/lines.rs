@@ -452,13 +452,6 @@ async fn whatever_is_wrong_with_a_line_is_named() {
             one("invalid_number", "main_number"),
         ),
         (
-            "main_number",
-            json!("5550 1234"),
-            false,
-            409,
-            one("number_exists", "main_number"),
-        ),
-        (
             "target",
             json!({"kind": "extension", "extension": "109"}),
             false,
@@ -535,6 +528,12 @@ async fn whatever_is_wrong_with_a_line_is_named() {
         }
         assert_eq!(list(&test, &mut alice).await, before);
     }
+    // The line that is there has this number, so only a new one cannot have it.
+    let mut new = second();
+    new["main_number"] = json!("5550 1234");
+    let refused = alice.call(&test, "POST", LINES, new).await;
+    let expected = one("number_exists", "main_number");
+    assert_eq!(refused.refusal(), (409, expected));
     // In a new one, only what most do not need can be missing.
     for name in second().as_object().unwrap().keys() {
         let mut new = second();
