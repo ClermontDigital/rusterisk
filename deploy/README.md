@@ -76,17 +76,17 @@ service. It runs `machine-id` on a file and a folder of its own.
 [GUIDE.md](GUIDE.md) leads a person who has never seen the project from a new machine in Google
 Cloud to an installation, and then through the work of every month. Each step says what to type
 and what shows that it worked. It is not for use yet and says so in its first lines: nobody has
-gone through it on a machine. What is not built yet is marked `Planned:` there, with one list of
-all of it at the head, and such a step is not done today.
+gone through it on a machine. What is not built yet is marked `Planned:` there and is not done
+today. Its last part has all of that, with one list of where the other parts name it.
 
 `try.sh` holds the guide to the files beside it. The folders and keys that it shows have the owners
 and modes of the file for tmpfiles. Every file of `deploy/` that it installs is there. Every line
 of `.env` that it names is in `example.env`, and it shows as many lines with a value as the two
 files give. It starts no service together with another, each start takes the lock of the scripts,
 and so does each time that it starts the server again. Every link inside it leads to a heading
-that it has. The list at its head names every step that is marked as planned, and no other. Every
-sentence of a script that it shows is one that a script says. These checks count the links and
-the sentences, so one more of either needs its number in `try.sh`.
+that it has. The list in its last part names every step that is marked as planned, and no other.
+Every sentence of a script that it shows is one that a script says. These checks count the links
+and the sentences, so one more of either needs its number in `try.sh`.
 
 ## Trying them
 
