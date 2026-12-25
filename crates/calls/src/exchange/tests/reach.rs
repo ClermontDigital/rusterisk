@@ -532,6 +532,8 @@ fn nobody_is_asked_as_long_as_no_line_is_tried() {
     bench.signal(rings(LINE));
     bench.wait(29);
     assert_eq!(bench.asked, []);
+    let since = bench.now - limits::EMERGENCY_QUIET_BEFORE_ASKING;
+    bench.sound(SoundEvent::Quiet { leg: HELP, since });
     bench.wait(1);
     assert_eq!(bench.asked, [HELP]);
 }
