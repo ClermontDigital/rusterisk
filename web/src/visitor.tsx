@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, knowsAllEndings, onSignedOut, type SessionState } from "./api.ts";
+import { serverNow } from "./clock.ts";
 import { loadAgainAfter } from "./errors.ts";
 import { AlreadySignedIn } from "./pages/already-signed-in.tsx";
 import { LoadingPage, NoAnswerPage, SignInOffPage } from "./pages/no-session.tsx";
@@ -81,6 +82,20 @@ export function Visitor() {
     if (name === null || isOther) cover();
     lastName.current = name;
   }, [session, cover]);
+
+  // A silent server does not say that the session has ended. Once is enough for each end: what is
+  // shown after it comes from a server that answers. A timer for the end itself would stand still
+  // while a laptop sleeps.
+  const endsAt = session?.state === "signed_in" ? session.expires_at : null;
+  useEffect(() => {
+    if (endsAt === null) return;
+    const timer = setInterval(() => {
+      if (serverNow() < Date.parse(endsAt)) return;
+      clearInterval(timer);
+      cover();
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [endsAt, cover]);
 
   // Another tab or window may have signed in or out meanwhile, even as someone else.
   const wasSignedIn = session?.state === "signed_in";
