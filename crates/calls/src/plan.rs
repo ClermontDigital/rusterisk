@@ -54,6 +54,21 @@ pub fn emergency<'a>(
     number.ok_or(Ordinary { from, dialled })
 }
 
+/// Whether a voice is of any use to whoever calls for help. An app hands the call over to the phone
+/// that it runs on, and whoever dials 106 has a text phone. So those hear at once that there is no
+/// line. A device that is not in the site any more counts as a desk phone.
+pub fn can_hear(site: &Site, from: &Caller, number: EmergencyNumber) -> bool {
+    let kind = match from {
+        Caller::Device(id) => owner(site, id).map(|(_, device)| device.kind),
+        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => None,
+    };
+    let is_desk = match kind {
+        Some(DeviceKind::Desk) | None => true,
+        Some(DeviceKind::App | DeviceKind::Browser) => false,
+    };
+    is_desk && number.to_send() != "106"
+}
+
 /// The error is why nobody rings.
 pub fn plan(site: &Site, call: Ordinary<'_>) -> Result<OrdinaryPlan, Cause> {
     let Ordinary { from, dialled } = call;

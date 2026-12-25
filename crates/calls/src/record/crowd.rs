@@ -5,9 +5,11 @@
 //! or later one in 10 minutes. It says how many calls came before it that have none. So each call
 //! is in an entry of its own, or in one of these numbers.
 //!
-//! What has to wait is only here, and the last call of a phone always is written. If the engine
-//! breaks down before that, the journal lacks what waits: of each phone the last entry of each call
-//! that goes on and of the last one that is over, and the number of calls before it that have none.
+//! What has to wait is only here, and the last call of a phone always is written. Nothing waits for
+//! longer than 10 minutes, or 20 if it is from a stranger, however many others call meanwhile. If
+//! the engine breaks down before that, the journal lacks what waits: of each phone the last entry of
+//! each call that goes on and of the last one that is over, and the number of calls before it that
+//! have none.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,14 +24,14 @@ use types::{
     limits::{
         DEVICES, RECORD_A_DAY, RECORD_DAY, RECORD_MOST, RECORD_SELDOM, RECORD_THEN_EVERY,
         RECORD_WHOLE_OF_ADDRESS, RECORD_WHOLE_OF_DEVICE, RECORD_WHOLE_OF_STRANGERS, RECORD_WITHIN,
-        STRANGERS_COUNTED,
+        SENTENCE_PROTECTED, SENTENCE_PROTECTED_WITHIN, STRANGERS_COUNTED,
     },
 };
 
-use super::{Attempt, Earlier};
+use super::{Attempt, Earlier, LeftOut, seconds};
 
 /// With whom a call counts. That stays so to its end, wherever its phone signs in meanwhile.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Whose {
     /// A device at its home.
     Here(DeviceId),
@@ -53,6 +55,24 @@ pub struct Crowd {
     over_tls: Strangers<GivenName>,
     /// Nothing that waits can be written before this.
     next: Option<Duration>,
+}
+
+/// What is written down now. Whoever asks has this list, and each thing is in it as soon as it is
+/// taken out. So nothing of it is lost if something breaks before the end.
+#[derive(Debug, Default)]
+pub struct Written {
+    pub attempts: Vec<Attempt>,
+    /// After how many more of them something breaks.
+    #[cfg(test)]
+    pub fuse: Option<u32>,
+}
+
+impl Written {
+    fn add(&mut self, attempt: Attempt) {
+        self.attempts.push(attempt);
+        #[cfg(test)]
+        crate::leg::burn(&mut self.fuse);
+    }
 }
 
 /// Apart, so that somebody who has the password uses up nothing of the phone itself.
@@ -112,9 +132,22 @@ struct Count {
     /// Of the calls that are over, the last one, if something of it waits. In a box, because there
     /// can be a count for each phone, and hardly any of them has one of these.
     last_over: Option<Box<Open>>,
-    /// Calls that are over and have no entry, since the last one that was written.
-    more: u32,
-    more_tried: u32,
+    /// Calls that are over, since the last entry that was written.
+    left_out: LeftOut,
+    sentence: Sentence,
+}
+
+/// How long somebody has heard that no line can take their call. It is time and not a number of
+/// calls, so somebody who hangs up after a moment and dials again loses nothing by it.
+#[derive(Debug, Default)]
+struct Sentence {
+    /// The 10 minutes.
+    began: Duration,
+    /// How much there was in them until `counted`.
+    used: Duration,
+    counted: Duration,
+    /// How many of their calls hear it since then.
+    calls: u32,
 }
 
 #[derive(Debug)]
@@ -124,6 +157,8 @@ struct Open {
     is_whole: bool,
     /// It has an entry already.
     is_written: bool,
+    /// Since when something of it waits here, in seconds of `clock`. More would need more room.
+    since: u32,
     waits: Option<Attempt>,
 }
 
@@ -165,8 +200,8 @@ impl Crowd {
         self.devices.contains_key(id) || self.devices.len() < DEVICES
     }
 
-    /// Something about a call. Gives it back if it is written now. If not, it waits.
-    pub fn hear(&mut self, now: Duration, whose: &Whose, attempt: Attempt) -> Option<Entry> {
+    /// Something about a call. If it is not written now, it waits.
+    pub fn hear(&mut self, now: Duration, whose: &Whose, attempt: Attempt, out: &mut Written) {
         let at = clock(now);
         let result = match whose {
             Whose::Here(id) => self.device(id).here.hear(at, Kind::Device, attempt),
@@ -175,11 +210,8 @@ impl Crowd {
             Whose::OverTls(given) => self.over_tls.hear(at, given.as_ref(), attempt),
         };
         match result {
-            Ok(attempt) => Some(attempt.entry(now)),
-            Err(until) => {
-                self.next = Some(self.next.map_or(until, |next| next.min(until)));
-                None
-            }
+            Ok(attempt) => out.add(attempt),
+            Err(until) => self.next = Some(self.next.map_or(until, |next| next.min(until))),
         }
     }
 
@@ -193,6 +225,38 @@ impl Crowd {
         }
     }
 
+    /// Whether whoever this is has some of the time left in which nobody takes a place from them.
+    /// Somebody that nothing is known about has all of it.
+    pub fn has_time(&mut self, now: Duration, whose: &Whose) -> bool {
+        let sentence = self.sentence(whose);
+        sentence.is_none_or(|sentence| sentence.has_time(clock(now)))
+    }
+
+    /// One more of their calls hears the sentence.
+    pub fn listens(&mut self, now: Duration, whose: &Whose) {
+        if let Some(sentence) = self.sentence(whose) {
+            sentence.begins(clock(now));
+        }
+    }
+
+    /// And one does not hear it any more.
+    pub fn has_listened(&mut self, now: Duration, whose: &Whose) {
+        if let Some(sentence) = self.sentence(whose) {
+            sentence.ends(clock(now));
+        }
+    }
+
+    /// It makes no place in a table for anybody.
+    fn sentence(&mut self, whose: &Whose) -> Option<&mut Sentence> {
+        let count = match whose {
+            Whose::Here(id) => &mut self.devices.get_mut(id)?.here.count,
+            Whose::Elsewhere(id) => &mut self.devices.get_mut(id)?.elsewhere.count,
+            Whose::Local(address) => self.local.single.get_mut(address.as_ref()?)?,
+            Whose::OverTls(given) => self.over_tls.single.get_mut(given.as_ref()?)?,
+        };
+        Some(&mut count.sentence)
+    }
+
     /// When to call `due`.
     pub fn next_due(&self) -> Option<Duration> {
         let start = clock(Duration::ZERO);
@@ -200,30 +264,27 @@ impl Crowd {
     }
 
     /// What has waited long enough.
-    pub fn due(&mut self, now: Duration) -> Vec<Entry> {
-        if self.next_due().is_none_or(|due| due > now) {
-            return Vec::new();
+    pub fn due(&mut self, now: Duration, out: &mut Written) {
+        if self.next_due().is_some_and(|due| due <= now) {
+            self.let_go(now, false, out);
         }
-        self.let_go(now, false)
     }
 
     /// The program is about to end, so nothing can wait any more.
-    pub fn flush(&mut self, now: Duration) -> Vec<Entry> {
-        self.let_go(now, true)
+    pub fn flush(&mut self, now: Duration, out: &mut Written) {
+        self.let_go(now, true, out);
     }
 
-    fn let_go(&mut self, now: Duration, all_of_it: bool) -> Vec<Entry> {
-        let at = clock(now);
-        let mut attempts = self.local.let_go(at, all_of_it);
-        attempts.extend(self.over_tls.let_go(at, all_of_it));
+    fn let_go(&mut self, now: Duration, all_of_it: bool, out: &mut Written) {
+        let now = clock(now);
+        self.local.let_go(now, all_of_it, out);
+        self.over_tls.let_go(now, all_of_it, out);
         for group in self.groups() {
-            while let Some((attempt, _)) = group.count.due(at, all_of_it) {
-                attempts.push(attempt);
+            while let Some((attempt, _)) = group.count.due(now, all_of_it) {
+                out.add(attempt);
             }
         }
         self.look_ahead();
-        let entries = attempts.into_iter().map(|attempt| attempt.entry(now));
-        entries.collect()
     }
 
     fn look_ahead(&mut self) {
@@ -242,18 +303,18 @@ impl Crowd {
         now: Duration,
         devices: &BTreeSet<&DeviceId>,
         lines: &BTreeSet<TrunkId>,
-    ) -> Vec<Entry> {
-        let at = clock(now);
-        let mut out = Vec::new();
+        out: &mut Written,
+    ) {
+        let now = clock(now);
         self.devices.retain(|id, device| {
             let groups = [&mut device.here, &mut device.elsewhere];
-            let is_calling = groups.iter().any(|group| !group.count.open.is_empty());
+            let is_calling = groups.iter().any(|group| group.count.is_calling());
             if is_calling || devices.contains(id) {
                 return true;
             }
             for group in groups {
-                while let Some((attempt, _)) = group.count.due(at, true) {
-                    out.push(attempt.entry(now));
+                while let Some((attempt, _)) = group.count.due(now, true) {
+                    out.add(attempt);
                 }
             }
             false
@@ -264,10 +325,8 @@ impl Crowd {
         }
         let names: BTreeSet<_> = devices.iter().map(|id| id.as_str()).collect();
         let is_there = |given: &GivenName| names.contains(given.as_str());
-        let attempts = self.over_tls.keep_only(at, is_there);
-        out.extend(attempts.into_iter().map(|attempt| attempt.entry(now)));
+        self.over_tls.keep_only(now, is_there, out);
         self.look_ahead();
-        out
     }
 
     /// What the disk has from before the start, the oldest first. Without it, everybody would begin
@@ -357,11 +416,10 @@ impl<K: Ord + Clone> Strangers<K> {
         self.all.count.over(record);
     }
 
-    fn let_go(&mut self, now: Duration, all_of_it: bool) -> Vec<Attempt> {
-        let Self { single, all } = self;
-        let counts = single.values_mut();
-        let attempts = counts.map(|count| count.pass_on(now, all_of_it, &mut all.count));
-        attempts.flatten().collect()
+    fn let_go(&mut self, now: Duration, all_of_it: bool, out: &mut Written) {
+        for count in self.single.values_mut() {
+            count.pass_on(now, all_of_it, &mut self.all.count, out);
+        }
     }
 
     /// Of the single ones.
@@ -369,17 +427,15 @@ impl<K: Ord + Clone> Strangers<K> {
         self.single.values().filter_map(Count::next_due).min()
     }
 
-    fn keep_only(&mut self, now: Duration, is_there: impl Fn(&K) -> bool) -> Vec<Attempt> {
+    fn keep_only(&mut self, now: Duration, is_there: impl Fn(&K) -> bool, out: &mut Written) {
         let Self { single, all } = self;
-        let mut out = Vec::new();
         single.retain(|who, count| {
-            if !count.open.is_empty() || is_there(who) {
+            if count.is_calling() || is_there(who) {
                 return true;
             }
-            out.extend(count.pass_on(now, true, &mut all.count));
+            count.pass_on(now, true, &mut all.count, out);
             false
         });
-        out
     }
 
     /// `None`: there is no place for whoever that was.
@@ -435,18 +491,28 @@ impl Count {
     ) -> Result<Attempt, Duration> {
         self.begin_anew(now);
         self.last_heard = now;
-        let mut call = match self.take(attempt.record) {
-            Some(call) => call,
-            None => self.begin(kind, &attempt),
-        };
-        // Of one call, only the newest waits.
+        let known = self.take(attempt.record);
+        let is_new = known.is_none();
+        let mut call = known.unwrap_or_else(|| self.begin(kind, &attempt));
+        // Of one call, only the newest waits. If somebody had answered, a number says that now.
         if let Some(older) = call.waits.take() {
-            attempt.more = attempt.more.saturating_add(older.more);
-            attempt.more_tried = attempt.more_tried.saturating_add(older.more_tried);
+            let is_answer = older.connected && !attempt.connected;
+            attempt.left_out.add(older.left_out);
+            attempt.left_out.add(LeftOut {
+                connected: u32::from(is_answer),
+                ..LeftOut::default()
+            });
+        } else {
+            call.since = seconds(Duration::ZERO, now);
         }
-        let until = self.until(call.is_whole);
+        let until = self.until(&call);
         let result = if at_once || until <= now {
             call.is_written = true;
+            // So the one that is over is not the last one any more. A call that has gone on all the
+            // time says nothing about that.
+            if is_new && let Some(older) = self.last_over.take() {
+                self.leave_out(*older);
+            }
             Ok(self.write(now, attempt))
         } else {
             call.waits = Some(attempt);
@@ -461,7 +527,7 @@ impl Count {
         let is_whole = self.calls < kind.whole();
         // What a single one has left out are no calls of the others.
         let more = match kind {
-            Kind::Device | Kind::Stranger => attempt.more,
+            Kind::Device | Kind::Stranger => attempt.left_out.calls,
             Kind::AllStrangers => 0,
         };
         self.calls = self.calls.saturating_add(1).saturating_add(more as usize);
@@ -469,6 +535,7 @@ impl Count {
             record: attempt.record,
             is_whole,
             is_written: false,
+            since: 0,
             waits: None,
         }
     }
@@ -494,14 +561,16 @@ impl Count {
 
     /// Something that has waited long enough, or `any`, and whether its call is over.
     fn due(&mut self, now: Duration, any: bool) -> Option<(Attempt, bool)> {
-        if self.next_due()? > now && !any {
+        let (until, _, place) = self.first()?;
+        if until > now && !any {
             return None;
         }
         self.begin_anew(now);
-        if let Some(call) = self.last_over.take() {
+        let Some(place) = place else {
+            let call = self.last_over.take()?;
             return Some((self.write(now, call.waits?), true));
-        }
-        let call = self.open.iter_mut().find(|call| call.waits.is_some())?;
+        };
+        let call = self.open.get_mut(place)?;
         call.is_written = true;
         let attempt = call.waits.take()?;
         Some((self.write(now, attempt), false))
@@ -509,49 +578,55 @@ impl Count {
 
     /// Gives `all` what one of them lets through now, or `any`. Some of it can still have to wait
     /// there, and the rest is to be written.
-    fn pass_on(&mut self, now: Duration, any: bool, all: &mut Self) -> Vec<Attempt> {
-        let mut out = Vec::new();
+    fn pass_on(&mut self, now: Duration, any: bool, all: &mut Self, out: &mut Written) {
         while let Some((attempt, is_over)) = self.due(now, any) {
             let record = attempt.record;
-            out.extend(all.hear(now, Kind::AllStrangers, false, attempt).ok());
+            if let Ok(attempt) = all.hear(now, Kind::AllStrangers, false, attempt) {
+                out.add(attempt);
+            }
             if is_over {
                 all.over(record);
             }
         }
-        out
     }
 
     fn next_due(&self) -> Option<Duration> {
-        let calls = self.open.iter().chain(self.last_over.as_deref());
-        let calls = calls.filter(|call| call.waits.is_some());
-        calls.map(|call| self.until(call.is_whole)).min()
+        self.first().map(|(until, ..)| until)
     }
 
-    /// When the next entry about such a call can be written.
-    fn until(&self, is_whole: bool) -> Duration {
+    /// Of all that waits here, what is written first: when that is, since when it waits, and the
+    /// place of its call in `open`. `None` in there: the call is over. If several can be written at
+    /// the same time, the one that has waited longest comes first.
+    fn first(&self) -> Option<(Duration, u32, Option<usize>)> {
+        let open = self.open.iter().enumerate();
+        let open = open.map(|(place, call)| (Some(place), call));
+        let over = self.last_over.as_deref().map(|call| (None, call));
+        let calls = open.chain(over).filter(|(_, call)| call.waits.is_some());
+        let calls = calls.map(|(place, call)| (self.until(call), call.since, place));
+        calls.min()
+    }
+
+    /// When the next entry about this call can be written.
+    fn until(&self, call: &Open) -> Duration {
         let pause = if self.entries_of_day >= RECORD_A_DAY {
             RECORD_SELDOM
-        } else if is_whole {
+        } else if call.is_whole {
             Duration::ZERO
         } else {
             RECORD_THEN_EVERY
         };
-        let until = self.last_written.saturating_add(pause);
-        if self.entries < RECORD_MOST {
-            until
-        } else {
-            until.max(self.began.saturating_add(RECORD_WITHIN))
+        let mut until = self.last_written.saturating_add(pause);
+        if self.entries >= RECORD_MOST {
+            until = until.max(self.began.saturating_add(RECORD_WITHIN));
         }
+        // Each entry about others makes the pause begin anew, but never for longer than this.
+        let since = Duration::from_secs(call.since.into());
+        until.min(since.saturating_add(RECORD_SELDOM))
     }
 
-    /// With this goes the number of calls that have no entry.
+    /// With this go the numbers of those that were left out.
     fn write(&mut self, now: Duration, mut attempt: Attempt) -> Attempt {
-        if let Some(older) = self.last_over.take() {
-            self.leave_out(*older);
-        }
-        attempt.more = attempt.more.saturating_add(mem::take(&mut self.more));
-        let tried = mem::take(&mut self.more_tried);
-        attempt.more_tried = attempt.more_tried.saturating_add(tried);
+        attempt.left_out.add(mem::take(&mut self.left_out));
         self.wrote(now);
         attempt
     }
@@ -562,17 +637,18 @@ impl Count {
         self.last_written = self.last_written.max(at);
     }
 
-    /// What waits of this call is not written any more. If it has no other entry, it counts.
+    /// What waits of this call is not written any more. If it has no other entry, it counts, and an
+    /// answer counts in any case.
     fn leave_out(&mut self, call: Open) {
         let Some(attempt) = call.waits else {
             return;
         };
-        let calls = u32::from(!call.is_written);
-        let tried = u32::from(!call.is_written && attempt.line().is_some());
-        let more = attempt.more.saturating_add(calls);
-        self.more = self.more.saturating_add(more);
-        let more_tried = attempt.more_tried.saturating_add(tried);
-        self.more_tried = self.more_tried.saturating_add(more_tried);
+        self.left_out.add(attempt.left_out);
+        self.left_out.add(LeftOut {
+            calls: u32::from(!call.is_written),
+            tried: u32::from(!call.is_written && attempt.line().is_some()),
+            connected: u32::from(attempt.connected),
+        });
     }
 
     fn begin_anew(&mut self, now: Duration) {
@@ -608,10 +684,48 @@ impl Count {
         Some(self.open.swap_remove(n))
     }
 
+    /// Whether one of these calls goes on, or somebody hears in it that there is no line.
+    fn is_calling(&self) -> bool {
+        !self.open.is_empty() || self.sentence.calls > 0
+    }
+
     /// Nobody has called from here for so long that somebody else can have the place.
     fn is_free(&self, now: Duration) -> bool {
-        let waits = !self.open.is_empty() || self.last_over.is_some();
-        !waits && now >= self.last_heard.saturating_add(RECORD_DAY)
+        let is_in_use = self.is_calling() || self.last_over.is_some();
+        !is_in_use && now >= self.last_heard.saturating_add(RECORD_DAY)
+    }
+}
+
+impl Sentence {
+    fn is_over(&self, now: Duration) -> bool {
+        now >= self.began.saturating_add(SENTENCE_PROTECTED_WITHIN)
+    }
+
+    fn used(&self, now: Duration) -> Duration {
+        let since = now.saturating_sub(self.counted);
+        self.used.saturating_add(since.saturating_mul(self.calls))
+    }
+
+    fn has_time(&self, now: Duration) -> bool {
+        self.is_over(now) || self.used(now) < SENTENCE_PROTECTED
+    }
+
+    /// The 10 minutes begin with a call, and not when the last ones were over.
+    fn begins(&mut self, now: Duration) {
+        self.count(now);
+        if self.is_over(now) {
+            (self.began, self.used) = (now, Duration::ZERO);
+        }
+        self.calls = self.calls.saturating_add(1);
+    }
+
+    fn ends(&mut self, now: Duration) {
+        self.count(now);
+        self.calls = self.calls.saturating_sub(1);
+    }
+
+    fn count(&mut self, now: Duration) {
+        (self.used, self.counted) = (self.used(now), now);
     }
 }
 
