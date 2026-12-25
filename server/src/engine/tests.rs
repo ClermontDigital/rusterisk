@@ -68,6 +68,8 @@ fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
             zone: "Australia/Brisbane".into(),
             reach: Reach::default(),
             has_voicemail: false,
+            uses_lines: false,
+            most_minutes_a_day: None,
         },
         start_empty,
         caretaker: Some(Caretaker {

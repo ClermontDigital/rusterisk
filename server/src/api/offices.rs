@@ -8,14 +8,14 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AppState,
+    AppState, Body, Outcome,
     credentials::Asked,
     error::{ApiError, Detailed},
+    lines::{LinesOutcome, Rename, name},
     to_the_end,
 };
 use crate::{
-    db::{Change, Office},
-    engine::Engine,
+    db::{Caller, Change, Office},
     types::AreaCode,
 };
 
@@ -24,41 +24,22 @@ pub struct OfficeView {
     id: u32,
     name: String,
     area_code: Option<&'static str>,
-}
-
-impl From<Office> for OfficeView {
-    fn from(office: Office) -> Self {
-        Self {
-            id: office.id.0,
-            name: office.name.to_string(),
-            area_code: office.area_code.map(AreaCode::as_str),
-        }
-    }
+    /// Calls to the outside try them in this order.
+    lines: Vec<u32>,
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<OfficeView>>, ApiError> {
-    let offices = state.db.offices().await?;
-    Ok(Json(offices.into_iter().map(Into::into).collect()))
-}
-
-/// The answer to a change that is about lines.
-#[derive(Serialize)]
-pub struct LinesOutcome {
-    applied: bool,
-    /// Null while nobody knows.
-    lines: Option<&'static str>,
-}
-
-impl LinesOutcome {
-    async fn of(engine: &Engine) -> Self {
-        Self {
-            applied: engine.apply().await,
-            lines: engine.uses_lines().map(|yes| match yes {
-                true => "used",
-                false => "not_used_yet",
-            }),
+    let stored = state.db.stored().await?;
+    let view = |office: Office| {
+        let lines = stored.lines.iter().filter(|line| line.office == office.id);
+        OfficeView {
+            id: office.id.0,
+            name: office.name.to_string(),
+            area_code: office.area_code.map(AreaCode::as_str),
+            lines: lines.map(|line| line.id.0).collect(),
         }
-    }
+    };
+    Ok(Json(stored.offices.into_iter().map(view).collect()))
 }
 
 #[derive(Deserialize)]
@@ -74,11 +55,11 @@ pub async fn change(
     Path(id): Path<String>,
     asked: Asked<OfficeFields>,
 ) -> Result<Json<LinesOutcome>, Detailed> {
-    let id = id.parse().map_err(|_| ApiError::NOT_FOUND)?;
+    let id = existing_office(&id)?;
     let area_code = asked.fields.area_code.as_deref();
     let area_code = area_code.map(AreaCode::parse).transpose();
     let change = Change::AreaCode {
-        office: OfficeId(id),
+        office: id,
         to: area_code.map_err(|invalid| Detailed::field("area_code", invalid))?,
     };
     to_the_end(async move {
@@ -86,4 +67,24 @@ pub async fn change(
         Ok(Json(LinesOutcome::of(&state.engine).await))
     })
     .await
+}
+
+pub async fn rename(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+    Body(body): Body<Rename>,
+) -> Result<Json<Outcome>, Detailed> {
+    let id = existing_office(&id)?;
+    let name = name(&body.name)?;
+    to_the_end(async move {
+        state.db.rename_office(&caller, id, &name).await?;
+        Ok(state.tell_engine().await)
+    })
+    .await
+}
+
+/// One that is no number cannot exist, so it is not found.
+fn existing_office(id: &str) -> Result<OfficeId, ApiError> {
+    id.parse().map(OfficeId).map_err(|_| ApiError::NOT_FOUND)
 }

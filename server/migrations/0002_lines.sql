@@ -49,3 +49,74 @@ ALTER TABLE site ADD COLUMN last_group INTEGER NOT NULL DEFAULT 0;
 -- Whether this is about a confirmed change to lines, or to what they need. These are counted apart,
 -- so that no others can push them out.
 ALTER TABLE mail_notices ADD COLUMN about_lines INTEGER NOT NULL DEFAULT 0;
+
+-- A line to the outside, from a phone provider.
+CREATE TABLE lines (
+    -- None is used again, or a new line would get what is known about an old one. See `last_line`.
+    id            INTEGER NOT NULL PRIMARY KEY,
+    -- Calls to the outside try the one with the lowest place first.
+    place         INTEGER NOT NULL,
+    name          TEXT    NOT NULL UNIQUE,
+    office        INTEGER NOT NULL REFERENCES offices (id),
+    -- Where the provider is: a host name or an IPv4 address, and the addresses from which messages
+    -- and sound come, with spaces between them.
+    server        TEXT    NOT NULL,
+    -- Null: the provider's name server says which.
+    port          INTEGER,
+    networks      TEXT    NOT NULL,
+    -- Whether the provider is reached through a network of the office.
+    inside        INTEGER NOT NULL CHECK (inside IN (0, 1)),
+    -- What stands around the @ in our address, if it is not what it usually is.
+    domain        TEXT,
+    from_user     TEXT,
+    -- Where the provider looks for the number that we show, and how it wants numbers to be written.
+    shown_in      TEXT    NOT NULL
+                  CHECK (shown_in IN ('nowhere', 'from', 'asserted_identity', 'remote_party_id')),
+    sends         TEXT    NOT NULL CHECK (sends IN ('national', 'national_without_zero',
+                                                    'international', 'international_with_plus')),
+    -- The port of this machine for it. It is chosen once.
+    our_port      INTEGER NOT NULL UNIQUE,
+    -- It needs its line, and the line needs it, so this is looked at when the change ends.
+    main_number   TEXT    NOT NULL REFERENCES numbers (number) DEFERRABLE INITIALLY DEFERRED,
+    -- How many it takes at once.
+    calls         INTEGER NOT NULL,
+    minutes_a_day INTEGER NOT NULL,
+    -- Who is rung when emergency services call back. Null: calls to them do not go over this line
+    -- before all others.
+    callback      TEXT    REFERENCES extensions (id) ON UPDATE CASCADE
+) STRICT;
+
+CREATE INDEX lines_by_callback ON lines (callback);
+
+-- Our numbers in the public network, and where a call to each of them goes.
+CREATE TABLE numbers (
+    -- Such as +61733334444.
+    number       TEXT    NOT NULL PRIMARY KEY,
+    line         INTEGER NOT NULL REFERENCES lines (id),
+    -- Phones show it in front of the caller.
+    name         TEXT,
+    goes_to      TEXT    NOT NULL
+                 CHECK (goes_to IN ('extension', 'group', 'messages', 'closed', 'not_in_use')),
+    -- The desk keeps its numbers when it goes to another person.
+    extension_id TEXT    REFERENCES extensions (id) ON UPDATE CASCADE,
+    group_id     INTEGER REFERENCES groups (id),
+    CHECK ((goes_to IN ('extension', 'messages')) = (extension_id IS NOT NULL)),
+    CHECK ((goes_to = 'group') = (group_id IS NOT NULL))
+) STRICT;
+
+CREATE INDEX numbers_by_line ON numbers (line);
+CREATE INDEX numbers_by_extension ON numbers (extension_id);
+
+-- What can be called, and for how long. There is a row from the first line on.
+CREATE TABLE limits (
+    one                     INTEGER NOT NULL PRIMARY KEY CHECK (one = 1),
+    -- In 24 hours, all calls to the outside together.
+    minutes_a_day           INTEGER NOT NULL,
+    -- The same for each extension that has none of its own.
+    extension_minutes_a_day INTEGER NOT NULL,
+    -- Kinds of numbers in Australia, with spaces between them.
+    allowed                 TEXT    NOT NULL
+) STRICT;
+
+-- The highest ID that a line has ever had.
+ALTER TABLE site ADD COLUMN last_line INTEGER NOT NULL DEFAULT 0;

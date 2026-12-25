@@ -741,7 +741,8 @@ fn are_different<T: Eq + Hash>(values: &[T]) -> bool {
     values.iter().all(|value| once.is_new(value))
 }
 
-fn is_host(server: &str) -> bool {
+/// Whether this can stand for a machine of a provider: a host name or an IPv4 address.
+pub fn is_host(server: &str) -> bool {
     let is_label = |label: &str| {
         (1..=63).contains(&label.len())
             && label
@@ -782,8 +783,8 @@ fn leads_nowhere(trunk: &Trunk) -> Option<&'static str> {
     )
 }
 
-/// It is put between quotes and into addresses.
-fn is_user(user: &str) -> bool {
+/// Whether a line can sign in with this name. It is put between quotes and into addresses.
+pub fn is_user(user: &str) -> bool {
     (1..=128).contains(&user.len())
         && user
             .bytes()

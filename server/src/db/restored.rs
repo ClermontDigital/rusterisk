@@ -126,7 +126,7 @@ mod tests {
     use Left::{Nothing, Without};
 
     /// Every table and every column, with the decision whether it lets somebody in.
-    const TABLES: [(&str, Left); 22] = [
+    const TABLES: [(&str, Left); 25] = [
         (
             "accounts",
             Without(
@@ -160,6 +160,8 @@ mod tests {
                     "office_id",
                     "group_name",
                     "group_id",
+                    "line",
+                    "line_id",
                     "changes",
                     "number",
                     "called_at",
@@ -241,7 +243,54 @@ mod tests {
             Without(&[], &["journal", "store", "seen", "used"]),
         ),
         ("known_browsers", Nothing),
+        (
+            "limits",
+            Without(
+                &[],
+                &["one", "minutes_a_day", "extension_minutes_a_day", "allowed"],
+            ),
+        ),
+        (
+            // A line that is gone lets nobody in: the provider would have to call.
+            "lines",
+            Without(
+                &[],
+                &[
+                    "id",
+                    "place",
+                    "name",
+                    "office",
+                    "server",
+                    "port",
+                    "networks",
+                    "inside",
+                    "domain",
+                    "from_user",
+                    "shown_in",
+                    "sends",
+                    "our_port",
+                    "main_number",
+                    "calls",
+                    "minutes_a_day",
+                    "callback",
+                ],
+            ),
+        ),
         ("mail_notices", Nothing),
+        (
+            "numbers",
+            Without(
+                &[],
+                &[
+                    "number",
+                    "line",
+                    "name",
+                    "goes_to",
+                    "extension_id",
+                    "group_id",
+                ],
+            ),
+        ),
         ("offices", Without(&[], &["id", "name", "area_code"])),
         ("old_mailboxes", Without(&[], &["extension_id", "state"])),
         ("pairing_codes", Nothing),
@@ -256,7 +305,7 @@ mod tests {
             "site",
             Without(
                 &["content", "older_since"],
-                &["one", "database", "revision", "last_group"],
+                &["one", "database", "revision", "last_group", "last_line"],
             ),
         ),
         ("steady_clock", Without(&[], &["one", "seconds", "wall"])),
