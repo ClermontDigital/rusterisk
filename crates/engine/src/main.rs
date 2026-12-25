@@ -501,7 +501,7 @@ impl Engine<Exchange, Sip, Sound> {
                     .collect(),
                 is_shut,
                 is_hidden: settings.is_hidden(office.ip()),
-                without_sign_in: settings.without_sign_in(),
+                local: settings.local.clone(),
             },
             before: found.before,
             journal: Journal::new(book, disk.clone()),

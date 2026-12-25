@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    net::SocketAddr,
     time::Duration,
 };
 
@@ -257,6 +258,9 @@ impl InviteReceived {
 pub struct InviteSent {
     pub branch: Box<str>,
     pub cseq: u32,
+    /// Our address in it. Whatever is about this request has to name the same one, also if we have
+    /// another one by then (RFC 3261, 9.1 and 17.1.1.3).
+    pub us: SocketAddr,
     request: Box<[u8]>,
     /// Only an offer during a call has to be answered by then. Someone has to come to the phone to
     /// answer a call.
@@ -274,8 +278,9 @@ enum Sent {
     /// By 17.1.1.2 we should not repeat the request any more. We do it on purpose, because the
     /// phone cannot tell that from the case that its 100 was lost.
     Trying(Repeat),
-    /// Nothing has come back, and nobody wants the call any more. So the request does not go out
-    /// again. The first one can still arrive late, and then its replies count.
+    /// Nothing has come back, and nobody wants the call any more, or it has waited for long enough.
+    /// So the request does not go out again. One that is on its way can still arrive, and then its
+    /// replies count.
     Stopped,
     /// Something has come back, and the answer is still missing.
     Ringing,
@@ -287,6 +292,7 @@ impl InviteSent {
         now: Duration,
         branch: Box<str>,
         cseq: u32,
+        us: SocketAddr,
         path: Path,
         request: Vec<u8>,
         out: &mut Out,
@@ -296,6 +302,7 @@ impl InviteSent {
         Self {
             branch,
             cseq,
+            us,
             request: kept,
             until: None,
             state: Sent::Calling(Repeat::new(now, GIVE_UP)),
@@ -384,6 +391,8 @@ impl InviteSent {
         match step {
             Step::Wait => {}
             Step::Again => out.packets.push((path, self.request.to_vec())),
+            // Whoever rings after that has to be told to stop.
+            Step::GiveUp if self.until.is_none() => self.stop(),
             Step::GiveUp => self.finish(),
         }
         // That was the last one. The phone may still ring for as long as the exchange lets it.
@@ -555,7 +564,8 @@ mod tests {
         let (now, mut out) = (Duration::ZERO, Out::default());
         let remote = "192.168.1.12:5060".parse().unwrap();
         let path = Path::Udp { socket: 0, remote };
-        let invite = InviteSent::new(now, "b".into(), 1, path, b"INVITE".to_vec(), &mut out);
+        let (branch, request) = ("b".into(), b"INVITE".to_vec());
+        let invite = InviteSent::new(now, branch, 1, remote, path, request, &mut out);
         let mut offer = invite.after(now, GIVE_UP);
         offer.trying(now);
         // Now it can be taken back.
