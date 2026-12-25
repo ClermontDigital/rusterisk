@@ -154,7 +154,7 @@ impl FullNumber {
     /// dials like that.
     ///
     /// Without the 0 it has nine digits. So has a number of a few small countries without its `+`,
-    /// and it is taken for one of ours.
+    /// and it is taken for one of ours. What is longer and not of ours is a number of another country.
     pub fn from_line(sent: &Dialled, area_code: &str) -> Option<Self> {
         let number = sent.as_str();
         match (number.as_bytes(), number.len()) {
@@ -162,6 +162,9 @@ impl FullNumber {
             | ([b'6', b'1', b'1', b'3' | b'8', b'0', ..], 12) => Self::with_country(number),
             // The second one is a satellite phone. No other number with nine digits begins with 1.
             ([b'2'..=b'9', ..] | [b'1', b'4', ..], 9) => Self::at_home(number),
+            // With a 1 in front, only those of North America.
+            ([b'2'..=b'9', ..], 10..=15) if !number.starts_with("61") => Self::with_country(number),
+            ([b'1', ..], 11) => Self::with_country(number),
             _ => Self::read(sent, area_code),
         }
     }
@@ -560,6 +563,19 @@ mod tests {
             assert_eq!(from_line(sent).as_deref(), Some(full));
             assert_eq!(read(sent), None, "{sent}");
         }
+        // Of other countries as well, if they have ten digits or more.
+        for (sent, full) in [
+            ("6433334444", "+6433334444"),
+            ("447911123456", "+447911123456"),
+            ("12125550123", "+12125550123"),
+        ] {
+            assert_eq!(from_line(sent).as_deref(), Some(full));
+            assert_eq!(read(sent), None, "{sent}");
+        }
+        // One of ours that is too long or too short is no number, and no other country begins with 1.
+        for sent in ["6173333444", "617333344445", "1234567890", "123456789012"] {
+            assert_eq!(from_line(sent), None, "{sent}");
+        }
         // Eight digits are always a number nearby.
         assert_eq!(from_line("61131234").as_deref(), Some("+61761131234"));
         assert_eq!(read("61131234").as_deref(), Some("+61761131234"));
@@ -596,7 +612,6 @@ mod tests {
             "13123",
             "1312345",
             "130033344",
-            "13003334445",
             "123456",
             "1234567890",
             "11333444",
@@ -606,7 +621,6 @@ mod tests {
             "07333344445",
             "07*3334444",
             "0033334444",
-            "6433334444",
             "+6173333",
             "+1234567890123456",
             "+0733334444",

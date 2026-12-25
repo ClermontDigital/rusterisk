@@ -582,6 +582,55 @@ fn trunks() {
     }
 }
 
+/// Such a trunk would have no address for ever.
+#[test]
+fn servers_that_lead_nowhere() {
+    let row = "trunk 1";
+    let to = |server: &str, inside: bool| {
+        let server = server.into();
+        move |site: &mut Site| {
+            site.trunks[0].server = server;
+            site.trunks[0].inside = inside;
+        }
+    };
+    let rule = "The provider is reached through a network of our own. Write the address of its \
+                server, not a name.";
+    for name in [
+        "sip.example.com",
+        "adapter",
+        "sip.example.invalid",
+        "10.example",
+    ] {
+        one(row, rule, to(name, true));
+        good(to(name, false));
+    }
+    // What is neither a name nor an address has only one fault.
+    let rule = "The server has to be a host name or an IPv4 address.";
+    one(row, rule, to("192.168.1", true));
+
+    let rule = "No provider can have the address of this server.";
+    for address in [
+        "0.0.0.0",
+        "100.64.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "198.18.0.2",
+        "224.0.0.1",
+        "255.255.255.255",
+    ] {
+        one(row, rule, to(address, true));
+        one(row, rule, to(address, false));
+    }
+    let rule = "The server has a private address, so its provider has to be reached through a \
+                network of our own.";
+    for address in ["10.0.0.1", "172.16.0.1", "192.168.1.12"] {
+        one(row, rule, to(address, false));
+        good(to(address, true));
+    }
+    // A provider can be reached through a network of our own at an address on the internet as well.
+    good(to("203.0.113.10", true));
+}
+
 #[test]
 fn ports_of_ours() {
     for port in [0, 5060, 5061, 5082, 10000] {

@@ -101,6 +101,9 @@ pub enum Private {
     Refused,
 }
 
+// `link::check` goes by the next two lists. So if an IPv4 network in one of them changes, the format
+// of a site gets a new number.
+
 /// Private networks, for IPv4 those of RFC 1918 and for IPv6 those of RFC 4193.
 const PRIVATE: [Net; 4] = [
     v4([10, 0, 0, 0], 8),

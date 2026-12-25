@@ -120,6 +120,7 @@ fn limit_status(status: &mut EngineStatus) {
     for line in &mut status.lines {
         line.unlisted.truncate(STRANGE_THINGS_TOLD);
         line.unknown.truncate(STRANGE_THINGS_TOLD);
+        line.why_failed.iter_mut().for_each(limit);
     }
 }
 
@@ -177,9 +178,13 @@ mod tests {
             calls: 0,
             minutes: 0,
             seen_at: None,
+            seen_port: None,
             unlisted: vec![address; 1_000],
             unknown: vec![Dialled::parse("101").unwrap(); 1_000],
             lacks_password: false,
+            signed_in_elsewhere: false,
+            held_back: false,
+            why_failed: Some(text()),
         };
         let office = OfficeStatus {
             office: OfficeId(1),
@@ -218,6 +223,7 @@ mod tests {
         for line in &status.lines {
             assert_eq!(line.unlisted.len(), STRANGE_THINGS_TOLD);
             assert_eq!(line.unknown.len(), STRANGE_THINGS_TOLD);
+            assert_is_limited(line.why_failed.as_ref().unwrap());
         }
     }
 
