@@ -406,6 +406,30 @@ fn there_are_six_more_rounds() {
     assert_eq!(bench.search.next_due(), None);
 }
 
+/// A new engine has no site yet, or too many others call for help. However long that takes, a line
+/// is tried in the next round, and as often as for anybody else.
+#[test]
+fn a_round_without_anything_to_try_does_not_count() {
+    for has_place in [true, false] {
+        let all = vec![line(A, HOME)];
+        let lines = if has_place { Vec::new() } else { all.clone() };
+        let now = Duration::ZERO;
+        let (search, _) = Search::begin(desk(), has_place, &lines, now);
+        let mut bench = Bench { search, lines, now };
+        assert_eq!(bench.until(69.0), []);
+        bench.lines = all;
+        bench.search.has_place = true;
+        for round in 7..=12 {
+            let when = 10.0 * f64::from(round);
+            let expected = [(when, begins(A, Why::NewRound))];
+            assert_eq!(bench.until(when), expected, "{has_place}");
+            assert_eq!(bench.hears(A, News::Refuses(480)), []);
+        }
+        assert_eq!(bench.until(600.0), []);
+        assert_eq!(bench.search.next_due(), None);
+    }
+}
+
 /// Eight silent lines take more than 10 seconds. If a round began anew by then, the last ones would
 /// never be tried a second time. The last one here begins to work after 50.
 #[test]
