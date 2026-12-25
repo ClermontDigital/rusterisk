@@ -336,8 +336,11 @@ impl Leg {
         self.say(Formats::to_offer(like.and_then(Self::can)), like)
     }
 
-    /// Whether this phone can go on as it does, whatever the other one has said since: it sends
-    /// nothing that the other one does not hear, and packets as long as that one wants.
+    /// Whether this phone can go on as it does, whatever the other one has said since: it sends no
+    /// sound that the other one does not hear, and packets as long as that one wants.
+    ///
+    /// It keeps its keys if the other one leaves them out, because some phones do that only while
+    /// they hold the call. If it had to give them up, nobody could press one after that.
     fn suits(&self, other: &Self) -> bool {
         let agreed = self.current();
         let agreed = agreed.filter(|round| round.is_agreed() && !round.is_left);
@@ -351,10 +354,10 @@ impl Leg {
         let fits = if is_waiting {
             // Our answer will name no more than this phone has agreed to, or the other kind of
             // G.711 in its place.
-            answer.is_in(&theirs.formats)
+            answer.are_heard_by(&theirs.formats)
         } else {
             let known = other.takes();
-            known.is_some_and(|known| answer.is_in(known) && known.is_in(answer))
+            known.is_some_and(|known| answer.are_heard_by(known) && known.is_in(answer))
         };
         fits && ours.length == theirs.length
     }

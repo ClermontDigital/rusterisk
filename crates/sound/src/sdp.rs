@@ -116,7 +116,13 @@ impl Formats {
         self.0.retain(|(_, codec)| other.has(*codec));
     }
 
-    /// Whether `other` can hear all of them, in any order and with any numbers.
+    /// Whether `other` can hear all sound in these. Keys do not count: a phone that takes none has
+    /// said so, and then they go to nobody.
+    pub fn are_heard_by(&self, other: &Self) -> bool {
+        self.sounds().all(|(_, codec)| other.hears(codec))
+    }
+
+    /// Whether `other` can hear all of them, also keys, in any order and with any numbers.
     pub fn is_in(&self, other: &Self) -> bool {
         self.codecs().all(|codec| other.hears(codec))
     }
