@@ -22,6 +22,7 @@ fn a_whole_call() {
         record: name,
         from,
         address,
+        is_at_home,
         dialled,
         unknown: None,
         shown: None,
@@ -32,6 +33,8 @@ fn a_whole_call() {
     };
     assert_eq!(from, types::Caller::Device(DeviceId::parse(ANNA).unwrap()));
     assert_eq!(address.to_string(), "192.168.1.11");
+    // It has not signed in anywhere.
+    assert!(!is_at_home);
     assert_eq!(dialled.as_str(), "102");
     assert_eq!((a.maker, a.lane), (Maker::Signalling, Lane::Ordinary));
     assert_eq!(offer, Some(sdp(OFFER)));

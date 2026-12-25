@@ -124,6 +124,9 @@ fn a_call_for_help_that_cannot_be_read_has_a_line_of_its_own() {
         ("INVITE ", "INVITE  ", "a mistake in its first line"),
         (uri, "<sip:000@192.168.1.2> ", "address in its first line"),
         (uri, "sip:+61000@a;b=\"c\" ", "address in its first line"),
+        (uri, "000@192.168.1.2 ", "address in its first line"),
+        (uri, "000@192.168.1.2:5060 ", "address in its first line"),
+        (uri, "<000@192.168.1.2> ", "address in its first line"),
         (uri, "tel:000 ", "a mistake in its Call-ID"),
         (uri, "urn:service:sos ", "a mistake in its Call-ID"),
     ] {
@@ -136,11 +139,12 @@ fn a_call_for_help_that_cannot_be_read_has_a_line_of_its_own() {
         };
         let lines = said(&mut world, ANNA_AT, &call);
         one_line(&lines, &["call to emergency services cannot be read", why]);
-        one_line(&lines, &["unsaid=0 ", "address=192.168.1.11 "]);
+        one_line(&lines, &["ERROR ", "unsaid=0 ", "address=192.168.1.11 "]);
         world.no_event();
     }
     for (from, to) in [
         ("000", "102"),
+        ("sip:000@", "102@"),
         ("000", "0001"),
         ("000@192.168.1.2 ", "a@000 "),
         ("INVITE ", "OPTIONS "),
@@ -203,7 +207,8 @@ fn a_line_has_only_the_beginning_of_the_name_of_a_phone() {
     let to = format!("<sip:{ANNA}@192.168.1.2>");
     let request = ben.request("REGISTER", SERVER, &to, "");
     let lines = said(&mut world, BEN_AT, &request);
-    one_line(&lines, &["could not register", "device=d000... "]);
+    let parts = ["could not register", "device=d000... ", "address=192.168.1.12 "];
+    one_line(&lines, &parts);
 
     let line = |text: &str| Line(text.into()).has_the_name_of_a_phone();
     assert!(line(&format!("username={NOBODY}")));

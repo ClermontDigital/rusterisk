@@ -27,11 +27,12 @@ use types::{
 };
 
 use super::Attempt;
+use crate::exchange::Earlier;
 
 /// With whom a call counts. That stays so to its end, wherever its phone signs in meanwhile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Whose {
-    /// A device where it is signed in.
+    /// A device at its home.
     Here(DeviceId),
     /// The same device at all its other addresses.
     Elsewhere(DeviceId),
@@ -46,8 +47,6 @@ pub enum Whose {
 pub struct Crowd {
     devices: BTreeMap<DeviceId, Device>,
     strangers: Strangers,
-    /// What devices had before the start, until they call again.
-    past: BTreeMap<DeviceId, Vec<Past>>,
     /// Nothing that waits can be written before this.
     next: Option<Duration>,
 }
@@ -119,32 +118,29 @@ struct Open {
 #[derive(Debug)]
 struct Past {
     at: Duration,
-    address: IpAddr,
     line: Option<TrunkId>,
     /// It is the first one of its call.
     is_call: bool,
 }
 
 impl Crowd {
-    /// `home` is where this device has signed in, if it has.
+    /// `is_at_home` says this of a device that calls from this address.
     pub fn whose(
         &mut self,
         now: Duration,
         by: &Caller,
         address: IpAddr,
-        home: Option<IpAddr>,
+        is_at_home: bool,
     ) -> Whose {
-        let now = clock(now);
         if let Caller::Device(id) = by
             && (self.devices.contains_key(id) || self.devices.len() < DEVICES)
         {
-            self.recall(now, id, address, home);
-            if home == Some(address) {
+            if is_at_home {
                 Whose::Here(id.clone())
             } else {
                 Whose::Elsewhere(id.clone())
             }
-        } else if self.strangers.place(now, address).is_some() {
+        } else if self.strangers.place(clock(now), address).is_some() {
             Whose::Address(address)
         } else {
             Whose::Nobody
@@ -242,7 +238,6 @@ impl Crowd {
     ) -> Vec<Entry> {
         let at = clock(now);
         let mut out = Vec::new();
-        self.past.retain(|id, _| devices.contains(id));
         self.devices.retain(|id, device| {
             let groups = [&mut device.here, &mut device.elsewhere];
             let is_calling = groups.iter().any(|group| !group.count.open.is_empty());
@@ -265,58 +260,35 @@ impl Crowd {
 
     /// What the disk has from before the start, the oldest first. Without it, everybody would begin
     /// anew with each start.
-    pub fn remember(&mut self, now: Duration, wall: Timestamp, entries: Vec<(Timestamp, Entry)>) {
-        let now = clock(now);
+    pub fn remember(&mut self, now: Duration, wall: Timestamp, entries: Vec<Earlier>) {
         let mut calls = BTreeSet::new();
-        for (at, entry) in entries {
+        for earlier in entries {
             let Entry::Emergency {
                 record,
                 by,
                 address,
                 tried,
                 ..
-            } = entry
+            } = earlier.entry
             else {
                 continue;
             };
             // Somebody may have set the clock back since.
-            let age = Duration::try_from(wall.duration_since(at)).unwrap_or_default();
+            let age = wall.duration_since(earlier.at);
+            let age = Duration::try_from(age).unwrap_or_default();
             if age >= RECORD_DAY {
                 continue;
             }
             let past = Past {
-                at: now.saturating_sub(age),
-                address,
+                at: clock(now).saturating_sub(age),
                 line: tried.map(|tried| tried.trunk),
                 is_call: calls.insert(record),
             };
-            match by {
-                // Nobody knows yet where it signs in.
-                Caller::Device(id) => self.past.entry(id).or_default().push(past),
-                Caller::Stranger(_) | Caller::Trunk(_) => self.strangers.remember(now, &past),
-            }
-        }
-    }
-
-    /// Now it is known which of the entries from before the start count together with a call from
-    /// this address.
-    fn recall(&mut self, now: Duration, id: &DeviceId, address: IpAddr, home: Option<IpAddr>) {
-        let Some(past) = self.past.remove(id) else {
-            return;
-        };
-        let is_here = home == Some(address);
-        let (these, others): (Vec<_>, Vec<_>) = past.into_iter().partition(|past| match home {
-            Some(home) => (past.address == home) == is_here,
-            None => past.address == address,
-        });
-        if !others.is_empty() {
-            self.past.insert(id.clone(), others);
-        }
-        let Device { here, elsewhere } = self.device(id);
-        let group = if is_here { here } else { elsewhere };
-        for past in these {
-            if past.at.saturating_add(RECORD_DAY) > now {
-                group.remember(&past);
+            match self.whose(now, &by, address, earlier.is_at_home) {
+                Whose::Here(id) => self.device(&id).here.remember(&past),
+                Whose::Elsewhere(id) => self.device(&id).elsewhere.remember(&past),
+                Whose::Address(address) => self.strangers.remember(Some(address), &past),
+                Whose::Nobody => self.strangers.remember(None, &past),
             }
         }
     }
@@ -363,9 +335,10 @@ impl Strangers {
         all.hear(now, Kind::Strangers, is_first, attempt)
     }
 
-    fn remember(&mut self, now: Duration, past: &Past) {
-        if let Some(count) = self.place(now, past.address) {
-            count.remember(past);
+    /// `None`: this address has no place.
+    fn remember(&mut self, address: Option<IpAddr>, past: &Past) {
+        if let Some(address) = address {
+            self.addresses.entry(address).or_default().remember(past);
         }
         self.all.remember(past);
     }

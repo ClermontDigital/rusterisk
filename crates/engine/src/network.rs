@@ -879,6 +879,7 @@ mod tests {
                 record: record(),
                 from: Caller::Stranger(WayIn::LocalNetwork),
                 address: HERE.into(),
+                is_at_home: false,
                 dialled: Dialled::parse("000").unwrap(),
                 unknown: None,
                 shown: None,
