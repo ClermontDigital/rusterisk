@@ -4,7 +4,7 @@ use proptest::prelude::*;
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
     JournalId, KeyHash, OfficeId, PhoneModel, RecordId, Repeatable, RequestId, TrunkId, TrunkState,
-    UseId, limits,
+    UseId, WayIn, limits,
 };
 
 use super::*;
@@ -133,9 +133,9 @@ fn entries() -> Vec<Entry> {
         extension,
         emergency: false,
     };
-    let emergency = |office, tried| Entry::Emergency {
+    let emergency = |by, office, tried| Entry::Emergency {
         record: record(),
-        by: Caller::Stranger,
+        by,
         address,
         dialled: dialled(),
         office,
@@ -204,8 +204,9 @@ fn entries() -> Vec<Entry> {
             why: Cause::MadeRoom,
             code: None,
         },
-        emergency(None, None),
+        emergency(Caller::Stranger(WayIn::LocalNetwork), None, None),
         emergency(
+            Caller::Stranger(WayIn::Tls),
             Some(OfficeId(1)),
             Some(Tried {
                 trunk: TrunkId(1),
@@ -742,7 +743,7 @@ fn an_older_and_a_newer_status_are_understood() {
 fn an_older_and_a_newer_attempt_are_understood() {
     let entry = |connected| Entry::Emergency {
         record: record(),
-        by: Caller::Stranger,
+        by: Caller::Stranger(WayIn::LocalNetwork),
         address: "192.168.1.20".parse().unwrap(),
         dialled: dialled(),
         office: None,
@@ -753,6 +754,8 @@ fn an_older_and_a_newer_attempt_are_understood() {
         waited: 0,
     };
     let json = serde_json::to_string(&entry(false)).unwrap();
+    // Nor did they know of another way in than a local network.
+    assert!(json.contains(r#""by":"Stranger","#), "{json}");
     let with = |old: &str, new: &str| {
         let other = json.replacen(old, new, 1);
         assert_ne!(other, json);
