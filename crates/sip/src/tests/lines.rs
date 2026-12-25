@@ -593,6 +593,53 @@ fn a_line_hears_of_a_new_address_with_the_next_message() {
     all_have(&[invite], "192.168.1.2:5062", "198.51.100.");
 }
 
+/// Or the provider does not know what they are about.
+#[test]
+fn what_is_about_an_invite_names_the_address_that_it_has_named() {
+    let moves = |world: &mut World, last: u8| {
+        let address = [198, 51, 100, last].into();
+        world.sip.public(Some(address));
+    };
+    for (leg, called) in [(leg(1), mobile()), (urgent(1), help("000"))] {
+        let mut world = world(vec![line()]);
+        call_out(&mut world, leg, 1, called);
+        let invite = world.got_one(PROVIDER, "INVITE");
+        let is_about = |what: &Got| assert_eq!(what.header("Via"), invite.header("Via"));
+        world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
+        moves(&mut world, 8);
+        world.end(leg, Cause::HungUp);
+        let cancel = world.got_one(PROVIDER, "CANCEL");
+        is_about(&cancel);
+        world.send(PROVIDER, &cancel.reply("200 OK", "p", ""));
+        let ended = invite.reply("487 Request Terminated", "p", "");
+        for _ in 0..2 {
+            world.send(PROVIDER, &ended);
+            is_about(&world.got_one(PROVIDER, "ACK"));
+            // It has not heard us, and we have moved once more.
+            moves(&mut world, 9);
+        }
+    }
+
+    // An offer in a call.
+    let mut world = world(vec![line()]);
+    talks(&mut world);
+    let leg = leg(1);
+    for (n, last) in [(1, 8), (2, 9)] {
+        let id = OfferId { by: Side::Us, n };
+        let sdp = sdp(OFFER);
+        world.order(SignalOrder::Offer { leg, id, sdp });
+        let invite = world.got_one(PROVIDER, "INVITE");
+        moves(&mut world, last);
+        let no = invite.reply("488 Not Acceptable Here", "", "");
+        world.send(PROVIDER, &no);
+        let ack = world.got_one(PROVIDER, "ACK");
+        assert_eq!(ack.header("Via"), invite.header("Via"));
+    }
+    world.end(leg, Cause::HungUp);
+    let bye = world.got_one(PROVIDER, "BYE");
+    assert!(bye.header("Via").contains(" 198.51.100.9:5062;"));
+}
+
 // How long it may be.
 
 /// A name with this many letters and dots.
