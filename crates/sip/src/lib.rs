@@ -853,13 +853,14 @@ impl Sip {
                         error!(
                             unsaid,
                             address,
-                            "a call to emergency services was not taken: there is no list of phones"
+                            "a call to emergency services was not taken: the engine knows of no \
+                             phone that may sign in"
                         );
                     }
                     if let Some(unsaid) = self.no_list.add(now) {
                         error!(
                             unsaid,
-                            "nobody can sign in, because there is no list of phones"
+                            "nobody can sign in, because the engine knows of no phone that may"
                         );
                     }
                     // After a refusal some phones wait for 20 minutes. Without a reply they ask
