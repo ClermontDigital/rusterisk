@@ -19,6 +19,7 @@ use super::*;
 use stand_ins::{Lanes, Reply, Sip, Sound, State, index, speaks};
 
 mod lines;
+mod outside;
 mod reach;
 mod stand_ins;
 
@@ -1073,6 +1074,14 @@ impl Town {
                 why: None,
             });
         }
+        // There is no line here, so none of them can have this call.
+        if !is_phone {
+            return Err(Must::TurnAway(match (lane, self.has_stopped) {
+                (Lane::Emergency, _) => Cause::NotAllowed,
+                (Lane::Ordinary, true) => Cause::Full,
+                (Lane::Ordinary, false) => Cause::NoTrunk,
+            }));
+        }
         if self.has_stopped {
             return Err(Must::Refuse(Cause::Full));
         }
@@ -1401,7 +1410,7 @@ impl Town {
             SignalOrder::TransferResult { leg, .. } | SignalOrder::Ask { leg } => {
                 self.in_signalling(*leg);
             }
-            SignalOrder::LetThrough { .. } => panic!("no trunk works yet"),
+            SignalOrder::LetThrough { .. } => {}
             SignalOrder::Check { lane, legs } => {
                 let known = self.ledger.iter().filter(|(_, leg)| leg.in_signalling);
                 let known = known.map(|(id, _)| id).filter(|leg| leg.lane == *lane);
@@ -1591,6 +1600,13 @@ impl Town {
                 };
                 told == why || has_broken && *told == Cause::Broken
             }
+            Must::TurnAway(why) => {
+                can_break = true;
+                let [Output::Signal(SignalOrder::End { why: told, .. })] = out else {
+                    panic!("{context}");
+                };
+                told == why || has_broken && *told == Cause::Broken
+            }
             Must::End(ends) => {
                 can_break = true;
                 expected = ends.clone();
@@ -1688,7 +1704,7 @@ impl Town {
             for party in call.parties() {
                 let leg = party.leg.id;
                 assert!(seen.insert(leg), "{leg:?} is in two calls");
-                assert_eq!(legs[&leg], Known::new(*n, party));
+                assert_eq!(legs[&leg], Known::new(*n, party, true));
                 assert_eq!(self.ledger[&leg].is_joined, call.is_joined());
             }
         }
@@ -1696,7 +1712,7 @@ impl Town {
             let party = help.caller();
             let leg = party.leg.id;
             assert!(seen.insert(leg), "{leg:?} is in two calls");
-            assert_eq!(legs[&leg], Known::new(*n, party));
+            assert_eq!(legs[&leg], Known::new(*n, party, true));
             self.compare_help(leg, help);
         }
         for (id, known) in legs {
@@ -1921,6 +1937,8 @@ enum Must {
         is_first: bool,
     },
     Refuse(Cause),
+    /// A call on a line. The same, but the journal hears nothing of it.
+    TurnAway(Cause),
     /// These calls end, and no other one.
     End(BTreeMap<u64, Cause>),
 }

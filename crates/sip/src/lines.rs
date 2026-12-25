@@ -1,21 +1,21 @@
 //! Calls to the outside, on a phone line: where one goes, and how the provider wants it to be
 //! written. `docs/ARCHITECTURE.md` has the table, see "How a line talks to its provider".
 
-#[cfg_attr(not(test), expect(dead_code, reason = "no call comes in yet"))]
-pub mod calls_in;
-#[cfg_attr(not(test), expect(dead_code, reason = "no line signs in yet"))]
+mod address;
+mod calls_in;
+mod sign_in;
 pub mod signature;
 
-use std::{
-    collections::BTreeMap,
-    net::{Ipv4Addr, SocketAddr},
-    time::Duration,
-};
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use link::{NumberFormat, ShownIn, Trunk};
-use tracing::info;
-use types::{FullNumber, Shown, ToSend, limits};
+use tracing::{info, warn};
+use types::{FullNumber, Lane, Shown, ToSend, limits};
 
+pub use self::{
+    address::{LineAt, Places},
+    sign_in::{Around, LineLook, Upkeep},
+};
 use crate::{
     Path, Settings, caller, complaints::Complaints, escaped, message::SIP_PORT, pace::Pace,
 };
@@ -57,16 +57,10 @@ pub fn port(socket: u16) -> Option<u16> {
     sockets.find_map(|(port, other)| (other == socket).then_some(port))
 }
 
-/// Where calls on this line go. The error says why none can go out yet. Whoever looks up names, and
-/// whoever signs what a provider challenges, begins here.
-pub fn path(line: &Trunk) -> Result<Path, &'static str> {
-    if line.sign_in.is_some() {
-        return Err("it needs a sign-in");
-    }
-    let server: Ipv4Addr = line.server.parse().map_err(|_| "its server is a name")?;
-    let socket = socket(line.our_port).ok_or("its port is not one for lines")?;
-    let remote = (server, line.port.unwrap_or(SIP_PORT)).into();
-    Ok(Path::Udp { socket, remote })
+/// The way to this address for whatever belongs to this line.
+fn path_to(line: &Trunk, remote: SocketAddr) -> Option<Path> {
+    let socket = socket(line.our_port)?;
+    Some(Path::Udp { socket, remote })
 }
 
 pub fn reach(line: &Trunk) -> Reach {
@@ -76,14 +70,15 @@ pub fn reach(line: &Trunk) -> Reach {
     }
 }
 
-/// Says once for each site which of its lines cannot be called yet. A call to one of them is
-/// refused at once, and the next line has its turn.
-pub fn tell_who_waits(lines: &[Trunk]) {
-    let waits = |line: &Trunk| Some(format!("{} ({})", line.id, path(line).err()?));
+/// Says once for each site which of its lines cannot be called yet, or only for help. A call to one
+/// of them is refused at once, and the next line has its turn.
+pub fn tell_who_waits(lines: &[Trunk], places: &Places) {
+    let why = |line: &Trunk| places.path(line, Lane::Ordinary).err();
+    let waits = |line: &Trunk| Some(format!("{} ({})", line.id, why(line)?));
     let waits: Vec<String> = lines.iter().filter_map(waits).collect();
     if !waits.is_empty() {
         let lines = waits.join(", ");
-        info!(%lines, "no call can go out on these phone lines yet");
+        info!(%lines, "not every call can go out on these phone lines yet");
     }
 }
 
@@ -92,24 +87,40 @@ pub fn tell_who_waits(lines: &[Trunk]) {
 #[derive(Debug, Default)]
 pub struct BesideCalls(BTreeMap<u16, Port>);
 
+/// What one of them wants. Calls have a pace of their own, so nothing else can keep them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    Call,
+    SignIn,
+    Other,
+}
+
 #[derive(Debug)]
 struct Port {
+    calls: Pace,
     replies: Pace,
+    calls_without_reply: Complaints,
     without_reply: Complaints,
 }
 
 impl Default for Port {
     fn default() -> Self {
+        let complaints = || Complaints::every(limits::EMERGENCY_LOG_EVERY);
         Self {
+            calls: Pace::default(),
             replies: Pace::default(),
-            without_reply: Complaints::every(limits::EMERGENCY_LOG_EVERY),
+            calls_without_reply: complaints(),
+            without_reply: complaints(),
         }
     }
 }
 
 impl BesideCalls {
     /// Whether one more gets a reply. No provider signs in with us, so a `REGISTER` never does.
-    pub fn may_reply(&mut self, now: Duration, path: Path, is_register: bool) -> bool {
+    ///
+    /// Nobody hears "busy" only because many call at once: a provider sends a call again that gets
+    /// no reply, and then it has its turn.
+    pub fn may_reply(&mut self, now: Duration, path: Path, what: Beside) -> bool {
         let Path::Udp { socket, .. } = path else {
             return true;
         };
@@ -117,10 +128,24 @@ impl BesideCalls {
             return true;
         };
         let own = self.0.entry(port).or_default();
-        if !is_register && own.replies.take(now, limits::LINE_REPLIES_PER_SECOND) {
+        let may = match what {
+            Beside::Call => own.calls.take(now, limits::LINE_CALLS_PER_SECOND),
+            Beside::SignIn => false,
+            Beside::Other => own.replies.take(now, limits::LINE_REPLIES_PER_SECOND),
+        };
+        if may {
             return true;
         }
-        if let Some(unsaid) = own.without_reply.add(now) {
+        if what == Beside::Call {
+            if let Some(unsaid) = own.calls_without_reply.add(now) {
+                warn!(
+                    unsaid,
+                    port,
+                    "a new call on a phone line gets no reply yet: there are too many within a \
+                     second"
+                );
+            }
+        } else if let Some(unsaid) = own.without_reply.add(now) {
             info!(
                 unsaid,
                 port,
@@ -129,6 +154,27 @@ impl BesideCalls {
             );
         }
         false
+    }
+}
+
+/// A number as this provider wants to have it.
+fn written(line: &Trunk, number: &FullNumber) -> String {
+    match line.sends {
+        NumberFormat::National => number.national(),
+        NumberFormat::NationalWithoutZero => number.national_without_zero(),
+        NumberFormat::International => number.as_str().trim_start_matches('+').to_owned(),
+        NumberFormat::InternationalWithPlus => number.as_str().to_owned(),
+    }
+}
+
+/// The address of somebody at the provider, or of the provider itself, as a request names it.
+fn at_provider(line: &Trunk, user: Option<&str>) -> String {
+    let user = user.map(|user| format!("{user}@")).unwrap_or_default();
+    let port = line.port.filter(|port| *port != SIP_PORT);
+    match (&line.domain, port) {
+        (Some(domain), _) => format!("sip:{user}{domain}"),
+        (None, Some(port)) => format!("sip:{user}{}:{port}", line.server),
+        (None, None) => format!("sip:{user}{}", line.server),
     }
 }
 
@@ -147,12 +193,7 @@ pub struct Words {
 
 /// `us`: the host that stands in our own addresses.
 pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
-    let written = |number: &FullNumber| match line.sends {
-        NumberFormat::National => number.national(),
-        NumberFormat::NationalWithoutZero => number.national_without_zero(),
-        NumberFormat::International => number.as_str().trim_start_matches('+').to_owned(),
-        NumberFormat::InternationalWithPlus => number.as_str().to_owned(),
-    };
+    let written = |number: &FullNumber| written(line, number);
     let main_number = || written(&line.main_number);
     let (called, shows) = match number {
         // Whoever calls, they have to see where the office is.
@@ -164,11 +205,6 @@ pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
         }
     };
     let domain = line.domain.as_deref().unwrap_or(&line.server);
-    let port = line.port.filter(|port| *port != SIP_PORT);
-    let target = match port.filter(|_| line.domain.is_none()) {
-        Some(port) => format!("sip:{called}@{domain}:{port}"),
-        None => format!("sip:{called}@{domain}"),
-    };
     let address = shows
         .as_deref()
         .map(|it| format!("<sip:{}@{us}>", escaped(it)));
@@ -194,7 +230,7 @@ pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
         caller(&Shown { number, name }, us)
     };
     Words {
-        target,
+        target: at_provider(line, Some(&called)),
         from: from(name),
         nameless: from(None),
         to: format!("<sip:{called}@{domain}>"),

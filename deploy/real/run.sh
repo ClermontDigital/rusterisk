@@ -1970,7 +1970,7 @@ if [ "$part" = compose ]; then
   echo "Docker: on this machine it can limit swap: $limits."
   want 'this machine can limit swap, so that the limit is seen' "$limits" true
   want 'the engine, as Docker has made it' "$(made engine)" \
-    "[\"10002:10002\",$every,$((512 * mb)),$((512 * mb)),64,0,0,-900,\"unless-stopped\",\"host\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/run/engine rusterisk_run written\",\"/run/phones rusterisk_phones written\",\"/var/lib/engine /var/lib/rusterisk/engine written\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[]]"
+    "[\"10002:10002\",$every,$((512 * mb)),$((512 * mb)),64,0,0,-900,\"unless-stopped\",\"host\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/run/engine rusterisk_run written\",\"/run/phones rusterisk_phones written\",\"/run/rusterisk /run/rusterisk read\",\"/var/lib/engine /var/lib/rusterisk/engine written\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[]]"
   want 'the front for desk phones' "$(made phones)" \
     "[\"10004:10004\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,-900,\"unless-stopped\",\"rusterisk_phones\",0,\"json-file\",[\"max-file=5\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-phones written\",\"/run/phones rusterisk_phones read\",\"/tls /var/lib/rusterisk/tls/phones read\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[\"127.0.0.1\"]]"
   want 'the front for pages' "$(made web)" \
@@ -2079,6 +2079,10 @@ if [ "$part" = compose ]; then
   docker compose up -d --no-deps --wait server > "$W/out" 2>&1
   want 'without the folder of the ID of the machine it starts' "$? $(of server)" '0 yes o'
   want 'and Docker has made that folder' "$([ -d /run/rusterisk ] && echo made || echo none)" made
+  docker compose rm -sf engine > /dev/null 2>&1
+  rm -rf /run/rusterisk
+  docker compose up -d --no-deps --wait engine > "$W/out" 2>&1
+  want 'and so does the engine' "$? $(of engine)" '0 yes e'
 
   section 'The three scripts on it'
   fresh

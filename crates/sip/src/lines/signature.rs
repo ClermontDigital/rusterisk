@@ -4,7 +4,7 @@
 //! request was asked for goes with it. But nothing that a provider says makes us repeat a request
 //! without end.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use link::{TrunkPassword, TrunkSignIn};
 use md5::{Digest, Md5};
@@ -13,7 +13,7 @@ use types::{Random, Secret};
 
 use crate::{
     auth::hex,
-    message::{Name, Response},
+    message::{Name, Response, Written},
     provider::{Challenge, challenges},
 };
 
@@ -27,10 +27,15 @@ const NONCES: usize = 4;
 /// of its own.
 #[derive(Debug, Clone)]
 pub struct Signer {
-    user: Box<str>,
-    password: Secret,
+    who: Arc<Who>,
     /// What was signed last, and how often. A provider can send the same one again.
     nonces: Vec<(Box<str>, u32)>,
+}
+
+#[derive(Debug)]
+struct Who {
+    user: Box<str>,
+    password: Secret,
 }
 
 /// What one request was asked for so far. A new request begins with an empty one.
@@ -71,6 +76,19 @@ pub struct Signature {
     pub value: String,
 }
 
+/// A request that has all of these in it.
+#[derive(Debug)]
+pub struct Signed {
+    pub request: Vec<u8>,
+    pub signatures: Vec<Signature>,
+}
+
+impl Signature {
+    pub fn header(&self) -> (&str, &str) {
+        (self.name, &self.value)
+    }
+}
+
 /// Whoever reads the value can try passwords on it.
 impl fmt::Debug for Signature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -109,10 +127,49 @@ impl Signer {
         let TrunkPassword::This(password) = &sign_in.password else {
             return None;
         };
-        Some(Self {
+        let who = Who {
             user: sign_in.user.clone(),
             password: password.clone(),
+        };
+        Some(Self {
+            who: Arc::new(who),
             nonces: Vec::new(),
+        })
+    }
+
+    /// Forgets how often the older ones were signed.
+    pub fn keep_nonces(&mut self, most: usize) {
+        let older = self.nonces.len().saturating_sub(most);
+        self.nonces.drain(..older);
+        self.nonces.shrink_to_fit();
+    }
+
+    /// Whether one was made from the other, so that both have the same password.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.who, &other.who)
+    }
+
+    pub fn bytes(&self) -> usize {
+        let nonces = self.nonces.iter();
+        let nonces = nonces.map(|one| size_of_val(one) + one.0.len());
+        size_of::<Who>() + self.who.user.len() + nonces.sum::<usize>()
+    }
+
+    /// The request that got this `reply`, as a new one with all that the provider wants to have
+    /// signed.
+    pub fn once_more(
+        &mut self,
+        asked: &mut Asked,
+        reply: &Response,
+        request: &Written<'_>,
+        (branch, cseq): (&str, u32),
+        random: &mut dyn Random,
+    ) -> Result<Signed, NotSigned> {
+        let signatures = self.sign(asked, reply, request.uri, random)?;
+        let headers: Vec<(&str, &str)> = signatures.iter().map(Signature::header).collect();
+        Ok(Signed {
+            request: request.again(branch, cseq, &headers),
+            signatures,
         })
     }
 
@@ -168,8 +225,8 @@ impl Signer {
         let Wish {
             realm, nonce, hash, ..
         } = wish;
-        let (user, [_, uri]) = (&*self.user, request);
-        let secret = hash.of(&[user, &without_slashes(realm), self.password.expose()]);
+        let (Who { user, password }, [_, uri]) = (&*self.who, request);
+        let secret = hash.of(&[user, &without_slashes(realm), password.expose()]);
         let (what, plain_nonce) = (hash.of(&request), without_slashes(nonce));
         let response = match &once {
             Some((count, own)) => hash.of(&[&secret, &plain_nonce, count, own, "auth", &what]),
@@ -194,6 +251,19 @@ impl Signer {
 }
 
 impl Asked {
+    pub fn is_signed(&self) -> bool {
+        self.signed > 0
+    }
+
+    /// Only how often it went out still counts then.
+    pub fn forget(&mut self) {
+        self.all = Vec::new();
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.all.iter().map(Wish::bytes).sum()
+    }
+
     /// RFC 3261, 22.1: never again with what was just refused. If only the nonce was too old, once.
     fn add(&mut self, wish: Wish, is_stale: bool) -> Result<(), NotSigned> {
         let mut all = self.all.iter_mut();
@@ -215,6 +285,12 @@ impl Asked {
 }
 
 impl Wish {
+    fn bytes(&self) -> usize {
+        let others = [&self.opaque, &self.algorithm].into_iter().flatten();
+        let texts = [&self.realm, &self.nonce].into_iter().chain(others);
+        size_of::<Self>() + texts.map(|text| text.len()).sum::<usize>()
+    }
+
     /// `None`: we cannot sign that.
     fn new(header: &'static str, challenge: &Challenge<'_>) -> Option<Self> {
         Some(Self {

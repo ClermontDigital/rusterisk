@@ -12,16 +12,21 @@ use types::{
 
 use super::*;
 
+mod called_back;
+mod calls_out;
 mod crowd;
 mod emergency;
 mod faults;
 mod lines;
+mod outside;
+mod passed_on;
 mod places;
 mod random;
 mod reach;
 mod redials;
 mod room;
 mod rounds;
+mod uses;
 mod ways;
 
 const STRANGER: Caller = Caller::Stranger(WayIn::LocalNetwork);
@@ -203,6 +208,12 @@ struct Bench {
     answered: BTreeMap<RecordId, link::Party>,
     /// Ends of calls for help that signalling has to ask whether they are there.
     asked: Vec<LegId>,
+    /// What the journal says about uses of lines.
+    uses: Vec<Entry>,
+    /// Whether signalling hears of each call to a phone that emergency services may be calling back.
+    expects_help: bool,
+    /// Which numbers signalling lets through, each time that it is told.
+    let_through: Vec<Vec<FullNumber>>,
 }
 
 impl Bench {
@@ -223,6 +234,9 @@ impl Bench {
             now: Duration::from_secs(1000),
             answered: BTreeMap::new(),
             asked: Vec::new(),
+            uses: Vec::new(),
+            expects_help: false,
+            let_through: Vec::new(),
         };
         assert_eq!(bench.wait(0), []);
         bench
@@ -259,7 +273,7 @@ impl Bench {
         assert_eq!(self.signal(event), []);
     }
 
-    /// Keeps apart who has answered, and who is asked.
+    /// Keeps apart who has answered, who is asked, and which lines are used.
     fn handle(&mut self, input: Input) -> Vec<Output> {
         let now = Now {
             since_start: self.now,
@@ -281,6 +295,17 @@ impl Bench {
         out.retain(|output| match output {
             Output::Signal(SignalOrder::Ask { leg }) => {
                 self.asked.push(*leg);
+                false
+            }
+            Output::Signal(SignalOrder::LetThrough { numbers }) => {
+                self.let_through.push(numbers.clone());
+                false
+            }
+            Output::Journal(
+                Store::Lines,
+                entry @ (Entry::LineBegan { .. } | Entry::LineEnded { .. }),
+            ) => {
+                self.uses.push(entry.clone());
                 false
             }
             _ => true,
@@ -416,10 +441,13 @@ impl Bench {
             pairs,
             legs,
             timers,
+            uses,
+            minutes,
             ..
         } = &self.exchange;
         let has_calls = !calls.is_empty() || !help.is_empty() || !pairs.is_empty();
-        !has_calls && legs.is_empty() && timers.is_empty()
+        let has_uses = !uses.is_empty() || minutes.next_due().is_some();
+        !has_calls && !has_uses && legs.is_empty() && timers.is_empty()
     }
 }
 
@@ -1003,19 +1031,22 @@ fn emergency_numbers_come_first() {
     };
     let forms = types::EMERGENCY_NUMBERS
         .map(|number| ["", "#"].map(|key| ["", "+61"].map(|code| format!("{code}{number}{key}"))));
-    let is_for_help = |it: &Output| matches!(it, Output::Journal(Store::Emergency, _));
     for bench in [Bench::empty, Bench::new] {
         for form in forms.as_flattened().as_flattened() {
-            // A call on a line goes where every other one for a number that is not ours goes.
+            // On a line it is a number that is not ours.
             let mut on_line = bench();
-            for lane in [Lane::Ordinary, Lane::Emergency] {
-                let mut comes_in = |number| {
-                    let line = Caller::Trunk(TrunkId(1));
-                    let out = on_line.call_from(LegId { lane, ..A }, line, number);
-                    assert!(!out.iter().any(is_for_help), "{number}: {out:?}");
-                    orders(out)
-                };
-                assert_eq!(comes_in(form), comes_in("0733334444"), "{form}");
+            on_line.handle(Input::Site(Arc::new(site_with_a_trunk())));
+            for (lane, why) in [
+                (Lane::Ordinary, Cause::NotFound),
+                (Lane::Emergency, Cause::NotAllowed),
+            ] {
+                let leg = LegId { lane, ..A };
+                let line = Caller::Trunk(TrunkId(1));
+                assert_eq!(
+                    on_line.call_from(leg, line, form),
+                    [end(leg, why)],
+                    "{form}"
+                );
                 assert!(on_line.is_empty());
             }
             for from in &callers {
@@ -1268,24 +1299,6 @@ fn site_with_a_trunk() -> Site {
     site
 }
 
-/// No call goes out yet, whatever the site says about that.
-#[test]
-fn what_cannot_be_called_yet_is_not_found() {
-    let mut site = site_with_a_trunk();
-    site.allowed = vec![NumberKind::Landline, NumberKind::Mobile, NumberKind::Free];
-    let mut bench = Bench::new();
-    bench.handle(Input::Site(Arc::new(site)));
-    let out = bench.call("102");
-    assert!(out.contains(&open(A, place("101", 1).address)), "{out:?}");
-    let numbers = ["0733334444", "+61491570156", "1800160401"];
-    for (n, number) in (2..).zip(numbers) {
-        let caller = Caller::Device(device("101", 1));
-        let out = bench.call_from(theirs(n), caller, number);
-        let expected = end(theirs(n), Cause::NotFound);
-        assert!(out.contains(&expected), "{number}: {out:?}");
-    }
-}
-
 #[test]
 fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
     let mut bench = Bench::in_a_large_office();
@@ -1316,9 +1329,7 @@ fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
 #[test]
 fn only_phones_of_the_office_can_call() {
     let removed = Caller::Device(device("999", 9));
-    let strangers = [STRANGER, over_tls("101", 1)];
-    let others = [removed, Caller::Trunk(TrunkId(1))];
-    for from in others.into_iter().chain(strangers) {
+    for from in [removed, STRANGER, over_tls("101", 1)] {
         let mut bench = Bench::new();
         let out = bench.call_from(A, from.clone(), "102");
         assert_eq!(orders(out), [end(A, Cause::NotAllowed)], "{from:?}");
@@ -1888,8 +1899,14 @@ fn the_journal_says_who_has_called() {
             line(None),
         ),
     ] {
-        let dialled = Dialled::parse("555").unwrap();
-        let out = Bench::new().signal(SignalEvent::Called {
+        let (dialled, site) = match from {
+            Caller::Trunk(_) => ("+61733334444", site_with_a_trunk()),
+            Caller::Device(_) | Caller::Stranger(_) => ("555", site()),
+        };
+        let dialled = Dialled::parse(dialled).unwrap();
+        let mut bench = Bench::new();
+        assert_eq!(bench.handle(Input::Site(Arc::new(site))), []);
+        let out = bench.signal(SignalEvent::Called {
             leg: A,
             record: record_of(A),
             address,
@@ -1905,7 +1922,10 @@ fn the_journal_says_who_has_called() {
             from: party,
             dialled,
         };
-        assert_eq!(out[1], Output::Journal(Store::Calls, began));
+        assert!(
+            out.contains(&Output::Journal(Store::Calls, began)),
+            "{out:?}"
+        );
     }
 }
 
