@@ -37,6 +37,10 @@ const _: () = assert!(
 const RINGING_TONE: [f64; 2] = [400.0, 450.0];
 const RINGING_RHYTHM: [(bool, u64); 4] = [(true, 400), (false, 200), (true, 400), (false, 2000)];
 
+/// The tone before a message, in Hz.
+const TONE: f64 = 1000.0;
+const TONE_LENGTH: Duration = Duration::from_millis(400);
+
 static SENTENCE: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let length = SENTENCE_LENGTH / NOTES.len() as u32;
     let notes = || NOTES.map(|note| tone(&[note], length)).concat();
@@ -51,10 +55,13 @@ static RINGING: LazyLock<Vec<u8>> = LazyLock::new(|| {
     parts.collect::<Vec<_>>().concat()
 });
 
+static BEFORE_MESSAGE: LazyLock<Vec<u8>> = LazyLock::new(|| tone(&[TONE], TONE_LENGTH));
+
 /// Makes them, so that the first call to emergency services does not wait for that.
 pub fn prepare() {
     LazyLock::force(&SENTENCE);
     LazyLock::force(&RINGING);
+    LazyLock::force(&BEFORE_MESSAGE);
 }
 
 pub fn silence(time: Duration) -> Vec<u8> {
@@ -82,7 +89,13 @@ pub fn recording(clip: Clip) -> Option<(&'static [u8], usize)> {
     match clip {
         Clip::NoEmergency => Some((SENTENCE.as_slice(), bytes(SENTENCE_PAUSE))),
         Clip::Ringing => Some((RINGING.as_slice(), 0)),
-        Clip::Hold | Clip::LimitReached | Clip::Closed | Clip::NotInUse | Clip::Check => None,
+        Clip::Tone => Some((BEFORE_MESSAGE.as_slice(), 0)),
+        Clip::Hold
+        | Clip::LimitReached
+        | Clip::Closed
+        | Clip::NotInUse
+        | Clip::Check
+        | Clip::LeaveMessage => None,
     }
 }
 
@@ -112,6 +125,17 @@ impl Playing {
             which: 0,
             position: 0,
         })
+    }
+
+    /// What somebody hears who is going to leave a message. Without a greeting it is the tone alone.
+    pub fn before_message() -> Self {
+        let clips = [Clip::LeaveMessage, Clip::Tone];
+        Self {
+            recordings: clips.into_iter().filter_map(recording).collect(),
+            repeat: false,
+            which: 0,
+            position: 0,
+        }
     }
 
     /// So many bytes, with silence in front of the first word if some is left. `None` when it is
