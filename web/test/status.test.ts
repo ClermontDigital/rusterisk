@@ -362,6 +362,40 @@ test("what the call engine warns of never folds, because it can be that nobody c
   ]);
 });
 
+test("the focus is not lost when a notice goes whose title has it, or does not fold any more", async () => {
+  let status: Status = { ...FINE, journal: "failing", mail: "failing" };
+  let answers = true;
+  const page = open(
+    "/",
+    server({ "GET status": () => (answers ? status : new Refused(502, "bad_gateway")) }),
+  );
+  const focus = (title: string) => {
+    titleOf(title)?.focus();
+    assert.equal(words(document.activeElement), title);
+  };
+  await page.sees(MAIL);
+  focus(MAIL);
+  status = { ...FINE, journal: "failing" };
+  await page.later();
+  await until("the notice is gone", () => !page.says(MAIL));
+  await focusOn("H1");
+
+  // Without a server there is nobody to try it, so the button is not there.
+  const ASIDE = "The last change does not work";
+  status = real("previous");
+  await page.later();
+  await page.sees(ASIDE);
+  answers = false;
+  await page.later();
+  await page.later();
+  await until("it can fold", () => titleOf(ASIDE));
+  focus(ASIDE);
+  answers = true;
+  await page.later();
+  await until("it cannot fold", () => !titleOf(ASIDE));
+  await focusOn("H1");
+});
+
 test("what is about help, a removed phone or a button never folds", async () => {
   const status: Status = {
     ...real("previous"),

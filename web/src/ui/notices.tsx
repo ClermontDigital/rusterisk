@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { ApiError, api } from "../api.ts";
 import { type Notice, whoIsCalling } from "../notices.ts";
@@ -7,7 +7,7 @@ import { CloseButton, Dialog } from "./dialog.tsx";
 import { FormError, Submit, TryAgain } from "./form.tsx";
 import { useAction } from "./hooks.ts";
 import { WarningIcon } from "./icons.tsx";
-import { closeAndFocusTitle, useLostFocus } from "./navigation.tsx";
+import { closeAndFocusTitle, useFocusTitleAfter, useLostFocus } from "./navigation.tsx";
 
 /**
  * What is wrong now. A screen reader says what is new in it, and does not begin again with all the
@@ -84,12 +84,29 @@ function Card({ notice, isFirst, onTryAgain }: CardProps) {
           {more}
         </>
       ) : (
-        <details open={isOpen} onToggle={(event) => setOpen(event.currentTarget.open)}>
-          <summary className="notice-title">{name}</summary>
+        <Folding name={name} isOpen={isOpen} onToggle={setOpen}>
           {more}
-        </details>
+        </Folding>
       )}
     </section>
+  );
+}
+
+interface FoldingProps {
+  name: ReactNode;
+  isOpen: boolean;
+  onToggle: (isOpen: boolean) => void;
+  children: ReactNode;
+}
+
+/** Somebody can be at its title when the notice goes, or when it may not fold any more. */
+function Folding({ name, isOpen, onToggle, children }: FoldingProps) {
+  const details = useFocusTitleAfter<HTMLDetailsElement>();
+  return (
+    <details ref={details} open={isOpen} onToggle={(event) => onToggle(event.currentTarget.open)}>
+      <summary className="notice-title">{name}</summary>
+      {children}
+    </details>
   );
 }
 
