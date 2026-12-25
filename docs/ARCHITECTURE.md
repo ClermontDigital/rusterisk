@@ -350,6 +350,7 @@ In two cases the failure counts like any other, so the site is set aside only af
 | `0733334444`, `0011` and a country, 13, 1300 and 1800 numbers | Yes | Yes |
 | 8 digits that do not begin with 0 or 1 | With the area code of the caller's office | With that of the line's office |
 | `61733334444` | No number | Yes |
+| `733334444`, 9 digits without the 0 | No number | Yes. A few small countries have numbers that look the same without their `+`, and those are taken for ours |
 | Anything else | An extension, a feature code, 000, or no number | Stays the text that came |
 
 **What such a number costs** is decided by the longest prefix that fits in the table in [`crates/types/src/numbering.rs`](../crates/types/src/numbering.rs), when somebody calls. It is a landline, a mobile, a shared (13 and 1300) or a free (1800) number in Australia, a number in another country, or closed. `+1` goes by area code. What is not in the table is closed: satellites, numbers of no country, ranges that cost extra, and countries that nobody has looked up yet. The first table has Australia, New Zealand, the United States and Canada.
@@ -583,11 +584,12 @@ For everything that comes over TLS, so also for apps and browsers, the first one
 
 - **The provider's domain** is `domain`, or else `server`. **The name in From** is `from_user`, or else the sign-in name. A line without a sign-in has the shown number there if it has no `from_user`.
 - **`shown_in`** says where the provider looks for the number that we show: `From`, `AssertedIdentity` (`P-Asserted-Identity`), `RemotePartyId` (`Remote-Party-ID`), or `Nowhere`, when it always shows the main number.
-- **`sends`** says how numbers are written: `0733334444` and `0011` for overseas, `61733334444`, or `+61733334444`.
+- **`sends`** says how numbers are written: `0733334444`, `733334444`, `61733334444`, or `+61733334444`. The first two have `0011` in front of a number overseas, and 13, 1300 and 1800 numbers stay as people dial them.
 - **`inside`** is for a line in our own network, such as an adapter in the office. It is told the office address, and every other line the public one. No part guesses that from an address.
 - **`our_port`** stays the same as long as the line exists. Removing one line moves no other.
 - **A line that gets another provider** loses its ordinary calls, like one that is removed. That is so if `server`, `port`, `inside` or `our_port` changes, or if one of its `networks` does not lie whole inside one of the new ones. A wider network ends no call, and neither does any other field. A call to 000 goes on. `crates/link` decides it for the engine and for the server, so that a page can say it before the change is saved.
 - `REGISTER` asks for 120 seconds and is renewed after 60. A small packet every 20 seconds keeps the way back open. Signing in and calling do not depend on each other: a line whose `REGISTER` is refused can still be tried.
+- **A line that lacks its password** (see "The site") sends no `REGISTER`. Its state is `SignInFailed`, and `lacks_password` says why. No ordinary call takes it. A call to 000 tries it in its turn, without a signature. If the provider asks for one, this line has refused, and the next one has its turn. All that it sends has the sign-in name, as if the password were there. Calls from the provider are taken as on every other line.
 - A new call on a line has at most 1,300 bytes, because some networks lose larger packets. If it has more than 1,000, it goes without the name of the caller, so that there is room for a signature. An ordinary call that is still longer than 1,300 bytes is not sent, and counts as refused by this line. A call to 000 goes out however long it is. What we send later in a call has no such limit.
 - A caller who hides the number shows no name either, except to 000.
 - In a call, each machine of the provider gets its replies where it has asked from. What we begin goes to the server that was called.
@@ -605,6 +607,17 @@ The call shows what the extension `shows`, or else the main number of the first 
 | Not the next line | 100 and a challenge are replies and stop the 4 seconds. Busy, no such number, a refusal by the person, and whatever comes after it rings |
 | A line that is out of order | Comes last, but is never left out |
 | A late answer of an earlier line | Gets `ACK` and `BYE` at once |
+
+### Hours
+
+A number, or a `then`, can lead to one of two places by the hours of a schedule (`ByHours`). A schedule has a time zone of its own, openings for the days of the week, and special days. A special day counts in place of the week. If it has no opening, it is closed all day, and so is a day of the week that has none.
+
+- An opening has begun with its first minute, and at its end it is over. One that goes on after midnight is written as two: until `24:00`, and from `00:00` on the next day.
+- **The clock on the wall counts,** in the zone of the schedule. When the clocks are put back, an opening in the hour that comes twice counts twice. When they are put forward, one in the hour that is left out does not happen.
+- `is_open` in `crates/link` decides it for the engine and for the server, so a page says the same as the calls do.
+- `crates/calls` has no clock of the world, and is told which schedules are closed. The engine looks after each new site and at each full minute, and says it when something has changed. So once somebody has put the clock of the machine right, the hours are right within a minute.
+- What nobody can work out counts as open, such as a zone that this release does not know. A phone that rings is better than a call that reaches nobody.
+- The hours count at the moment when a call gets there. One that rings or talks already stays where it is when the hour strikes.
 
 ### When no phone can be reached
 
