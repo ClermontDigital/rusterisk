@@ -1,9 +1,15 @@
 //! Where the phones are, so that the next start can call them. Otherwise nobody could call a phone
-//! before it signs in again, and some of them take an hour.
+//! before it signs in again, and some of them take an hour. Also where each desk phone is at home,
+//! because another start changes nothing about that.
 
-use std::{io, net::SocketAddr, time::Duration};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
+use sip::Home;
 use types::{DeviceId, Now, Registration, Timestamp};
 
 use crate::files::{self, Files};
@@ -19,17 +25,55 @@ const TIMES_EVERY: Duration = Duration::from_secs(60);
 /// If the clock of the machine is off by more seconds than this, somebody has set it.
 const CLOCK_IS_OFF: u64 = 10;
 
+/// What the network knows, and the next engine needs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Places {
+    /// Those that are signed in.
+    pub phones: Vec<Registration>,
+    /// Also of phones that are signed in elsewhere or nowhere.
+    pub homes: Vec<Home>,
+}
+
 /// A newer engine can say more in it.
 #[derive(Debug, Serialize, Deserialize)]
 struct Content<P> {
     /// By the clock of the machine, which can be wrong. So there is only one such time in it.
     written_at: Timestamp,
     phones: P,
+    /// `None`: it is from an engine that did not know of homes.
+    homes: Option<Vec<HomeInFile>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct HomeInFile {
+    device: DeviceId,
+    address: IpAddr,
+    missing_seconds: u64,
+}
+
+impl From<&Home> for HomeInFile {
+    fn from(home: &Home) -> Self {
+        Self {
+            device: home.device.clone(),
+            address: home.address,
+            missing_seconds: home.missing.as_secs(),
+        }
+    }
+}
+
+impl From<HomeInFile> for Home {
+    fn from(home: HomeInFile) -> Self {
+        Self {
+            device: home.device,
+            address: home.address,
+            missing: Duration::from_secs(home.missing_seconds),
+        }
+    }
 }
 
 struct Found {
     at: Now,
-    phones: Vec<Registration>,
+    places: Places,
 }
 
 #[derive(Default)]
@@ -41,12 +85,22 @@ pub struct Phones {
 
 impl Phones {
     /// Where the last engine has seen phones, with the time that each of them has left. That time
-    /// went on while the engine was gone.
-    pub fn read(files: &impl Files, now: Timestamp) -> io::Result<Vec<Registration>> {
+    /// went on while the engine was gone. For how long a phone was missing at its home did not.
+    pub fn read(files: &impl Files, now: Timestamp) -> io::Result<Places> {
         let content: Option<Content<Vec<Registration>>> =
             files::read_json(files, FILE, FILE_BYTES)?;
-        let Some(Content { written_at, phones }) = content else {
-            return Ok(Vec::new());
+        let Some(content) = content else {
+            return Ok(Places::default());
+        };
+        let Content {
+            written_at,
+            phones,
+            homes,
+        } = content;
+        let homes = match homes {
+            Some(homes) => homes.into_iter().map(Home::from).collect(),
+            // Then each of them is at home where it was, also if its time is over.
+            None => phones.iter().map(was_at_home).collect(),
         };
         // Below nothing, the clock is wrong, as on a machine that forgets the time without power.
         // Then the phones keep the time they had, which is an hour at most.
@@ -59,7 +113,8 @@ impl Phones {
                 ..phone
             })
         });
-        Ok(phones.collect())
+        let phones = phones.collect();
+        Ok(Places { phones, homes })
     }
 
     /// The engine has failed with them again and again.
@@ -68,9 +123,10 @@ impl Phones {
     }
 
     /// What the network knows now. `is_last`: it will not say it again.
-    pub fn set(&mut self, at: Now, mut phones: Vec<Registration>, is_last: bool) {
+    pub fn set(&mut self, at: Now, mut places: Places, is_last: bool) {
+        let phones = &mut places.phones;
         phones.retain(|phone| phone.contact.len() <= CONTACT_BYTES);
-        let found = Found { at, phones };
+        let found = Found { at, places };
         let is_old = |last: &Found| !is_last && !found.is_news_after(last);
         if !self.last.as_ref().is_some_and(is_old) {
             self.last = Some(found);
@@ -83,11 +139,15 @@ impl Phones {
     }
 
     pub fn save(&mut self, files: &impl Files) -> io::Result<()> {
-        if let Some(Found { at, phones }) = &self.last
+        if let Some(Found { at, places }) = &self.last
             && !self.is_saved
         {
-            let written_at = at.wall;
-            files::replace_json(files, FILE, &Content { written_at, phones })?;
+            let content = Content {
+                written_at: at.wall,
+                phones: &places.phones,
+                homes: Some(places.homes.iter().map(HomeInFile::from).collect()),
+            };
+            files::replace_json(files, FILE, &content)?;
             self.is_saved = true;
         }
         Ok(())
@@ -100,13 +160,35 @@ impl Found {
         let by_the_clock = self.at.wall.duration_since(last.at.wall).as_secs();
         let seconds = i64::try_from(passed.as_secs()).unwrap_or(i64::MAX);
         let is_off = by_the_clock.abs_diff(seconds) > CLOCK_IS_OFF;
-        let places = self.phones.iter().map(place);
-        is_off || passed >= TIMES_EVERY || places.ne(last.phones.iter().map(place))
+        let [new, old] = [&self.places, &last.places];
+        let has_moved = new
+            .phones
+            .iter()
+            .map(place)
+            .ne(old.phones.iter().map(place));
+        let is_elsewhere = new
+            .homes
+            .iter()
+            .map(address)
+            .ne(old.homes.iter().map(address));
+        is_off || passed >= TIMES_EVERY || has_moved || is_elsewhere
     }
 }
 
 fn place(phone: &Registration) -> (&DeviceId, &str, SocketAddr) {
     (&phone.device, &phone.contact, phone.address)
+}
+
+fn address(home: &Home) -> (&DeviceId, IpAddr) {
+    (&home.device, home.address)
+}
+
+fn was_at_home(phone: &Registration) -> Home {
+    Home {
+        device: phone.device.clone(),
+        address: phone.address.ip(),
+        missing: Duration::ZERO,
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +209,19 @@ mod tests {
         }
     }
 
+    fn home(n: u8, missing: u64) -> Home {
+        Home {
+            device: phone(n, 0).device,
+            address: ([192, 168, 1, 100 + n]).into(),
+            missing: Duration::from_secs(missing),
+        }
+    }
+
+    fn only(phones: Vec<Registration>) -> Places {
+        let homes = Vec::new();
+        Places { phones, homes }
+    }
+
     /// Both in seconds. The wall clock begins with a day.
     fn at(since_start: u64, wall: u64) -> Now {
         Now {
@@ -136,7 +231,7 @@ mod tests {
     }
 
     fn left(files: &MadeUp, wall: u64) -> Vec<u32> {
-        let phones = Phones::read(files, at(0, wall).wall).unwrap();
+        let phones = Phones::read(files, at(0, wall).wall).unwrap().phones;
         phones.iter().map(|phone| phone.seconds_left).collect()
     }
 
@@ -145,7 +240,7 @@ mod tests {
         let files = MadeUp::default();
         assert!(left(&files, 0).is_empty());
         let mut phones = Phones::default();
-        phones.set(at(5, 1000), vec![phone(1, 60), phone(2, 3600)], false);
+        phones.set(at(5, 1000), only(vec![phone(1, 60), phone(2, 3600)]), false);
         phones.save(&files).unwrap();
         let files = files.power_cut(&mut Repeatable::new(1));
         assert_eq!(left(&files, 1000), [60, 3600]);
@@ -156,16 +251,57 @@ mod tests {
         // The clock of this machine has lost the time.
         assert_eq!(left(&files, 999), [60, 3600]);
         let found = Phones::read(&files, Timestamp::MIN).unwrap();
-        assert_eq!(found, [phone(1, 60), phone(2, 3600)]);
-        assert!(Phones::read(&files, Timestamp::MAX).unwrap().is_empty());
+        assert_eq!(found, only(vec![phone(1, 60), phone(2, 3600)]));
+        let found = Phones::read(&files, Timestamp::MAX).unwrap();
+        assert_eq!(found, Places::default());
+    }
+
+    /// A phone need not be signed in for that.
+    #[test]
+    fn homes_stay_as_they_are_while_the_engine_is_gone() {
+        let files = MadeUp::default();
+        let mut phones = Phones::default();
+        let homes = vec![home(1, 0), home(2, 2_591_999), home(3, u64::MAX)];
+        let places = Places {
+            phones: vec![phone(2, 60)],
+            homes: homes.clone(),
+        };
+        phones.set(at(5, 1000), places, false);
+        phones.save(&files).unwrap();
+        for wall in [0, 1000, 1060, 1000 + 40 * DAY] {
+            let found = Phones::read(&files, at(0, wall).wall).unwrap();
+            assert_eq!(found.homes, homes);
+        }
+    }
+
+    #[test]
+    fn in_a_file_without_homes_each_phone_was_at_home() {
+        let phones = serde_json::to_value([phone(1, 60), phone(2, 3600)]).unwrap();
+        let written_at = at(0, 1000).wall;
+        for homes in [None, Some(vec![HomeInFile::from(&home(3, 7))])] {
+            let files = MadeUp::default();
+            let mut content = serde_json::json!({ "written_at": written_at, "phones": phones });
+            if let Some(homes) = &homes {
+                content["homes"] = serde_json::to_value(homes).unwrap();
+            }
+            files::replace_json(&files, FILE, &content).unwrap();
+            // The first one was not there in time.
+            let found = Phones::read(&files, at(0, 1060).wall).unwrap();
+            assert_eq!(found.phones, [phone(2, 3540)]);
+            let expected = match homes {
+                None => [phone(1, 0), phone(2, 0)].iter().map(was_at_home).collect(),
+                Some(_) => vec![home(3, 7)],
+            };
+            assert_eq!(found.homes, expected);
+        }
     }
 
     #[test]
     fn it_is_written_when_it_is_news() {
         let files = MadeUp::default();
         let mut phones = Phones::default();
-        let mut is_written = |at: Now, all: Vec<Registration>, is_last| {
-            phones.set(at, all, is_last);
+        let mut write = |at: Now, places: Places, is_last| {
+            phones.set(at, places, is_last);
             let is_news = phones.has_unsaved();
             let before = files.steps();
             phones.save(&files).unwrap();
@@ -173,6 +309,7 @@ mod tests {
             assert!(!phones.has_unsaved());
             is_news
         };
+        let mut is_written = |at, phones, is_last| write(at, only(phones), is_last);
         assert!(is_written(at(5, 5), vec![], false));
         assert!(is_written(at(10, 10), vec![phone(1, 60)], false));
         assert!(!is_written(at(15, 15), vec![phone(1, 55)], false));
@@ -202,6 +339,28 @@ mod tests {
         assert!(!is_written(at(105, 55), vec![other.clone()], false));
         assert!(is_written(at(110, 60), vec![other], true));
         assert_eq!(left(&files, 60), [60]);
+
+        // A phone has a home now, and another one, and is at home.
+        let mut has_home = |seconds, home| {
+            let places = Places {
+                homes: vec![home],
+                ..Places::default()
+            };
+            write(at(seconds, seconds), places, false)
+        };
+        assert!(has_home(200, home(1, 0)));
+        assert!(!has_home(205, home(1, 5)));
+        assert!(has_home(210, home(2, 5)));
+        let moved = Home {
+            address: home(3, 0).address,
+            ..home(2, 5)
+        };
+        assert!(has_home(215, moved.clone()));
+        let back = Home {
+            missing: Duration::ZERO,
+            ..moved
+        };
+        assert!(!has_home(220, back));
     }
 
     #[test]
@@ -212,17 +371,25 @@ mod tests {
         // Each of these characters takes two in the file.
         all.iter_mut()
             .for_each(|phone| phone.contact = "\"".repeat(CONTACT_BYTES).into());
+        // The network keeps the homes of the last site as well, for a while.
+        let longest = Home {
+            address: "fd00:1111:2222:3333:4444:5555:6666:7777".parse().unwrap(),
+            ..home(1, u64::MAX)
+        };
+        let homes = vec![longest; types::limits::PHONES_SIGNED_IN];
         let mut phones = Phones::default();
-        phones.set(at(5, 5), all.clone(), false);
+        let mut places = Places { phones: all, homes };
+        phones.set(at(5, 5), places.clone(), false);
         phones.save(&files).unwrap();
         let found = Phones::read(&files, at(5, 5).wall).unwrap();
-        assert_eq!(found, all);
+        assert_eq!(found, places);
 
         // A longer one is no use to anyone, and must not keep out the others.
-        all[0].contact = "x".repeat(CONTACT_BYTES + 1).into();
-        phones.set(at(10, 10), all.clone(), false);
+        places.phones[0].contact = "x".repeat(CONTACT_BYTES + 1).into();
+        phones.set(at(10, 10), places.clone(), false);
         phones.save(&files).unwrap();
         let found = Phones::read(&files, at(10, 10).wall).unwrap();
-        assert_eq!(found, all[1..]);
+        places.phones.remove(0);
+        assert_eq!(found, places);
     }
 }

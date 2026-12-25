@@ -107,6 +107,9 @@ pub struct Past {
     /// Up to here, this run may give them.
     reserved: Each<u64>,
     unseen: Each<VecDeque<Page>>,
+    /// The newest calls for help, the oldest of them first, also those that the server has. They are
+    /// for the exchange.
+    pub attempts: Vec<(Timestamp, Entry)>,
     lost: Option<Lost>,
     /// There may be more on the disk that the server does not have.
     leaves_some: bool,
@@ -199,6 +202,7 @@ impl Book {
             last,
             reserved,
             mut unseen,
+            attempts: _,
             lost,
             leaves_some,
             left,

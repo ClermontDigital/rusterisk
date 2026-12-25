@@ -382,6 +382,7 @@ fn every_cause_has_a_reply_before_the_answer() {
         (Cause::NoAnswer, "480"),
         (Cause::Offline, "480"),
         (Cause::Full, "503"),
+        (Cause::DeviceFull, "503"),
         (Cause::NotAllowed, "403"),
         (Cause::NoCodec, "488"),
         (Cause::AnsweredElsewhere, "480"),

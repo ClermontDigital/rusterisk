@@ -258,7 +258,7 @@ impl Diary {
     fn start_again(&mut self, after: Duration) -> Vec<Earlier> {
         self.stop();
         self.now += after;
-        self.started = self.now - 5 * SECOND;
+        self.started = self.now.saturating_sub(5 * SECOND);
         self.crowd = Crowd::default();
         let entries = self.written.iter().map(|(at, entry)| Earlier {
             at: time(*at),
