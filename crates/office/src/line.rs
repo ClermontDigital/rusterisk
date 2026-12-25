@@ -319,7 +319,7 @@ impl Line {
             self.complain(now, &what, bytes);
         }
         if self.moods.is_silent {
-            return;
+            return self.says_nothing(bytes);
         }
         let message = match Message::read(bytes) {
             Ok(message) => message,
@@ -337,6 +337,19 @@ impl Line {
             Ok(Fate::Done) => {}
             Ok(Fate::PassOn) => self.people.received(now, from, bytes),
             Err(why) => self.complain(now, &why, bytes),
+        }
+    }
+
+    /// Counts all the same how often it was asked for a sign-in, each with all its copies once.
+    fn says_nothing(&mut self, bytes: &[u8]) {
+        let Ok(message) = Message::read(bytes) else {
+            return;
+        };
+        let number = message.cseq().map_or(0, |(number, _)| number);
+        let sign_in = Some((message.need("Call-ID").to_owned(), number));
+        if message.method() == "REGISTER" && sign_in != self.last_sign_in {
+            self.last_sign_in = sign_in;
+            self.sign_ins += 1;
         }
     }
 
