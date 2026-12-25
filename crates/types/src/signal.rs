@@ -8,8 +8,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CallId, ContactId, DeviceId, Dialled, FullNumber, Lane, LegId, OfferId, RecordId, Sdp, ToSend,
-    TrunkId,
+    CallId, ContactId, DeviceId, Dialled, DigestSum, FullNumber, Lane, LegId, OfferId, RecordId,
+    Sdp, ToSend, TrunkId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -127,6 +127,9 @@ pub enum SignalEvent {
         record: RecordId,
         from: Caller,
         address: IpAddr,
+        /// Whether a device calls from its home, for whatever counts by that. `false` for a stranger
+        /// and for a trunk.
+        is_at_home: bool,
         /// From a trunk, the number of ours that was called.
         dialled: Dialled,
         /// What the trunk has named, if that is no number of the site. Then `dialled` is the main
@@ -211,15 +214,52 @@ pub enum SignalEvent {
         joining: Option<LegId>,
     },
     /// A call to emergency services that could not be taken. It is there for its entry and for
-    /// nothing else, so it has no leg and never becomes a call.
+    /// nothing else, so it has no leg and never becomes a call. It can come later than the call.
     InVain {
         record: RecordId,
         from: Caller,
         address: IpAddr,
+        /// As in `Called`.
+        is_at_home: bool,
         dialled: Dialled,
         /// How many such calls this stands for, with the one that it describes.
         count: u32,
     },
+}
+
+impl SignalEvent {
+    /// What is left of a call to emergency services that the exchange has not heard of. `None` for
+    /// everything else.
+    pub fn in_vain(self) -> Option<Self> {
+        match self {
+            Self::Called {
+                leg,
+                record,
+                from,
+                address,
+                is_at_home,
+                dialled,
+                ..
+            } if leg.lane == Lane::Emergency => Some(Self::InVain {
+                record,
+                from,
+                address,
+                is_at_home,
+                dialled,
+                count: 1,
+            }),
+            event @ Self::InVain { .. } => Some(event),
+            _ => None,
+        }
+    }
+
+    /// Both are `InVain`, or nothing changes. This one goes on describing its own call, and those
+    /// of the other one are only a number in it.
+    pub fn add(&mut self, more: Self) {
+        if let (Self::InVain { count, .. }, Self::InVain { count: more, .. }) = (self, more) {
+            *count = count.saturating_add(more);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,7 +396,11 @@ pub enum Cause {
     Busy,
     NoAnswer,
     Offline,
+    /// The engine has no place for one more, or is about to stop.
     Full,
+    /// The phone that dials has as many calls as it may have. For the phone it is the same as
+    /// `Full`, and only the record tells them apart.
+    DeviceFull,
     NotAllowed,
     NoCodec,
     AnsweredElsewhere,
@@ -378,11 +422,15 @@ pub struct Registration {
     pub contact: Box<str>,
     pub address: SocketAddr,
     pub seconds_left: u32,
+    /// The digest that the phone has signed in with. `None`: nobody has written it down, so this
+    /// place does not count.
+    pub signed_with: Option<DigestSum>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Maker, Repeatable};
 
     /// Entries with these words are on the disks of engines and in the databases of servers.
     #[test]
@@ -410,5 +458,91 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Caller>(other).is_err(), "{other}");
         }
+    }
+
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 11));
+
+    fn device() -> Caller {
+        Caller::Device(DeviceId::parse("d3f9c2a81b7e4d605").unwrap())
+    }
+
+    fn record(n: u64) -> RecordId {
+        RecordId::generate(&mut Repeatable::new(n))
+    }
+
+    fn called(lane: Lane, from: Caller, is_at_home: bool) -> SignalEvent {
+        let maker = Maker::Signalling;
+        SignalEvent::Called {
+            leg: LegId { maker, lane, n: 1 },
+            record: record(1),
+            from,
+            address: HERE,
+            is_at_home,
+            dialled: Dialled::parse("112").unwrap(),
+            unknown: None,
+            shown: None,
+            sdp: None,
+        }
+    }
+
+    fn in_vain(from: Caller, is_at_home: bool, count: u32) -> SignalEvent {
+        SignalEvent::InVain {
+            record: record(1),
+            from,
+            address: HERE,
+            is_at_home,
+            dialled: Dialled::parse("112").unwrap(),
+            count,
+        }
+    }
+
+    #[test]
+    fn only_a_call_for_help_can_be_in_vain() {
+        let stranger = Caller::Stranger(WayIn::LocalNetwork);
+        for (from, is_at_home) in [(device(), true), (device(), false), (stranger, false)] {
+            let help = called(Lane::Emergency, from.clone(), is_at_home);
+            let expected = in_vain(from.clone(), is_at_home, 1);
+            assert_eq!(help.in_vain(), Some(expected));
+            let already = in_vain(from.clone(), is_at_home, 7);
+            assert_eq!(already.clone().in_vain(), Some(already));
+            let ordinary = called(Lane::Ordinary, from, is_at_home);
+            assert_eq!(ordinary.in_vain(), None);
+        }
+        let (maker, lane) = (Maker::Signalling, Lane::Emergency);
+        let leg = LegId { maker, lane, n: 1 };
+        for other in [
+            SignalEvent::Confirmed { leg },
+            SignalEvent::Gone {
+                leg,
+                why: Gone::HungUp,
+            },
+        ] {
+            assert_eq!(other.in_vain(), None);
+        }
+    }
+
+    #[test]
+    fn calls_in_vain_become_a_number_in_the_first_one() {
+        let other = |count| SignalEvent::InVain {
+            record: record(2),
+            from: Caller::Stranger(WayIn::LocalNetwork),
+            address: IpAddr::from([192, 168, 1, 12]),
+            is_at_home: false,
+            dialled: Dialled::parse("000").unwrap(),
+            count,
+        };
+        for (count, more, all) in [(1, 1, 2), (3, 7, 10), (7, u32::MAX, u32::MAX)] {
+            let mut first = in_vain(device(), true, count);
+            first.add(other(more));
+            assert_eq!(first, in_vain(device(), true, all));
+        }
+        // A call that still goes on is no number in another one.
+        let help = || called(Lane::Emergency, device(), true);
+        let mut first = in_vain(device(), true, 1);
+        first.add(help());
+        assert_eq!(first, in_vain(device(), true, 1));
+        let mut first = help();
+        first.add(other(1));
+        assert_eq!(first, help());
     }
 }

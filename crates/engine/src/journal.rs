@@ -79,7 +79,7 @@ struct Name {
     from: Each<u64>,
 }
 
-/// What did not get to the server, because there was no room for it any more.
+/// What of a store did not get to the server, because there was no room for it any more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Lost {
     count: u64,
@@ -107,7 +107,10 @@ pub struct Past {
     /// Up to here, this run may give them.
     reserved: Each<u64>,
     unseen: Each<VecDeque<Page>>,
-    lost: Option<Lost>,
+    /// The newest calls for help, the oldest of them first, also those that the server has. They are
+    /// for the exchange.
+    pub attempts: Vec<(Timestamp, Entry)>,
+    lost: Each<Option<Lost>>,
     /// There may be more on the disk that the server does not have.
     leaves_some: bool,
     /// What the last run knew of that.
@@ -121,7 +124,9 @@ struct Saved {
     reserved: Each<u64>,
     /// The server has these, or they are not for it any more.
     seen: Each<u64>,
-    lost: Option<Lost>,
+    /// An older engine has written only one, without its store. That one does not count.
+    #[serde(default)]
+    lost_by_store: Each<Option<Lost>>,
     #[serde(default)]
     left: Left,
 }
@@ -181,7 +186,7 @@ pub struct Book {
     /// `None`: there is no server, or it must not get anything.
     talk: Option<Talk>,
     is_server_wrong: bool,
-    lost: Option<Lost>,
+    lost: Each<Option<Lost>>,
     left: Left,
     /// As the disk knows it.
     saved_left: Left,
@@ -199,6 +204,7 @@ impl Book {
             last,
             reserved,
             mut unseen,
+            attempts: _,
             lost,
             leaves_some,
             left,
@@ -276,18 +282,17 @@ impl Book {
             add_to(&mut pages.unsaved, page.clone());
         }
         if !add_to(&mut pages.unseen, page) {
-            self.count_loss(at);
+            self.count_loss(store, at);
             self.drop_finished();
         }
     }
 
-    fn count_loss(&mut self, now: Timestamp) {
-        let before = self.recently_lost(now);
-        let count = before.map_or(0, |lost| lost.count).saturating_add(1);
+    fn count_loss(&mut self, store: Store, now: Timestamp) {
+        let count = self.recently_lost(store, now).saturating_add(1);
         if count == 1 {
-            warn!("the journal is full, so its oldest entries go");
+            warn!(?store, "the journal is full, so its oldest entries go");
         }
-        self.lost = Some(Lost { count, last: now });
+        *self.lost.get_mut(store) = Some(Lost { count, last: now });
     }
 
     /// The numbers that were given last.
@@ -464,7 +469,7 @@ impl Book {
                 pages.reserved.max(pages.last.saturating_add(RESERVED))
             }),
             seen: Each::new(|store| self.done(store).1.saturating_sub(1)),
-            lost: self.lost,
+            lost_by_store: self.lost.clone(),
             left: self.left,
         })
     }
@@ -501,15 +506,17 @@ impl Book {
         remove_up_to(&mut self.stores.get_mut(store).unsaved, seq);
     }
 
-    /// `None` once the last loss is a day ago.
-    fn recently_lost(&self, now: Timestamp) -> Option<Lost> {
-        self.lost.filter(|lost| is_within_a_day(lost.last, now))
+    /// How many entries, or 0 once the last loss is a day ago.
+    fn recently_lost(&self, store: Store, now: Timestamp) -> u64 {
+        let lost = self.lost.get(store).as_ref();
+        let recently = lost.filter(|lost| is_within_a_day(lost.last, now));
+        recently.map_or(0, |lost| lost.count)
     }
 
     fn report(&self, now: Timestamp) -> Report {
         let is_recent = |at| is_within_a_day(at, now);
         Report {
-            lost: self.recently_lost(now).map_or(0, |lost| lost.count),
+            lost: Each::new(|store| self.recently_lost(store, now)),
             is_server_wrong: self.is_server_wrong,
             leaves_some: self.left.has_some || self.left.before.is_some_and(is_recent),
             is_in_memory: !self.has_disk,
@@ -534,10 +541,10 @@ fn remove_up_to(pages: &mut VecDeque<Page>, seq: u64) {
 }
 
 /// What the status says about the journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    /// How many entries the server will never get.
-    pub lost: u64,
+    /// How many entries of each store the server will never get.
+    pub lost: Each<u64>,
     /// It gets nothing, because it says that it has more than there is.
     pub is_server_wrong: bool,
     /// There may be entries on the disk that it does not have and will not get.

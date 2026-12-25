@@ -64,6 +64,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# macOS 27 does not load the library of these macros once Cargo has stripped it.
+[profile.dev.package.sqlx-macros]
+strip = "none"
+
 # Hashing a password is slow on purpose. Without this it takes a second in the tests.
 [profile.dev.package.argon2]
 opt-level = 3

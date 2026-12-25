@@ -1,4 +1,3 @@
-use link::Entry;
 use types::Repeatable;
 
 use super::*;
@@ -12,6 +11,10 @@ use crate::{
 
 const CALLS: Store = Store::Calls;
 const NOW: Timestamp = Timestamp::UNIX_EPOCH;
+
+fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_second(seconds).unwrap()
+}
 
 fn page(store: &str, seq: u64, entry: &str) -> Page {
     let at = "2026-01-02T03:04:05Z";
@@ -113,6 +116,29 @@ fn what_is_not_ours_is_passed_over() {
     ] {
         assert_eq!(number(name), None, "{name}");
     }
+}
+
+/// As many as there is room for in the journal.
+#[test]
+fn the_newest_calls_for_help_are_there_after_a_start() {
+    let files = MadeUp::default();
+    let (mut shelf, book) = start(&files, 1);
+    let made: Vec<_> = (0..JOURNAL_ENTRIES + 5).map(|n| at(n as i64)).collect();
+    for some in made.chunks(500) {
+        for at in some {
+            open(&book).add(Store::Emergency, Entry::Started, *at);
+        }
+        shelf.catch_up(&book, Duration::ZERO);
+    }
+    let (_, past) = Shelf::open(files, &mut Repeatable::new(2));
+    let (found, entries): (Vec<_>, Vec<_>) = past.attempts.into_iter().unzip();
+    assert!(found == made[made.len() - JOURNAL_ENTRIES..]);
+    assert!(entries.iter().all(|entry| *entry == Entry::Started));
+
+    // An entry of a newer engine costs only itself.
+    let pages = [r#""Started""#, r#"{"Newer":1}"#, r#""Started""#];
+    let pages = pages.map(|entry| page("Emergency", 1, entry));
+    assert_eq!(attempts(&pages).len(), 2);
 }
 
 /// Random changes to random files.

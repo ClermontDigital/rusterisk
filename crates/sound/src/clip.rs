@@ -1,7 +1,6 @@
 //! Sounds that are part of the program, and how far a phone has heard them.
 //!
-//! They are kept in A-law, which most phones here use. For the others each byte is converted as
-//! ITU-T G.711 says.
+//! They are kept in A-law, which most phones here use.
 
 use std::{f64::consts::TAU, sync::LazyLock, time::Duration};
 
@@ -10,10 +9,7 @@ use types::{
     limits::{SENTENCE_LENGTH, SENTENCE_PAUSE, SILENCE_BEFORE_SENTENCE},
 };
 
-use crate::{
-    rtp::{CLOCK, ticks},
-    sdp::Codec,
-};
+use crate::rtp::{CLOCK, ticks};
 
 /// The smallest sample above zero.
 const SILENCE: u8 = 0xd5;
@@ -21,16 +17,18 @@ const SILENCE: u8 = 0xd5;
 /// The peak of a tone, about 10 dB below the usual test tone. The loudest sample is 4,095.
 const LOUDNESS: f64 = 900.0;
 
-/// Until somebody has read the sentence, it is these notes in Hz, all of the same length. Each is
-/// another one, so that a test can hear where it is.
+/// The sentence, read by a person, in A-law. As long as there is none, `NOTES` take its place.
+const RECORDING: Option<&[u8]> = None;
+
+/// Whether whoever calls for help in vain can hear what to do.
+pub const HAS_SENTENCE: bool = RECORDING.is_some();
+
+/// In Hz, all of the same length. Each is another one, so that a test can hear where it is.
 const NOTES: [f64; 8] = [500.0, 600.0, 700.0, 800.0, 900.0, 1000.0, 1100.0, 1200.0];
 
-/// Whether a person has read it. In a call for help, notes would tell nobody what to do.
-const IS_READ: bool = false;
-
-// Set by whoever builds a release, so that no office gets a program without the sentence.
+// Set by whoever builds a release. In a call for help, notes would tell nobody what to do.
 const _: () = assert!(
-    IS_READ || option_env!("RUSTERISK_RELEASE").is_none(),
+    RECORDING.is_some() || option_env!("RUSTERISK_RELEASE").is_none(),
     "a release needs the sentence for 000, read by a person"
 );
 
@@ -41,8 +39,8 @@ const RINGING_RHYTHM: [(bool, u64); 4] = [(true, 400), (false, 200), (true, 400)
 
 static SENTENCE: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let length = SENTENCE_LENGTH / NOTES.len() as u32;
-    let notes = NOTES.iter().map(|note| tone(&[*note], length));
-    notes.collect::<Vec<_>>().concat()
+    let notes = || NOTES.map(|note| tone(&[note], length)).concat();
+    RECORDING.map_or_else(notes, <[u8]>::to_vec)
 });
 
 static RINGING: LazyLock<Vec<u8>> = LazyLock::new(|| {
@@ -141,18 +139,6 @@ impl Playing {
     }
 }
 
-/// Turns a byte of A-law into what a codec wants.
-pub type Convert = fn(u8) -> u8;
-
-/// `None` if no clip can be heard in this codec.
-pub fn converter(codec: Codec) -> Option<Convert> {
-    match codec {
-        Codec::Pcma => Some(|byte| byte),
-        Codec::Pcmu => Some(to_u_law),
-        Codec::Digits => None,
-    }
-}
-
 /// Table 1 of G.711.
 fn to_a_law(sample: i32) -> u8 {
     let size = sample.unsigned_abs().min(0x0fff);
@@ -161,21 +147,6 @@ fn to_a_law(sample: i32) -> u8 {
     let step = size >> segment.max(1) & 0x0f;
     let sign = if sample < 0 { 0 } else { 0x80 };
     (sign | segment << 4 | step) as u8 ^ 0x55
-}
-
-/// Table 4 of G.711. The steps of µ-law are half as large, and it counts from 33.
-fn to_u_law(byte: u8) -> u8 {
-    let bits = u32::from(byte ^ 0x55);
-    let (segment, step) = (bits >> 4 & 0x07, bits & 0x0f);
-    let size = match segment {
-        0 => 2 * step + 1,
-        _ => (2 * step + 33) << (segment - 1),
-    };
-    let size = 2 * size + 33;
-    let segment = size.ilog2() - 5;
-    let step = size >> (segment + 1) & 0x0f;
-    let sign = if bits & 0x80 == 0 { 0x80 } else { 0 };
-    !((sign | segment << 4 | step) as u8)
 }
 
 #[cfg(test)]

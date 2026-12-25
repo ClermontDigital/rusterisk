@@ -7,7 +7,8 @@
 FROM rust:1.91-alpine3.22@sha256:8efbfb788786eeb127adc581394349c5fb567712156e0f8c2e499acadbc23756 AS build
 # Set to limit the memory a build takes.
 ARG CARGO_BUILD_JOBS
-# Set for a release. The build then fails as long as something is missing that a release has to have.
+# Set for a release. The build then fails as long as something is missing that a release has to have,
+# or something is in it that only tests may have.
 ARG RUSTERISK_RELEASE
 WORKDIR /src
 

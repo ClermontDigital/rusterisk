@@ -220,6 +220,23 @@ fn only_one_engine_can_have_it() {
     drop(read_only);
 }
 
+#[test]
+fn only_one_engine_can_open_a_socket() {
+    let place = TempDir::new().unwrap();
+    let at = |name: &str| place.path().join(name);
+    let first = lock_beside(&at("engine.sock")).unwrap();
+    assert!(first.is_some());
+    assert!(lock_beside(&at("engine.sock")).is_err());
+    assert!(lock_beside(&at("other.sock")).unwrap().is_some());
+    // Whoever can open it can lock it, so nobody else can.
+    let lock = fs::metadata(at("engine.sock.lock")).unwrap();
+    assert_eq!(lock.permissions().mode() & 0o777, 0o600);
+    drop(first);
+    assert!(lock_beside(&at("engine.sock")).unwrap().is_some());
+    // Without its folder there is no socket either, and calls go on.
+    assert!(lock_beside(&at("nowhere/engine.sock")).unwrap().is_none());
+}
+
 /// Calls matter more than what is kept of them.
 #[test]
 fn without_a_folder_everything_says_why_it_fails() {

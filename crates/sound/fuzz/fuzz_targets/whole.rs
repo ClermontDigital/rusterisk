@@ -157,6 +157,8 @@ struct Leg {
     sends: bool,
     hears: bool,
     playing: Option<Playing>,
+    /// It has heard something of a clip since this was set back.
+    has_heard: bool,
     /// As the exchange knows it.
     is_quiet: bool,
     /// When it was told that, and when a packet of this phone was heard, each time the last one.
@@ -172,6 +174,8 @@ struct Leg {
     next: [u32; 2],
     /// The answer in the last round. It can come again.
     again: Option<(Verb, OfferId)>,
+    /// The last round, if the phone has offered something in it that nobody can use.
+    useless: Option<OfferId>,
     /// The last version of what we have said, and all of it.
     said: Option<(u32, String)>,
 
@@ -211,7 +215,8 @@ impl Leg {
         let newest = self.rounds.last().filter(|round| round.id == id);
         let offer_by = newest.map(|round| round.offer_by);
         let is_next = id.n >= self.next[usize::from(id.by == Side::Them)];
-        let can_begin = self.open.is_none() && is_next;
+        let is_last_word = self.is_kept() && id.by == Side::Them;
+        let can_begin = (self.open.is_none() || is_last_word) && is_next;
         match verb {
             Verb::MakeOffer => can_begin,
             Verb::TakeOffer => can_begin && id.by == Side::Them,
@@ -241,6 +246,12 @@ impl Leg {
             (self.open, self.again) = (None, None);
         }
         self.rounds.remove(self.rounds.len() - 1 - n);
+        // Nothing is left that a clip could be heard in, so it waits.
+        if !self.has_agreed()
+            && let Some(playing) = &mut self.playing
+        {
+            playing.is_ready = false;
+        }
     }
 
     fn hears_a_clip(&self) -> bool {
@@ -389,12 +400,19 @@ impl World {
             // It has up to a hundred packets in a second, and one is like the other.
             millis = millis.min(1_000);
         }
+        for leg in self.legs.values_mut() {
+            leg.has_heard = false;
+        }
         let end = self.now + Duration::from_millis(millis);
         while let Some(next) = self.sound.next_due().filter(|next| *next <= end) {
             self.now = self.now.max(next);
             self.due();
         }
         self.now = self.now.max(end);
+        // No packet is as long as that.
+        let mut legs = self.legs.values().filter(|leg| leg.lives && leg.hears);
+        let is_silent = |leg: &Leg| leg.hears_a_clip() && !leg.has_heard;
+        assert!(millis < 1_000 || !legs.any(is_silent), "no clip comes");
         Ok(())
     }
 
@@ -503,6 +521,7 @@ impl World {
             sends: true,
             hears: true,
             playing: None,
+            has_heard: false,
             is_quiet: true,
             asked: self.now,
             sound: self.now,
@@ -510,6 +529,7 @@ impl World {
             open: None,
             next: [0, 0],
             again: None,
+            useless: None,
             said: None,
             speaker: Speaker::new(port.into()),
             stream: Stream::default(),
@@ -694,7 +714,8 @@ impl World {
                 let offer = (Verb::TakeOffer, theirs);
                 // In the last one, the phone wants to hear our offer first.
                 let offers = [offer, (Verb::MakeOffer, ours), (Verb::MakeOffer, theirs)];
-                let again = leg.again.unwrap_or(offer);
+                let late = leg.useless.map(|round| (Verb::MakeAnswer, round));
+                let again = leg.again.or(late).unwrap_or(offer);
                 *input.choose(&[offers[0], offers[1], offers[2], again])?
             }
             Some((round, by)) => {
@@ -724,7 +745,7 @@ impl World {
             ])?;
             round = OfferId {
                 by: *input.choose(&[Side::Us, Side::Them])?,
-                n: *input.choose(&[0, 1, 2, u32::MAX])?,
+                n: *input.choose(&[0, 1, 2, 1_000])?,
             };
         }
         let like = *input.choose(&[leg.joined, leg.joined, Some(other), None])?;
@@ -759,8 +780,14 @@ impl World {
         };
         let is_question = matches!(verb, Verb::MakeOffer | Verb::MakeAnswer) && self.lives(leg);
         let (is_kept, lives) = (self.is_kept(leg), self.lives(leg));
-        let fits = self.legs.get(&leg).is_none_or(|leg| leg.fits(verb, id));
+        let known = self.legs.get(&leg);
+        let fits = known.is_none_or(|leg| leg.fits(verb, id));
+        let is_late = known.is_some_and(|leg| leg.useless == Some(id));
         let mut events = self.order(order);
+        if is_late && matches!(verb, Verb::MakeAnswer) {
+            assert_eq!(events, [], "nobody needs an answer in {id:?}");
+            return Ok(());
+        }
         if lives && !fits {
             let why = Unusable::Malformed;
             let told = match is_kept {
@@ -792,13 +819,17 @@ impl World {
         };
         match verb {
             Verb::MakeOffer | Verb::TakeOffer => {
+                if let Some((open, _)) = leg.open {
+                    leg.end_round(open);
+                }
                 leg.rounds.push(round);
                 let old = leg.rounds.len().saturating_sub(3);
                 leg.rounds.drain(..old);
                 (leg.open, leg.again) = (Some((id, offer_by)), None);
+                leg.useless = None;
                 leg.next[usize::from(id.by == Side::Them)] = id.n.saturating_add(1);
             }
-            // The round ends below, or stays as it was.
+            // If it is open, the round ends below. What was agreed in it before stays.
             Verb::MakeAnswer | Verb::TakeAnswer if has_failed => {}
             Verb::MakeAnswer | Verb::TakeAnswer => {
                 (leg.open, leg.again) = (None, Some((verb, id)));
@@ -810,8 +841,9 @@ impl World {
             }
             Verb::Withdraw => leg.end_round(id),
         }
-        if has_failed {
+        if has_failed && leg.open.is_some() {
             leg.end_round(id);
+            leg.useless = matches!(verb, Verb::TakeOffer | Verb::MakeAnswer).then_some(id);
         }
         Ok(())
     }
@@ -934,8 +966,10 @@ impl World {
                 leg.stream.check_report(packet);
             } else {
                 assert!(leg.hears_a_clip(), "nobody has asked for a clip");
+                assert!(leg.has_agreed(), "it cannot know what this is");
                 leg.check_hears(packet);
                 leg.stream.check_clip(packet);
+                leg.has_heard = true;
             }
         }
     }

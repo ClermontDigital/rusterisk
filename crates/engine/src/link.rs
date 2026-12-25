@@ -21,6 +21,7 @@ use link::{
     PROTOCOL, PhoneStatus, Reader, Site, Trunk, Unreadable,
 };
 use rustix::time::{ClockId, clock_gettime};
+use sip::names_an_office;
 use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -32,12 +33,13 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    DeviceId, DeviceKind, ExtensionNumber, JournalId, Lane, LegId, OfficeId, Timestamp,
-    limits::{ALIVE_EVERY, SILENT_AFTER},
+    DeviceId, DeviceKind, DisplayName, ExtensionNumber, JournalId, Lane, LegId, Net, OfficeId,
+    Timestamp,
+    limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER},
 };
 
 use crate::{
-    complaints::{Complaints, first_names},
+    complaints::{Complaints, Discreet, first_few, first_names},
     disk::{self, Disk},
     journal::{self, Each, Journal},
     kept::{Chosen, has_phones},
@@ -60,15 +62,25 @@ const TAKES_APPS: bool = false;
 /// So many characters of a warning are told. The server shows no more, and a message has to have
 /// room for all of them.
 pub const WARNING_CHARACTERS: usize = 200;
+/// A warning has room for so many names of lines.
+const LINES_NAMED: usize = 2;
 /// The exchange and the network each say when they use a new site.
 const USERS_OF_A_SITE: usize = 2;
+
+/// Who has a site for the engine. Only the server says for sure which phones there are now: one
+/// from the disk can be older.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComesFrom {
+    Server,
+    Disk,
+}
 
 /// What the server wants of the other threads.
 #[derive(Debug)]
 pub enum Task {
     ServerHere(bool),
     /// Whoever uses it now says so. If one of them drops this without a word, the old one stays.
-    Site(Arc<Site>, mpsc::Sender<()>),
+    Site(Arc<Site>, ComesFrom, mpsc::Sender<()>),
     Look(oneshot::Sender<Seen>),
 }
 
@@ -107,6 +119,8 @@ pub struct Link {
     pub settings: Vec<Box<str>>,
     /// See `Settings::is_shut`.
     pub is_shut: bool,
+    /// See `Settings::without_sign_in`.
+    pub without_sign_in: Vec<Net>,
 }
 
 pub struct LinkThread {
@@ -127,6 +141,7 @@ impl LinkThread {
             site,
             settings,
             is_shut,
+            without_sign_in,
         } = self.link;
         let door = Door {
             path,
@@ -140,6 +155,7 @@ impl LinkThread {
                 site: Mutex::new(site),
                 settings,
                 is_shut,
+                without_sign_in,
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
@@ -245,6 +261,8 @@ async fn goes_on(connection: &mut Option<JoinHandle<()>>) -> bool {
     goes_on
 }
 
+/// From here on, the server comes to this engine and to no other. So the folder has to be its own
+/// before that.
 fn open(path: &Path) -> io::Result<UnixListener> {
     // An engine that was killed leaves its socket behind. Nothing else is ever removed.
     if fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket()) {
@@ -287,6 +305,7 @@ struct Desk {
     /// What is wrong with them.
     settings: Vec<Box<str>>,
     is_shut: bool,
+    without_sign_in: Vec<Net>,
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
@@ -351,9 +370,10 @@ impl Desk {
     }
 
     fn refuse(&self, revision: u64, broken: Vec<Broken>) -> Event {
+        // The server gets the whole names, because it leaves out the rows that are wrong.
         let first = broken
             .first()
-            .map(|Broken { row, rule }| format!("{row}: {rule}"));
+            .map(|Broken { row, rule }| Discreet(format_args!("{row}: {rule}")).to_string());
         let rules = broken.len();
         if let Some(unsaid) = self.count(&self.not_used) {
             warn!(
@@ -528,7 +548,7 @@ impl Desk {
             return self.refuse(revision, vec![rule(IS_A_REST)]);
         };
         self.disk.announce(site.clone()).await;
-        if !self.hand_over(site.site()).await {
+        if !self.hand_over(site.site(), ComesFrom::Server).await {
             self.disk.take_back();
             let why = "The engine has too much to do to take it now. Send it again.";
             return self.refuse(revision, vec![rule(why)]);
@@ -548,9 +568,9 @@ impl Desk {
     }
 
     /// Whether all threads use it now.
-    async fn hand_over(&self, site: &Arc<Site>) -> bool {
+    async fn hand_over(&self, site: &Arc<Site>, from: ComesFrom) -> bool {
         let (use_it, mut in_use) = mpsc::channel(USERS_OF_A_SITE);
-        self.ask(Task::Site(Arc::clone(site), use_it));
+        self.ask(Task::Site(Arc::clone(site), from, use_it));
         // Without a deadline, here and in `look`. A thread that hangs ends the engine, and a "no"
         // would be wrong if the others used the site a moment later.
         for _ in 0..USERS_OF_A_SITE {
@@ -583,7 +603,7 @@ impl Desk {
             let Some(site) = self.disk.try_again().await else {
                 continue;
             };
-            if self.hand_over(site.site()).await {
+            if self.hand_over(site.site(), ComesFrom::Disk).await {
                 self.disk.uses(site).await;
             } else {
                 self.disk.take_back();
@@ -615,6 +635,7 @@ impl Desk {
             journal: self.journal.report(now),
             settings: &self.settings,
             is_shut: self.is_shut,
+            without_sign_in: &self.without_sign_in,
             now,
         };
         let warnings = facts.warnings();
@@ -648,6 +669,7 @@ struct Facts<'a> {
     journal: journal::Report,
     settings: &'a [Box<str>],
     is_shut: bool,
+    without_sign_in: &'a [Net],
     now: Timestamp,
 }
 
@@ -675,13 +697,20 @@ impl Facts<'_> {
         let renumbered = first_names(renumbered);
         let without_office = self.site.map(|site| without_office(site, self.phones));
         let without_office = first_names(without_office.unwrap_or_default());
+        let small_lines = self.site.map(small_lines).unwrap_or_default();
+        let small_lines = first_few(LINES_NAMED, small_lines);
+        let wide_lines = self.site.map(|site| wide_lines(site, self.without_sign_in));
+        let wide_lines = first_few(LINES_NAMED, wide_lines.unwrap_or_default());
+        let lost = lost(&journal.lost);
         let more = [
             (failures > 0).then(|| format!("{HAS_FAILED} {failures}")),
             disk.failed_with.map(|it| format!("{SET_ASIDE} {it}")),
             breaks.map(|it| format!("{BREAKS_A_RULE} {it}")),
-            (journal.lost > 0).then(|| format!("{JOURNAL_WAS_FULL} {}", journal.lost)),
+            (!lost.is_empty()).then(|| format!("{JOURNAL_WAS_FULL} {lost}")),
             (!renumbered.is_empty()).then(|| format!("{RENUMBERED} {renumbered}")),
             (!without_office.is_empty()).then(|| format!("{WITHOUT_OFFICE} {without_office}")),
+            (!small_lines.is_empty()).then(|| format!("{SMALL_LINES} {small_lines}")),
+            (!wide_lines.is_empty()).then(|| format!("{WIDE_LINES} {wide_lines}")),
         ];
         let texts = texts.into_iter().flatten().map(shortened);
         let more = more.iter().flatten().map(|it| shortened(it));
@@ -701,6 +730,35 @@ fn without_office<'a>(site: &'a Site, phones: &[PhoneStatus]) -> Vec<&'a Extensi
     let extensions = site.extensions.iter();
     let their = extensions.filter(|it| it.devices.iter().any(|phone| phones.contains(&phone.id)));
     their.map(|it| &it.number).collect()
+}
+
+/// The lines for calls to emergency services that have no room for a third one.
+fn small_lines(site: &Site) -> Vec<&DisplayName> {
+    let has_route = |line: &&Trunk| site.emergency.iter().any(|it| it.trunk == line.id);
+    let lines = site.trunks.iter().filter(has_route);
+    let small = lines.filter(|line| line.calls < CALLS_PER_TRUNK_WITHOUT_WARNING);
+    small.map(|line| &line.name).collect()
+}
+
+/// The lines that name so many addresses of these networks that none of them counts as theirs.
+fn wide_lines<'a>(site: &'a Site, networks: &[Net]) -> Vec<&'a DisplayName> {
+    let lines = site.trunks.iter();
+    let wide = lines.filter(|line| names_an_office(&line.networks, networks));
+    wide.map(|line| &line.name).collect()
+}
+
+/// How many entries are lost of which store, the worst first.
+fn lost(entries: &Each<u64>) -> String {
+    let stores = [
+        (entries.emergency, "000"),
+        (entries.lines, "lines"),
+        (entries.calls, "calls"),
+    ];
+    let some = stores.into_iter().filter(|(count, _)| *count > 0);
+    let named: Vec<_> = some
+        .map(|(count, about)| format!("{count} about {about}"))
+        .collect();
+    named.join(", ")
 }
 
 /// What a call to emergency services would find. No trunk can be called yet.
@@ -779,6 +837,14 @@ const RENUMBERED: &str = "Until the server sends its site, somebody else than be
 
 const WITHOUT_OFFICE: &str = "Nobody knows in which office these have a desk phone, so a call for \
      help may show the wrong address:";
+
+/// Of 3, `CALLS_PER_TRUNK_WITHOUT_WARNING`.
+const SMALL_LINES: &str = "Two calls to 000 can fill these lines, as they carry fewer than 3 at \
+     once. Ask their providers for more:";
+
+/// Of 4, `LOCAL_ADDRESSES_PER_TRUNK`.
+const WIDE_LINES: &str = "These lines name more than 4 local addresses, so for 000 all count as \
+     phones. Name only the provider's:";
 
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";

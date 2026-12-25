@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 
 use types::{ContactState, OfferId, Presence, Refusal, Registration, Side};
 
-use super::*;
+use super::{
+    upkeep::{Broken, breaks},
+    *,
+};
 use crate::asking::Asking;
 
 fn new_world() -> World {
@@ -88,6 +91,7 @@ fn restore_ben(world: &mut World) -> ContactId {
         contact: format!("sip:{BEN}@{BEN_AT}").into(),
         address: BEN_AT.parse().unwrap(),
         seconds_left: 300,
+        signed_with: signed_with(BEN, "ben's"),
     };
     world.act(|sip, now, out| sip.restore(now, vec![ben], out));
     let SignalEvent::Registered { contact, .. } = world.event() else {
@@ -823,6 +827,27 @@ fn a_phone_that_calls_after_its_sign_in_was_over_is_not_gone() {
     }
 }
 
+/// The exchange hears that only once.
+#[test]
+fn a_silent_phone_whose_call_breaks_is_there() {
+    for (number, code) in [("101", "500"), ("000", "503")] {
+        let mut world = new_world();
+        let (mut ben, contact) = silent_ben(&mut world);
+        let uri = format!("sip:{number}@192.168.1.2");
+        let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+        let invite = ben.request("INVITE", &uri, "<sip:x@y>", &more);
+        world.sip.random = Box::new(Broken);
+        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.received(now, path(BEN_AT), invite.as_bytes(), out);
+        });
+        assert_eq!(out.events, [state(contact, ContactState::Alive)]);
+        let [(_, reply)] = &out.packets[..] else {
+            panic!("{out:?}");
+        };
+        assert!(reply.starts_with(format!("SIP/2.0 {code} ").as_bytes()));
+    }
+}
+
 /// It may work and not reply to questions any more.
 #[test]
 fn a_silent_phone_that_answers_a_call_is_there() {
@@ -839,6 +864,7 @@ fn a_silent_phone_that_answers_a_call_is_there() {
     let alive = state(contact, ContactState::Alive);
     assert_eq!(world.events.pop_back(), Some(alive));
     assert!(matches!(world.event(), SignalEvent::Answered { .. }));
+    world.wait(10.0);
     assert_eq!(without_a_reply(&mut world, help), (Presence::Mute, 4.0));
 }
 
