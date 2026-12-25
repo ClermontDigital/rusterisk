@@ -149,10 +149,13 @@ export class Refused {
   readonly code: string;
   /** Seconds. */
   readonly retryAfter: number | null;
-  constructor(status: number, code: string, retryAfter: number | null = null) {
+  /** What stands beside the code. */
+  readonly details: Record<string, unknown>;
+  constructor(status: number, code: string, retryAfter: number | null = null, details = {}) {
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
+    this.details = details;
   }
 }
 
@@ -173,6 +176,7 @@ export function server(answers: Server = {}): Server {
     "GET session": () => ANNA,
     "GET status": () => FINE,
     "GET extensions": () => [RECEPTION],
+    "GET groups": () => [],
     "GET extensions/101/voicemail": () => VOICEMAIL,
     "GET accounts": () => [ACCOUNT],
     "GET audit": () => ({ entries: [], more: false }),
@@ -311,6 +315,28 @@ export class Page {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  /** Puts a tick into a box, or takes it away. */
+  tick(label: string): void {
+    this.field(label).click();
+  }
+
+  list(label: string): HTMLSelectElement {
+    const found = this.#find("label", label) as HTMLLabelElement | undefined;
+    const list = document.getElementById(found?.htmlFor ?? "");
+    assert.ok(list instanceof window.HTMLSelectElement, `there is a list "${label}"`);
+    return list as unknown as HTMLSelectElement;
+  }
+
+  /** Takes one of the choices in a list. */
+  choose(label: string, choice: string): void {
+    const list = this.list(label);
+    const found = [...list.options].find((option) => words(option) === choice);
+    assert.ok(found, `"${label}" has the choice "${choice}"`);
+    const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(list), "value")?.set;
+    set?.call(list, found.value);
+    list.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
   /** What every change to an account asks for again. */
   async confirm(): Promise<void> {
     await until("the form", () => this.dialog());
@@ -365,9 +391,9 @@ afterEach(() => {
   slept = 0;
 });
 
-function refuse({ status, code, retryAfter }: Refused): Response {
+function refuse({ status, code, retryAfter, details }: Refused): Response {
   const headers: Record<string, string> = {};
   if (retryAfter !== null) headers["Retry-After"] = String(retryAfter);
-  const error = { code, message: `The server says ${code}.` };
+  const error = { code, message: `The server says ${code}.`, ...details };
   return Response.json({ error }, { status, headers });
 }
