@@ -12,7 +12,7 @@ use calls::{Input, Output};
 use sip::Path;
 use tempfile::TempDir;
 use types::{
-    Caller, Cause, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
+    Caller, Cause, DeviceId, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
     SoundEvent, SoundOrder, WayIn,
 };
 
@@ -20,7 +20,8 @@ use super::*;
 use crate::{
     exchange::STALL,
     files::made_up::MadeUp,
-    kept::Kept,
+    kept::{Kept, Places},
+    link::ComesFrom,
     test_support::{self, HERE, LONG, RELEASE, free_ports, hear, leg, own_user, phone, record},
     watchdog::WATCHED,
 };
@@ -81,6 +82,7 @@ impl Signalling for StandIn {
                 record: record(),
                 from: Caller::Stranger(WayIn::LocalNetwork),
                 address: HERE.into(),
+                is_at_home: false,
                 dialled: Dialled::parse(STALL).unwrap(),
                 unknown: None,
                 shown: None,
@@ -101,17 +103,21 @@ impl Signalling for StandIn {
         None
     }
 
-    fn site(&mut self, _: Now, _: Arc<Site>, _: &mut sip::Out) {}
+    fn site(&mut self, _: Now, _: Arc<Site>, _: ComesFrom, _: &mut sip::Out) {}
 
     fn phones(&self, _: Now) -> Vec<::link::PhoneStatus> {
         Vec::new()
     }
 
-    fn registrations(&self, _: Now) -> Vec<Registration> {
-        Vec::new()
+    fn places(&self, _: Now) -> Places {
+        Places::default()
     }
 
-    fn restore(&mut self, _: Now, _: Vec<Registration>, _: &mut sip::Out) {}
+    fn restore(&mut self, _: Now, _: Places, _: &mut sip::Out) {}
+
+    fn is_at_home(&self, _: &DeviceId, _: IpAddr) -> bool {
+        false
+    }
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
         Vec::new()
@@ -217,7 +223,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             settings: Vec::new(),
             is_shut: false,
         },
-        phones: Vec::new(),
+        before: Before::default(),
         journal: test_support::journal(&disk),
         disk,
         used,
