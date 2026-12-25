@@ -53,7 +53,11 @@ fn reject(leg: LegId, id: OfferId, why: Rejection) -> Output {
 
 fn answer(leg: LegId) -> Output {
     let sdp = sdp("ours");
-    Output::Signal(SignalOrder::Answer { leg, sdp })
+    Output::Signal(SignalOrder::Answer {
+        leg,
+        shown: None,
+        sdp,
+    })
 }
 
 fn join(a: LegId, b: LegId) -> Output {
