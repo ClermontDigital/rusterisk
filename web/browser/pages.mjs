@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { setTimeout as pause } from "node:timers/promises";
 
 import { chromium } from "playwright-core";
 
@@ -75,13 +76,35 @@ page.on("response", (response) => {
   if (!REFUSED.some((known) => known.test(what))) complain(what);
 });
 
+/** Chrome calls some of its commands experimental, so another version may not have them. */
+class NotTried extends Error {}
+
+async function askChrome(session, command) {
+  try {
+    return await session.send(command);
+  } catch (error) {
+    if (!String(error).includes("wasn't found")) throw error;
+    throw new NotTried(`this Chrome has no ${command}`);
+  }
+}
+
+const secondsSince = (time) => ((Date.now() - time) / SECOND).toFixed(1);
+
 async function step(name, act) {
   const began = Date.now();
-  await act();
+  let lack = "";
+  try {
+    await act();
+  } catch (error) {
+    if (!(error instanceof NotTried)) throw error;
+    lack = error.message;
+  }
   assert.deepEqual(complaints, [], `${name}: the browser complains`);
   const kept = await page.evaluate(() => localStorage.length + sessionStorage.length);
   assert.equal(kept, 0, `${name}: something is in the browser's storage`);
-  console.log(`ok ${name}, ${((Date.now() - began) / SECOND).toFixed(1)} s`);
+  if (lack === "") console.log(`ok ${name}, ${secondsSince(began)} s`);
+  // GitHub shows such a line on the page of the run.
+  else console.log(`::warning title=Not tried::NOT TRIED ${name}: ${lack}`);
 }
 
 const button = (name) => page.getByRole("button", { name, exact: true });
@@ -93,6 +116,20 @@ const isGone = (text, seconds) =>
   first(text).waitFor({ state: "hidden", timeout: seconds * SECOND });
 const title = (name) => page.getByRole("heading", { level: 1, name, exact: true }).waitFor();
 const dialog = (name) => page.getByRole("dialog", { name, exact: true });
+/** What the server really says, for a step that changes a part of it. */
+const answerOf = (path) => page.evaluate(async (path) => (await fetch(path)).json(), path);
+
+const notices = () => page.locator(".notice h2").allInnerTexts();
+/** It is there from the first iPhone on, because this site has no way to wake one. */
+const IPHONES = "The server cannot wake iPhones yet";
+
+/** Waits until nothing is left to say but what was said before. */
+async function saysOnly(before) {
+  for (let tries = 0; String(await notices()) !== String(before); tries += 1) {
+    assert.ok(tries < 50, `still there: ${await notices()}, and not only ${before}`);
+    await page.waitForTimeout(SECOND / 2);
+  }
+}
 
 /** What an authenticator app shows, or will show in the next half minute (RFC 6238). */
 function digits(secret, later = 0) {
@@ -180,6 +217,26 @@ async function fits(name) {
   assert.deepEqual(out, [], `${name}: this sticks out`);
   // A dialog is above everything.
   assert.ok(isFirst || hasDialog, `${name}: the band is first`);
+}
+
+/** Silence, in the form in which the server keeps a message. */
+function recording(seconds) {
+  const samples = Buffer.alloc(seconds * 16_000);
+  const head = Buffer.alloc(44);
+  head.write("RIFF", 0);
+  head.writeUInt32LE(36 + samples.length, 4);
+  head.write("WAVEfmt ", 8);
+  head.writeUInt32LE(16, 16);
+  // Plain samples in one channel, 8000 in a second, with 2 bytes each.
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(8_000, 24);
+  head.writeUInt32LE(16_000, 28);
+  head.writeUInt16LE(2, 32);
+  head.writeUInt16LE(16, 34);
+  head.write("data", 36);
+  head.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([head, samples]);
 }
 
 async function run() {
@@ -281,8 +338,7 @@ async function run() {
   });
 
   await step("the engine is gone, and comes back", async () => {
-    const notices = () => page.locator(".notice h2").allInnerTexts();
-    await sees("The server cannot wake iPhones yet", 20);
+    await sees(IPHONES, 20);
     const before = await notices();
     // The server finds that an engine goes back to something older when it has done so twice.
     compose("restart", "engine");
@@ -291,10 +347,46 @@ async function run() {
     compose("start", "engine");
     await isGone("Calls may not work", 25);
     // It uses every change again, so nothing is left to say about that.
-    for (let tries = 0; String(await notices()) !== String(before); tries += 1) {
-      assert.ok(tries < 50, `still there: ${await notices()}, and not only ${before}`);
-      await page.waitForTimeout(SECOND / 2);
-    }
+    await saysOnly(before);
+  });
+
+  await step("a password is shown while the engine is gone, until it is back", async () => {
+    const chrome = await context.newCDPSession(page);
+    /** What Chrome tells a screen reader about the page. */
+    const told = async () => (await askChrome(chrome, "Accessibility.getFullAXTree")).nodes;
+    const find = (nodes, words) =>
+      nodes.find(({ ignored, name }) => !ignored && String(name?.value).startsWith(words));
+    /** Which part of the page has these words, of those that are read out when they change. */
+    const partWith = async (words) => {
+      const nodes = await told();
+      let node = find(nodes, words);
+      while (node && node.role?.value !== "status") {
+        const { parentId } = node;
+        node = nodes.find(({ nodeId }) => nodeId === parentId);
+      }
+      assert.ok(node, `a screen reader does not say "${words}" when that changes`);
+      return node.backendDOMNodeId;
+    };
+    const GONE = "Calls may not work";
+    const NOT_YET = "This phone cannot sign in yet";
+    const READY = "The call engine is ready for this phone.";
+
+    // If Chrome cannot do it, nothing has been stopped yet.
+    await told();
+    const before = await notices();
+    compose("stop", "engine");
+    await sees(GONE, 25);
+    assert.ok(find(await told(), GONE), "a screen reader finds the notice");
+    await press("Add a desk phone");
+    await sees(NOT_YET, 20);
+    const part = await partWith(NOT_YET);
+    assert.ok(!find(await told(), GONE), "what is behind the dialog is out of reach");
+    compose("start", "engine");
+    await sees(READY, 40);
+    // A new part with new words would not be a change of it, and may be read out by nobody.
+    assert.equal(await partWith(READY), part);
+    await press("I have entered or saved them");
+    await saysOnly(before);
   });
 
   const LAST = "The Rusterisk server does not answer as it should";
@@ -310,6 +402,57 @@ async function run() {
     await sees(LAST, 24).finally(() => compose("unpause", "server"));
     await isGone(LAST, 15);
     isServerAway = false;
+  });
+
+  await step("a laptop wakes, with a silent server and then without a network", async () => {
+    const chrome = await browser.newBrowserCDPSession();
+    const { processInfo } = await askChrome(chrome, "SystemInfo.getProcessInfo");
+    const drawing = processInfo.filter(({ type }) => type === "renderer");
+    if (drawing.length === 0) throw new NotTried("this Chrome does not say what draws the pages");
+    const tell = (signal) => {
+      for (const { id } of drawing) process.kill(id, signal);
+    };
+    /** Everything in the pages stands still, and nothing tells them. Gives the time of waking. */
+    const sleep = async () => {
+      try {
+        tell("SIGSTOP");
+        // After 18 seconds, what the page knew is too old.
+        await pause(20 * SECOND);
+      } finally {
+        tell("SIGCONT");
+      }
+      return Date.now();
+    };
+
+    await sees(IPHONES);
+    await nextLook();
+    isServerAway = true;
+    compose("pause", "server");
+    let silent = "";
+    try {
+      const woke = await sleep();
+      await sees(LAST, 7);
+      silent = secondsSince(woke);
+      assert.ok(!(await notices()).includes(IPHONES), "what was so before is gone");
+    } finally {
+      compose("unpause", "server");
+    }
+    // The server has 3 seconds to answer. If it comes sooner, the page did not stand still, or it
+    // gives an alarm each time that a laptop wakes.
+    assert.ok(Number(silent) > 2, `the page says after ${silent} s that nobody answers`);
+    await isGone(LAST, 15);
+
+    await context.setOffline(true);
+    await sleep();
+    await sees(LAST, 4);
+    // A laptop needs a while to find its network again.
+    await pause(2 * SECOND);
+    await context.setOffline(false);
+    const back = Date.now();
+    await isGone(LAST, 6);
+    isServerAway = false;
+    console.log(`   Awake for ${silent} s, the page says that the server does not answer.`);
+    console.log(`   With the network back for ${secondsSince(back)} s, it does not any more.`);
   });
 
   await step("the pages are shut while an update is tried, and open again", async () => {
@@ -343,6 +486,34 @@ async function run() {
     await title("101 Reception");
   });
 
+  await step("a message plays", async () => {
+    const mailbox = "/api/v1/extensions/101/voicemail";
+    const message = {
+      id: "ab".repeat(16),
+      left_at: "2026-01-31T09:30:00Z",
+      seconds: 2,
+      from: { number: "0299990000", name: null },
+      heard: false,
+      delete_on: "2026-05-01",
+    };
+    const json = { ...(await answerOf(mailbox)), can_play: true, messages: [message] };
+    await page.route(`**${mailbox}`, (route) => route.fulfill({ json }));
+    await page.route("**/api/v1/voicemail/*/audio", (route) =>
+      route.fulfill({ contentType: "audio/wav", body: recording(message.seconds) }),
+    );
+    await page.reload();
+    await page.getByRole("button", { name: /^Play the message from 0299990000,/ }).click();
+    const played = () => page.evaluate(() => document.querySelector("audio")?.currentTime ?? 0);
+    for (let tries = 0; (await played()) < 1; tries += 1) {
+      assert.ok(tries < 100, `it has played for ${await played()} s`);
+      await page.waitForTimeout(SECOND / 10);
+    }
+    await button("Mark as heard").waitFor();
+    await page.unrouteAll({ behavior: "wait" });
+    await page.reload();
+    await title("101 Reception");
+  });
+
   await step("a link from an email leaves no key behind", async () => {
     const link = `${SITE}/voicemail`;
     const address = () => page.evaluate(() => location.href);
@@ -354,6 +525,44 @@ async function run() {
     await page.goForward();
     await title("Open the link in the email again");
     assert.equal(await address(), link);
+  });
+
+  await step("four notices on a narrow phone, light and dark", async () => {
+    const height = 740;
+    await page.setViewportSize({ width: 360, height });
+    const real = await answerOf("/api/v1/status");
+    const warnings = [
+      "The engine is short of memory. It refuses new calls, but not those for help.",
+    ];
+    const json = {
+      ...real,
+      engine_status: { ...real.engine_status, warnings },
+      journal: "failing",
+      mail: "failing",
+    };
+    await page.route("**/api/v1/status", (route) => route.fulfill({ json }));
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(`${SITE}/extensions/101`);
+      await title("101 Reception");
+      await sees(IPHONES);
+      assert.equal((await notices()).length, 4, String(await notices()));
+      const [band, masthead, notice, words] = await page.evaluate(() =>
+        ["aside.no-line", ".masthead", ".notice h2", "h1"].map((selector) => {
+          const { top, bottom } = document.querySelector(selector).getBoundingClientRect();
+          return { top: Math.round(top), bottom: Math.round(bottom) };
+        }),
+      );
+      const places = JSON.stringify({ band, masthead, notice, words });
+      assert.ok(band.bottom <= height / 4, `the band takes more than a quarter: ${places}`);
+      // The band and the notices have the same colour, so something else has to be between them.
+      assert.ok(masthead.top >= band.bottom && notice.top >= masthead.bottom, places);
+      assert.ok(notice.bottom <= height, `nobody sees that there are notices: ${places}`);
+      await page.screenshot({ path: `${PICTURES}notices-at-first-${colorScheme}.png` });
+      await fits(`notices-${colorScheme}`);
+      console.log(`   In ${colorScheme}, the page itself begins at ${words.top} of ${height}.`);
+    }
+    await page.unrouteAll({ behavior: "wait" });
   });
 
   await step("a narrow screen, light and dark", async () => {
