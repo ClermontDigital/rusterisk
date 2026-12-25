@@ -61,7 +61,8 @@ fi
 # shellcheck disable=SC2317,SC2329 # the trap calls it
 clean_up() {
   docker rm --force "$run-engine" "$run-server" "$run-front" "$run-guest" "$run-guest-front" \
-    "$run-phones-front" "$run-holder" "$run-phones" >/dev/null 2>&1 || true
+    "$run-phones-front" "$run-holder" "$run-memory" "$run-crowd-"{1..4} "$run-phones" \
+    >/dev/null 2>&1 || true
   docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" "$run-web" \
     "$run-guest-web" "$run-desks" "$run-tls-web" "$run-tls-phones" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
@@ -296,6 +297,10 @@ carry_out() {
     caught) says holder caught ;;
     release) docker rm --force "$run-holder" ;;
     says) says "${@:2}" ;;
+    healthcheck) docker exec "$run-$2" "rusterisk-$2" healthcheck ;;
+    watch) watch ;;
+    crowd) invite_crowd "${@:2}" ;;
+    crowd-goes) docker rm --force "$run-memory" "$run-crowd-"{1..4} || true ;;
     phones-front) make_web desks 10002 && start_front phones phones-front desks ;;
     healthy) is_healthy "$2" ;;
     *) echo "nobody knows how to do that" && return 1 ;;
@@ -384,6 +389,27 @@ is_healthy() {
   done
   docker logs "$run-$1"
   return 1
+}
+
+# How much memory the kernel counts against the front and the server. See calltest/memory.py.
+watch() {
+  local front server
+  front=$(docker inspect --format '{{.Id}}' "$run-front") || return 1
+  server=$(docker inspect --format '{{.Id}}' "$run-server") || return 1
+  docker run --detach --name "$run-memory" --cgroupns host --network none --read-only \
+    --cap-drop ALL --security-opt no-new-privileges --volume "$run-work:/work" "$phones_image" \
+    python3 -m calltest.memory "front=$front" "server=$server" >/dev/null || return 1
+  says memory watches
+}
+
+# So many clients of the front, each with an address of its own. See calltest/crowd.py.
+invite_crowd() {
+  local n
+  for n in $(seq "$1"); do
+    docker run --detach --name "$run-crowd-$n" --network "$run" --read-only --cap-drop ALL \
+      --security-opt no-new-privileges --volume "$run-work:/work" "$phones_image" \
+      python3 -m calltest.crowd front "$2" "$n" "$1" >/dev/null || return 1
+  done
 }
 
 # Carries out what they ask for, and answers on channel 3.
