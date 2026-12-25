@@ -564,6 +564,7 @@ impl Exchange {
             }
             // For later stages.
             SoundEvent::Agreed { .. }
+            | SoundEvent::Unlisted { .. }
             | SoundEvent::Direction { .. }
             | SoundEvent::FirstSound { .. }
             | SoundEvent::Quiet { .. }

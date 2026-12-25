@@ -190,6 +190,7 @@ fn entries() -> Vec<Entry> {
             heard: true,
             why: Cause::LimitReached,
             code: None,
+            unlisted: None,
         },
         Entry::LineEnded {
             id,
@@ -199,6 +200,7 @@ fn entries() -> Vec<Entry> {
             heard: false,
             why: Cause::NoTrunk,
             code: Some(403),
+            unlisted: None,
         },
         Entry::LineEnded {
             id,
@@ -208,6 +210,7 @@ fn entries() -> Vec<Entry> {
             heard: false,
             why: Cause::MadeRoom,
             code: None,
+            unlisted: Some("2001:db8::9".parse().unwrap()),
         },
         emergency(Caller::Stranger(WayIn::LocalNetwork), None, None),
         emergency(
