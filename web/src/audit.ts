@@ -1,7 +1,7 @@
 // The audit record in plain words.
 
 import type { AuditEntry, EmergencyCall } from "./api.ts";
-import { dateAndTime, daysBetween } from "./time.ts";
+import { dateAndTime, day, startOfDay } from "./time.ts";
 
 export type Kind = "change" | "refused" | "emergency";
 
@@ -17,22 +17,63 @@ export function timeOf({ at, call }: AuditEntry): string {
   return call?.at ?? at;
 }
 
+export interface Day {
+  key: string;
+  name: string;
+  entries: AuditEntry[];
+}
+
 /**
- * The calls to emergency numbers that stand more than a day below what was written down before
- * them. The page sorts by the time that the call engine says, and its clock can have been wrong.
- * The newest entry is the first, as in the record.
+ * Each day once, the newest first. A call from just before midnight can be written down after it.
+ * Within a day everything stays in the order of the record.
+ *
+ * What has a wrong time comes right below the day of what was written down after it. If it were at
+ * the top, a clock that falls back would put all that is old above a new call for help.
  */
-export function outOfPlace(entries: AuditEntry[]): AuditEntry[] {
-  const lower: AuditEntry[] = [];
-  let latest = 0;
-  for (const entry of [...entries].reverse()) {
-    if (entry.clock_wrong) continue;
-    const time = Date.parse(timeOf(entry));
-    const isLower = daysBetween(time, latest) > 1;
-    if (isLower && describe(entry).kind === "emergency") lower.unshift(entry);
-    latest = Math.max(latest, time);
+export function byDay(entries: AuditEntry[]): Day[] {
+  const now = Date.now();
+  const days = new Map<number, { name: string; entries: AuditEntry[]; below: AuditEntry[] }>();
+  const first: AuditEntry[] = [];
+  let below = first;
+  for (const entry of entries) {
+    if (entry.clock_wrong) {
+      below.push(entry);
+      continue;
+    }
+    const at = timeOf(entry);
+    const start = startOfDay(Date.parse(at));
+    let one = days.get(start);
+    if (one === undefined) {
+      one = { name: day(at, now), entries: [], below: [] };
+      days.set(start, one);
+    }
+    one.entries.push(entry);
+    below = one.below;
   }
-  return lower;
+  const name = "Time not known";
+  const sorted = [...days].sort(([a], [b]) => b - a);
+  const all = sorted.flatMap(([start, one]) => [
+    { key: `${start}`, name: one.name, entries: one.entries },
+    { key: `below ${start}`, name, entries: one.below },
+  ]);
+  return [{ key: "first", name, entries: first }, ...all].filter((one) => one.entries.length > 0);
+}
+
+/**
+ * Each call to an emergency number that stands below something that was written down before it, and
+ * the name of the day that it stands under.
+ */
+export function outOfPlace(days: Day[]): { id: number; under: string }[] {
+  const calls: { id: number; under: string }[] = [];
+  let oldest = Number.POSITIVE_INFINITY;
+  for (const { name, entries } of days) {
+    for (const entry of entries) {
+      const isCall = describe(entry).kind === "emergency";
+      if (isCall && entry.id > oldest) calls.push({ id: entry.id, under: name });
+      oldest = Math.min(oldest, entry.id);
+    }
+  }
+  return calls;
 }
 
 function who({ who }: AuditEntry): string {

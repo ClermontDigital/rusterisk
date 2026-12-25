@@ -822,6 +822,10 @@ test("a call whose time puts it far down is named above the list", async () => {
   page = openWith([...calls, entry(1, at(31), false)]);
   await page.sees(`3 new calls to emergency numbers ${SAYS}.`);
   assert.ok(page.says(`Look under ${days()[1]} and ${days()[2]}. Their times may be wrong,`));
+
+  const marked = { ...entry(2, at(31), true), clock_wrong: true };
+  page = openWith([entry(3, at(20), false), marked, entry(1, at(31), false)]);
+  await page.sees(`A new call to an emergency number ${SAYS}. Look under Time not known.`);
 });
 
 test("what has a time that cannot be right stays where the record has it", async () => {
