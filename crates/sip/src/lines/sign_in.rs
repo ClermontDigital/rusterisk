@@ -14,8 +14,11 @@ use link::Trunk;
 use types::{Random, TrunkId, TrunkState};
 
 use self::tended::Tended;
-use super::Places;
-use crate::{Out, Path, Settings, dialog::tag_of_branch, message::Response, provider::SeenAt};
+use super::{Places, signature::Signer};
+use crate::{
+    Out, Path, Settings, dialog::tag_of_branch, leg::SignedCall, message::Response,
+    provider::SeenAt,
+};
 
 /// Between the first messages of two lines.
 const APART: Duration = Duration::from_millis(200);
@@ -132,6 +135,31 @@ impl Upkeep {
     pub fn heard(&mut self, now: Duration, line: TrunkId, out: &mut Out) {
         if let Some(line) = self.lines.get_mut(&line) {
             line.heard(now, out);
+        }
+    }
+
+    /// What a call on this line signs with. `None`: nothing, or nobody knows the password.
+    pub fn signer(&self, line: TrunkId) -> Option<Signer> {
+        self.lines.get(&line)?.signer().cloned()
+    }
+
+    /// Whether an ordinary call may go out on this line. While the provider refuses our name and
+    /// password, each one would be one more wrong password.
+    pub fn takes_calls(&self, now: Duration, line: TrunkId) -> bool {
+        let line = self.lines.get(&line);
+        line.is_none_or(|line| line.takes_calls(now))
+    }
+
+    /// The provider has said what it thinks of the signature of a call on this line.
+    pub fn has_looked(
+        &mut self,
+        line: TrunkId,
+        signer: &Signer,
+        what: SignedCall,
+        cx: &mut Around<'_>,
+    ) {
+        if let Some(line) = self.lines.get_mut(&line) {
+            line.has_looked(signer, what, cx);
         }
     }
 

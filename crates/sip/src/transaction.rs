@@ -12,7 +12,8 @@ use types::limits;
 
 use crate::{
     Out, Path,
-    message::{Echo, Method, Request},
+    lines::signature::{Asked, Signature, Signed},
+    message::{Echo, Method, Request, Response},
 };
 
 /// How long a reply takes at most when nothing is lost (T1).
@@ -71,6 +72,11 @@ impl Repeat {
         self.gap = self.gap.saturating_mul(2).min(self.longest_gap).min(left);
         self.next = now.saturating_add(self.gap);
         Step::Again
+    }
+
+    /// What is left of its time.
+    fn left(&self) -> Duration {
+        self.give_up.saturating_sub(self.waited)
     }
 
     /// Whether the next step gives up.
@@ -266,6 +272,11 @@ pub struct InviteSent {
     /// answer a call.
     until: Option<Duration>,
     state: Sent,
+    /// What a provider wanted to have signed, and with what the request went out then.
+    pub asked: Asked,
+    signatures: Vec<Signature>,
+    /// The branches and numbers from before it was signed. A yes to one of them can still come.
+    before: Vec<(Box<str>, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,7 +317,65 @@ impl InviteSent {
             request: kept,
             until: None,
             state: Sent::Calling(Repeat::new(now, GIVE_UP)),
+            asked: Asked::default(),
+            signatures: Vec::new(),
+            before: Vec::new(),
         }
+    }
+
+    /// The same for one that has just been turned away because it was not signed. For whoever waits
+    /// for it nothing begins anew, so its times run on.
+    pub fn signed(
+        &mut self,
+        now: Duration,
+        (branch, cseq): (Box<str>, u32),
+        path: Path,
+        signed: Signed,
+        out: &mut Out,
+    ) {
+        let (longest_gap, left) = match (&self.state, self.until) {
+            (_, Some(until)) => (GIVE_UP, until.saturating_sub(now)),
+            (Sent::Calling(repeat) | Sent::Trying(repeat), None) => {
+                (repeat.longest_gap, repeat.left())
+            }
+            (Sent::Stopped | Sent::Ringing | Sent::Done, None) => (GIVE_UP, GIVE_UP),
+        };
+        let before = std::mem::replace(&mut self.branch, branch);
+        self.before.push((before, self.cseq));
+        self.cseq = cseq;
+        self.request = signed.request.as_slice().into();
+        self.signatures = signed.signatures;
+        self.state = Sent::Calling(Repeat {
+            give_up: left,
+            ..Repeat::new(now, longest_gap)
+        });
+        out.packets.push((path, signed.request));
+    }
+
+    /// `None` once it does not go out again.
+    pub fn request(&self) -> Option<&[u8]> {
+        (!self.request.is_empty()).then_some(&*self.request)
+    }
+
+    pub fn is_for(&self, response: &Response) -> bool {
+        self.branch == response.branch && self.cseq == response.cseq
+    }
+
+    /// Whether this is about the same request before it was signed.
+    pub fn was_for(&self, response: &Response) -> bool {
+        let mut before = self.before.iter();
+        before.any(|(branch, cseq)| *branch == response.branch && *cseq == response.cseq)
+    }
+
+    /// What its `ACK` has to repeat (RFC 3261, 22.1).
+    pub fn signatures(&self) -> &[Signature] {
+        &self.signatures
+    }
+
+    /// Only an `ACK` would still need them.
+    pub fn forget_signatures(&mut self) {
+        self.asked = Asked::default();
+        self.signatures = Vec::new();
     }
 
     /// The same for an offer during a call that has waited for this long.
@@ -331,7 +400,12 @@ impl InviteSent {
     }
 
     pub fn bytes(&self) -> usize {
-        self.branch.len() + self.request.len()
+        let signatures = self.signatures.iter();
+        let signatures = signatures.map(|one| size_of::<Signature>() + one.value.len());
+        let before = self.before.iter();
+        let before = before.map(|one| size_of_val(one) + one.0.len());
+        let more: usize = signatures.chain(before).sum();
+        self.branch.len() + self.request.len() + self.asked.bytes() + more
     }
 
     /// Before the first reply, nothing may be sent that is about this request.
@@ -358,6 +432,14 @@ impl InviteSent {
                 give_up: limits::RINGS_WITHIN,
                 ..Repeat::new(now, LONGEST_GAP)
             });
+        }
+    }
+
+    /// A provider has said that it has the request, and nothing more. It does not get it again, but
+    /// it can still want to have it signed.
+    pub fn has_arrived(&mut self) {
+        if !self.is_done() {
+            self.state = Sent::Ringing;
         }
     }
 
@@ -418,6 +500,8 @@ pub struct RequestSent {
     pub method: Method,
     request: Box<[u8]>,
     repeat: Repeat,
+    /// What a provider wanted to have signed.
+    pub asked: Asked,
 }
 
 impl RequestSent {
@@ -436,7 +520,33 @@ impl RequestSent {
             method,
             request: kept,
             repeat: Repeat::new(now, LONGEST_GAP),
+            asked: Asked::default(),
         }
+    }
+
+    /// This one with a signature. It has as long as the first one had.
+    pub fn signed(
+        self,
+        now: Duration,
+        branch: Box<str>,
+        path: Path,
+        signed: Signed,
+        out: &mut Out,
+    ) -> Self {
+        let give_up = self.repeat.give_up;
+        let sent = Self::new(now, branch, self.method, path, signed.request, out).within(give_up);
+        Self {
+            asked: self.asked,
+            ..sent
+        }
+    }
+
+    pub fn request(&self) -> &[u8] {
+        &self.request
+    }
+
+    pub fn is_for(&self, response: &Response) -> bool {
+        self.branch == response.branch && self.method == response.method
     }
 
     /// The same for one that has to have its reply sooner.
@@ -459,7 +569,7 @@ impl RequestSent {
     }
 
     pub fn bytes(&self) -> usize {
-        size_of::<Self>() + self.branch.len() + self.request.len()
+        size_of::<Self>() + self.branch.len() + self.request.len() + self.asked.bytes()
     }
 
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {

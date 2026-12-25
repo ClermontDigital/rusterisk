@@ -1486,10 +1486,19 @@ impl Sip {
                 Caller::Trunk(line) => leg.path.remote().map(|at| (line, at)),
                 Caller::Device(_) | Caller::Stranger(_) => None,
             };
-            self.step(now, id, out, |leg, cx| leg.response(response, cx));
+            let mut signed_call = None;
+            self.step(now, id, out, |leg, cx| {
+                leg.response(response, cx);
+                signed_call = leg.signed_call.take().zip(leg.signer.clone());
+            });
             // Emergency services can call back a phone that was silent. If it answers, it is there.
             if let Some(device) = device {
                 self.registrar.heard(now, &device, path, out);
+            }
+            if let Some(((line, _), (what, signer))) = on_a_line.zip(signed_call) {
+                self.tend(now, out, |upkeep, cx| {
+                    upkeep.has_looked(line, &signer, what, cx);
+                });
             }
             // Whatever it says, somebody is there.
             if let Some((line, at)) = on_a_line
@@ -1550,6 +1559,7 @@ impl Sip {
             to,
             more,
             sdp,
+            signer: None,
         };
         self.begin_call(now, us, call, out);
     }
@@ -1573,6 +1583,11 @@ impl Sip {
             return;
         };
         let path = match self.places.path(line, id.lane) {
+            Ok(_) if id.lane == Lane::Ordinary && !self.upkeep.takes_calls(now, trunk) => {
+                debug!(%trunk, "a line whose provider refuses our name and password");
+                out.events.push(unavailable(id));
+                return;
+            }
             Ok(path) => path,
             Err(why) => {
                 // `tell_who_waits` has said it to everybody.
@@ -1601,6 +1616,7 @@ impl Sip {
             to: words.to,
             more: words.more,
             sdp,
+            signer: self.upkeep.signer(trunk),
         };
         if call.bytes(us) > limits::OWN_REQUEST_BYTES - limits::SIGNATURE_BYTES {
             call.from = words.nameless;
