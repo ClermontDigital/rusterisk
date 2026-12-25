@@ -1524,6 +1524,40 @@ fn with_only_a_small_site_it_tries_the_last_ones_again() {
     assert!(!files.all().iter().any(|path| path == CURRENT));
 }
 
+/// An update has brought it, and the server is not there.
+#[test]
+fn the_first_start_with_a_new_format_takes_the_small_site_of_the_one_before() {
+    const BEFORE: &str = "sites/0/emergency.json";
+    let of_before = two_sites();
+    let read = |files: &MadeUp, path| files::read(files, path, SITE_BYTES).unwrap();
+    let files = MadeUp::default();
+    for (from, to) in [(EMERGENCY, BEFORE), (LIST, LIST)] {
+        let content = read(&of_before, from).unwrap();
+        files::replace(&files, to, &content).unwrap();
+    }
+    let small = read(&files, BEFORE);
+    let (_, site) = start(&files);
+    let site = site.unwrap();
+    assert!(!site.trunks.is_empty() && !site.emergency.is_empty() && has_phones(&site));
+    assert_eq!(told(Some(site)), only_small(2));
+    // Whoever goes back to the older engine finds it as it was.
+    assert_eq!(read(&files, BEFORE), small);
+
+    // One of its own counts more.
+    let with_one = copy(&files);
+    let (mut kept, _) = start(&with_one);
+    kept.uses(at(5), new_site(3));
+    kept.due(at(65));
+    assert_eq!(found(&with_one), whole(3));
+    break_file(&with_one, CURRENT);
+    assert_eq!(found(&with_one), only_small(3));
+
+    // The engine can fail with it as well, and then it does not come back at every start.
+    fail_until(&files, |_, site| site.is_none());
+    assert_eq!(found(&files), None);
+    assert_eq!(read(&files, BEFORE), small);
+}
+
 #[test]
 fn a_site_that_cannot_be_read_again_does_not_hide_the_one_before() {
     let files = with_only_the_small_one();

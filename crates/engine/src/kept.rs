@@ -77,7 +77,11 @@ impl Place {
 
     /// Each format has its own, so whoever goes back to an older engine finds all three of it.
     fn path(self) -> String {
-        format!("{SITES}/{FORMAT}/{}.json", self.name())
+        self.path_in(FORMAT)
+    }
+
+    fn path_in(self, format: u16) -> String {
+        format!("{SITES}/{format}/{}.json", self.name())
     }
 
     /// For a site that was left out, so that a person can still look at it. There is only the last
@@ -447,8 +451,28 @@ impl<F: Files> Kept<F> {
                 self.record.has_tried_small = false;
             }
         }
+        self.take_over_small();
         let small = self.read_site(Source::Place(Place::Small));
         small.or_else(|| small_again(self))
+    }
+
+    /// The first start with a new format finds no site of its own. Until the server has sent one,
+    /// the small one of the format before is enough to call for help. It becomes one of this
+    /// format, so if the engine fails with it, that one goes aside like any other.
+    fn take_over_small(&self) {
+        let [own, aside] = [Place::Small.path(), Place::Small.aside()];
+        if self.has_file(&own) || self.has_file(&aside) {
+            return;
+        }
+        let before = Place::Small.path_in(FORMAT - 1);
+        let take_over = || {
+            let small = files::read(&self.files, &before, SITE_BYTES)?;
+            let small = small.map(|json| files::replace(&self.files, &own, &json));
+            small.transpose()
+        };
+        if let Ok(Some(())) = with_care(&before, take_over) {
+            info!("this format has no site yet, so the small one of the format before is in use");
+        }
     }
 
     fn set_aside(&mut self, path: &str, aside: &str) {
