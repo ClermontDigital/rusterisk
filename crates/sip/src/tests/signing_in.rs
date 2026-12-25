@@ -2,7 +2,6 @@
 
 use std::{
     collections::BTreeMap,
-    net::SocketAddr,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -14,7 +13,7 @@ use super::{
     upkeep::breaks,
     *,
 };
-use crate::{LineLook, SeenAt};
+use crate::{LineAt, LineLook, SeenAt};
 use TrunkState::{NoAddress, NoReply, Ready, SignInFailed};
 
 const PUBLIC: &str = "198.51.100.7";
@@ -64,9 +63,20 @@ fn world_with(lines: Vec<Trunk>, signs_in: bool, random: Box<dyn Random>) -> Wor
     world
 }
 
+/// The first line has this server, and its name leads there.
+fn found(server: &str, at: &[&str]) -> LineAt {
+    LineAt {
+        line: TrunkId(1),
+        server: server.into(),
+        port: None,
+        addresses: at.iter().map(|at| path(at).remote().unwrap()).collect(),
+    }
+}
+
 fn is_at(world: &mut World, at: &[&str]) {
-    let addresses: Vec<SocketAddr> = at.iter().map(|at| path(at).remote().unwrap()).collect();
-    world.act(|sip, now, _| sip.line_is_at(now, TrunkId(1), &addresses));
+    let server = &world.sip.site.trunks[0].server;
+    let found = found(server, at);
+    world.act(|sip, now, _| sip.line_is_at(now, &found));
 }
 
 fn look(world: &World) -> LineLook {
@@ -587,6 +597,54 @@ fn a_line_that_may_not_sign_in_is_only_asked() {
         world.nothing_went_out();
         assert_eq!(world.sip.lines_leaving(), 0);
     }
+}
+
+/// The disk says which machine this is, and can take a while for that.
+#[test]
+fn a_line_signs_in_as_soon_as_it_may() {
+    for waits in [0.0, 10.0, 100.0] {
+        let mut world = world_with(vec![signs_in()], false, Box::new(Repeatable::new(7)));
+        let mut provider = Provider::new();
+        provider.goes_on(&mut world, waits);
+        let requests = provider.requests();
+        assert!(requests.iter().all(|(_, _, got)| got.what() == "OPTIONS"));
+        world.act(|sip, now, _| sip.may_sign_in(now, true));
+        // The question from the start can still be open.
+        let most = if waits == 0.0 { 31.0 } else { 1.0 };
+        provider.goes_on(&mut world, most);
+        assert_eq!(look(&world).state, Ready, "{waits}");
+        assert!(!look(&world).held_back);
+
+        // Whoever says so again changes nothing.
+        let next = world.sip.next_due();
+        world.act(|sip, now, _| sip.may_sign_in(now, true));
+        assert_eq!(world.sip.next_due(), next);
+    }
+}
+
+/// The site can have changed while somebody looked for the name.
+#[test]
+fn what_was_found_for_another_server_does_not_count() {
+    let mut world = world(vec![Trunk {
+        server: "sip.example.net".into(),
+        ..signs_in()
+    }]);
+    for (server, port, line) in [
+        ("sip.example.com", None, 1),
+        ("sip.example.net", Some(5070), 1),
+        ("sip.example.net", None, 2),
+    ] {
+        let found = LineAt {
+            line: TrunkId(line),
+            port,
+            ..found(server, &[PROVIDER])
+        };
+        world.act(|sip, now, _| sip.line_is_at(now, &found));
+        assert_eq!(world.sip.lines_at(), []);
+    }
+    let found = found("SIP.example.net", &[PROVIDER]);
+    world.act(|sip, now, _| sip.line_is_at(now, &found));
+    assert_eq!(world.sip.lines_at().len(), 1);
 }
 
 #[test]

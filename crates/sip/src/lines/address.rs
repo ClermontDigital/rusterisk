@@ -21,7 +21,7 @@ use types::{Lane, Net, Private, TrunkId, limits, may_be_named};
 use super::socket;
 use crate::{Path, message::SIP_PORT};
 
-/// Where a line is, to keep for a restart.
+/// Where a line is, as its name has said or to keep for a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineAt {
     pub line: TrunkId,
@@ -147,6 +147,12 @@ impl Places {
             (line.id, place)
         };
         self.lines = lines.iter().map(place).collect();
+    }
+
+    /// Whether this is about a line of the site and the server that it has there.
+    pub fn is_about(&self, found: &LineAt) -> bool {
+        let place = self.lines.get(&found.line);
+        place.is_some_and(|place| place.is_for(&found.server, found.port))
     }
 
     /// The name of its server leads there now, in this order. An answer that does not come changes

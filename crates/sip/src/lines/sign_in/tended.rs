@@ -14,7 +14,7 @@ use crate::{
     escaped, host,
     leg::SignedCall,
     lines::{
-        at_provider, path_to, reach,
+        Places, at_provider, path_to, reach,
         signature::{Asked, NotSigned, Signature, Signer},
         written,
     },
@@ -188,7 +188,7 @@ impl Tended {
         keep_open.map_or(next, |keep_open| keep_open.min(next))
     }
 
-    pub fn look(&self, settings: &Settings) -> Option<LineLook> {
+    pub fn look(&self, settings: &Settings, places: &Places) -> Option<LineLook> {
         let (state, since) = self.state?;
         Some(LineLook {
             line: self.line.id,
@@ -198,10 +198,11 @@ impl Tended {
             signed_in_elsewhere: self.is_elsewhere,
             held_back: self.wants_to_sign_in() && !settings.signs_in,
             why_failed: self.why_failed.clone(),
+            unlisted: places.outside(self.line.id),
         })
     }
 
-    fn wants_to_sign_in(&self) -> bool {
+    pub fn wants_to_sign_in(&self) -> bool {
         let sign_in = self.line.sign_in.as_ref();
         sign_in.is_some_and(|sign_in| sign_in.register)
     }
