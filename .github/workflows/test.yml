@@ -184,6 +184,9 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       # This feature adds numbers that make the engine fail on purpose when someone dials them.
       - run: cargo test --locked --package engine --features faults --test faults
+      # Also when only one part has such numbers, the engine has to say so in its log.
+      - run: cargo test --locked --package engine --features calls/faults --test call
+        if: ${{ !cancelled() }}
       # The real container, as compose.yaml describes it. It must not know those numbers.
       - run: cargo test --locked --package engine --test container -- --ignored
         if: ${{ !cancelled() }}
