@@ -994,7 +994,7 @@ fn whoever_has_used_up_their_minutes_calls_nobody_outside() {
 fn minutes_from_before_the_start_count() {
     let mut bench = Bench::for_calls_out(open_site(2));
     let _ = bench.talks_outside(A, DIALLED);
-    let now = bench.now().since_start;
+    let now = bench.now;
     let kept = bench.exchange.used_up(now).unwrap();
     assert_eq!(bench.exchange.used_up(now), None);
     let seen = bench.exchange.on_lines(now);
