@@ -103,6 +103,34 @@ fn whatever_a_phone_sends_is_sound() {
     }
 }
 
+/// With the microphone off or on hold, some phones send only reports. Those are no sound, but they
+/// show that the phone is there.
+#[test]
+fn a_phone_that_sends_only_reports_is_not_quiet() {
+    let from_a_sender = [&[0x80, 200, 0, 6][..], &[0; 24]].concat();
+    let from_a_receiver = [0x80, 201, 0, 1, 0, 0, 0, 1];
+    for report in [&from_a_sender[..], &from_a_receiver] {
+        for more in ["", "a=sendonly\r\n", "a=inactive\r\n"] {
+            let mut bench = caller(A, more);
+            let report = |bench: &mut Bench| say(bench, 10001, "192.168.1.20:5005", report);
+            for _ in 0..100 {
+                assert_eq!(told(&mut bench, SECOND * 59), [], "{more}");
+                assert_eq!(report(&mut bench), [], "{more}");
+            }
+            let quiet = |since| (since + SECOND * 60, SoundEvent::Quiet { leg: A, since });
+            let since = bench.now;
+            assert_eq!(told(&mut bench, SECOND * 90), [quiet(since)], "{more}");
+            // It is there again, and only sound is told.
+            assert_eq!(report(&mut bench), [], "{more}");
+            let since = bench.now;
+            assert_eq!(told(&mut bench, SECOND * 90), [quiet(since)], "{more}");
+            let first = [SoundEvent::FirstSound { leg: A }];
+            let sound = rtp(8, 1, 0, 1, b"1");
+            assert_eq!(say(&mut bench, 10000, A_AT, &sound), first, "{more}");
+        }
+    }
+}
+
 #[test]
 fn what_is_no_sound_of_this_phone_does_not_count() {
     let mut bench = caller(A, "");
@@ -112,7 +140,8 @@ fn what_is_no_sound_of_this_phone_does_not_count() {
     for (port, from, packet) in [
         (10000, C_AT, &good[..]),
         (10000, A_AT, &b"hello"[..]),
-        (10001, "192.168.1.20:5005", &report[..]),
+        (10001, "192.168.1.40:6001", &report[..]),
+        (10001, "192.168.1.20:5005", &b"hello"[..]),
     ] {
         assert_eq!(told(&mut bench, SECOND), []);
         assert_eq!(say(&mut bench, port, from, packet), []);
