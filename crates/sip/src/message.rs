@@ -736,7 +736,8 @@ fn reason(code: u16) -> &'static str {
         488 => "Not Acceptable Here",
         491 => "Request Pending",
         500 => "Server Internal Error",
-        503 => "Service Unavailable",
+        // Some phones show this one, also to somebody who has called for help.
+        503 => "Not Connected",
         505 => "Version Not Supported",
         _ => "Unknown",
     }
