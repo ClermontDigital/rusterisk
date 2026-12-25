@@ -837,7 +837,8 @@ const NO_OTHER_SITE: &str = "The engine has failed with its site and has no othe
 const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
      without phones. Send it again.";
 
-pub const IS_A_REST: &str = "A site with the revision 0 is only what was left of another one.";
+pub const IS_A_REST: &str = "The revision of a site has to be 1 or more. With 0, it is only what was \
+     left of another one.";
 
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
 
