@@ -207,9 +207,20 @@ impl Call {
                     self.next = then.map(|then| Step::To(*then));
                     continue;
                 }
-                // Nothing can speak, take a message or look at the hours yet. To ring without an
-                // end or to stay silent would be worse than to hang up.
-                Step::To(Target::Messages(_) | Target::Say(_) | Target::ByHours { .. }) => break,
+                // It stays there, also if the hour strikes while it rings.
+                Step::To(Target::ByHours {
+                    schedule,
+                    open,
+                    closed,
+                }) => {
+                    let is_closed = office.closed.contains(&schedule);
+                    let there = if is_closed { closed } else { open };
+                    self.next = Some(Step::To(*there));
+                    continue;
+                }
+                // Nothing can speak or take a message yet. To ring without an end or to stay silent
+                // would be worse than to hang up.
+                Step::To(Target::Messages(_) | Target::Say(_)) => break,
                 #[cfg(any(test, feature = "faults"))]
                 Step::Break => panic!("the fault that someone has dialled"),
                 #[cfg(any(test, feature = "faults"))]
