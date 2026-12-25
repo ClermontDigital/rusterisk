@@ -672,7 +672,9 @@ impl Exchange {
                 self.transfer(now, leg, &to, joining, out);
             }
             SignalEvent::Confirmed { leg } => self.is_reached(now, leg, false, out),
-            SignalEvent::Asked { .. } => {}
+            SignalEvent::Asked { leg, phone } => {
+                self.leg(now, leg, out, |call, office| call.asked(leg, phone, office));
+            }
         }
     }
 
@@ -785,7 +787,7 @@ impl Exchange {
                 self.leg(now, leg, out, |call, _| call.digit(digit));
             }
             SoundEvent::Quiet { leg, .. } => {
-                self.leg(now, leg, out, |call, _| call.is_quiet());
+                self.leg(now, leg, out, |call, office| call.is_quiet(leg, office));
             }
             SoundEvent::Direction { leg, sends, hears } => {
                 self.leg(now, leg, out, |call, office| {
@@ -963,7 +965,15 @@ impl Exchange {
         });
         let kind = kind.unwrap_or(DeviceKind::Desk);
         let can_hear = self.has_sentence && can_hear(kind, number);
-        match self.find_place(now, can_hear, &arrival, whose.as_ref(), &mut entries) {
+        let found = match kind {
+            // A page does not know where it is, and it says so before it sends anything. So this is
+            // a page that is broken, and no line is of use to anybody there.
+            DeviceKind::Browser => Err(Cause::NoTrunk),
+            DeviceKind::Desk | DeviceKind::App => {
+                self.find_place(now, can_hear, &arrival, whose.as_ref(), &mut entries)
+            }
+        };
+        match found {
             Ok((listener, over)) => {
                 for n in over {
                     if let Some(help) = self.help.get_mut(&n)

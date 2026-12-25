@@ -7,6 +7,8 @@ use sealed::{
     browser::{self, Browser},
 };
 
+use types::limits::{CUT_OFF_FOR, QUIET_BEFORE_ASKING};
+
 use super::*;
 
 /// Ours, and those of two browsers. Making one takes a moment.
@@ -369,6 +371,37 @@ fn a_browser_changes_its_network() {
     assert_eq!(bench.out, Out::default());
     bench.close(A);
     assert!(bench.sound.names.is_empty() && bench.sound.places.is_empty());
+}
+
+/// It can have lost its network. A desk phone has longer.
+#[test]
+fn an_app_that_says_nothing_is_soon_told() {
+    let mut bench = Bench::with_apps([10000, 10002]);
+    let mut page = Page::new(1, HOME);
+    bench.page_calls(&mut page);
+    bench.connects(&mut page);
+    bench.hear_page_and_phone(&mut page);
+    let since = bench.now;
+    let mut quiet = Vec::new();
+    while let Some(due) = bench
+        .sound
+        .next_due()
+        .filter(|due| *due <= since + QUIET_BEFORE_ASKING)
+    {
+        bench.now = due;
+        let now = bench.now();
+        bench.sound.due(now, &mut bench.out);
+        let events = std::mem::take(&mut bench.out.events);
+        quiet.extend(events.into_iter().map(|event| (due - since, event)));
+    }
+    let told = |leg, after| (after, SoundEvent::Quiet { leg, since });
+    let expected = [
+        told(A, CUT_OFF_FOR),
+        told(A, CUT_OFF_FOR * 2),
+        told(B, QUIET_BEFORE_ASKING),
+    ];
+    quiet.sort_by_key(|(after, event)| (event.leg(), *after));
+    assert_eq!(quiet, expected);
 }
 
 /// Somebody between the two has a certificate of their own.

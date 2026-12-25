@@ -269,6 +269,24 @@ fn as_long_as_nobody_can_say_it_everybody_gets_a_no_at_once() {
     }
 }
 
+/// A page says before that it cannot do this. So this one is broken, and gets no line either.
+#[test]
+fn a_page_never_calls_for_help() {
+    for (kind, is_tried) in [(DeviceKind::Browser, false), (DeviceKind::App, true)] {
+        let mut bench = Bench::with_lines(1);
+        let mut site = Site::clone(&bench.exchange.site);
+        site.extensions[0].devices[0].kind = kind;
+        bench.handle(Input::Site(Arc::new(site)));
+        let out = bench.call_from(HELP, caller(), "000");
+        let is_refused = out[0] == end(HELP, Cause::NoTrunk);
+        assert_eq!(is_refused, !is_tried, "{out:?}");
+        assert_eq!(bench.is_empty(), !is_tried);
+        // It is written down in any case.
+        let is_entry = |it: &Output| matches!(it, Output::Journal(Store::Emergency, _));
+        assert!(out.iter().any(is_entry), "{out:?}");
+    }
+}
+
 /// An app hands the call over to the phone that it runs on.
 #[test]
 fn an_app_and_a_browser_get_a_no_at_once() {

@@ -10,8 +10,8 @@ use sealed::{Door, Failed, Got, Words};
 use types::{
     Lane, LegId, Now, OfferId, Random, Sdp, Side, Unusable,
     limits::{
-        APP_SOUND_PORT, EMERGENCY_QUIET_BEFORE_ASKING, QUIET_BEFORE_ASKING, SOUND_PACKET_BYTES,
-        SOUND_PACKETS_PER_SECOND,
+        APP_SOUND_PORT, CUT_OFF_FOR, EMERGENCY_QUIET_BEFORE_ASKING, QUIET_BEFORE_ASKING,
+        SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND,
     },
 };
 
@@ -325,6 +325,8 @@ impl Leg {
     fn patience(&self) -> Duration {
         match self.id.lane {
             Lane::Emergency => EMERGENCY_QUIET_BEFORE_ASKING,
+            // It can have lost its network, and sends something even if nobody speaks.
+            Lane::Ordinary if self.door().is_some() => CUT_OFF_FOR,
             Lane::Ordinary => QUIET_BEFORE_ASKING,
         }
     }

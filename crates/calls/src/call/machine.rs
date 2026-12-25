@@ -6,7 +6,9 @@
 
 use std::{mem, time::Duration};
 
-use types::{Cause, ExtensionId, Lane, MessageOrder, Sdp, SignalOrder, SoundOrder, limits};
+use types::{
+    Cause, ExtensionId, Lane, LegId, MessageOrder, Presence, Sdp, SignalOrder, SoundOrder, limits,
+};
 
 use super::{Call, Outcome, Reply};
 use crate::{
@@ -184,10 +186,27 @@ impl Call {
         }
     }
 
-    /// Nothing comes from this phone any more. If two talk, that is for them to notice.
-    pub fn is_quiet(&self) -> Outcome {
-        match self.stage() {
-            Some(Stage::Listens) => Err(self.unanswered),
+    /// Nothing comes from this phone any more. Whoever has left a message has said all of it. Any
+    /// other one can be on hold, so the phone is asked. Of a line only the people can tell.
+    pub fn is_quiet(&mut self, leg: LegId, office: &mut Office) -> Outcome {
+        if self.stage() == Some(Stage::Listens) {
+            return Err(self.unanswered);
+        }
+        let is_up = self.is_up(leg);
+        let phone = self.party(leg).filter(|it| it.end.device().is_some());
+        if is_up && phone.is_some() {
+            office.signal(SignalOrder::Ask { leg });
+        }
+        Ok(())
+    }
+
+    /// A call does not go on for hours if there is nobody at one end of it. But if that may be
+    /// emergency services, whoever hangs up is a person.
+    pub fn asked(&mut self, leg: LegId, phone: Presence, office: &mut Office) -> Outcome {
+        match phone {
+            Presence::Gone if self.is_up(leg) && !self.may_be_help => {
+                self.lost(leg, Cause::Broken, office)
+            }
             _ => Ok(()),
         }
     }

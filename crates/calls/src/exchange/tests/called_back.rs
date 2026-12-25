@@ -454,6 +454,9 @@ fn a_call_back_is_given_to_somebody_else() {
     let mut phones = legs.filter(|leg| leg.maker == Maker::Exchange);
     let first = phones.next().unwrap();
     bench.takes_up(A, first);
+    // Only a person ends it, whatever a phone says or does not say.
+    let phone = Presence::Gone;
+    assert_eq!(bench.signal(SignalEvent::Asked { leg: first, phone }), []);
     let is_kept = |bench: &Bench| {
         let mut calls = bench.exchange.calls.values();
         calls.next().unwrap().is_kept(bench.now)
