@@ -273,9 +273,9 @@ such a fault is installed within a week, when no call is up:
     git clone ADDRESS /root/rusterisk
     cd /root/rusterisk
 
-ADDRESS is the address of this repository, where you read this guide. **Planned:** the page of the
-release job names the commit that your images were built from, and `git checkout COMMIT` takes
-it. Whatever names `deploy/` below is typed in `/root/rusterisk`.
+ADDRESS is the address of this repository, which the button "Code" on its page shows.
+**Planned:** the page of the release job names the commit that your images were built from, and
+`git checkout COMMIT` takes it. Whatever names `deploy/` below is typed in `/root/rusterisk`.
 
 **Look:**
 
