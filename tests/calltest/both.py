@@ -15,7 +15,7 @@ import time
 from contextlib import closing, contextmanager
 
 from .audio import TONE_A, TONE_B
-from .fronts import phones_without_engine
+from .fronts import every_place_is_taken, phones_without_engine
 from .host import host, kill, start, stop
 from .link import Server
 from .office import Changes, Office, is_well
@@ -60,6 +60,7 @@ def everything():
     run("b11", engine_hangs, office)
     run("b12", several_changes, office)
     run("b13", fails_with_a_change, office)
+    run("b14", every_place_is_taken, office, AGAIN)
     run("b15", phones_without_engine)
 
 
