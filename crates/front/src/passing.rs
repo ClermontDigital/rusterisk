@@ -25,6 +25,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use rustix::io::Errno;
 use tokio::{
     io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf},
     net::UnixStream,
@@ -250,13 +251,55 @@ impl Passing<'_> {
         None
     }
 
+    /// What the engine said before it ended, and what nobody has taken from it yet, goes on to
+    /// the phone now, as far as the kernel takes it without waiting. The end of the engine can
+    /// be seen before its last words are, when the phone says something in the same moment.
+    ///
+    /// Says whether all of it has gone to the kernel. Only then is the phone told the end.
+    fn last_words(&mut self, cx: &mut Context<'_>) -> bool {
+        let mut space = [0_u8; limits::PIECE];
+        loop {
+            // The last piece first, as always.
+            if self.client.get_ref().1.wants_write() {
+                let flushed = Pin::new(&mut self.client).poll_flush(cx);
+                if !matches!(flushed, Poll::Ready(Ok(()))) {
+                    return false;
+                }
+            }
+            // The kernel itself is asked, because nothing here waits for a sign that something
+            // has come.
+            let count = match rustix::io::read(&self.backend, space.as_mut_slice()) {
+                Ok(count @ 1..) => count,
+                Err(error) if error == Errno::INTR => continue,
+                // Nothing more is there.
+                _ => return true,
+            };
+            // A round takes only so much, here as everywhere. What is left of it is not sent.
+            if self.went_down >= limits::ROUND_BYTES {
+                return false;
+            }
+            let Some(piece) = space.get(..count) else {
+                return false;
+            };
+            match Pin::new(&mut self.client).poll_write(cx, piece) {
+                Poll::Ready(Ok(taken)) if taken == count => {
+                    self.went_down = self.went_down.saturating_add(taken);
+                }
+                _ => return false,
+            }
+        }
+    }
+
     /// The engine or the server has closed the connection, or takes nothing more.
     fn backend_ended(&mut self, cx: &mut Context<'_>) -> Option<End> {
         if self.front.role == Role::Phones {
             // The engine has ended it, perhaps because it threw a stranger out, and a stranger
-            // shall not keep a place by not reading. What waits goes to the kernel as far as
-            // the kernel takes it now, and the front does not wait for the client.
-            let _ = Pin::new(&mut self.client).poll_shutdown(cx);
+            // shall not keep a place by not reading. So the front does not wait for the client.
+            // If the kernel takes now all that the engine said last, the phone is told the end
+            // after it. If a piece still waits, the front does not wait for it.
+            if self.last_words(cx) {
+                let _ = Pin::new(&mut self.client).poll_shutdown(cx);
+            }
             return Some(End::Closed);
         }
         self.down = Down::Ending;
@@ -495,6 +538,83 @@ mod tests {
             assert!(began.elapsed() < LONG, "the end of a client is not seen");
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// The engine says its last words and ends, and the phone says something in the same
+    /// moment. Both have happened before the front looks at the connection for the first time,
+    /// so it finds what the phone said first, and that the engine takes nothing more. Gives
+    /// how the connection ended, and what the phone got.
+    fn as_the_engine_ends(last_words: Vec<u8>) -> (End, io::Result<Vec<u8>>) {
+        let tls = testing::tls(Role::Phones, true, false);
+        let log = Log::new(steady::Log::default());
+        let front = Front::new(Role::Phones, PathBuf::from("/nowhere"), tls, log);
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            let socket = TcpSocket::new_v4().unwrap();
+            let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            socket.bind(own).unwrap();
+            let listener = socket.listen(1).unwrap();
+            let at = listener.local_addr().unwrap();
+            let (said, has_said) = std::sync::mpsc::channel();
+            let phone = thread::spawn(move || {
+                let mut tcp = TcpStream::connect(at).unwrap();
+                let name = ServerName::try_from(testing::NAME).unwrap();
+                let config = Arc::new(health::config().unwrap());
+                let mut client = ClientConnection::new(config, name).unwrap();
+                let mut tls = Stream::new(&mut client, &mut tcp);
+                tls.write_all(b"one more question").unwrap();
+                tls.flush().unwrap();
+                said.send(()).unwrap();
+                // Until the front says that this is the end, as TLS has it, or lets go.
+                let mut came = Vec::new();
+                tls.read_to_end(&mut came).map(|_| came)
+            });
+            let (tcp, _) = listener.accept().await.unwrap();
+            let Ok((client, _)) = greet(&front, tcp, Instant::now() + LONG).await else {
+                panic!("the handshake has failed");
+            };
+            let (backend, mut behind) = Behind::pair().unwrap();
+            // The kernel keeps much behind the front, so that all of the last words wait in it.
+            let much = 1024 * 1024;
+            sockopt::set_socket_send_buffer_size(&behind, much).unwrap();
+            sockopt::set_socket_recv_buffer_size(&backend, much).unwrap();
+            backend.set_nonblocking(true).unwrap();
+            let backend = UnixStream::from_std(backend).unwrap();
+            let entered = front
+                .places
+                .enter(Ipv4Addr::LOCALHOST, std::time::Instant::now());
+            let Ok((_, mark)) = entered else {
+                panic!("there was no place");
+            };
+            behind.write_all(&last_words).unwrap();
+            drop(behind);
+            has_said.recv_timeout(LONG).unwrap();
+            sleep(Duration::from_millis(300)).await;
+
+            let end = pass(&front, &mark, client, backend).await;
+            (end, phone.join().unwrap())
+        })
+    }
+
+    /// What the engine said last still goes to a phone that says something as the engine ends,
+    /// before the phone is told the end.
+    #[test]
+    fn a_phone_that_says_something_as_the_engine_ends_gets_what_the_engine_said_last() {
+        let last_words = b"what the engine says last".to_vec();
+        let (end, came) = as_the_engine_ends(last_words.clone());
+        assert_eq!(end, End::Closed);
+        assert_eq!(came.unwrap(), last_words);
+    }
+
+    /// Only so much goes in one round, and the front does not wait for a phone that the engine
+    /// has closed. If the engine said more than that, the phone does not get all of it. Then
+    /// it is not told the end either, as if that had been all: the connection is let go of.
+    #[test]
+    fn a_phone_is_told_the_end_only_when_all_that_the_engine_said_has_gone() {
+        let last_words = vec![7; limits::ROUND_BYTES + 2 * limits::PIECE];
+        let (end, came) = as_the_engine_ends(last_words);
+        assert_eq!(end, End::Closed);
+        assert!(came.is_err(), "{:?}", came.map(|came| came.len()));
     }
 
     /// A client sends far more than one round takes, and all of it waits in the kernel. The

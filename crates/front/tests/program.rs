@@ -623,6 +623,33 @@ fn a_piece_waits_ten_seconds_for_a_phone_and_no_longer() {
     assert_eq!(rest, b"");
 }
 
+/// What the engine says last reaches a phone that reads, also one that says something in the
+/// same moment: just before the engine ends, or just after it.
+#[test]
+fn what_the_engine_says_last_reaches_a_phone_that_says_something_in_the_same_moment() {
+    let site = Site::new("phones");
+    let behind = Behind::new(&site);
+    let front = Running::start(&site);
+    let client = Client::of(&site);
+    for round in 0..20 {
+        let mut tried = client.connect(front.at);
+        tried.send(ASKED);
+        let mut engine = behind.next();
+        assert_eq!(engine.receive(ASKED.len()), ASKED);
+        if round % 2 == 0 {
+            tried.send(b"one more");
+            engine.send(ANSWERED);
+            drop(engine);
+        } else {
+            engine.send(ANSWERED);
+            drop(engine);
+            tried.send(b"one more");
+        }
+        assert_eq!(tried.rest(), (ANSWERED.to_vec(), true), "round {round}");
+        assert_eq!(line(&front.end_of(tried.local)), ("1.3", "closed"));
+    }
+}
+
 #[test]
 fn whoever_is_slow_makes_the_other_side_wait() {
     // How much waits at most for the other side behind the front, and for a client: one and a
