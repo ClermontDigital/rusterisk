@@ -27,8 +27,7 @@ use crate::{
 /// at once.
 const CATCH_UP: Duration = Duration::from_millis(100);
 
-/// After this long without a packet for it, a line hears silence, if it may not be left without
-/// any. On Wi-Fi, packets of a phone can come some hundred milliseconds late and then all at once.
+/// After this long without a packet for it, a line hears silence. On Wi-Fi, packets of a phone can come some hundred milliseconds late and then all at once.
 /// Behind silence they would be heard later than they are, and each time later still.
 const GAP: Duration = Duration::from_secs(1);
 
@@ -130,8 +129,8 @@ pub struct Leg {
     is_ready: bool,
     /// So many bytes of silence are still to come before the first clip.
     silence: usize,
-    /// When a line hears silence next, unless something else has come for it. `None` if it does not
-    /// need any.
+    /// When a line hears silence next, unless something else has come for it. `None` for a phone,
+    /// and until both have agreed.
     fill_at: Option<Duration>,
     /// When the last packet of the other phone was passed on to it.
     passed_at: Option<Duration>,
@@ -324,20 +323,14 @@ impl Leg {
         Duration::from_millis(length.into())
     }
 
-    /// Whether it hears silence when there is nothing else for it. Each line does until the phone
-    /// has said something, because a firewall in front of us lets its sound in only from where we
-    /// have sent some. In a call to 000 a line does all the time, also while the caller is on hold:
-    /// whoever has answered must not take the silence for the end of the call.
-    fn needs_silence(&self) -> bool {
-        match self.peer {
-            Peer::Desk { .. } => false,
-            Peer::Line { is_emergency, .. } => is_emergency || self.passed_at.is_none(),
-        }
-    }
-
+    /// A line hears silence whenever there is nothing else for it, also while the phone is muted or
+    /// holds the call. A firewall in front of us lets its sound in only from where we have sent
+    /// some, some providers end a call without sound after a while, and whoever has answered at 000
+    /// must not think that nobody is there any more.
+    ///
     /// From the moment when both have agreed, which can be before somebody is there.
     pub fn begins_to_fill(&mut self, now: Duration) {
-        if self.fill_at.is_none() && self.needs_silence() && self.has_agreed() {
+        if self.fill_at.is_none() && self.is_line() && self.has_agreed() {
             self.fill_at = Some(now);
         }
     }
@@ -797,7 +790,6 @@ impl Leg {
         converter.convert(packet.get_mut(HEADER..)?);
         self.silence = 0;
         self.passed_at = Some(now);
-        self.fill_at = self.fill_at.filter(|_| self.needs_silence());
         Some((self.port, to, packet))
     }
 
