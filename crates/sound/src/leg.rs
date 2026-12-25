@@ -333,7 +333,8 @@ impl Leg {
         if id.by == Side::Us && like.is_some_and(|like| self.suits(like)) {
             return Err(Problem::NoNews);
         }
-        self.say(Formats::to_offer(like.and_then(Self::can)), like)
+        let formats = Formats::to_offer(like.and_then(Self::can), self.agreed());
+        self.say(formats, like)
     }
 
     /// Whether this phone can go on as it does, whatever the other one has said since: it sends no
@@ -550,11 +551,16 @@ impl Leg {
         self.wants().map(|theirs| &theirs.formats)
     }
 
+    /// What this phone and we have agreed on.
+    fn agreed(&self) -> Option<&Formats> {
+        let agreed = self.current().filter(|round| round.is_agreed());
+        agreed.and_then(Round::answer)
+    }
+
     /// What this phone can be sent now. It may have offered more once, but after the answer only
     /// what is in it counts (RFC 3264, 6.1). Before that it is all that it can hear.
     fn takes(&self) -> Option<&Formats> {
-        let agreed = self.current().filter(|round| round.is_agreed());
-        agreed.and_then(Round::answer).or_else(|| self.can())
+        self.agreed().or_else(|| self.can())
     }
 
     fn say(&mut self, formats: Formats, like: Option<&Self>) -> Result<Sdp, Problem> {
