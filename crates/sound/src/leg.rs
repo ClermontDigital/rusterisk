@@ -355,7 +355,17 @@ impl Leg {
     /// Can come twice for one offer: for sound before the call is answered, and for the call. The
     /// answer stays the same if the phone at the other end allows it, and so does the codec in
     /// later rounds.
-    pub fn make_answer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
+    ///
+    /// `None` if the round is over because nobody can use the offer. The exchange can have asked
+    /// before it heard so.
+    pub fn make_answer(
+        &mut self,
+        id: OfferId,
+        like: Option<&Self>,
+    ) -> Result<Option<Sdp>, Problem> {
+        if self.useless == Some(id) {
+            return Ok(None);
+        }
         let round = go_on(&mut self.round, id, Side::Them)?;
         let (_, offered) = round.formats();
         let offered = offered.ok_or(Problem::OutOfOrder)?;
@@ -363,7 +373,7 @@ impl Leg {
         let before = round.answer().or(before);
         let formats = Formats::to_answer(offered, like.and_then(Self::takes), before)
             .ok_or(Problem::Unusable(Unusable::NoCommonCodec))?;
-        self.say(formats, like)
+        self.say(formats, like).map(Some)
     }
 
     /// Can come twice for one offer as well, and the last one counts.
@@ -427,18 +437,12 @@ impl Leg {
         self.before = self.earlier.take();
     }
 
-    /// The same if it is because nobody can use what was said in it.
+    /// The same if a step in it has failed.
     pub fn give_up(&mut self, id: OfferId) {
         let round = self.round.as_ref().filter(|round| round.id == id);
         let is_their_offer = round.is_some_and(|round| round.offer_by == Side::Them);
         self.useless = is_their_offer.then_some(id);
         self.withdraw(id);
-    }
-
-    /// Whether an answer in this round is not needed any more. The exchange can have asked for it
-    /// before it heard so.
-    pub fn needs_no_answer(&self, id: OfferId) -> bool {
-        self.useless == Some(id)
     }
 
     /// Belongs behind everything that changes a round.

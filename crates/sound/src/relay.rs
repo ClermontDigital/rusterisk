@@ -139,11 +139,8 @@ impl Sound {
                     leg.make_offer(id, like).map(Some)
                 });
             }
-            SoundOrder::MakeAnswer { leg, id, .. } if self.needs_no_answer(leg, id) => {}
             SoundOrder::MakeAnswer { leg, id, like } => {
-                self.round(leg, id, like, out, |leg, like| {
-                    leg.make_answer(id, like).map(Some)
-                });
+                self.round(leg, id, like, out, |leg, like| leg.make_answer(id, like));
             }
             SoundOrder::TakeOffer { leg, id, sdp } => {
                 self.round(leg, id, None, out, |leg, _| {
@@ -278,11 +275,6 @@ impl Sound {
             tracing::error!(?leg, "the exchange does not know this leg, so it ends");
             self.close(now, leg, out);
         }
-    }
-
-    fn needs_no_answer(&self, leg: LegId, id: OfferId) -> bool {
-        let leg = self.legs.get(&leg);
-        leg.is_some_and(|leg| leg.needs_no_answer(id))
     }
 
     /// Does one step of offer and answer, which may give something to say. If it fails, the round
