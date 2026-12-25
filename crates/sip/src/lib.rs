@@ -326,12 +326,18 @@ impl Sip {
     /// Any other leg is `Gone { Broken }`. It is still here, only so that its phone can hear of
     /// that: whoever calls this has to order `End { Broken }` for it at once. If that breaks as
     /// well, or anything after it, the leg is dropped.
+    ///
+    /// A line stays as it was when the step broke, so what was said about it still holds.
     pub fn recover(&mut self, out: &mut Out) {
         let Some(begun) = self.begun.take() else {
             return;
         };
         out.packets.truncate(begun.packets);
-        out.events.truncate(begun.events);
+        let broke_at = begun.events.min(out.events.len());
+        let is_about_a_line = |event: &SignalEvent| matches!(event, SignalEvent::Trunk { .. });
+        let undone = out.events.split_off(broke_at);
+        out.events
+            .extend(undone.into_iter().filter(is_about_a_line));
         out.close.truncate(begun.close);
         out.packets.extend(begun.instead.packets);
         out.events.extend(begun.instead.events);
