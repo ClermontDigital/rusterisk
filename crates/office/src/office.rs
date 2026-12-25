@@ -15,7 +15,8 @@ use sound::Sound;
 use types::{
     Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane,
     LegId, Maker, Net, Now, NumberKind, OfficeId, Random, Repeatable, Secret, SignalOrder,
-    SipDigest, SoundKind, SoundOrder, Timestamp, Where, limits::TRUNK_PORTS,
+    SipDigest, SoundKind, SoundOrder, Timestamp, Where,
+    limits::{APP_SOUND_PORT, TRUNK_PORTS},
 };
 
 use crate::{
@@ -321,6 +322,7 @@ impl Setup {
             public,
             local,
             ports: sound_ports.clone(),
+            app_port: APP_SOUND_PORT,
         };
         let mut engine = Engine {
             sip,

@@ -22,7 +22,7 @@ use types::{
     Clip, Lane, LegId, Maker, Net, Now, OfferId, Repeatable, Sdp, Side, SoundEvent, SoundKind,
     SoundOrder, Timestamp, Unusable,
     limits::{
-        EMERGENCY_LEGS, EMERGENCY_QUIET_BEFORE_ASKING, LEGS, QUIET_BEFORE_ASKING,
+        APP_SOUND_PORT, EMERGENCY_LEGS, EMERGENCY_QUIET_BEFORE_ASKING, LEGS, QUIET_BEFORE_ASKING,
         SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND, SOUND_PORTS,
     },
 };
@@ -439,6 +439,7 @@ impl World {
                 .rev()
                 .flat_map(|it| [*it, it + 1, *it])
                 .collect(),
+            app_port: APP_SOUND_PORT,
         };
         let random = Repeatable::new(input.arbitrary()?);
         let mut world = Self {

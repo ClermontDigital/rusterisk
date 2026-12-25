@@ -99,6 +99,12 @@ impl Signalling for StandIn {
         });
     }
 
+    fn opened(&mut self, _: Now, _: u64, _: (&DeviceId, IpAddr), _: &mut sip::Out) -> bool {
+        false
+    }
+
+    fn closed(&mut self, _: Now, _: u64, _: bool, _: &mut sip::Out) {}
+
     fn order(&mut self, _: Now, _: SignalOrder, out: &mut sip::Out) {
         self.passes(Fault::Network, Fault::NetworkHangs);
         out.packets.push((self.asker.unwrap(), b"back".into()));
@@ -273,6 +279,10 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             is_hidden: false,
             local: Vec::new(),
             calls: calls::Settings::default(),
+        },
+        apps: Entrance {
+            path: folder.path().join("ws.sock"),
+            user: own_user(),
         },
         before: Before::default(),
         early: Vec::new(),

@@ -678,7 +678,7 @@ mod tests {
         let remote = "192.168.1.12:5060".parse().unwrap();
         let path = Path::Udp { socket: 0, remote };
         let (branch, request) = ("b".into(), b"INVITE".to_vec());
-        let invite = InviteSent::new(now, branch, 1, remote, path, request, &mut out);
+        let invite = InviteSent::new(now, branch, 1, Us::At(remote), path, request, &mut out);
         let mut offer = invite.after(now, GIVE_UP);
         offer.trying(now);
         // Now it can be taken back.

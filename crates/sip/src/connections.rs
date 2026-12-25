@@ -54,7 +54,7 @@ pub struct Connections {
 
 impl Connections {
     /// The newest page of somebody is the phone. An app can have more than one connection for a
-    /// while, when its network changes.
+    /// while, when its network changes. The older ones go once it has signed in through a new one.
     pub fn opened(
         &mut self,
         now: Duration,
@@ -104,6 +104,12 @@ impl Connections {
         let open = self.open.iter();
         let theirs = open.filter(|(_, it)| devices.contains(&it.device));
         theirs.map(|(id, _)| *id).collect()
+    }
+
+    /// Those that this device had before this one. A later one has a higher number.
+    pub fn older(&self, device: &DeviceId, id: u64) -> Vec<u64> {
+        let older = self.open.range(..id).filter(|(_, it)| it.device == *device);
+        older.map(|(id, _)| *id).collect()
     }
 
     pub fn has_left(&mut self, device: DeviceId, call_id: Box<str>, path: Path) {
