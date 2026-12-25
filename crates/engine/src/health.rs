@@ -148,6 +148,11 @@ mod tests {
         let proc = proc(&all(1000));
         fs::write(proc.path().join("1/task/21/stat"), "7 (link) S 1").unwrap();
         assert_eq!(check(proc.path()), Err(Unwell::Missing("link")));
+        // It names no threads, or not itself.
+        let [here, away] = ["1", "2"].map(|folder| proc.path().join(folder));
+        fs::rename(&here, &away).unwrap();
+        assert_eq!(check(proc.path()), Err(Unwell::Unknown));
+        fs::rename(&away, &here).unwrap();
         fs::write(proc.path().join("self/stat"), "").unwrap();
         assert_eq!(check(proc.path()), Err(Unwell::Unknown));
     }
