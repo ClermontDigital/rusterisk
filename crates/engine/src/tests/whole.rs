@@ -183,6 +183,7 @@ impl Office {
                 ports: engine.ports,
                 link: engine.link,
                 before: engine.before,
+                early: engine.early,
                 disk: engine.disk,
                 journal: engine.journal,
                 used: engine.used,
@@ -599,16 +600,30 @@ fn whoever_calls_for_help_while_the_disk_does_not_answer_waits_in_the_port() {
     let site = Some(site(1, &["101"]));
     let patience = 10 * LONG;
     let (office, answers) = Office::open_slowly(patience, folder, settings, site, with_ears);
-    let caller = Caller000::new(office.phones);
+    // As after a power cut, all phones want to sign in first. Together that is more than the port
+    // has room for.
+    let others = Caller000 {
+        message: format!("REGISTER sip:{HERE} SIP/2.0\r\nX: {:01000}\r\n\r\n", 0),
+        ..Caller000::new(office.phones)
+    };
     let start = Instant::now();
     loop {
-        let error = caller.dial(Duration::from_millis(100)).unwrap_err();
+        let error = others.dial(Duration::from_millis(100)).unwrap_err();
         if error.kind() != io::ErrorKind::ConnectionRefused {
             break;
         }
         assert!(start.elapsed() < LONG, "the port stays shut");
         thread::sleep(Duration::from_millis(10));
     }
+    for _ in 0..30 {
+        for _ in 0..10 {
+            others.socket.send(others.message.as_bytes()).unwrap();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let caller = Caller000::new(office.phones);
+    let error = caller.dial(Duration::from_millis(100)).unwrap_err();
+    assert_ne!(error.kind(), io::ErrorKind::ConnectionRefused);
     // Only its ports are open. Its threads have not begun, and the health check goes by those.
     assert!(!office.folder.path().join("engine.sock").exists());
 
