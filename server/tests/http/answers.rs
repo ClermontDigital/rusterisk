@@ -67,6 +67,8 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
             }
             // What a phone does is written down under its own name.
             "name" => rename(text, phones),
+            // What the server says about the password of a line, and never the password itself.
+            "password" if ["set", "unreadable"].contains(&text.as_str()) => {}
             "password" | "setup_code" | "enrolment" | "totp_secret" | "totp_url"
             | "recovery_codes" => *text = "secret".into(),
             "delete_on" => *text = "2026-05-01".into(),
@@ -98,13 +100,15 @@ async fn answers() -> Value {
     all.push(("GET audit", about_calls_for_help().await));
     all.extend(about_offices().await);
     all.extend(about_groups().await);
-    all.extend(about_lines().await);
+    let (lines, no_password) = about_lines().await;
+    all.extend(lines);
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
     statuses.push(("held", about_a_held_database().await));
     statuses.extend(about_failures_of_the_engine().await);
     statuses.push(("older_copy", about_an_older_copy().await));
     statuses.push(("second_places", about_second_places().await));
+    statuses.push(("line_password", no_password));
     statuses.extend(about_the_server().await);
     all.push(("GET status", Value::from_iter(statuses)));
     Value::from_iter(all)
@@ -282,7 +286,31 @@ async fn about_groups() -> Answers {
 }
 
 /// The first line, why one is refused, and what is written down about it.
-async fn about_lines() -> Answers {
+async fn confirmed(
+    test: &TestServer,
+    person: &mut Person,
+    method: &str,
+    path: &str,
+    mut body: Value,
+) -> Value {
+    body["confirm"] = person.confirm();
+    let answer = good(person.call(test, method, path, body).await);
+    wait_for_the_next_code(test).await;
+    answer
+}
+
+/// As somebody who has signed in sees it, because the token of the first day is over by then.
+async fn read(test: &TestServer, person: &mut Person, path: &str) -> Value {
+    let path = format!("/api/v1/{path}");
+    good(person.call(test, "GET", &path, Value::Null).await)
+}
+
+async fn newest_entry(test: &TestServer, person: &mut Person) -> Value {
+    read(test, person, "audit").await["entries"][0].clone()
+}
+
+/// And the status when the server cannot read the password of one.
+async fn about_lines() -> (Answers, Value) {
     let test = TestServer::with(with_lines).await;
     for number in ["101", "102"] {
         test.create(number).await;
@@ -298,25 +326,38 @@ async fn about_lines() -> Answers {
         assert!(matches!(answer.status, 400 | 403 | 409), "{answer:?}");
         refused.push(answer.json());
     }
-    let mut confirmed = async |method: &str, path: &str, mut body: Value| {
-        body["confirm"] = anna.confirm();
-        let answer = good(anna.call(&test, method, path, body).await);
-        wait_for_the_next_code(&test).await;
-        answer
-    };
-    let added = confirmed("POST", LINES, first()).await;
+    let added = confirmed(&test, &mut anna, "POST", LINES, first()).await;
     let path = format!("{LINES}/{}", added["id"]);
-    let changed = confirmed("PATCH", &path, json!({"calls": 10})).await;
-    let mut read = async |path: &str| {
-        let path = format!("/api/v1/{path}");
-        good(anna.call(&test, "GET", &path, Value::Null).await)
-    };
-    let lines = read("lines").await;
-    let limits = read("limits").await;
-    let offices = read("offices").await;
-    let record = read("audit").await["entries"][0].clone();
+    let changed = confirmed(&test, &mut anna, "PATCH", &path, json!({"calls": 10})).await;
+    let lines = read(&test, &mut anna, "lines").await;
+    let limits = read(&test, &mut anna, "limits").await;
+    let offices = read(&test, &mut anna, "offices").await;
+    let record = newest_entry(&test, &mut anna).await;
+
+    let sign_in = json!({"user": "0755501234", "password": "Not for anybody", "register": true});
+    let sign_in = json!({"sign_in": sign_in});
+    confirmed(&test, &mut anna, "PATCH", &path, sign_in).await;
+    let signs_in = read(&test, &mut anna, "lines").await;
+    let first_password = newest_entry(&test, &mut anna).await;
+    let sign_in = json!({"user": "0755509999", "password": "Not for you", "register": true});
+    let sign_in = json!({"sign_in": sign_in});
+    confirmed(&test, &mut anna, "PATCH", &path, sign_in).await;
+    let next_password = newest_entry(&test, &mut anna).await;
+    let elsewhere = json!({"server": "sip.another.example"});
+    let elsewhere = anna.call(&test, "PATCH", &path, elsewhere).await;
+    assert_eq!(elsewhere.status, 400, "{elsewhere:?}");
+    refused.push(elsewhere.json());
+    // As with the key of another machine.
+    let sql = "UPDATE lines SET password = zeroblob(length(password))";
+    people::change(&test, sql).await;
+    let lost = read(&test, &mut anna, "lines").await;
+    // By now the engine has said how it is, or the file would differ from time to time.
+    let mut no_password = Value::Null;
+    while !no_password["engine_status"].is_object() {
+        no_password = read(&test, &mut anna, "status").await;
+    }
     let without = TestServer::start().await;
-    vec![
+    let all = vec![
         ("POST lines", added),
         ("PATCH lines/1", changed),
         ("GET lines", lines),
@@ -324,11 +365,19 @@ async fn about_lines() -> Answers {
             "GET lines, without the settings",
             get(&without, "lines").await,
         ),
+        ("GET lines, one signs in", signs_in),
+        ("GET lines, one with a lost password", lost),
         ("GET limits", limits),
         ("GET offices, one with a line", offices),
         ("errors about lines", refused.into()),
         ("audit entry of lines/1", record),
-    ]
+        ("audit entry of lines/1, which signs in now", first_password),
+        (
+            "audit entry of lines/1, with another password",
+            next_password,
+        ),
+    ];
+    (all, no_password)
 }
 
 /// Every way in which a call to emergency services can end, one from a time that is still to come,

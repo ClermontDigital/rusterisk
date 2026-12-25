@@ -673,7 +673,7 @@ mod tests {
             url: Some("http://localhost:8080".parse().unwrap()),
             ..Config::default()
         };
-        let vault = signin::vault(&config, Trial::Off);
+        let vault = crate::signin::vault(&config, Trial::Off);
         let db = db.with_vault(vault.as_ref().ok().cloned());
         let mut sign_in = SignIn::start(&config, &db, vault, Trial::Off).await;
         sign_in.admin_token = Some(SecretHash::of("admin"));
