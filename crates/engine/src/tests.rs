@@ -13,7 +13,7 @@ use sip::Path;
 use tempfile::TempDir;
 use types::{
     Caller, Cause, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
-    SoundEvent, SoundOrder,
+    SoundEvent, SoundOrder, WayIn,
 };
 
 use super::*;
@@ -79,7 +79,7 @@ impl Signalling for StandIn {
             Fault::ExchangeHangs => SignalEvent::Called {
                 leg,
                 record: record(),
-                from: Caller::Stranger,
+                from: Caller::Stranger(WayIn::LocalNetwork),
                 address: HERE.into(),
                 is_at_home: false,
                 dialled: Dialled::parse(STALL).unwrap(),
