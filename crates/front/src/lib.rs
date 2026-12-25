@@ -538,6 +538,13 @@ pub struct Begun {
     _last_words: LastWords,
 }
 
+impl Begun {
+    /// A line about the program itself, with the time before it.
+    pub fn say(&self, text: impl Display) {
+        log::line(&self.queue, text);
+    }
+}
+
 /// The first steps of the program, in the order that counts: the thread that writes the log,
 /// the moment that the last lines get, and then the hook, before anything else. From here on
 /// no fault of ours writes for itself, in whatever thread it happens.
