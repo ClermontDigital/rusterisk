@@ -15,6 +15,7 @@ use super::*;
 mod crowd;
 mod emergency;
 mod faults;
+mod lines;
 mod places;
 mod random;
 mod rounds;
@@ -1034,14 +1035,14 @@ fn emergency_numbers_come_first() {
     }
 }
 
-/// Someone calls for help from a text phone, so that the call is over at once. The journal names
-/// this office.
+/// Someone calls for help from a text phone, and hangs up if the call is not over at once. The
+/// journal names this office.
 fn office_of_help(bench: &mut Bench, from: Caller, address: Where) -> Option<OfficeId> {
     let leg = LegId {
         lane: Lane::Emergency,
         ..A
     };
-    let out = bench.signal(SignalEvent::Called {
+    let mut out = bench.signal(SignalEvent::Called {
         leg,
         record: record_of(leg),
         from,
@@ -1052,15 +1053,19 @@ fn office_of_help(bench: &mut Bench, from: Caller, address: Where) -> Option<Off
         shown: None,
         sdp: None,
     });
-    let [
-        ended,
-        Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
-    ] = &out[..]
-    else {
+    let has_line = !bench.exchange.site.trunks.is_empty();
+    assert_eq!(out[0] == end(leg, Cause::NoTrunk), !has_line, "{out:?}");
+    out.extend(bench.gone(leg, Gone::Cancelled));
+    assert!(bench.exchange.help.is_empty());
+    let offices = out.iter().filter_map(|output| match output {
+        Output::Journal(Store::Emergency, Entry::Emergency { office, .. }) => Some(*office),
+        _ => None,
+    });
+    let offices: Vec<_> = offices.collect();
+    let [office] = offices[..] else {
         panic!("{out:?}");
     };
-    assert_eq!(*ended, end(leg, Cause::NoTrunk));
-    *office
+    office
 }
 
 /// Whoever comes to help has to know where that is.
