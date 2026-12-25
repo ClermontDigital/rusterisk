@@ -941,7 +941,7 @@ A restart of a front closes its connections. **Planned:** Docker starts one that
 
 - There is no certificate that the front could use, or it refuses the newest one.
 - The certificate in use ends within 14 days, or has ended. This is for every certificate, whoever made it.
-- Desk phones may refuse the certificate. Any stranger can make it look like that, so there is a mail only if a desk phone that was signed in with encryption has been gone for between 5 minutes and a day as well.
+- Desk phones may refuse the certificate. Any stranger can make it look like that, so there is a mail only if a desk phone that was signed in with encryption has gone at that time or before, and has been gone for between 5 minutes and a day. After a restart of the whole machine the server does not know which phones were there, so this mail does not come then.
 
 ## The app and the engine
 
