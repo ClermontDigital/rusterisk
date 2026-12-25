@@ -1,12 +1,11 @@
 //! How many calls for help there can be at once, and what becomes of one more.
 
-use std::net::IpAddr;
-
-use types::{GivenName, TrunkId, WayIn, limits};
+use types::{GivenName, OfferId, Rejection, Side, TrunkId, limits};
 
 use super::*;
 use crate::{
     leg::{Leg, Party},
+    lines::Reach,
     message::{Parsed, parse},
     whose::Whose,
 };
@@ -31,6 +30,7 @@ fn is_calling(world: &mut World, n: usize, whose: Option<Whose>) {
         tag: n.to_string().into(),
         peer: types::Caller::Stranger(WayIn::LocalNetwork),
         path: path(at),
+        reach: Reach::Inside,
     };
     let mut leg = Leg::received(world.now, party, &request, "sip:a@b");
     leg.whose = whose;
@@ -52,7 +52,7 @@ fn is_in_vain(world: &mut World, at: &str, is_home: bool) {
     else {
         panic!("{event:?}");
     };
-    assert_eq!(*address, path(at).remote().unwrap().ip());
+    assert_eq!(*address, direct(at));
     assert_eq!((*is_at_home, dialled.as_str()), (is_home, "000"));
 }
 
@@ -151,12 +151,13 @@ fn stranger(over_tls: bool, n: usize, address: usize) -> Whose {
             _ => format!("d{n:016x}"),
         };
         let name = GivenName::new(DeviceId::parse(&name).unwrap());
-        (WayIn::Tls(name), format!("203.0.{n}.{address}"))
+        let address = format!("203.0.{n}.{address}").parse().unwrap();
+        (WayIn::Tls(name), Where::Front(address))
     } else {
         let how = ["", "::ffff:"][address % 2];
-        (WayIn::LocalNetwork, format!("{how}192.168.7.{n}"))
+        let address = format!("{how}192.168.7.{n}").parse().unwrap();
+        (WayIn::LocalNetwork, Where::Direct(address))
     };
-    let address: IpAddr = address.parse().unwrap();
     Whose::new(&types::Caller::Stranger(way_in), address, false).unwrap()
 }
 
@@ -301,7 +302,7 @@ fn a_call_for_help_that_the_exchange_has_not_heard_is_told_a_second_later() {
             ["100", "503"]
         );
         assert!(got[1].all("Retry-After").is_empty());
-        let address = path(&phone.at).remote().unwrap().ip();
+        let address = direct(&phone.at);
         expected.push((address, phone.at == BEN_AT, "000".to_owned(), 1));
     }
     expected.sort();
@@ -337,7 +338,7 @@ fn a_call_for_help_that_the_exchange_has_not_heard_is_told_a_second_later() {
 /// What the exchange would have heard of a call of somebody on this address who has not signed in.
 fn call_of_stranger(world: &mut World, address: &str) -> SignalEvent {
     let from = types::Caller::Stranger(WayIn::LocalNetwork);
-    let address = address.parse().unwrap();
+    let address = Where::Direct(address.parse().unwrap());
     let whose = Whose::new(&from, address, false).unwrap();
     world.sip.dials.take(world.now, &whose);
     SignalEvent::Called {
@@ -366,7 +367,7 @@ fn strangers_whom_the_exchange_has_not_heard_are_told_one_by_one() {
     }
     world.wait(1.0);
     let told = world.events.drain(..).map(|event| match event {
-        SignalEvent::InVain { address, count, .. } => (address.to_string(), count),
+        SignalEvent::InVain { address, count, .. } => (address.ip().to_string(), count),
         other => panic!("{other:?}"),
     });
     let mut told: Vec<_> = told.collect();
@@ -452,15 +453,14 @@ fn only_a_call_for_help_with_a_good_signature_is_counted() {
 }
 
 #[test]
-fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
+fn whoever_is_no_device_asks_twenty_times_a_second_in_each_call() {
     use types::Caller::{Stranger, Trunk};
     let at = "192.168.1.77:5060";
     let given = GivenName::new(DeviceId::parse(ANNA).unwrap());
-    for (peer, has_limit) in [
-        (Stranger(WayIn::LocalNetwork), true),
-        (Stranger(WayIn::Tls(given)), true),
-        // A provider sends what all of its calls need.
-        (Trunk(TrunkId(1)), false),
+    for peer in [
+        Stranger(WayIn::LocalNetwork),
+        Stranger(WayIn::Tls(given)),
+        Trunk(TrunkId(1)),
     ] {
         let mut world = World::new();
         let phone = Caller {
@@ -480,7 +480,11 @@ fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
             answer(&mut world, id);
             let ok = world.got_one(at, "200");
             world.send(at, &phone.within("ACK", &ok, ""));
-            assert_eq!(world.event(), SignalEvent::Confirmed { leg: id });
+            // It wanted our offer and has not answered it. Nobody acts on that here.
+            let (leg, by) = (id, Side::Them);
+            let (id, why) = (OfferId { by, n: 0 }, Rejection::NotAcceptable);
+            let rejected = SignalEvent::Rejected { leg, id, why };
+            world.events(&[SignalEvent::Confirmed { leg }, rejected]);
             ok
         });
         let ask = |world: &mut World, ok: &Got, method: &str, code: &str| {
@@ -489,7 +493,7 @@ fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
             world.got_one(at, code);
         };
         for n in 0..30 {
-            let is_too_much = has_limit && n >= limits::REQUESTS_PER_SECOND;
+            let is_too_much = n >= limits::REQUESTS_PER_SECOND;
             let code = if is_too_much { "500" } else { "200" };
             ask(&mut world, &calls[0], "OPTIONS", code);
         }

@@ -281,6 +281,7 @@ impl Opened {
             place = ?settings.place,
             ?local,
             sound_ports = ?settings.sound_ports,
+            enough_for = ?settings.room(),
             "everything is open"
         );
     }
@@ -451,7 +452,7 @@ impl Engine<Exchange, Sip, Sound> {
             office: office.ip(),
             public: None,
             local: settings.local.clone(),
-            ports: settings.sound_ports.clone().step_by(2).collect(),
+            ports: settings.ports_of_legs(),
         };
         Ok(Self {
             clock,

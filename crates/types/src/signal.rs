@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CallId, ContactId, DeviceId, Dialled, DigestSum, FullNumber, Lane, LegId, OfferId, RecordId,
-    Sdp, ToSend, TrunkId,
+    Sdp, ToSend, TrunkId, Where,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -111,7 +111,7 @@ pub enum Destination {
     },
 }
 
-/// Who is calling, as the other phone shows it. `None`: hidden. For a trunk, `number` is a
+/// Who is at the other end, as a phone shows it. `None`: hidden. For a trunk, `number` is a
 /// `FullNumber`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
@@ -126,7 +126,7 @@ pub enum SignalEvent {
         /// Signalling makes it here, for the whole call.
         record: RecordId,
         from: Caller,
-        address: IpAddr,
+        address: Where,
         /// Whether a device calls from its home, for whatever counts by that. `false` for a stranger
         /// and for a trunk.
         is_at_home: bool,
@@ -218,7 +218,7 @@ pub enum SignalEvent {
     InVain {
         record: RecordId,
         from: Caller,
-        address: IpAddr,
+        address: Where,
         /// As in `Called`.
         is_at_home: bool,
         dialled: Dialled,
@@ -279,6 +279,8 @@ pub enum SignalOrder {
     },
     Answer {
         leg: LegId,
+        /// What the phone is to show in place of what it has dialled. `None`: nothing is said of it.
+        shown: Option<Shown>,
         sdp: Sdp,
     },
     /// Picks the message by itself. The leg does not exist any more after this.
@@ -460,7 +462,7 @@ mod tests {
         }
     }
 
-    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 11));
+    const HERE: Where = Where::Direct(IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 11)));
 
     fn device() -> Caller {
         Caller::Device(DeviceId::parse("d3f9c2a81b7e4d605").unwrap())
@@ -526,7 +528,7 @@ mod tests {
         let other = |count| SignalEvent::InVain {
             record: record(2),
             from: Caller::Stranger(WayIn::LocalNetwork),
-            address: IpAddr::from([192, 168, 1, 12]),
+            address: Where::Direct([192, 168, 1, 12].into()),
             is_at_home: false,
             dialled: Dialled::parse("000").unwrap(),
             count,

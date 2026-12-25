@@ -63,10 +63,11 @@ fi
 clean_up() {
   docker rm --force "$run-engine" "$run-server" "$run-front" "$run-guest" "$run-guest-front" \
     "$run-phones-front" "$run-busy-front" "$run-holder" "$run-memory" "$run-crowd-"{1..4} \
-    "$run-newcomers-"{1..4} "$run-passwords" "$run-phones" >/dev/null 2>&1 || true
+    "$run-newcomers-"{1..4} "$run-leavers-"{1..4} "$run-passwords" "$run-phones" \
+    >/dev/null 2>&1 || true
   docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" "$run-web" \
     "$run-guest-web" "$run-desks" "$run-tls-web" "$run-tls-phones" >/dev/null 2>&1 || true
-  docker network rm "$run" >/dev/null 2>&1 || true
+  docker network rm "$run" "$run-many-"{0,1} >/dev/null 2>&1 || true
   docker image rm "$engine_image" "$server_image" "$web_image" "$desks_image" "$phones_image" \
     >/dev/null 2>&1 || true
   rm -rf "$scratch"
@@ -280,7 +281,8 @@ carry_out() {
     stop) docker stop --timeout 10 "$run-$2" ;;
     start) remember "$2" && docker start "$run-$2" ;;
     state)
-      docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
+      docker inspect "$run-$2" --format \
+        '{{with .State}}{{.Running}} {{.ExitCode}} {{$.RestartCount}} {{.OOMKilled}} {{.StartedAt}}{{end}}'
       ;;
     # No desk phone is gone, and yes. There are no accounts here, so any name will do. The server
     # ends for this, sometimes before the command does, and then Docker calls that a failure. So
@@ -302,14 +304,23 @@ carry_out() {
     caught) says holder caught ;;
     release) docker rm --force "$run-holder" ;;
     says) says "${@:2}" ;;
-    healthcheck) docker exec "$run-$2" "rusterisk-$2" healthcheck ;;
+    # As Docker asks them. In the image of the front there is nothing but its program.
+    healthcheck)
+      case $2 in
+        server) docker exec "$run-server" rusterisk-server healthcheck ;;
+        front | busy-front) docker exec "$run-$2" /rusterisk-front healthcheck ;;
+        *) echo "nobody asks for that" && return 1 ;;
+      esac
+      ;;
+    slow) slow "$2" ;;
     watch) watch ;;
     clients) start_clients "${@:2}" ;;
+    many) start_many "${@:2}" ;;
     passwords) check_passwords ;;
     clients-go)
       docker logs "$run-busy-front" >>"$scratch/server.log" 2>&1 || true
       docker rm --force "$run-memory" "$run-crowd-"{1..4} "$run-newcomers-"{1..4} \
-        "$run-passwords" "$run-busy-front" || true
+        "$run-leavers-"{1..4} "$run-passwords" "$run-busy-front" || true
       ;;
     # Whether Docker asks it how it is. No other word gets from a test to Docker.
     front)
@@ -410,6 +421,17 @@ is_healthy() {
   return 1
 }
 
+# The smallest machine for an office has two processors, and here half of their time goes to somebody
+# else. What is left is a quarter of the machine that GitHub gives us, and the front and the server
+# share it. On a larger one, each of them has half a processor all the same. Whatever starts anew has
+# a whole one again.
+slow() {
+  local all share
+  all=$(docker info --format '{{.NCPU}}') || return 1
+  share=$(awk -v all="$all" 'BEGIN { share = all / 8; printf "%.2f", (share < 0.5 ? share : 0.5) }')
+  docker update --cpus "$share" "$run-$1" >/dev/null && echo "$share of $all processors"
+}
+
 # How much memory the kernel counts against the front and the server. See calltest/memory.py.
 watch() {
   local front server
@@ -422,13 +444,35 @@ watch() {
 }
 
 # So many clients of a front, each with an address of its own, and what they are told. See
-# calltest/crowd.py and calltest/newcomers.py.
+# calltest/crowd.py, calltest/newcomers.py and calltest/leavers.py.
 start_clients() {
   local n
   for n in $(seq "$2"); do
     docker run --detach --name "$run-$1-$n" --network "$run" --read-only --cap-drop ALL \
       --security-opt no-new-privileges --volume "$run-work:/work" "$phones_image" \
       python3 -m "calltest.$1" "${@:3}" "$n" "$2" >/dev/null || return 1
+  done
+}
+
+# The crowd again, for the front that is named first, and now everybody in it has an address of their
+# own. A network for documentation has only 254, so they come from two, and those have no way out
+# either. Only a container that ends at once may change a network. It has nothing else of the tests.
+start_many() {
+  local n first
+  local -a ranges=(198.51.100 203.0.113)
+  for n in 0 1; do
+    docker network create --internal --subnet "${ranges[n]}.0/24" --ip-range "${ranges[n]}.0/28" \
+      "$run-many-$n" >/dev/null || return 1
+    docker network connect --alias "$1" "$run-many-$n" "$run-$1" || return 1
+  done
+  for n in {1..4}; do
+    first=${ranges[n % 2]}.$((n < 3 ? 64 : 128))
+    docker run --detach --name "$run-crowd-$n" --network "$run-many-$((n % 2))" --read-only \
+      --cap-drop ALL --security-opt no-new-privileges --volume "$run-work:/work" "$phones_image" \
+      python3 -m calltest.crowd "$@" "$first" 64 "$n" 4 >/dev/null || return 1
+    docker run --rm --network "container:$run-crowd-$n" --user 0:0 --read-only --cap-drop ALL \
+      --cap-add NET_ADMIN --security-opt no-new-privileges "$phones_image" \
+      python3 -m calltest.addresses "$first" 64 || return 1
   done
 }
 
@@ -480,6 +524,10 @@ logs() {
     if [ -f "$scratch/server.log" ]; then cat "$scratch/server.log"; fi
     docker logs "$run-server"
     docker logs "$run-front"
+    # Only one test has it.
+    if docker container inspect "$run-phones-front" >/dev/null 2>&1; then
+      docker logs "$run-phones-front"
+    fi
   fi
 }
 # Tests of the crates that nobody runs yet, so that they are not forgotten.
