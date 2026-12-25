@@ -15,6 +15,7 @@ import time
 from .crowd import BURST
 from .office import NAME, as_a_browser
 from .results import WORK
+from .site import has_a_way_out
 
 PATIENCE = 10  # seconds
 REQUEST = f"GET / HTTP/1.1\r\nHost: {NAME}\r\n\r\n".encode()
@@ -37,6 +38,7 @@ async def come(front):
 
 
 async def main():
+    assert not has_a_way_out(), "this network has a way to others"
     front, number, me, _ = sys.argv[1], *map(int, sys.argv[2:])
     done = None
     with open(f"{WORK}/newcomers-{me}", "w", buffering=1) as f:
