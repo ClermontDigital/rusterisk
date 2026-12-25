@@ -139,8 +139,9 @@ struct Patience {
     longest_end: Duration,
 }
 
-/// What an engine says that someone has built by hand with the feature `faults`.
-const IS_FOR_TESTS: Option<&str> = if cfg!(feature = "faults") {
+/// What an engine says that someone has built by hand with the feature `faults`, its own or the one
+/// of a single part.
+const IS_FOR_TESTS: Option<&str> = if types::HAS_FAULTS {
     Some("This engine is built for tests. Whoever dials some numbers breaks it: not for an office")
 } else {
     None
