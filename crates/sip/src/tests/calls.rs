@@ -1653,13 +1653,16 @@ fn calls_of_strangers_and_of_a_line_take_no_room_from_others() {
     }
 }
 
+/// What gives a leg its name, in the lane for emergencies or in the other one.
+type Named = fn(u64) -> LegId;
+
 /// Not even those of one phone, or of one line, on which all phones call.
 #[test]
 fn calls_for_help_and_all_others_take_no_room_from_each_other() {
     let most = types::limits::ENDED_CALLS;
     let line = types::Caller::Trunk(TrunkId(1));
     for peer in [line, types::Caller::Device(DeviceId::parse(ANNA).unwrap())] {
-        let ways: [(LegId, fn(u64) -> LegId); 2] = [(urgent(1), leg), (leg(1), urgent)];
+        let ways: [(LegId, Named); 2] = [(urgent(1), leg), (leg(1), urgent)];
         for (kept, others) in ways {
             let mut world = World::new();
             ends_a_call(&mut world, kept, peer.clone());
