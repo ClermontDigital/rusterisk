@@ -25,7 +25,7 @@ use crate::{
     time::rfc3339,
 };
 
-/// The words about an engine that is not there. All of them are over once it is back.
+/// The words about an engine that this server does not work with. All of them are over at once.
 const ENGINE: [&str; 3] = [GONE, UNSURE, APART];
 const GONE: &str = "engine";
 const UNSURE: &str = "engine_unsure";
@@ -235,7 +235,7 @@ impl Warnings {
     /// Runs until it is stopped from outside.
     pub async fn run(mut self) {
         let mut past = Past::default();
-        // Nothing about the engine needs the disk from here on, which can hang later.
+        // Later the disk can hang, and no mail about the engine waits for it then.
         for word in ENGINE.into_iter().chain([LOST]) {
             self.known(word, &mut past.known).await;
         }
