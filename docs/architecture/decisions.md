@@ -168,7 +168,7 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 
 **Think again if:** the server has to serve many sites or large files, which is what web servers are good at.
 
-The contract has its rules for desk phones, under "Desk phones over the internet". Those for web pages are still missing, see "The proxy" there.
+The contract has its rules, under "The front" and, for desk phones, under "Desk phones over the internet".
 
 ## 18. Sound is passed on
 

@@ -21,16 +21,15 @@ const SILENCE: u8 = 0xd5;
 /// The peak of a tone, about 10 dB below the usual test tone. The loudest sample is 4,095.
 const LOUDNESS: f64 = 900.0;
 
-/// Until somebody has read the sentence, it is these notes in Hz, all of the same length. Each is
-/// another one, so that a test can hear where it is.
+/// The sentence, read by a person, in A-law. As long as there is none, `NOTES` take its place.
+const RECORDING: Option<&[u8]> = None;
+
+/// In Hz, all of the same length. Each is another one, so that a test can hear where it is.
 const NOTES: [f64; 8] = [500.0, 600.0, 700.0, 800.0, 900.0, 1000.0, 1100.0, 1200.0];
 
-/// Whether a person has read it. In a call for help, notes would tell nobody what to do.
-const IS_READ: bool = false;
-
-// Set by whoever builds a release, so that no office gets a program without the sentence.
+// Set by whoever builds a release. In a call for help, notes would tell nobody what to do.
 const _: () = assert!(
-    IS_READ || option_env!("RUSTERISK_RELEASE").is_none(),
+    RECORDING.is_some() || option_env!("RUSTERISK_RELEASE").is_none(),
     "a release needs the sentence for 000, read by a person"
 );
 
@@ -41,8 +40,8 @@ const RINGING_RHYTHM: [(bool, u64); 4] = [(true, 400), (false, 200), (true, 400)
 
 static SENTENCE: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let length = SENTENCE_LENGTH / NOTES.len() as u32;
-    let notes = NOTES.iter().map(|note| tone(&[*note], length));
-    notes.collect::<Vec<_>>().concat()
+    let notes = || NOTES.map(|note| tone(&[note], length)).concat();
+    RECORDING.map_or_else(notes, <[u8]>::to_vec)
 });
 
 static RINGING: LazyLock<Vec<u8>> = LazyLock::new(|| {

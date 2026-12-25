@@ -27,6 +27,7 @@ use types::{
 use crate::{
     complaints::Complaints,
     disk::{Before, Disk},
+    early::Early,
     kept::Places,
     link::{ComesFrom, Seen},
     queue::{Crowd, Full, Message, Receiver, Sender},
@@ -181,6 +182,8 @@ pub struct NetworkThread<S> {
     pub goodbye: Duration,
     /// What the last engine has left.
     pub before: Before,
+    /// Those that have called before the engine began.
+    pub early: Vec<Early>,
     /// Whether there is one yet. Without it, nobody knows which phones there are.
     pub has_site: bool,
     pub disk: Disk,
@@ -213,6 +216,9 @@ impl<S: Signalling> NetworkThread<S> {
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
         let before = mem::take(&mut self.before);
         self.take_up(before);
+        for (remote, packet) in mem::take(&mut self.early) {
+            self.received(remote, &packet);
+        }
         while !self.orders.is_over() && !self.has_come(end) {
             pulse.beat();
             let next = self.signalling.next_due().into_iter().chain(end).min();
@@ -381,9 +387,7 @@ impl<S: Signalling> NetworkThread<S> {
             self.look_at_the_crowd();
             match self.socket.try_recv_from(bytes) {
                 Ok((length, remote)) => {
-                    let path = Path::Udp { socket: 0, remote };
-                    let packet = bytes.get(..length).unwrap_or_default();
-                    self.step(|signalling, now, out| signalling.received(now, path, packet, out));
+                    self.received(remote, bytes.get(..length).unwrap_or_default());
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
                 Err(error) => {
@@ -395,6 +399,11 @@ impl<S: Signalling> NetworkThread<S> {
                 }
             }
         }
+    }
+
+    fn received(&mut self, remote: SocketAddr, packet: &[u8]) {
+        let path = Path::Udp { socket: 0, remote };
+        self.step(|signalling, now, out| signalling.received(now, path, packet, out));
     }
 
     /// Refused before anything is kept of them, new calls cost the least.
@@ -526,7 +535,7 @@ mod tests {
     use std::future::{pending, ready};
 
     use sip::Home;
-    use types::{ContactState, Dialled, Registration, Timestamp};
+    use types::{ContactState, Dialled, DigestSum, Registration, SipDigest, Timestamp, WayIn};
 
     use super::*;
     use crate::{
@@ -534,8 +543,10 @@ mod tests {
         files::made_up::MadeUp,
         kept::Kept,
         queue::queue,
-        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record, signed_in},
-        world::SystemRandom,
+        test_support::{
+            Diary, HERE, LANES, LONG, desk_phone_was_here, hear, leg, new_sip, phone, record,
+            signed_in,
+        },
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -688,6 +699,7 @@ mod tests {
             contact: "sip:phone@192.168.1.5".into(),
             address: ([192, 168, 1, 5], 5060).into(),
             seconds_left: 60,
+            signed_with: None,
         }
     }
 
@@ -706,7 +718,7 @@ mod tests {
         let from = [
             (Caller::Device(device(1)), [192, 168, 1, 5], true),
             (Caller::Device(device(1)), there, false),
-            (Caller::Stranger, there, false),
+            (Caller::Stranger(WayIn::LocalNetwork), there, false),
         ];
         from.map(|(by, address, is_at_home)| {
             let entry = Entry::Emergency {
@@ -775,6 +787,7 @@ mod tests {
             crowd,
             goodbye: Duration::from_millis(40),
             before: Before::default(),
+            early: Vec::new(),
             has_site: true,
             disk,
             state: State::default(),
@@ -858,6 +871,31 @@ mod tests {
             assert_eq!(told[0], Told::Restored(phones, homes));
             assert_eq!(*told.last().unwrap(), Told::Order(1));
         }
+    }
+
+    #[tokio::test]
+    async fn whoever_has_called_before_the_start_comes_before_all_others() {
+        let pulse = Pulse::default();
+        let (mut bench, orders) = bench(false).await;
+        bench.thread.before.places.homes = vec![home(1)];
+        let [(_other, there), (phone, remote)] = [phone(), phone()];
+        bench.thread.early = vec![(there, [b'x'; 3].into()), (there, [b'x'; 2].into())];
+        phone.send_to(b"x", bench.address).unwrap();
+        let answer = tokio::task::spawn_blocking(move || {
+            hear(&phone);
+            drop(orders);
+        });
+        let run = bench.thread.run(pending(), &pulse);
+        time::timeout(LONG, run).await.unwrap();
+        answer.await.unwrap();
+        let received = |remote, length| Told::Received(Path::Udp { socket: 0, remote }, length);
+        let expected = [
+            Told::Restored(0, 1),
+            received(there, 3),
+            received(there, 2),
+            received(remote, 1),
+        ];
+        assert_eq!(bench.told.take(), expected);
     }
 
     #[tokio::test]
@@ -988,7 +1026,7 @@ mod tests {
             bench.says(SignalEvent::Called {
                 leg: called,
                 record: record(),
-                from: Caller::Stranger,
+                from: Caller::Stranger(WayIn::LocalNetwork),
                 address: HERE.into(),
                 is_at_home: false,
                 dialled: Dialled::parse("000").unwrap(),
@@ -1177,9 +1215,7 @@ mod tests {
                 let pulse = Pulse::default();
                 tokio::join!(bench.thread.run(pending(), &pulse), calls);
             }
-            // A phone can have a new password since then, and must not ring where it was.
-            let phones = usize::from(!is_late);
-            assert_eq!(bench.told.take()[0], Told::Restored(phones, 3));
+            assert_eq!(bench.told.take()[0], Told::Restored(1, 3));
             let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
             assert_eq!(events[0], Input::Attempts(expected));
             assert_eq!(events.len(), if is_late { 1 } else { 2 });
@@ -1205,7 +1241,7 @@ mod tests {
         let comes = Told::Site(site.revision, ComesFrom::Disk);
         let order = Order::Site(site, ComesFrom::Disk, use_it);
         bench.thread.carry_out(order);
-        assert_eq!(bench.told.take(), [comes, Told::Restored(0, 1)]);
+        assert_eq!(bench.told.take(), [comes, Told::Restored(1, 1)]);
         assert_eq!(bench.events.next(), Some(Input::Attempts(expected)));
     }
 
@@ -1218,27 +1254,27 @@ mod tests {
             groups: Vec::new(),
             ..crate::test_support::site()
         };
-        let settings = sip::Settings {
-            office: SocketAddr::from((HERE, 5060)),
-            public: None,
-            local: vec!["192.168.1.0/24".parse().unwrap()],
-            emergency_without_sign_in: true,
-        };
-        let (site, random) = (crate::test_support::site(), SystemRandom::new().unwrap());
-        let mut sip = Sip::new(settings, Arc::new(site), Box::new(random));
+        let mut sip = new_sip(Arc::new(crate::test_support::site()));
         let (now, mut out) = (Clock::start().now(), Out::default());
         let [there, at_home] = [[192, 168, 1, 5], [192, 168, 1, 9]].map(IpAddr::from);
         let kept = Places {
-            phones: vec![Registration {
-                device: phone.clone(),
-                ..was_here(1)
-            }],
+            phones: vec![desk_phone_was_here()],
             homes: vec![Home {
                 device: phone.clone(),
                 address: at_home,
                 missing: Duration::from_secs(7),
             }],
         };
+        // The places are of an engine that did not write down with which password, or the phone has
+        // another one by now.
+        let digest = SipDigest::parse(&"0".repeat(32)).unwrap();
+        for signed_with in [None, Some(DigestSum::of(&digest))] {
+            let mut others = kept.clone();
+            others.phones[0].signed_with = signed_with;
+            Signalling::restore(&mut sip, now, others.clone(), &mut out);
+            others.phones.clear();
+            assert_eq!(sip.places(now), others);
+        }
         Signalling::restore(&mut sip, now, kept.clone(), &mut out);
         assert_eq!(sip.places(now), kept);
         for (from, stays) in [(ComesFrom::Disk, true), (ComesFrom::Server, false)] {
