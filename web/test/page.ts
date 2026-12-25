@@ -159,7 +159,11 @@ export class Refused {
 /** The network is down, or the answer is lost on its way. */
 export const NO_ANSWER = new Refused(0, "");
 
-type Answer = (body: Record<string, unknown>, headers: Record<string, string>) => unknown;
+type Answer = (
+  body: Record<string, unknown>,
+  headers: Record<string, string>,
+  query?: URLSearchParams,
+) => unknown;
 
 /** One for each route, such as "GET session". A test changes what it is about. */
 export type Server = Record<string, Answer>;
@@ -237,7 +241,7 @@ export class Page {
 
   async #fetch(address: string, init: RequestInit): Promise<Response> {
     const method = init.method ?? "GET";
-    const path = address.replace("/api/v1/", "").replace(/\?.*/, "");
+    const [path = "", query] = address.replace("/api/v1/", "").split("?");
     const what = `${method} ${path}`;
     if (method !== "GET") this.changes.push(what);
     const answer = this.#server[what];
@@ -245,10 +249,12 @@ export class Page {
     const body = await answer(
       typeof init.body === "string" ? JSON.parse(init.body) : {},
       (init.headers ?? {}) as Record<string, string>,
+      new URLSearchParams(query),
     );
     init.signal?.throwIfAborted();
     if (body === NO_ANSWER) throw new TypeError("no network");
     if (body instanceof Refused) return refuse(body);
+    if (body instanceof Response) return body;
     if (body instanceof Blob) return new Response(body);
     return body === undefined ? new Response(null, { status: 204 }) : Response.json(body);
   }

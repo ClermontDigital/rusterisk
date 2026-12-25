@@ -4,7 +4,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use ::types::DeviceId;
+use ::types::{DeviceId, limits::SECOND_PLACES_TOLD};
 use rusterisk_server::server::Ended;
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
@@ -366,13 +366,61 @@ async fn the_status_names_removed_phones_that_work_again() {
     let named = json!([{"username": stolen, "extension": "102"}]);
     until(async || removed().await == named).await;
     // Where a phone is signed in from can be where somebody lives.
-    let address = &fake_engine::phone(&phone).address.to_string();
+    let address = &fake_engine::phone(&phone).address.ip().to_string();
     let status = test.admin("GET", "/api/v1/status", Value::Null).await;
     assert!(!status.body.contains(address), "{}", status.body);
     let stored = fs::read(test.path("data/rusterisk.db")).unwrap();
     assert!(!String::from_utf8_lossy(&stored).contains(address));
     test.engine.stop();
     until(async || removed().await == Value::Null).await;
+}
+
+/// Then two phones may have one password.
+#[tokio::test]
+async fn the_status_names_phones_that_sign_in_from_two_places() {
+    let test = TestServer::with(|config| {
+        config.timing.engine.ask_every = Duration::from_millis(20);
+    })
+    .await;
+    let mut phones = Vec::new();
+    for number in ["101", "102", "103"] {
+        let username = test.create(number).await["device"]["username"].clone();
+        phones.push(DeviceId::parse(username.as_str().unwrap()).unwrap());
+    }
+    let places = async || {
+        let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+        status.json()["second_places"].clone()
+    };
+    until(async || places().await == json!([])).await;
+    // The first one has one place, and the last one is not in the database.
+    phones.push(DeviceId::parse("dffffffffffffffff").unwrap());
+    let mut signed_in: Vec<_> = phones.iter().map(fake_engine::phone).collect();
+    for phone in &mut signed_in[1..] {
+        phone.also_at = "2001:db8::7".parse().ok();
+    }
+    // In the order of the engine.
+    signed_in.reverse();
+    let one = signed_in[1].clone();
+    test.engine.has_phones(signed_in);
+    let named = [("103", &phones[2]), ("102", &phones[1])].map(|(extension, username)| {
+        json!({
+            "username": username.as_str(),
+            "extension": extension,
+            "address": "203.0.113.9",
+            "also_at": "2001:db8::7",
+        })
+    });
+    let named = json!(named);
+    until(async || places().await == named).await;
+    // No engine should say more.
+    test.engine.has_phones(vec![one; SECOND_PLACES_TOLD + 1]);
+    let count = async || places().await.as_array().map(Vec::len);
+    until(async || count().await == Some(SECOND_PLACES_TOLD)).await;
+    // Where a phone is can be where somebody lives.
+    let stored = fs::read(test.path("data/rusterisk.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&stored).contains("2001:db8::7"));
+    test.engine.stop();
+    until(async || places().await == Value::Null).await;
 }
 
 #[tokio::test]

@@ -71,6 +71,8 @@ impl Program {
         TcpStream::connect(self.addr).await.unwrap()
     }
 
+    /// For the measurement in `weight.rs`.
+    #[cfg(target_os = "linux")]
     pub fn id(&self) -> u32 {
         self.child.id()
     }

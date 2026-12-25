@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import type { Device, Extension, SessionState, Status } from "../src/api.ts";
+import type { AuditEntry, Device, Extension, SessionState, Status } from "../src/api.ts";
 import {
   ANNA,
   FINE,
@@ -445,6 +445,92 @@ test("newer activity does not leave a gap above older entries", async () => {
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(asked, 2);
   assert.ok(page.says("extension 104"));
+  assert.ok(page.says("newer activity does not appear here by itself"));
+  await page.click("Show the newest");
+  await page.sees("extension 110");
+  assert.ok(!page.says("extension 101"), "there would be a gap");
+  assert.ok(!page.says("does not appear here by itself"));
+  await focusOn("H1");
+  // From now on it does so again.
+  newest = 112;
+  page.comeBack();
+  await page.sees("extension 112");
+});
+
+test("older entries that come after the list has begun again leave no gap", async () => {
+  const entry = (id: number): AuditEntry => ({
+    id,
+    at: "2026-01-31T09:30:00Z",
+    refused: false,
+    action: "delete_extension",
+    who: { kind: "account", name: "anna" },
+    extension: String(id),
+    address: null,
+    device: null,
+    account: null,
+    number: null,
+    call: null,
+  });
+  let newest = 110;
+  let asked = 0;
+  let slow: "newest" | "older" | null = null;
+  let answers = held(() => null);
+  const page = open(
+    "/activity",
+    server({
+      "GET audit": async (_body, _headers, query) => {
+        asked += 1;
+        const before = query?.get("before") ?? null;
+        const top = before === null ? newest : Number(before) - 1;
+        if (slow === (before === null ? "newest" : "older")) await answers.answer({}, {});
+        return { entries: [entry(top), entry(top - 1)], more: true };
+      },
+    }),
+  );
+  const shown = () =>
+    [...document.querySelectorAll(".activity li")]
+      .map((li) => /xtension (\d+)/.exec(words(li))?.[1])
+      .join();
+  const arrives = async () => {
+    answers.release();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  };
+  await until("the newest", () => shown() === "110,109");
+  await page.click("Show older activity");
+  await until("older ones", () => shown() === "110,109,108,107");
+
+  // The person goes back while more are on their way.
+  slow = "older";
+  await page.click("Show older activity");
+  await until("it is asking", () => asked === 3);
+  await page.click("Show the newest");
+  await until("the newest again", () => shown() === "110,109");
+  await arrives();
+  assert.equal(shown(), "110,109");
+
+  // Something new comes first.
+  answers = held(() => null);
+  asked = 0;
+  await page.click("Show older activity");
+  await until("it is asking again", () => asked === 1);
+  newest = 112;
+  page.comeBack();
+  await until("what is new", () => shown() === "112,111");
+  await arrives();
+  assert.equal(shown(), "112,111");
+
+  // Something new comes last.
+  answers = held(() => null);
+  asked = 0;
+  slow = "newest";
+  newest = 114;
+  page.comeBack();
+  await until("it looks for it", () => asked === 1);
+  await page.click("Show older activity");
+  await until("older ones again", () => shown() === "112,111,110,109");
+  await arrives();
+  await until("only what is new", () => shown() === "114,113");
+  assert.ok(!page.has("Show the newest"));
 });
 
 test("this tab notices when another one signed in as someone else, or out", async () => {
@@ -651,11 +737,233 @@ test("only what says that a change is in use goes when a notice comes", async ()
       await page.sees(DONE);
       if (applied) status = { ...FINE, journal: "failing" };
       await page.later();
-      await page.sees(applied ? "The page Activity may miss" : "Changes are waiting");
+      await page.sees(applied ? "The page Activity may miss" : "do not work yet");
       if (applied) await until(`the message of ${change} has gone`, () => !page.says(DONE));
       else assert.ok(page.says(DONE), `what ${change} says is still true`);
     }
   }
+});
+
+test("a call from before midnight is under its own day, and each day is there once", async () => {
+  /** By the clock of this computer, as the page counts the days. */
+  const at = (day: number, hour: number, minute: number) =>
+    new Date(2026, 0, day, hour, minute).toISOString();
+  const entry = (id: number, written: string, call: AuditEntry["call"] = null): AuditEntry => ({
+    id,
+    at: written,
+    refused: false,
+    action: call === null ? "delete_extension" : "emergency_call_failed",
+    who: call === null ? { kind: "account", name: "anna" } : { kind: "device", name: "d1" },
+    address: null,
+    extension: String(100 + id),
+    device: call === null ? null : "d1",
+    account: null,
+    number: call === null ? null : "000",
+    call,
+  });
+  const waited = { at: at(30, 23, 58), more: 6, more_tried: 0 };
+  // The newest one is that call, and what follows is from after midnight.
+  const first = [entry(9, at(31, 0, 5), waited), entry(8, at(31, 0, 2)), entry(7, at(31, 0, 1))];
+  const second = [entry(6, at(30, 23, 59)), entry(5, at(30, 9, 0)), entry(4, at(29, 9, 0))];
+  let asked = 0;
+  const page = open(
+    "/activity",
+    server({
+      "GET audit": () => {
+        asked += 1;
+        return asked === 1 ? { entries: first, more: true } : { entries: second, more: false };
+      },
+    }),
+  );
+  await page.sees("6 more calls from this phone have no entry of their own.");
+  /** The extensions under each day. */
+  const days = () =>
+    [...document.querySelectorAll(".day")].map((day) =>
+      [...day.querySelectorAll("li")].map((li) => /xtension (\d+)/.exec(words(li))?.[1]),
+    );
+  assert.deepEqual(days(), [["108", "107"], ["109"]]);
+  assert.equal(document.querySelectorAll(".day time")[2]?.getAttribute("datetime"), waited.at);
+  await page.click("Show older activity");
+  await page.sees("extension 104");
+  assert.deepEqual(days(), [["108", "107"], ["109", "106", "105"], ["104"]]);
+  const headings = [...document.querySelectorAll(".day h2")].map((title) => words(title));
+  assert.equal(new Set(headings).size, 3, headings.join());
+});
+
+test("a call whose time puts it far down is named above the list", async () => {
+  const at = (day: number) => new Date(2026, 0, day, 12).toISOString();
+  const entry = (id: number, time: string, isCall: boolean): AuditEntry => ({
+    id,
+    at: time,
+    refused: false,
+    action: isCall ? "emergency_call_failed" : "delete_extension",
+    who: isCall ? { kind: "device", name: "d1" } : { kind: "account", name: "anna" },
+    address: null,
+    extension: "101",
+    device: isCall ? "d1" : null,
+    account: null,
+    number: isCall ? "000" : null,
+    call: isCall ? { at: time, more: 0, more_tried: 0 } : null,
+  });
+  const ONE = "1 call to an emergency number was saved later than its place in this list shows.";
+  const THREE =
+    "3 calls to emergency numbers were saved later than their places in this list show.";
+  const openWith = (entries: AuditEntry[]) =>
+    open("/activity", server({ "GET audit": () => ({ entries, more: false }) }));
+  let page = openWith([entry(2, at(31), true), entry(1, at(20), false)]);
+  await page.sees("called 000");
+  assert.ok(!page.says("saved later"), "it is at the top");
+
+  page = openWith([entry(2, at(20), true), entry(1, at(31), false)]);
+  await page.sees(ONE);
+  /** The names of the days, from the top. */
+  const days = () => [...document.querySelectorAll(".day h2")].map((title) => words(title));
+  const WHY = "came late, or a clock was wrong.";
+  assert.ok(page.says(`${ONE} Look under ${days()[1]}. Either it ${WHY}`));
+
+  const calls = [entry(4, at(20), true), entry(3, at(20), true), entry(2, at(10), true)];
+  page = openWith([...calls, entry(1, at(31), false)]);
+  await page.sees(THREE);
+  assert.ok(page.says(`${THREE} Look under ${days()[1]} and ${days()[2]}. Either they ${WHY}`));
+
+  const marked = { ...entry(2, at(31), true), clock_wrong: true };
+  page = openWith([entry(3, at(20), false), marked, entry(1, at(31), false)]);
+  await page.sees(`${ONE} Look under “Time not known”. Either it ${WHY}`);
+});
+
+test("what has a time that cannot be right stays where the record has it", async () => {
+  const entry = (id: number, at: string, clock_wrong = false): AuditEntry => ({
+    id,
+    at,
+    clock_wrong,
+    refused: false,
+    action: "delete_extension",
+    who: { kind: "account", name: "anna" },
+    address: null,
+    extension: String(100 + id),
+    device: null,
+    account: null,
+    number: null,
+    call: null,
+  });
+  /** What stands under each day, and "?" before it when that has no time. */
+  const days = async (...entries: AuditEntry[]) => {
+    const page = open("/activity", server({ "GET audit": () => ({ entries, more: false }) }));
+    await page.sees("extension 101");
+    assert.ok(page.says("If it was wrong, an entry can stand under another day."));
+    return [...document.querySelectorAll(".day")].map((day) => {
+      const isUnknown = words(day.querySelector("h2")) === "Time not known";
+      const all = [...day.querySelectorAll("li")];
+      assert.equal(day.querySelectorAll("time").length, isUnknown ? 0 : all.length);
+      const ids = all.map((li) => /xtension 10(\d)/.exec(words(li))?.[1]);
+      return `${isUnknown ? "?" : ""}${ids.join()}`;
+    });
+  };
+  const AHEAD = "2031-03-03T09:30:00Z";
+  const JANUARY_31 = "2026-01-31T09:30:00Z";
+  const JANUARY_29 = "2026-01-29T09:30:00Z";
+  assert.deepEqual(
+    await days(
+      entry(6, JANUARY_31),
+      entry(5, AHEAD, true),
+      entry(4, "2031-03-05T09:30:00Z", true),
+      entry(3, JANUARY_31),
+      entry(2, JANUARY_29),
+      entry(1, AHEAD, true),
+    ),
+    ["6,3", "?5,4", "2", "?1"],
+  );
+  // The clock has fallen back, so all that was there before is later than now.
+  const FALLEN = "2020-01-01T00:01:00Z";
+  assert.deepEqual(
+    await days(entry(3, FALLEN), entry(2, JANUARY_31, true), entry(1, JANUARY_29, true)),
+    ["3", "?2,1"],
+  );
+  // Nothing was written down after it.
+  assert.deepEqual(await days(entry(2, AHEAD, true), entry(1, JANUARY_31)), ["?2", "1"]);
+});
+
+test("the page Activity can show only the calls to emergency numbers", async () => {
+  const isCall = (id: number) => [5, 3, 2].includes(id);
+  const entry = (id: number): AuditEntry => ({
+    id,
+    at: "2026-01-31T09:30:00Z",
+    refused: false,
+    action: isCall(id) ? "emergency_call_failed" : "delete_extension",
+    who: isCall(id) ? { kind: "device", name: "d1" } : { kind: "account", name: "anna" },
+    address: null,
+    extension: String(100 + id),
+    device: isCall(id) ? "d1" : null,
+    account: null,
+    number: isCall(id) ? "000" : null,
+    call: null,
+  });
+  const asked: string[] = [];
+  const filtered = held(() => null);
+  const page = open(
+    "/activity",
+    server({
+      "GET audit": async (_body, _headers, query) => {
+        asked.push(String(query));
+        const isOnly = query?.get("only") === "emergencies";
+        if (isOnly) await filtered.answer({}, {});
+        const before = Number(query?.get("before") ?? 7);
+        const all = [6, 5, 4, 3, 2, 1].filter((id) => id < before && (!isOnly || isCall(id)));
+        return { entries: all.slice(0, 2).map(entry), more: all.length > 2 };
+      },
+    }),
+  );
+  /** The extensions that are named, in this order. */
+  const shown = () =>
+    [...document.querySelectorAll(".activity li")]
+      .map((li) => /xtension (\d+)/.exec(words(li))?.[1])
+      .join();
+  await until("the newest", () => shown() === "106,105");
+  await page.click("Show older activity");
+  await until("older ones", () => shown() === "106,105,104,103");
+
+  const only = page.field("Show only calls to emergency numbers");
+  only.click();
+  await until("nothing is left of what else has happened", () => shown() === "");
+  assert.ok(!page.says("There is no entry"), "that is not known yet");
+  filtered.release();
+  await until("the newest calls", () => shown() === "105,103");
+  await page.click("Show older activity");
+  await until("older calls", () => shown() === "105,103,102");
+  assert.ok(!page.has("Show older activity"));
+  only.click();
+  await until("everything again", () => shown() === "106,105");
+  const calls = ["only=emergencies", "only=emergencies&before=3"];
+  assert.deepEqual(asked, ["", "before=5", ...calls, ""]);
+});
+
+test("without an entry, the page Activity does not say that nobody called", async () => {
+  const page = open("/activity", server({}));
+  await page.sees("Nothing has happened yet.");
+  page.field("Show only calls to emergency numbers").click();
+  await page.sees("There is no entry about a call to an emergency number.");
+  assert.ok(!page.says("Nothing has happened yet."));
+  assert.ok(page.says("so a missing entry does not prove that nobody called."));
+});
+
+test("the page says that a call can be missing in the record", async () => {
+  const page = open("/activity", server({}));
+  await page.sees("so a missing entry does not prove that nobody called.");
+  const more = document.querySelector("details");
+  assert.doesNotMatch(words(more), /does not prove/, "that is there before anybody opens it");
+  const text = words(more);
+  assert.match(text, /^Which calls can be missing/);
+  // The numbers are those of the call engine and of the server.
+  const source = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const limits = source("crates/types/src/limits.rs");
+  assert.match(text, /from the 21st call of a phone within ten minutes/);
+  assert.match(limits, /RECORD_WHOLE_OF_DEVICE: usize = 20;/);
+  assert.match(limits, /RECORD_WITHIN: Duration = Duration::from_secs\(10 \* 60\);/);
+  // The longest wait is this one twice.
+  assert.match(text, /some calls from the last 20 minutes can be missing/);
+  assert.match(limits, /RECORD_SELDOM: Duration = Duration::from_secs\(10 \* 60\);/);
+  assert.match(text, /The newest 1,000 entries about emergency numbers are kept/);
+  assert.match(source("server/src/db/audit.rs"), /\bemergencies: 1_000,/);
 });
 
 test("every right password with a wrong code is an entry of its own", async () => {

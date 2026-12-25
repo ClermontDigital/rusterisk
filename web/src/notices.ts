@@ -22,8 +22,14 @@ export interface Notice {
   text: string;
   /** What it is about, when that can be more than one. */
   items?: string[];
+  /** Whether the items change so often that nobody wants to hear each change. */
+  areRestless?: boolean;
   /** Whether it has the button that gives the call engine the last change again. */
   canTryAgain?: boolean;
+  /** Whether it is about help in an emergency. Nothing else is as bright, and it never folds. */
+  isAboutHelp?: boolean;
+  /** Whether it never folds for another reason. */
+  isUrgent?: boolean;
 }
 
 const WAKING = [
@@ -67,8 +73,8 @@ export function mobilePlatforms(extensions: Extension[]): Set<Platform> {
   return new Set(platforms.filter((platform) => platform !== null));
 }
 
-/** Said in front of what is only known from before. */
-const BEFORE = "This was so when the server last answered, and may have changed.";
+/** Said once, in the first notice, about all others. Their titles alone would say it as a fact. */
+const BEFORE = "What stands below was so when the server last answered, and may have changed.";
 
 /**
  * `answers` is false when the server itself did not answer the last time, and `status` is then the
@@ -90,6 +96,7 @@ export function notices(
   }
   serious.push(...waiting(known, removals, zone));
   if (!answers) {
+    const others = serious.length === 0 ? "" : ` ${BEFORE}`;
     return [
       {
         id: "server",
@@ -98,13 +105,9 @@ export function notices(
         text:
           `${CANNOT_TELL} Changes may not be possible until this is over. This page keeps ` +
           "trying. If it goes on, check your network connection, and ask whoever runs the server " +
-          "to check that it is running and to look at its log.",
+          `to check that it is running and to look at its log.${others}`,
       },
-      ...serious.map((notice) => ({
-        ...notice,
-        text: `${BEFORE} ${notice.text}`,
-        canTryAgain: false,
-      })),
+      ...serious.map((notice) => ({ ...notice, canTryAgain: false })),
     ];
   }
   if (known === null) return status === null ? serious : [UNREADABLE, ...serious];
@@ -115,6 +118,7 @@ export function notices(
     ...settings(known),
     ...waking(known, paired),
     ...voicemail(known),
+    ...secondPlaces(known),
   ];
 }
 
@@ -138,6 +142,7 @@ function otherOffice({ emergency }: Status): Notice[] {
         `No phone line of ${offices.length === 1 ? "office" : "offices"} ${names} answers. Calls ` +
         "to emergency services from there go out on a line of another office, and show its " +
         "address. Whoever calls has to say where they are.",
+      isAboutHelp: true,
     },
   ];
 }
@@ -162,6 +167,7 @@ function stillSignedIn(status: Status): Notice[] {
           ? `The phone ${username}. It is not known any more whose it was`
           : `Extension ${extension}: the phone ${username}`,
       ),
+      isUrgent: true,
     },
   ];
 }
@@ -303,7 +309,10 @@ function olderCopy({ older_copy: older }: Status, zone?: string): Notice[] {
   ];
 }
 
-/** The engine knows best what it means, so these are its own words. */
+/**
+ * The engine knows best what it means, so these are its own words. One of them can be that no phone
+ * can call for help, and the title does not say so.
+ */
 function warnings({ engine_status: said }: Status): Notice[] {
   if (said === null || said.warnings.length === 0) return [];
   return [
@@ -312,6 +321,7 @@ function warnings({ engine_status: said }: Status): Notice[] {
       title: "The call engine warns",
       text: "Ask whoever runs the server to look at the log of the call engine.",
       items: said.warnings,
+      isUrgent: true,
     },
   ];
 }
@@ -375,10 +385,11 @@ function waiting(status: Status | null, removals: Removal[], zone?: string): Not
   return [
     {
       id: "pending",
-      title: since === null ? "Changes are waiting" : `Changes are waiting since ${since}`,
+      title:
+        since === null ? "Some changes do not work yet" : `Changes since ${since} do not work yet`,
       text:
-        "They are saved, but do not work yet, so a phone that was removed may still be able to " +
-        `sign in. ${why(status)}`,
+        "They are saved, but the call engine does not use them yet, so a phone that was removed " +
+        `may still be able to sign in. ${why(status)}`,
     },
   ];
 }
@@ -582,4 +593,49 @@ function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice
     });
   }
   return list;
+}
+
+/** The engine names no more than this at a time, so there can be others. */
+const MOST_SECOND_PLACES = 20;
+
+/**
+ * A hint, because only the office can know the other phone. The words and their order stay the same
+ * while the two addresses change places, or a screen reader would read all of it again each time.
+ */
+function secondPlaces({ second_places: places }: Status): Notice[] {
+  const all = [...(places ?? [])].sort(
+    (a, b) => Number(a.extension) - Number(b.extension) || (a.username < b.username ? -1 : 1),
+  );
+  if (all.length === 0) return [];
+  // The status has no more than that. If it ever has, they must not fill the page.
+  const phones = all.slice(0, MOST_SECOND_PLACES);
+  const between = new Map<string, string[]>();
+  for (const { username, extension, address, also_at } of phones) {
+    const both = `the network addresses ${sentenceList([address, also_at].sort())}`;
+    between.set(both, [...(between.get(both) ?? []), `${username} of extension ${extension}`]);
+  }
+  const items = [...between].map(([both, names]) =>
+    names.length === 1
+      ? `The phone ${sentenceList(names)}, from ${both}`
+      : `${names.length} phones, all from ${both}: ${sentenceList(names)}`,
+  );
+  if (all.length > phones.length) items.push(`${all.length - phones.length} more`);
+  const atLeast = all.length < MOST_SECOND_PLACES ? "" : "At least ";
+  return [
+    {
+      id: "second-places",
+      title:
+        all.length === 1
+          ? "A desk phone signs in from two places. Are both yours?"
+          : `${atLeast}${all.length} desk phones sign in from two places. Are they all yours?`,
+      text:
+        "A password in two phones lets only one of them ring at a time. If both are yours, add a " +
+        "desk phone for one of them, and enter the new username and password in it. This notice " +
+        "then goes away after a day. If you do not know the other phone, somebody else can make " +
+        "and take calls with your extension. Add a desk phone to it, enter the new username and " +
+        "password in your phone, and then remove the one with the username that is named here.",
+      items,
+      areRestless: true,
+    },
+  ];
 }

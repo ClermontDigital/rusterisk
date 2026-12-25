@@ -1,12 +1,82 @@
 // The audit record in plain words.
 
-import type { AuditEntry } from "./api.ts";
+import type { AuditEntry, EmergencyCall } from "./api.ts";
+import { dateAndTime, day, startOfDay } from "./time.ts";
 
 export type Kind = "change" | "refused" | "emergency";
 
 export interface Line {
   kind: Kind;
   text: string;
+  /** What else there is to know, in whole sentences. */
+  notes: string[];
+}
+
+/** When it happened, as far as anybody knows. */
+export function timeOf({ at, call }: AuditEntry): string {
+  return call?.at ?? at;
+}
+
+/** What stands above the entries with a wrong time, in place of a day. */
+export const NO_TIME = "Time not known";
+
+export interface Day {
+  key: string;
+  name: string;
+  entries: AuditEntry[];
+}
+
+/**
+ * Each day once, the newest first. A call from just before midnight can be written down after it.
+ * Within a day everything stays in the order of the record.
+ *
+ * What has a wrong time comes right below the day of what was written down after it. If it were at
+ * the top, a clock that falls back would put all that is old above a new call for help.
+ */
+export function byDay(entries: AuditEntry[]): Day[] {
+  const now = Date.now();
+  const days = new Map<number, { name: string; entries: AuditEntry[]; below: AuditEntry[] }>();
+  const first: AuditEntry[] = [];
+  let below = first;
+  for (const entry of entries) {
+    if (entry.clock_wrong) {
+      below.push(entry);
+      continue;
+    }
+    const at = timeOf(entry);
+    const start = startOfDay(Date.parse(at));
+    let one = days.get(start);
+    if (one === undefined) {
+      one = { name: day(at, now), entries: [], below: [] };
+      days.set(start, one);
+    }
+    one.entries.push(entry);
+    below = one.below;
+  }
+  const sorted = [...days].sort(([a], [b]) => b - a);
+  const all = sorted.flatMap(([start, one]) => [
+    { key: `${start}`, name: one.name, entries: one.entries },
+    { key: `below ${start}`, name: NO_TIME, entries: one.below },
+  ]);
+  all.unshift({ key: "first", name: NO_TIME, entries: first });
+  return all.filter((one) => one.entries.length > 0);
+}
+
+/**
+ * Each call to an emergency number that stands below something that was written down before it, and
+ * the name of the day that it stands under.
+ */
+export function outOfPlace(days: Day[]): { id: number; under: string }[] {
+  const calls: { id: number; under: string }[] = [];
+  let oldest = Number.POSITIVE_INFINITY;
+  for (const { name, entries } of days) {
+    for (const entry of entries) {
+      const isCall = describe(entry).kind === "emergency";
+      if (isCall && entry.id > oldest) calls.push({ id: entry.id, under: name });
+      oldest = Math.min(oldest, entry.id);
+    }
+  }
+  return calls;
 }
 
 function who({ who }: AuditEntry): string {
@@ -32,9 +102,19 @@ function who({ who }: AuditEntry): string {
 
 /** Every entry can be read on its own, so nothing here depends on the one before it. */
 export function describe(entry: AuditEntry): Line {
-  if (entry.refused) return { kind: "refused", text: refusal(entry) };
-  if (entry.action.startsWith("emergency_")) return { kind: "emergency", text: emergency(entry) };
-  return { kind: "change", text: change(entry) };
+  const notes = entry.clock_wrong ? [withoutTime(entry)] : [];
+  if (entry.refused) return { kind: "refused", text: refusal(entry), notes };
+  if (entry.action.startsWith("emergency_")) {
+    return { kind: "emergency", text: emergency(entry), notes: [...notes, ...aboutCall(entry)] };
+  }
+  return { kind: "change", text: change(entry), notes };
+}
+
+function withoutTime(entry: AuditEntry): string {
+  return (
+    "It is not known when this was, because the clock was wrong then or is wrong now. The clock " +
+    `said ${dateAndTime(timeOf(entry))}.`
+  );
 }
 
 function change(entry: AuditEntry): string {
@@ -134,25 +214,76 @@ function refusal(entry: AuditEntry): string {
   }
 }
 
+function caller({ who, extension, device }: AuditEntry): string {
+  const name = extension ? `extension ${extension}` : device ? `the phone ${device}` : null;
+  if (name === null) return "An unknown phone";
+  // Without a sign-in nobody has proved the name, and it can be that of somebody else.
+  if (who.kind !== "device") return `Somebody who gave the name of ${name}`;
+  return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+}
+
 function emergency(entry: AuditEntry): string {
-  const from = entry.extension
-    ? `Extension ${entry.extension}`
-    : entry.device
-      ? `The phone ${entry.device}`
-      : "An unknown phone";
+  const from = caller(entry);
   const number = entry.number ?? "an emergency number";
   switch (entry.action) {
     case "emergency_call":
-      return `${from} called ${number}, and the call connected`;
+      return `${from} called ${number}, and the call was answered`;
     case "emergency_call_tried":
       return (
-        `${from} called ${number}. A phone line was tried. If it answered, another entry says ` +
-        "so. Without one, the call did not connect"
+        `${from} called ${number}. A phone line was tried. If it was answered, another entry ` +
+        "says so, or an entry counts it. Without either, it is not known here if it was answered"
       );
     case "emergency_call_failed":
-      return `${from} called ${number}. There was no phone line to try, so the call did not connect`;
+      return (
+        `${from} called ${number}. No phone line was tried, so the call did not reach emergency ` +
+        "services"
+      );
+    case "emergency_call_unread":
+      return (
+        "Somebody called an emergency number. The server could not read who it was, or whether " +
+        "the call was answered"
+      );
     default:
-      // Such as one that the server itself could not read.
-      return `${from} called ${number}. It is not known here if the call connected`;
+      return `${from} called ${number}. It is not known here if the call was answered`;
   }
+}
+
+/** These say themselves whether somebody answered. Any other call can be one of those counted. */
+const SAYS_ITSELF = ["emergency_call", "emergency_call_failed"];
+
+function aboutCall({ action, call, clock_wrong, who }: AuditEntry): string[] {
+  const isOnePhone = who.kind === "device";
+  const connected = call?.more_connected ?? 0;
+  const list: string[] = [];
+  if (!call?.at && !clock_wrong) {
+    list.push("The time shown is when this was written down. The call can have been earlier.");
+  }
+  if (call && call.more > 0) list.push(withoutEntry(call, isOnePhone));
+  if (connected > 0) list.push(answered(connected, isOnePhone, !SAYS_ITSELF.includes(action)));
+  return list;
+}
+
+/** All phones that have not signed in are counted together, so these can be the calls of others. */
+function withoutEntry({ more, more_tried: tried }: EmergencyCall, isOnePhone: boolean): string {
+  if (more === 1) {
+    const whose = isOnePhone ? "this phone" : "a phone that has not signed in";
+    const line = tried === 0 ? "" : " A phone line was tried for it.";
+    return `1 more call from ${whose} has no entry of its own.${line}`;
+  }
+  const whose = isOnePhone ? "this phone" : "phones that have not signed in";
+  const lines = tried === 0 ? "" : ` For ${tried} of them a phone line was tried.`;
+  return `${more} more calls from ${whose} have no entry of their own.${lines}`;
+}
+
+/** What waited to be written down when the call engine broke down is missing, so "at least". */
+function answered(count: number, isOnePhone: boolean, canBeThis: boolean): string {
+  if (count === 1) {
+    const whose = isOnePhone ? "this phone" : "a phone that has not signed in";
+    const which = canBeThis ? " It can be this call or another one." : "";
+    return `At least 1 call from ${whose} was answered and has no entry that says so.${which}`;
+  }
+  const whose = isOnePhone ? "this phone" : "phones that have not signed in";
+  const which = canBeThis ? " This call can be one of them." : "";
+  const them = `At least ${count} calls from ${whose} were answered`;
+  return `${them} and have no entry that says so.${which}`;
 }

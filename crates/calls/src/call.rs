@@ -1,29 +1,25 @@
 //! One call, from the first message to the last.
 
-use std::{collections::BTreeSet, iter, mem, net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, iter, mem, time::Duration};
 
 use link::{Extension, Site, Target};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane, LegId,
-    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, limits,
+    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, Where,
+    limits,
 };
 
 use crate::{
     leg::{End, Leg, Office},
     plan::{OrdinaryPlan, Step},
     record::Record,
-    round::{Party, ROUND_TIME},
+    round::{Party, ROUND_TIME, THEIRS},
 };
 
 /// What every step gives back. `Err`: the call is over, and why. Then the exchange ends all its
 /// legs and writes it down.
 pub type Outcome = Result<(), Cause>;
 
-/// The offer in the first message of a phone that calls us.
-const THEIRS: OfferId = OfferId {
-    by: Side::Them,
-    n: 0,
-};
 /// The offer in our first message to a phone.
 const OURS: OfferId = OfferId { by: Side::Us, n: 0 };
 
@@ -33,7 +29,7 @@ pub struct Arrival {
     pub leg: LegId,
     pub record: RecordId,
     pub from: Caller,
-    pub address: IpAddr,
+    pub address: Where,
     pub is_at_home: bool,
     pub dialled: Dialled,
     pub shown: Option<Shown>,
@@ -133,8 +129,8 @@ impl Call {
     pub fn until(&self) -> Duration {
         match &self.first {
             Some(phone) if self.is_joined => {
-                let caller = self.caller.next_due(&phone.party);
-                let phone = phone.party.next_due(&self.caller);
+                let caller = self.caller.next_due(Some(&phone.party));
+                let phone = phone.party.next_due(Some(&self.caller));
                 caller
                     .into_iter()
                     .chain(phone)
@@ -304,7 +300,7 @@ impl Call {
     pub fn ours(&mut self, leg: LegId, id: OfferId, sdp: Sdp, office: &mut Office) -> Outcome {
         if self.is_joined {
             return self.round(leg, office, |party, other, office| {
-                party.ours(other, id, sdp, office);
+                party.ours(Some(other), id, sdp, office);
             });
         }
         if leg == self.caller.leg.id && id == THEIRS {
@@ -422,7 +418,11 @@ impl Call {
             a: leg,
             b: phone.party.leg.id,
         });
-        office.signal(SignalOrder::Answer { leg, sdp });
+        office.signal(SignalOrder::Answer {
+            leg,
+            shown: None,
+            sdp,
+        });
         if self.has_offered {
             phone.party.has_agreed(OURS, Some(THEIRS));
             self.caller.has_agreed(THEIRS, Some(OURS));
@@ -599,7 +599,7 @@ impl Call {
         if self.caller.is_silent() || party.is_silent() {
             return Err(Cause::NoCodec);
         }
-        while self.caller.go_on(party, office) | party.go_on(&self.caller, office) {}
+        while self.caller.go_on(Some(party), office) | party.go_on(Some(&self.caller), office) {}
         Ok(())
     }
 
