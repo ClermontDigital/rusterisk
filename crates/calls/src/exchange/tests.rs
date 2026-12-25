@@ -12,6 +12,7 @@ use types::{
 
 use super::*;
 
+mod called_back;
 mod calls_out;
 mod crowd;
 mod emergency;
@@ -209,6 +210,8 @@ struct Bench {
     asked: Vec<LegId>,
     /// What the journal says about uses of lines.
     uses: Vec<Entry>,
+    /// Whether signalling hears of each call to a phone that emergency services may be calling back.
+    expects_help: bool,
 }
 
 impl Bench {
@@ -230,6 +233,7 @@ impl Bench {
             answered: BTreeMap::new(),
             asked: Vec::new(),
             uses: Vec::new(),
+            expects_help: false,
         };
         assert_eq!(bench.wait(0), []);
         bench
