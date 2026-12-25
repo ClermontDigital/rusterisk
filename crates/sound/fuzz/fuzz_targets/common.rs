@@ -226,6 +226,21 @@ impl Stream {
         self.used.retain(|used| ours.wrapping_sub(*used) < 200);
     }
 
+    /// The same for a packet of a clip, which nobody has said.
+    pub fn check_clip(&mut self, heard: &[u8]) {
+        assert!(heard.len() <= SOUND_PACKET_BYTES, "it is too long");
+        assert_eq!(heard[0], 0x80, "only the plain header is ours");
+        self.is_ours(heard, 8);
+        let ours = number(heard);
+        if let Some((_, highest)) = self.highest {
+            assert_eq!(ours, highest.wrapping_add(1), "a clip has a gap");
+        }
+        self.speaker = None;
+        self.highest = Some((0, ours));
+        self.used.push(ours);
+        self.used.retain(|used| ours.wrapping_sub(*used) < 200);
+    }
+
     /// The same for a report, which is about this stream or about what the phone says.
     pub fn check_report(&mut self, report: &[u8]) {
         assert!(report.len() <= SOUND_PACKET_BYTES, "it is too long");

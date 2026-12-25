@@ -21,7 +21,6 @@ use crate::{
     db::{Caller, DbError, NewAuthenticator, Refusal, Session, SetUp, SetupFor},
     signin::{
         enrolment::{Enrolled, NewAccount, Purpose, Refused},
-        passwords::Place,
         throttle::Key,
         totp::TotpSecret,
     },
@@ -81,7 +80,7 @@ pub async fn start(
     };
     let password = Password::choose(&body.password, &name)?;
     let passwords = &state.checks()?.passwords;
-    let password_hash = passwords.hash(Place::Confirmation, &password).await?;
+    let password_hash = passwords.hash(&password).await?;
     let account = NewAccount {
         setup_code,
         id,

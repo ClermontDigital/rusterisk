@@ -374,6 +374,8 @@ pub const BROKEN_ROWS_TOLD: usize = 100;
 pub const DROPPED_SENDERS_TOLD: usize = 10;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
 pub const STRANGE_THINGS_TOLD: usize = 10;
+/// The server leaves out what is more than that.
+pub const WARNINGS_TOLD: usize = 20;
 
 // The machine.
 
@@ -472,7 +474,7 @@ mod tests {
         assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
         let later = RECORD_DAY.as_secs() / RECORD_SELDOM.as_secs();
         assert!(RECORD_A_DAY as u64 + later <= 350);
-        assert!(RECORD_WHOLE_OF_STRANGERS / RECORD_WHOLE_OF_ADDRESS >= 10);
+        const { assert!(RECORD_WHOLE_OF_STRANGERS / RECORD_WHOLE_OF_ADDRESS >= 10) };
     }
 
     #[test]
@@ -525,6 +527,7 @@ mod tests {
             "sound",
             &[
                 "AWAY_FROM_TIME",
+                "CATCH_UP",
                 "CLOCK",
                 "DESCRIPTION",
                 "EVERY",
@@ -533,9 +536,13 @@ mod tests {
                 "KNOWN_AFTER",
                 "LATE",
                 "LENGTHS",
+                "LOUDNESS",
                 "MISSING",
+                "NOTES",
                 "NUMBERS",
                 "RECEIVER_REPORT",
+                "RINGING_RHYTHM",
+                "RINGING_TONE",
                 "SECONDS_BEFORE_1970",
                 "SENDER_REPORT",
                 "SURE",

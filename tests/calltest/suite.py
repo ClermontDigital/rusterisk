@@ -7,7 +7,7 @@ summary    look at how the engine ended, print every result, and fail if any tes
 
 The suite "calls" has the engine alone, "server" has it with one that the
 tests play, "both" and "disks" have the real server, "hostile" sends messages that
-nobody should send, "faults" has an engine that breaks when someone dials *990 to *993, and
+nobody should send, "faults" has an engine that breaks when someone dials *990 to *995, and
 "stand-ins" has phones that others have written.
 """
 
