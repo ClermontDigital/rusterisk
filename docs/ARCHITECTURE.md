@@ -739,7 +739,7 @@ For everything that comes over TLS, so also for apps and browsers, the first one
 | A line without sign-in | The shown number at the public address, or `from_user` there if `shown_in` is not `From` | As above | The same |
 
 - **The provider's domain** is `domain`, or else `server`. **The name in From** is `from_user`, or else the sign-in name. A line without a sign-in has the shown number there if it has no `from_user`.
-- **`shown_in`** says where the provider looks for the number that we show: `From`, `AssertedIdentity` (`P-Asserted-Identity`), `RemotePartyId` (`Remote-Party-ID`), or `Nowhere`, when it always shows the main number.
+- **`shown_in`** says where the provider looks for the number that we show: `From`, `AssertedIdentity` (`P-Asserted-Identity`), `RemotePartyId` (`Remote-Party-ID`), or `Nowhere`, when it always shows the main number. The address with the number has the same host as the one in `From`.
 - **`sends`** says how numbers are written: `0733334444`, `733334444`, `61733334444`, or `+61733334444`. The first two have `0011` in front of a number overseas, and 13, 1300 and 1800 numbers stay as people dial them.
 - **`inside`** is for a line in our own network, such as an adapter in the office. It is told the office address, and every other line the public one. No part guesses that from an address. The `server` of such a line is always an address and never a name, and no other line can have a private one.
 - **`our_port`** stays the same as long as the line exists. Removing one line moves no other.

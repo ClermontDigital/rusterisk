@@ -551,6 +551,10 @@ impl Line {
                 false => self.engine.ip().to_string(),
             };
             expect("the host in From", from_host, &own_host)?;
+            for it in elsewhere.into_iter().flatten() {
+                let (_, at) = user_and_host(address(it))?;
+                expect("the host beside the number", at, &own_host)?;
+            }
             let sees = match (line.shown_in, elsewhere) {
                 (ShownIn::From, [None, None]) => from_user,
                 (ShownIn::Nowhere, [None, None]) => "",
