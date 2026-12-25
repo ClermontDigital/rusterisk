@@ -442,7 +442,7 @@ fn when_the_engine_ends_all_of_them_hear_the_last_words() {
 fn a_new_connection_of_an_app_takes_the_place_of_its_oldest() {
     let mut bench = Bench::new();
     let mut open: Vec<_> = (0..APP_CONNECTIONS_PER_KEY).map(|_| bench.app()).collect();
-    let (_, newest) = bench.app();
+    let (_stays, newest) = bench.app();
     let (mut oldest, connection) = open.remove(0);
     assert_eq!(bench.leaves(), (connection, false));
     assert_eq!(oldest.hears(), None);
@@ -530,5 +530,5 @@ fn the_usual_times_fit_together() {
     assert!(gone >= limits::CUT_OFF_FOR);
     assert!(TIMES.ends_within < crate::PATIENCE.longest_end);
     assert!(TIMES.leaves_within >= TIMES.ends_within);
-    assert!(WAITS_BYTES > SIP_BYTES_APP);
+    const _: () = assert!(WAITS_BYTES > SIP_BYTES_APP);
 }

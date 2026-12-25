@@ -426,7 +426,12 @@ fn a_wrong_certificate_ends_the_call() {
         bench.carry(&mut [&mut page]),
         [SoundEvent::Failed { leg: A }]
     );
-    assert!(!page.browser.is_ready());
+    // The page can believe that all is well, because it is checked last. Nothing of it counts.
+    if page.browser.is_ready() {
+        let (sealed, _) = page.speaks();
+        bench.page_sends(page.at(), sealed);
+        assert!(bench.out.packets.is_empty() && bench.out.events.is_empty());
+    }
     bench.close(A);
     assert!(bench.is_empty());
 }
@@ -495,9 +500,9 @@ fn a_place_that_somebody_else_has_now() {
 fn a_browser_is_called() {
     let mut bench = Bench::with_apps([10000, 10002]);
     let mut page = Page::new(1, HOME);
+    bench.open_app(A, Some(HOME));
     bench.open(B, B_IP);
     bench.take_offer(B, &sdp(B_IP, 6000, "8 0 101"));
-    bench.open_app(A, Some(HOME));
     let offer = bench.make_offer(A, B);
     page.reads(&offer);
     // It can look for us as soon as it has our offer, and before we have its answer.

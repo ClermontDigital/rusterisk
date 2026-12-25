@@ -632,8 +632,17 @@ impl Leg {
         let Some(cut_off) = self.cut_off.as_mut().filter(|it| it.until <= cx.now) else {
             return;
         };
-        if !std::mem::replace(&mut cut_off.is_over, true) && self.state == State::Ringing {
+        if std::mem::replace(&mut cut_off.is_over, true) {
+            return;
+        }
+        if self.state == State::Ringing {
             self.give_up_waiting(cx);
+        }
+        // A question that was on its way when the connection ended has its answer now.
+        let before = self.requests.len();
+        self.requests.retain(|sent| sent.method != Method::Options);
+        if self.requests.len() < before {
+            self.asked(Presence::Gone, cx);
         }
     }
 

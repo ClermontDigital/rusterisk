@@ -556,6 +556,12 @@ impl Exchange {
         let is_new = matches!(event, SignalEvent::Called { .. });
         let leg = event.leg().filter(|_| !is_new);
         if let Some(help) = leg.and_then(|leg| self.take_help(leg)) {
+            // A call for help is given to nobody else. That needs no look at the call, so whoever
+            // asks hears it also if the step breaks.
+            if let SignalEvent::Transfer { leg, .. } = &event {
+                let (leg, result) = (*leg, Err(Cause::NotAllowed));
+                out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
+            }
             return self.step_help(now, help, out, |help, office| help.signal(event, office));
         }
         self.look_at_pair(now, leg, out, |reach| reach.signal(&event, now));

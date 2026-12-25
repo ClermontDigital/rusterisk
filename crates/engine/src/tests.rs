@@ -342,7 +342,7 @@ fn everything_is_open_before_the_threads_start_and_the_network_is_the_last_one()
     let all = names(&work.threads);
     // The first two may wait for a disk.
     assert_eq!(all[..2], ["disk", "voicemail"]);
-    assert_eq!(all[2..], ["exchange", "link", "sound", "network"]);
+    assert_eq!(all[2..], ["exchange", "link", "sound", "apps", "network"]);
     assert_eq!(all[2..], WATCHED);
 
     let (ask, asked) = mpsc::channel(2);

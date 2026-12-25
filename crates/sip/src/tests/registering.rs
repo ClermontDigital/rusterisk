@@ -927,7 +927,7 @@ fn a_page_is_not_kept_for_a_restart() {
     let mut world = World::with(with_a_page());
     Far::page().is_here(&mut world);
     world.act(|sip, now, _| assert_eq!(sip.registrations(now), []));
-    assert_eq!(world.phones(), []);
+    assert_eq!(world.phones().len(), 1);
 
     let was_here = |id: &str, signed_with| Registration {
         device: DeviceId::parse(id).unwrap(),

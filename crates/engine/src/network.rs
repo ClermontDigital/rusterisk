@@ -1440,6 +1440,7 @@ mod tests {
             Told::Received(path, 20_000),
             Told::Received(path, 1),
             Told::Recovered(1, 1),
+            Told::Order(BROKEN_LEG),
             Told::Received(path, 2),
             Told::Received(path, 20),
             Told::Closed(1, false),

@@ -173,8 +173,9 @@ impl Bench {
 
     /// The exchange and the network both use what the server has sent.
     fn use_site(&self, expected: ComesFrom) -> Arc<Site> {
-        let Task::Site(site, from, use_it) = self.task() else {
-            panic!("not a site");
+        let task = self.task();
+        let Task::Site(site, from, use_it) = task else {
+            panic!("not a site: {task:?}");
         };
         assert_eq!(from, expected);
         for _ in 0..USERS_OF_A_SITE {
@@ -650,7 +651,7 @@ fn the_status_says_how_things_are() {
                 version: env!("CARGO_PKG_VERSION").into(),
                 revision,
                 saved: false,
-                takes_apps: false,
+                takes_apps: true,
                 takes_messages: false,
                 legs: 4,
                 emergency_legs: 2,
