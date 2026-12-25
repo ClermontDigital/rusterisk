@@ -518,6 +518,12 @@ fn what_waits_when_nobody_reads_is_not_much() {
             quiet = if down == before { quiet + 1 } else { 0 };
             thread::sleep(Duration::from_millis(200));
         }
+        // Which of the two it was, for whoever reads the numbers.
+        let ended_by = if quiet < 3 {
+            "for four seconds, which is less than is taken"
+        } else {
+            "until no more was taken"
+        };
         // And every place before the end of a handshake, each with nearly as much as a
         // handshake may have. They come at the very end, because a handshake has only so
         // long as well.
@@ -549,8 +555,8 @@ fn what_waits_when_nobody_reads_is_not_much() {
         let kernel = (for_clients + there + back) / 1024;
         let (for_clients, there, back) = (for_clients / 1024, there / 1024, back / 1024);
         eprintln!(
-            "{role}: with {places} clients that sent {up} bytes and were sent {down}, and nobody \
-             reads: {own} KB of its own. The kernel holds {for_clients} KB for the clients, \
+            "{role}: with {places} clients that sent {up} bytes and were sent {down} \
+             {ended_by}, and nobody reads: {own} KB of its own. The kernel holds {for_clients} KB for the clients, \
              {there} KB on the way behind the front and {back} KB on the way back. That was \
              {after:?} after the first of them was sent something"
         );
