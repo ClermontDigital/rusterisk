@@ -22,6 +22,8 @@ mod lines;
 mod message;
 mod pace;
 mod places;
+#[cfg_attr(not(test), expect(dead_code, reason = "no line signs in yet"))]
+mod provider;
 mod registrar;
 mod transaction;
 mod whose;
