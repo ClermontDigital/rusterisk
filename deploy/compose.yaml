@@ -1,0 +1,331 @@
+# The compose file of an installation. It lies in /etc/rusterisk beside .env and the three scripts.
+# What differs between machines is in .env, and deploy/example.env names every line of that. Here
+# only the lines of a key differ, which are comments until its file is there. The compose.yaml at
+# the top of the repository is for development only.
+#
+# Nobody types "docker compose up" without --no-deps and the name of one service. The scripts
+# replace one container at a time, and go by the health check and the time to end that each image
+# brings with it. So nothing here sets a health check, a time to end or an order between services,
+# and each program is the first process of its container.
+#
+# Neither front publishes its port here.
+#
+# deploy/compose.jq is the list of what this file says, and deploy/try.sh holds the file to it. A
+# key or a setting that the list does not name is a mistake here, whatever it is.
+name: rusterisk
+
+services:
+  # Calls. On the host's network, because publishing hundreds of ports for sound through a bridge
+  # is slow and hides the addresses of callers.
+  engine:
+    image: ${ENGINE_IMAGE}
+    user: "10002:10002"
+    network_mode: host
+    environment:
+      # The one line that .env has to have: office, or cloud for a machine in a data centre. Without
+      # it Docker refuses every compose command, and the scripts ask that before anything else.
+      RUSTERISK_PLACE: ${RUSTERISK_PLACE:?office or cloud}
+      RUSTERISK_LOCAL_NETS: ${RUSTERISK_LOCAL_NETS:-}
+      RUSTERISK_ADDRESS: ${RUSTERISK_ADDRESS:-}
+      RUSTERISK_LISTEN: ${RUSTERISK_LISTEN:-}
+      RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN: ${RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN:-}
+      RUSTERISK_PHONES_NAME: ${RUSTERISK_PHONES_NAME:-}
+      RUSTERISK_LOG: ${RUSTERISK_LOG:-}
+    volumes:
+      # What the engine needs at its next start. Nobody else has it.
+      - type: bind
+        source: /var/lib/rusterisk/engine
+        target: /var/lib/engine
+        bind:
+          create_host_path: false
+      # Where the server connects. The volume is the engine's, and whoever else mounts it can only
+      # read, which is enough to connect.
+      - type: volume
+        source: run
+        target: /run/engine
+      # Where the front for desk phones connects.
+      - type: volume
+        source: phones
+        target: /run/phones
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    # The same as the memory, so that nothing of it is ever written to a disk.
+    memswap_limit: 512m
+    pids_limit: 64
+    # When the machine runs out of memory, the engine and the front for desk phones go last.
+    oom_score_adj: -900
+    # A core dump would hold passwords, keys and the sound of calls.
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      # Without "mode: non-blocking", in which Docker drops lines without a word. The engine never
+      # waits for its log, and says where lines are missing and how many.
+      options:
+        max-size: 10m
+        max-file: "3"
+    # Also after Docker itself has started again. One that a person has stopped stays stopped.
+    restart: unless-stopped
+
+  # TLS for desk phones. It passes them on to the engine, and reads nothing of what they say.
+  phones:
+    image: ${PHONES_IMAGE}
+    user: "10004:10004"
+    networks: [phones]
+    environment:
+      # Without its name it does not run.
+      RUSTERISK_PHONES_NAME: ${RUSTERISK_PHONES_NAME:-}
+    volumes:
+      # Its certificates, which another program or a person puts there.
+      - type: bind
+        source: /var/lib/rusterisk/tls/phones
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: phones
+        target: /run/phones
+        read_only: true
+        volume:
+          nocopy: true
+      # The one file that it writes, for the server to read.
+      - type: volume
+        source: problem-phones
+        target: /problem
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
+    cpus: 1
+    oom_score_adj: -900
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      # More room than the others have, because every stranger who tries the port writes a line.
+      options:
+        max-size: 10m
+        max-file: "5"
+    restart: unless-stopped
+
+  # TLS for pages and apps. It passes them on to the server, and reads nothing of what they say.
+  web:
+    image: ${WEB_IMAGE}
+    user: "10003:10003"
+    networks: [web]
+    environment:
+      RUSTERISK_NAME: ${RUSTERISK_NAME:-}
+      # It shows the proof for a certificate of either name.
+      RUSTERISK_PHONES_NAME: ${RUSTERISK_PHONES_NAME:-}
+    volumes:
+      - type: bind
+        source: /var/lib/rusterisk/tls/web
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: web
+        target: /run/web
+        read_only: true
+        volume:
+          nocopy: true
+      - type: volume
+        source: problem-web
+        target: /problem
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
+    cpus: 1
+    # Before the engine and the front for desk phones, and after the server.
+    oom_score_adj: 300
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+  # Pages, API, database, pushes and mail. It has no port: people reach it through the front.
+  server:
+    image: ${SERVER_IMAGE}
+    user: "10001:10001"
+    # Only for the way out, to the mail server and for pushes. The engine is not in it, and both
+    # meet at the socket.
+    networks: [server]
+    environment:
+      # The one name that it answers to. Without it, it answers nobody.
+      RUSTERISK_NAME: ${RUSTERISK_NAME:-}
+      RUSTERISK_PHONES_NAME: ${RUSTERISK_PHONES_NAME:-}
+      RUSTERISK_URL: ${RUSTERISK_URL:-}
+      RUSTERISK_WS_URL: ${RUSTERISK_WS_URL:-}
+      RUSTERISK_TIMEZONE: ${RUSTERISK_TIMEZONE:-}
+      # Without this address, warnings are only in the log.
+      RUSTERISK_WARNING_MAIL: ${RUSTERISK_WARNING_MAIL:-}
+      RUSTERISK_MAIL_FROM: ${RUSTERISK_MAIL_FROM:-}
+      RUSTERISK_SMTP_SERVER: ${RUSTERISK_SMTP_SERVER:-}
+      RUSTERISK_SMTP_TLS: ${RUSTERISK_SMTP_TLS:-}
+      RUSTERISK_SMTP_USER: ${RUSTERISK_SMTP_USER:-}
+      RUSTERISK_SMTP_PASSWORD_FILE: ${RUSTERISK_SMTP_PASSWORD_FILE:-}
+      RUSTERISK_SMTP_CA_FILE: ${RUSTERISK_SMTP_CA_FILE:-}
+      RUSTERISK_APNS_KEY_FILE: ${RUSTERISK_APNS_KEY_FILE:-}
+      RUSTERISK_APNS_KEY_ID: ${RUSTERISK_APNS_KEY_ID:-}
+      RUSTERISK_APNS_TEAM_ID: ${RUSTERISK_APNS_TEAM_ID:-}
+      RUSTERISK_APNS_APP_ID: ${RUSTERISK_APNS_APP_ID:-}
+      RUSTERISK_FCM_KEY_FILE: ${RUSTERISK_FCM_KEY_FILE:-}
+      RUSTERISK_ADMINS_PLAY_VOICEMAIL: ${RUSTERISK_ADMINS_PLAY_VOICEMAIL:-}
+      RUSTERISK_VOICEMAIL_DAYS: ${RUSTERISK_VOICEMAIL_DAYS:-}
+      RUSTERISK_VOICEMAIL_MB: ${RUSTERISK_VOICEMAIL_MB:-}
+      RUSTERISK_START_EMPTY: ${RUSTERISK_START_EMPTY:-}
+      RUSTERISK_LOG: ${RUSTERISK_LOG:-}
+    volumes:
+      # Everything that has to be kept. Nobody else has it. The scripts copy the database from here.
+      - type: bind
+        source: /var/lib/rusterisk/server
+        target: /data
+        bind:
+          create_host_path: false
+      # While a new server is on trial, a script puts a file in here, and nobody can change anything
+      # meanwhile. The server only looks.
+      - type: bind
+        source: /var/lib/rusterisk/trial
+        target: /trial
+        read_only: true
+        bind:
+          create_host_path: false
+      # The ID of the machine, by which the server knows a copy of the data that comes from another
+      # one. The one folder that Docker may make, so that the server starts without it too.
+      - type: bind
+        source: /run/rusterisk
+        target: /run/rusterisk
+        read_only: true
+        bind:
+          create_host_path: true
+      # Where the front for pages connects. The volume is the server's.
+      - type: volume
+        source: web
+        target: /run/web
+      - type: volume
+        source: run
+        target: /run/engine
+        read_only: true
+        volume:
+          nocopy: true
+      # What each front says about its certificate, and what the program says that orders them.
+      - type: volume
+        source: problem-phones
+        target: /problem/phones
+        read_only: true
+        volume:
+          nocopy: true
+      - type: volume
+        source: problem-web
+        target: /problem/web
+        read_only: true
+        volume:
+          nocopy: true
+      - type: bind
+        source: /var/lib/rusterisk/certificates-state
+        target: /certificates-state
+        read_only: true
+        bind:
+          create_host_path: false
+    # A key is a file of its own and never a setting. When the file is there, its lines here and at
+    # the end of this file lose their "#", and .env names its place in the container, such as
+    # /run/secrets/apns-key. On the machine it belongs to user 10001 and has mode 0400.
+    # secrets: [apns-key, fcm-key, smtp-password, smtp-ca]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    # It can use 512 threads for files alone.
+    pids_limit: 1024
+    # At most one processor, and when all are busy, the engine gets four times as much. Checking
+    # passwords takes a lot, and must not be heard in calls.
+    cpus: 1
+    cpu_shares: 256
+    # The first to go when the machine runs out of memory: calls go on without it.
+    oom_score_adj: 500
+    # A core dump would hold passwords and keys.
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      # The server does not have to wait until its log is on the disk. Lines get lost instead when
+      # Docker cannot keep up.
+      options:
+        mode: non-blocking
+        max-size: 10m
+        max-file: "3"
+    # Also after it has ended itself, because only a new start could help.
+    restart: unless-stopped
+
+networks:
+  # A bridge of its own for each front. Docker does not hide the addresses of what leaves it behind
+  # the machine's own, because a front only answers.
+  phones:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  web:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  server:
+    driver: bridge
+
+# All in memory, so that a disk that hangs holds up no call, and each belongs to the one that
+# writes there. The folders with data are no volumes of Docker: they lie below /var/lib/rusterisk,
+# a person makes them, and no compose command can remove them.
+volumes:
+  run:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10002,gid=10002
+  phones:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10002,gid=10002
+  web:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10001,gid=10001
+  problem-phones:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10004,gid=10004
+  problem-web:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10003,gid=10003
+
+# secrets:
+#   apns-key:
+#     file: /etc/rusterisk/apns-key.p8
+#   fcm-key:
+#     file: /etc/rusterisk/fcm-key.json
+#   smtp-password:
+#     file: /etc/rusterisk/smtp-password
+#   smtp-ca:
+#     file: /etc/rusterisk/smtp-ca.pem
