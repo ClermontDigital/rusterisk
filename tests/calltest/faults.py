@@ -5,12 +5,13 @@ that is built for these tests has the numbers.
 """
 
 import itertools
+import math
 import re
 import time
 
 from .audio import TONE_A, TONE_B
 from .link import Server, phones_of
-from .results import Ended, check, run, wait_until
+from .results import Ended, Failed, check, reason, run, wait_until
 from .site import Site, sip_answers
 from .softphone import PhoneError, connect, end_call, talk
 from .tests import confirm
@@ -21,6 +22,8 @@ BREAKS_A_CALL = {"*990": 500, "*991": 500, "*992": 500, "*994": 500}
 STALLS = "*993"
 BREAKS_AN_OFFICE = "*995"
 TIMES = 3
+# The engine takes no more from a phone in one second.
+MOST_REQUESTS = 20
 PAUSE = 8  # seconds. After 5 without a word, the engine and the server give each other up.
 BACK_WITHIN = 10  # seconds
 
@@ -46,25 +49,44 @@ def legs(server):
 
 
 def one_call_ends(site, server, first, second):
+    breaks = list(BREAKS_A_CALL.items()) * TIMES
     with site.sip("103", register=True) as third, site.sip("104", register=True) as fourth:
-        # In turns, because the engine takes only 20 requests in a second from a phone.
-        turns = itertools.cycle([(third, "104"), (fourth, "103")])
+        phones = [(third, "104"), (fourth, "103")]
+        # A phone signs in, and asks twice for each number that breaks. All of that can be over
+        # within a second.
+        requests = 1 + 2 * math.ceil(len(breaks) / len(phones))
+        check(requests <= MOST_REQUESTS, f"{requests} requests from one phone are too many for "
+                                         "the engine, so this test needs another phone")
         connect(first, second, "102")
         started = time.monotonic()
-        check(legs(server) == 2, f"{legs(server)} legs, although there is one call")
         try:
-            breaks = list(BREAKS_A_CALL.items()) * TIMES
-            for (number, wanted), (phone, other) in zip(breaks, turns):
+            check(legs(server) == 2, f"{legs(server)} legs, although there is one call")
+            for (number, wanted), (phone, other) in zip(breaks, itertools.cycle(phones)):
                 got = phone.invite(number, timeout=2)
                 check(got.status == wanted, f"{number} should have got {wanted}: {got}")
                 wait_until(lambda: legs(server) == 2, 5, f"the leg of {number} to be gone")
                 got = phone.invite(other)
                 check(got.answered, f"after {number}, its caller could not call {other}: {got}")
             talk(1, first, second)
-        finally:  # or the next test would find the two in this call
-            sides = end_call(first, second, (TONE_A, TONE_B), time.monotonic() - started)
-        wait_until(lambda: legs(server) == 0, 5, "all legs to be gone")
+        except Exception as why:
+            # Or the next test would find the two in this call.
+            try:
+                end(first, second, started)
+            except Exception as then:
+                raise Failed(f"{reason(why)}\nand then the call did not end well: "
+                             f"{reason(then)}") from why
+            raise
+        sides = end(first, second, started)
+        no_legs(server)
     return f"{TIMES} times each, and during all of that\n{confirm(sides)}"
+
+
+def end(first, second, started):
+    return end_call(first, second, (TONE_A, TONE_B), time.monotonic() - started)
+
+
+def no_legs(server):
+    wait_until(lambda: legs(server) == 0, 5, "all legs to be gone")
 
 
 def nobody_knows_the_office(site, server):
@@ -79,6 +101,7 @@ def nobody_knows_the_office(site, server):
             wait_until(lambda: helps(server, since), 5, "the engine to write down the call")
             entry, = helps(server, since)
             check(entry["office"] == office, f"the office should have been {office}: {entry}")
+    no_legs(server)
 
 
 def helps(server, since):
