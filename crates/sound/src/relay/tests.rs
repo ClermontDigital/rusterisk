@@ -764,6 +764,8 @@ fn phones_that_do_not_fit() {
             bench.make_offer(b, a);
             let events = bench.order(take_answer(b, OURS, &sdp(B_IP, 6000, "18 101")));
             assert_eq!(events, no_codec(b, OURS));
+            // The next round can begin at once.
+            bench.ours(b, our(1), Some(a));
 
             bench.open(c, C_IP);
             bench.late_offer(c, THEIRS, a);

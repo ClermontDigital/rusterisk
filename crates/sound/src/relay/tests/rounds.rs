@@ -458,17 +458,17 @@ fn a_phone_that_holds_the_call_is_not_asked_because_of_keys() {
             .unwrap()
             .to_owned()
     };
-    for (n, without, back, answered) in [(1, "8", "8 101", "8"), (3, "8 101", "8 101", "8 101")] {
+    for (n, says, answered) in [(1, "8", "8"), (3, "8 101", "8 101")] {
         let offer = sdp(A_IP, 5004, "8 101") + hold;
         assert_eq!(bench.order(take_offer(A, their(n), &offer)), []);
         bench.ours(A, their(n), Some(B));
 
-        let offer = sdp(B_IP, 6000, without);
+        let offer = sdp(B_IP, 6000, says);
         assert_eq!(bench.order(take_offer(B, their(n), &offer)), []);
         assert_eq!(bench.order(make(A, our(n), Some(B))), no_news(A, our(n)));
         assert_eq!(named(&bench.ours(B, their(n), Some(A))), "8");
 
-        let offer = sdp(A_IP, 5004, back);
+        let offer = sdp(A_IP, 5004, "8 101");
         assert_eq!(bench.order(take_offer(A, their(n + 1), &offer)), []);
         if n == 3 {
             assert_eq!(named(&bench.ours(B, our(n), Some(A))), "8 0 101");
