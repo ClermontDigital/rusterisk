@@ -524,7 +524,11 @@ impl World {
                 leg,
                 early: Some(sdp),
             },
-            3 | 4 => SignalOrder::Answer { leg, sdp },
+            3 | 4 => SignalOrder::Answer {
+                leg,
+                shown: None,
+                sdp,
+            },
             5 => SignalOrder::Offer { leg, id, sdp },
             6 => SignalOrder::Accept { leg, id, sdp },
             7 => SignalOrder::Reject {

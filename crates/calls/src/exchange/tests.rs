@@ -515,6 +515,7 @@ fn one_call() {
         Output::Sound(SoundOrder::Join { a: A, b: B }),
         Output::Signal(SignalOrder::Answer {
             leg: A,
+            shown: None,
             sdp: sdp("our answer"),
         }),
     ];

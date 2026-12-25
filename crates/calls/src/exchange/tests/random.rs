@@ -1391,11 +1391,12 @@ impl Town {
                 assert!(!known.is_told && !known.rings);
                 known.rings = true;
             }
-            SignalOrder::Answer { leg, sdp } => {
+            SignalOrder::Answer { leg, shown, sdp } => {
                 let now = self.bench.now;
                 let known = self.in_signalling(*leg);
                 let is_heard = known.is_joined || known.help.is_some();
                 assert!(is_heard, "{leg:?} could speak to nobody");
+                assert!(shown.is_none() || known.help.is_some());
                 assert!(!known.is_told && !known.is_asked);
                 assert_eq!(known.made.get(&T0), Some(sdp));
                 known.is_told = true;

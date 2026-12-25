@@ -241,6 +241,7 @@ mod tests {
             SignalOrder::Progress { leg, early: None },
             SignalOrder::Answer {
                 leg,
+                shown: None,
                 sdp: sdp.clone(),
             },
             SignalOrder::End {
