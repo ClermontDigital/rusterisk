@@ -42,9 +42,10 @@ whatever it is, so nobody has to think of each one that must not be there. `depl
 the file to the list as it is written. `deploy/real/run.sh compose` holds what Compose reads from
 it, and what Docker starts from it.
 
-The folders with data are no volumes of Docker. They lie below `/var/lib/rusterisk`, and a person
-makes them before the first start. Docker makes none of them, so a folder that is missing stops
-its service, and no empty one takes its place.
+The folders with data are no volumes of Docker. They lie below `/var/lib/rusterisk`, and systemd
+makes them from `machine/rusterisk.conf`. Docker makes none of them, so a folder that is missing
+stops its service. At the next start of the machine systemd makes an empty one. A server whose
+data is lost then says `other_database`, and changes no phone.
 
 Only `compose.yaml` and `.env` count. `.env` names the compose file, so Compose reads no second
 file that lies beside it, and the scripts take no setting and nothing about Compose from the shell.
@@ -62,8 +63,8 @@ of them has run on the machine of an installation.
 | File | Lies in | Does |
 |---|---|---|
 | `rusterisk.conf` | `/etc/tmpfiles.d` | At every start of the machine, systemd makes the folders of an installation and the files of the keys if they are missing, and puts their owners and modes right. It never changes what is in a file. What lies in `copies` goes after a week |
-| `rusterisk-machine.service` | `/etc/systemd/system` | Runs `machine-id` before Docker starts. If it fails, Docker starts all the same |
-| `machine-id` | `/etc/rusterisk` | Writes the ID that the machine has in its firmware to `/run/rusterisk/machine`, where the server reads it, or `none` on a machine that has no such ID. If the ID is there and cannot be read, it writes nothing |
+| `rusterisk-machine.service` | `/etc/systemd/system` | Runs `machine-id` before Docker starts, with no network and no way to write but below `/run`. If it fails, Docker starts all the same |
+| `machine-id` | `/etc/rusterisk` | Writes the ID that the machine has in its firmware to `/run/rusterisk/machine`, where the server reads it, or `none` on a machine that has no such ID. An ID of nothing but `0`, `F` and hyphens is printed on more than one machine of its kind, so it counts as `none` too. If the ID is there and cannot be read, it writes nothing |
 | `daemon.json` | `/etc/docker` | Containers go on while Docker itself starts again |
 
 `try.sh` holds the file for tmpfiles to the compose file: every folder and every key that the
