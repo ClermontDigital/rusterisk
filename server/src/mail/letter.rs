@@ -168,15 +168,15 @@ impl Caretaker {
         let (subject, now) = match aside.in_use {
             InUse::Previous => (
                 "The last change to the phones does not work",
-                "it uses what was set before. Phones and calls work, but a phone that was added \
-                 last does not, and one that was removed last may work again.",
+                "it uses what was set before. This does not stop phones or calls, but a phone \
+                 that was added last does not work, and one that was removed last may work again.",
             ),
             // Which of the desk phones work, the engine does not say.
             InUse::EmergencyOnly => (
                 "Phones may not work",
                 "it works with only a part of what was set before. Nobody can make or take calls \
                  in the app or in a browser. Desk phones may work, but one that was added or \
-                 changed last does not. In an emergency, call from a mobile phone.",
+                 changed last may not. In an emergency, call from a mobile phone.",
             ),
         };
         let (why, next) = match (aside.again_at, aside.in_use) {
@@ -236,8 +236,8 @@ impl Caretaker {
                 "An update is still on trial",
                 format!(
                     "An update of the server is being tried since {}. Until that is over, nobody \
-                     can change anything on the web pages or in the app. Phones and calls carry \
-                     on.\n\n\
+                     can change anything on the web pages or in the app. This does not stop phones \
+                     or calls.\n\n\
                      Somebody on the machine has to end it: keep the new release if it works, or \
                      go back to the one before. The way back goes on {}, because the copy of the \
                      data that it needs is deleted then.\n\n",
@@ -250,7 +250,7 @@ impl Caretaker {
                 format!(
                     "{NO_FOLDER}\n\n\
                      Until it is there, nobody can change anything on the web pages or in the app. \
-                     Phones and calls carry on.\n\n"
+                     This does not stop phones or calls.\n\n"
                 ),
             ),
             Warning::Waits(waits) => (
@@ -263,8 +263,8 @@ impl Caretaker {
                 format!(
                     "{}\n\n\
                      Until then nobody can change anything, and nobody can call with the app or in \
-                     a browser. All other mails wait as well. Desk phones carry on, also those \
-                     that were removed after the copy was made.\n\n{}",
+                     a browser. All other mails wait as well. This does not stop desk phones, also \
+                     not those that were removed after the copy was made.\n\n{}",
                     waits.text(),
                     match waits {
                         Waits::NoMachine => "",
@@ -280,8 +280,8 @@ impl Caretaker {
                 "The disk with the server's data is nearly full",
                 format!(
                     "Only {free} % of the disk with the server's data is free. When it is full, \
-                     nobody can change anything, and calls are not recorded. Phones and calls \
-                     carry on.\n\n\
+                     nobody can change anything, and calls are not recorded. This does not stop \
+                     phones or calls.\n\n\
                      Make some room on it, or make it larger.\n\n"
                 ),
             ),
@@ -301,8 +301,8 @@ impl Caretaker {
             "Somebody on the machine has run the command \"rusterisk-server restored\" on {now}. \
              That is right after an older copy of the data was put back, or on a new machine.\n\n\
              All apps and sessions have ended, and no account has a password any more. Whoever ran \
-             it has a code that sets up one account. Then the apps have to be paired again. Desk \
-             phones carry on.\n\n\
+             it has a code that sets up one account. Then the apps have to be paired again. This \
+             does not stop desk phones.\n\n\
              If you did not expect this, find out who it was.\n"
         );
         if let Some(url) = &self.url {
@@ -340,10 +340,11 @@ impl Caretaker {
 
     pub fn journal_fails(&self) -> Letter {
         let mut text = String::from(
-            "Phones and calls work, but the server cannot save what the call engine writes down \
-             about them. So nothing new is recorded, not even calls to emergency services. The \
-             most likely reasons are a full disk, and another program that has the database open, \
-             such as a copy that is being made of it. The server's log says which it is.\n\n\
+            "The server cannot save what the call engine writes down about calls. This does not \
+             stop phones or calls, but nothing new is recorded, not even calls to emergency \
+             services. The most likely reasons are a full disk, and another program that has the \
+             database open, such as a copy that is being made of it. The server's log says which \
+             it is.\n\n\
              Until this is repaired, the call engine keeps the newest calls, and nothing of those \
              is lost. This mail comes once a day.\n",
         );

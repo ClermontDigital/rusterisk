@@ -4,6 +4,7 @@ members = ["crates/*", "server"]
 # Fuzzing needs a nightly compiler, so each of those is a workspace of its own.
 exclude = [
     "crates/calls/fuzz",
+    "crates/front/fuzz",
     "crates/link/fuzz",
     "crates/preface/fuzz",
     "crates/sip/fuzz",

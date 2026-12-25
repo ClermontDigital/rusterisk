@@ -7,12 +7,15 @@
 FROM rust:1.91-alpine3.22@sha256:8efbfb788786eeb127adc581394349c5fb567712156e0f8c2e499acadbc23756 AS build
 # Set to limit the memory a build takes.
 ARG CARGO_BUILD_JOBS
+# Set for a release. The build then fails as long as something is missing that a release has to have.
+ARG RUSTERISK_RELEASE
 WORKDIR /src
 
 # Build the dependencies on their own first, so that a change to our code does not repeat it.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/calls/Cargo.toml crates/calls/
 COPY crates/engine/Cargo.toml crates/engine/
+COPY crates/front/Cargo.toml crates/front/
 COPY crates/link/Cargo.toml crates/link/
 COPY crates/messages/Cargo.toml crates/messages/
 COPY crates/office/Cargo.toml crates/office/
@@ -42,4 +45,7 @@ COPY --from=build /src/target/release/rusterisk-engine /
 COPY --from=build --chown=10002:10002 /empty /run/engine
 COPY --from=build --chown=10002:10002 /empty /var/lib/engine
 USER 10002:10002
+# In the first minute, for which an update waits, Docker asks once a second until it says yes.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=1s \
+  CMD ["/rusterisk-engine", "healthcheck"]
 ENTRYPOINT ["/rusterisk-engine"]
