@@ -67,10 +67,11 @@ export function count(amount: number): string {
 
 /** As people in Australia write it, such as "07 5550 1234". Any other number stays as it is. */
 export function shownNumber(number: string): string {
-  const [, area, first, last] = /^\+61([2378])([0-9]{4})([0-9]{4})$/.exec(number) ?? [];
-  if (area !== undefined) return `0${area} ${first} ${last}`;
+  const landline = /^\+61([2378])([0-9]{4})([0-9]{4})$/.exec(number);
   const mobile = /^\+61(4[0-9]{2})([0-9]{3})([0-9]{3})$/.exec(number);
-  return mobile === null ? number : `0${mobile[1]} ${mobile[2]} ${mobile[3]}`;
+  const parts = landline ?? mobile;
+  // With spaces at which no line ends.
+  return parts === null ? number : `0${parts.slice(1).join("\u00a0")}`;
 }
 
 /** Whether a number says itself where it is, so that nobody has to be asked for the area code. */
