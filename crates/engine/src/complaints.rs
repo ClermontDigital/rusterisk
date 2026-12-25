@@ -44,9 +44,8 @@ pub fn first_names(names: impl IntoIterator<Item = impl Display>) -> String {
     text
 }
 
-/// The same with only the beginning of each name of a phone. That is half a secret, and whoever
-/// reads the log need not know it. It goes by the form, because such a name can also be of a phone
-/// that is gone.
+/// Whatever this is, shown with only the beginning of each name of a phone. That is half a secret,
+/// and whoever reads the log need not know it. It goes by the form, because the phone can be gone.
 pub struct Discreet<T>(pub T);
 
 impl<T: Debug> Debug for Discreet<T> {
