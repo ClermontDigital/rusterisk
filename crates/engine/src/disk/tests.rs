@@ -1,6 +1,7 @@
 use std::{thread, time::Instant};
 
 use link::{Entry, Store};
+use sip::Home;
 use tokio::runtime::Runtime;
 
 use super::*;
@@ -200,9 +201,9 @@ fn a_start_waits_only_for_a_while() {
     assert_eq!(found(&files), Some(1));
 }
 
-/// The network knows none before it has them, and what it says would take their place.
+/// The network does not know it before that, and what it says would take the place of the homes.
 #[test]
-fn homes_that_come_too_late_stay_until_somebody_has_them() {
+fn what_comes_too_late_stays_until_somebody_has_it() {
     let files = with_reserve();
     let homes = vec![Home {
         device: types::DeviceId::parse("d3f9c2a81b7e4d605").unwrap(),
@@ -214,6 +215,10 @@ fn homes_that_come_too_late_stay_until_somebody_has_them() {
         homes: homes.clone(),
         ..Places::default()
     };
+    let (journal, disk, thread) = with_journal(&files);
+    journal.add(Store::Emergency, Entry::Started, now.wall);
+    drop((journal, disk));
+    thread.run();
     let mut kept = Kept::open_somewhere(files.clone());
     kept.uses(Duration::ZERO, sent(numbered(1)));
     kept.set_phones(now, with_them);
@@ -238,8 +243,10 @@ fn homes_that_come_too_late_stay_until_somebody_has_them() {
     wait_until(|| is_idle(&disk));
     assert_eq!(known(), homes);
 
-    assert_eq!(disk.late_homes(), Some(homes));
-    assert_eq!(disk.late_homes(), None);
+    let late = disk.late().unwrap();
+    assert_eq!(late.places.homes, homes);
+    assert_eq!(late.attempts, [(now.wall, Entry::Started)]);
+    assert_eq!(disk.late(), None);
     disk.phones(now, Places::default());
     wait_until(|| is_idle(&disk));
     assert_eq!(known(), []);

@@ -20,7 +20,7 @@ use super::*;
 use crate::{
     exchange::STALL,
     files::made_up::MadeUp,
-    kept::Kept,
+    kept::{Kept, Places},
     link::ComesFrom,
     test_support::{self, HERE, LONG, RELEASE, free_ports, hear, leg, own_user, phone, record},
     watchdog::WATCHED,
@@ -219,7 +219,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             settings: Vec::new(),
             is_shut: false,
         },
-        phones: Places::default(),
+        before: Before::default(),
         journal: test_support::journal(&disk),
         disk,
         used,
