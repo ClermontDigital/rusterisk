@@ -126,6 +126,23 @@ pub struct Trunk {
     pub minutes_a_day: u32,
 }
 
+impl Trunk {
+    /// Whether the ordinary calls on this trunk end once `new`, which has the same ID, is in its
+    /// place. For them, a trunk that gets another provider counts as removed. A call to emergency
+    /// services goes on.
+    ///
+    /// A network that gets wider is still there. One that is cut in two is gone, even if both halves
+    /// are there. That is rare, and this way the rule stays simple.
+    pub fn loses_its_calls(&self, new: &Self) -> bool {
+        let is_there = |net: &Net| new.networks.iter().any(|it| net.is_inside(it));
+        !self.server.eq_ignore_ascii_case(&new.server)
+            || self.port != new.port
+            || self.inside != new.inside
+            || self.our_port != new.our_port
+            || !self.networks.iter().all(is_there)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrunkSignIn {
