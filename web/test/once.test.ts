@@ -36,6 +36,10 @@ async function addExtension(page: Page): Promise<void> {
   await page.click("Add extension");
 }
 
+const COVERED =
+  "Whoever was signed in here before is signed out now. This is still here because the server " +
+  "cannot show it a second time.";
+
 /** Everything that someone could press by mistake, or that could happen by itself. */
 async function tryToLoseIt(page: Page): Promise<void> {
   page.escape();
@@ -72,9 +76,9 @@ test("a new phone's password waits, through Cancel, Escape, Back and the end of 
 
   isIn = false;
   await tryToLoseIt(page);
+  await page.sees(COVERED);
   assert.ok(page.says("Name"), "the page to sign in is behind it");
-  const said = words(page.dialog());
-  assert.match(said, /^Set up the phone for 102\s*You were signed out\. This is still here/);
+  assert.match(words(page.dialog()), /^Set up the phone for 102/);
   assert.ok(!document.body.innerHTML.includes("the only password"), "someone else may be here");
   assert.ok(asksFirst(), "the browser asks before the page goes");
   await page.click("Show it again");
@@ -97,7 +101,7 @@ test("what one person was shown is covered for the next, whoever that is", async
     await page.sees("the-setup-code");
     session = next;
     page.comeBack();
-    await page.sees("This is still here because it can be shown only once.");
+    await page.sees(COVERED);
     assert.ok(!document.body.innerHTML.includes("the-setup-code"));
     await page.click("Show it again");
     await page.sees("the-setup-code");

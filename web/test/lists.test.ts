@@ -392,9 +392,12 @@ test("the first page goes on by itself when the server can answer again", async 
     const page = open("/", server({ "GET session": session }));
     await page.sees(title);
     page.leave();
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const unseen = asked;
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // What was on its way still ends, and a busy server is asked three times in a row.
+    let unseen = -1;
+    for (let looks = 0; looks < 20 && unseen !== asked; looks += 1) {
+      unseen = asked;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
     assert.equal(asked, unseen, "not while nobody sees the page");
     // At once when someone comes back, and after that by itself.
     page.comeBack();
@@ -460,6 +463,7 @@ test("this tab notices when another one signed in as someone else, or out", asyn
   session = { state: "signed_out" };
   page.comeBack();
   await page.sees("You were signed out. That happens after 30 minutes without use,");
+  assert.ok(page.says("five wrong tries with your password or code,"));
   assert.ok(page.says("or work on the server."));
 });
 

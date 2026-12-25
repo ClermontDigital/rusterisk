@@ -20,8 +20,8 @@ import type { Farewell } from "../visitor.tsx";
 
 const ENDED =
   "You were signed out. That happens after 30 minutes without use, after 12 hours, and when you " +
-  "sign out in another tab. More rarely, it is because of five wrong confirmations, a change to " +
-  "your account, or work on the server.";
+  "sign out in another tab. More rarely, it is because of five wrong tries with your password or " +
+  "code, a change to your account, or work on the server.";
 const NO_WAY_IN = "If signing in does not work, open “I cannot sign in” below.";
 
 const FAREWELLS: Record<Farewell, string> = {

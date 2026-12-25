@@ -73,7 +73,10 @@ function Covered({ onShow }: { onShow: () => void }) {
   useWarnBeforeLeaving(true);
   return (
     <>
-      <p>You were signed out. This is still here because it can be shown only once.</p>
+      <p>
+        Whoever was signed in here before is signed out now. This is still here because the server
+        cannot show it a second time.
+      </p>
       <div className="buttons">
         <Button look="main" onClick={onShow}>
           Show it again
