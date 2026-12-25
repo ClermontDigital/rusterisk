@@ -21,6 +21,13 @@ use crate::{
     way::Peer,
 };
 
+/// What there is to say after a step of offer and answer.
+enum Done {
+    Says(Sdp),
+    Agrees,
+    Nothing,
+}
+
 /// How old a leg is when the exchange must know it. A younger one may be newer than its list.
 const KNOWN_AFTER: Duration = Duration::from_secs(5);
 
@@ -141,25 +148,33 @@ impl Sound {
             },
             SoundOrder::MakeOffer { leg, id, like } => {
                 self.round(leg, id, like, out, |leg, like| {
-                    leg.make_offer(id, like).map(Some)
+                    leg.make_offer(id, like).map(Done::Says)
                 });
             }
             SoundOrder::MakeAnswer { leg, id, like } => {
-                self.round(leg, id, like, out, |leg, like| leg.make_answer(id, like));
+                self.round(leg, id, like, out, |leg, like| {
+                    let answer = leg.make_answer(id, like)?;
+                    Ok(answer.map_or(Done::Nothing, Done::Says))
+                });
             }
             SoundOrder::TakeOffer { leg, id, sdp } => {
                 self.round(leg, id, None, out, |leg, _| {
-                    leg.take_offer(id, &sdp).map(|()| None)
+                    leg.take_offer(id, &sdp).map(|()| Done::Nothing)
                 });
             }
             SoundOrder::TakeAnswer { leg, id, sdp } => {
                 self.round(leg, id, None, out, |leg, _| {
-                    leg.take_answer(id, &sdp).map(|()| None)
+                    leg.take_answer(id, &sdp)?;
+                    // The exchange connects a line by this, and a phone when it has answered.
+                    Ok(match leg.is_line() {
+                        true => Done::Agrees,
+                        false => Done::Nothing,
+                    })
                 });
             }
             SoundOrder::Withdraw { leg, id } => self.round(leg, id, None, out, |leg, _| {
                 leg.withdraw(id);
-                Ok(None)
+                Ok(Done::Nothing)
             }),
             SoundOrder::Join { a, b } => self.join(a, b, out),
             SoundOrder::Close { leg } => self.close(now, leg, out),
@@ -315,7 +330,7 @@ impl Sound {
         id: OfferId,
         like: Option<LegId>,
         out: &mut Out,
-        work: impl FnOnce(&mut Leg, Option<&Leg>) -> Result<Option<Sdp>, Problem>,
+        work: impl FnOnce(&mut Leg, Option<&Leg>) -> Result<Done, Problem>,
     ) {
         let known = self.legs.get(&leg);
         let is_agreed = known.is_some_and(|leg| leg.has_agreed_in(id));
@@ -344,8 +359,9 @@ impl Sound {
             return;
         };
         match done {
-            Ok(Some(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
-            Ok(None) => {}
+            Ok(Done::Says(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
+            Ok(Done::Agrees) => out.events.push(SoundEvent::Agreed { leg, id }),
+            Ok(Done::Nothing) => {}
             Err(Problem::NoNews) => out.events.push(SoundEvent::NoNews { leg, id }),
             Err(Problem::Unusable(why)) => out.events.push(SoundEvent::Unusable { leg, id, why }),
             Err(Problem::OutOfOrder) => {
