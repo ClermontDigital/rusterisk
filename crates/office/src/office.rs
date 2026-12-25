@@ -25,6 +25,7 @@ use crate::{
     network::{Network, Packet, Weather},
     phone::{Call, GIVE_UP, Login, Phone, State},
     referee::Referee,
+    talk,
 };
 
 const OFFICE: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 2);
@@ -1042,6 +1043,12 @@ impl Office {
         for (port, to, bytes) in out.packets {
             if !self.sound_ports.contains(&(port & !1)) {
                 self.astray.push(format!("sound sends from port {port}"));
+            }
+            if port.is_multiple_of(2) && talk::is_played(&bytes) {
+                let mut phones = self.phones.iter_mut();
+                if let Some(phone) = phones.find(|phone| phone.address.ip() == to.ip()) {
+                    phone.is_played_to(port);
+                }
             }
             self.send(SocketAddr::from((OFFICE, port)), to, bytes);
         }

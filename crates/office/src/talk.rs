@@ -334,6 +334,12 @@ pub fn is_said(packet: &[u8]) -> bool {
     packet.get(12..).is_some_and(is_of_a_phone)
 }
 
+/// The same for one that can have a key in it as well.
+pub fn is_played(packet: &[u8]) -> bool {
+    let is_key = packet.get(1).is_some_and(|kind| kind & 0x7f == KEYS);
+    !is_key && !is_said(packet)
+}
+
 /// Whether nothing at all can be heard in it, in either kind of G.711.
 pub fn is_silence(packet: &[u8]) -> bool {
     let sound = packet.get(12..).unwrap_or_default();
@@ -376,6 +382,7 @@ pub struct Heard {
 /// What a phone heard of the engine itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
+    /// How many blocks of sound, as in `Heard`.
     pub packets: u32,
     /// How many milliseconds the last packet had.
     pub length: u32,
@@ -396,6 +403,8 @@ pub struct Ear {
     /// some providers end a call that says nothing. It is a part of the same stream, so the numbers
     /// of whoever talks go on behind it.
     pub is_filled: bool,
+    /// The engine has played something for it, also if nothing of that has come.
+    pub is_played_to: bool,
     /// How many packets of silence came, and from which source all of them did.
     pub silent: u32,
     source: Option<u32>,
@@ -432,7 +441,7 @@ impl Ear {
         heard.last = now;
         heard.left_out = (passed + blocks).saturating_sub(sent + 1);
         // Where the engine plays something in between, its packets are counted as well.
-        let is_filled = self.is_filled || self.recording.is_some();
+        let is_filled = self.is_filled || self.is_played_to;
         if let Some(recording) = &mut self.recording {
             recording.is_over = true;
         }
@@ -470,6 +479,7 @@ impl Ear {
         if !is_whole || is_of_a_phone(sound) {
             return Err("nothing that the engine plays".into());
         }
+        self.is_played_to = true;
         if self.heard.values().any(|heard| heard.source != source) {
             return Err("what the engine plays has another source than the sound".into());
         }
@@ -487,8 +497,9 @@ impl Ear {
             let packets = heard.packets;
             *heard = Recording { packets, ..new };
         }
-        heard.packets += 1;
-        heard.length = sound.len() as u32 / SAMPLES * BLOCK;
+        let blocks = sound.len() as u32 / SAMPLES;
+        heard.packets += blocks;
+        heard.length = blocks * BLOCK;
         // Either can be below zero, because packets overtake each other.
         let number = i64::from(sequence.wrapping_sub(heard.sequence).cast_signed());
         let ticks = i64::from(timestamp.wrapping_sub(heard.timestamp).cast_signed());

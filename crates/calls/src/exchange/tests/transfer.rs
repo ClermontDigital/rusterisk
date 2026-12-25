@@ -147,6 +147,27 @@ impl Bench {
         assert!(self.is_connected(waits, takes));
     }
 
+    /// The same for somebody outside. Of a line, sound says so in any case.
+    fn line_takes_it(&mut self, waits: LegId, line: LegId) {
+        assert_eq!(self.answer(line), [takes_answer(line)]);
+        let out = self.sound(SoundEvent::Agreed { leg: line, id: U0 });
+        let expected = [
+            join(waits, line),
+            makes_offer(waits, bench_round(waits), line),
+            makes_offer(line, bench_round(line), waits),
+        ];
+        assert_eq!(out, expected);
+        self.need_no_offer([waits, line]);
+        assert!(self.is_connected(waits, line));
+    }
+
+    /// Both can go on as they do, so sound makes none.
+    fn need_no_offer(&mut self, legs: [LegId; 2]) {
+        for leg in legs {
+            assert_eq!(self.no_news(leg, bench_round(leg)), [], "{leg:?}");
+        }
+    }
+
     fn record_at(&self, leg: LegId) -> RecordId {
         self.exchange.calls[&self.exchange.legs[&leg].call]
             .record
@@ -228,15 +249,15 @@ fn both_get_an_offer_if_they_need_one() {
     let offer = |leg| {
         Output::Signal(SignalOrder::Offer {
             leg,
-            id: U1,
+            id: bench_round(leg),
             sdp: sdp("ours"),
         })
     };
     let out = bench.ours(C, U1);
-    assert_eq!(out, [offer(C), join(A, C), makes_offer(A, U1, C)]);
-    assert_eq!(bench.ours(A, U1), [offer(A)]);
+    assert_eq!(out, [offer(C), join(A, C), makes_offer(A, U0, C)]);
+    assert_eq!(bench.ours(A, U0), [offer(A)]);
     for leg in [A, C] {
-        let (id, sdp) = (U1, sdp("something else"));
+        let (id, sdp) = (bench_round(leg), sdp("something else"));
         let out = bench.signal(SignalEvent::Accepted {
             leg,
             id,
@@ -273,6 +294,24 @@ fn a_phone_that_nobody_can_hear_is_not_connected() {
     // What was made for the first one is for nobody.
     assert_eq!(bench.ours(C, U1), []);
     assert_eq!(bench.no_news(C, U1), []);
+}
+
+/// The same with a line. Its answer has to be looked at before anything else is asked about it.
+#[test]
+fn a_line_that_nobody_can_hear_is_not_connected() {
+    let mut bench = Bench::for_calls_out(open_site(1));
+    bench.talks(A, "102", "101");
+    bench.gives(B, MOBILE);
+    bench.is_sent(A);
+    let line = bench.line_for(A).unwrap();
+    bench.signal(rings(line));
+    assert_eq!(bench.answer(line), [takes_answer(line)]);
+    let why = Unusable::NoCommonCodec;
+    let (leg, id) = (line, U0);
+    let out = orders(bench.sound(SoundEvent::Unusable { leg, id, why }));
+    assert_eq!(out[..2], [end(line, Cause::NoCodec), close(line)]);
+    let back = open(bench.newest(), place("101", 1).address);
+    assert_eq!(out[2], back);
 }
 
 #[test]
@@ -541,6 +580,7 @@ fn two_calls_become_one() {
         assert_eq!(bench.answered[&record], party(by, 1));
         assert_eq!(bench.transferred, [(record, party("102", 1))]);
         assert_eq!(bench.exchange.calls.len(), 1);
+        bench.need_no_offer([waits, new]);
         assert_eq!(bench.wait(LONGEST - 1), []);
         assert!(bench.wait(1).contains(&end(A, Cause::TooLong)));
         assert!(bench.is_empty());
@@ -656,6 +696,7 @@ fn a_call_has_an_end_however_often_it_is_given_to_others() {
     bench.wait(600);
     bench.talks(SECOND, "102", "105");
     bench.transfers(SECOND, "101", Some(B));
+    bench.need_no_offer([A, C]);
     assert_eq!(bench.wait(LONGEST - 601), []);
     assert!(bench.wait(1).contains(&end(A, Cause::TooLong)));
 }
@@ -673,7 +714,7 @@ fn a_call_is_given_to_somebody_outside() {
     let early = Some(sdp("music"));
     let out = bench.signal(SignalEvent::Rings { leg: line, early });
     assert_eq!(out, [play(A, Clip::Ringing)]);
-    bench.takes_it(A, line);
+    bench.line_takes_it(A, line);
     let uses = [&Budget::Site, &Budget::Extension(id_of("101"))];
     assert_eq!(uses.map(|budget| bench.used(budget)), [2, 2]);
     assert_eq!(bench.used(&Budget::Extension(id_of("102"))), 0);
@@ -726,6 +767,7 @@ fn two_outside_talk_to_each_other() {
     let [one, other] = [A, SECOND].map(|leg| bench.line_for(leg).unwrap());
     bench.transfers(A, MOBILE, Some(SECOND));
     assert!(bench.is_connected(one, other));
+    bench.need_no_offer([one, other]);
     assert_eq!(bench.uses.len(), 2, "both lines go on");
     assert_eq!(bench.wait(120), []);
     let used = bench.used(&Budget::Extension(id_of("101")));
@@ -834,6 +876,26 @@ impl Bench {
     }
 }
 
+/// A phone has asked for our offer and does not answer it, and in the moment in which that is over,
+/// whoever keeps the messages has not replied either.
+#[test]
+fn what_ends_in_the_same_moment_ends_in_one_step() {
+    let mut bench = with_messages();
+    bench.talks(A, "101", "102");
+    let (leg, by, sdp) = (B, Side::Them, None);
+    let id = OfferId { by, n: 1 };
+    bench.signal(SignalEvent::Offered { leg, id, sdp });
+    assert_eq!(bench.ours(B, id).len(), 1);
+    bench.wait(98);
+    bench.gives(A, "105");
+    assert!(bench.refuse(C, Refusal::Busy).contains(&begins(A, "102")));
+    let out = bench.wait(2);
+    let back = open(D, place("101", 1).address);
+    assert!(out.contains(&back), "{out:?}");
+    let next = bench.exchange.next_due();
+    assert!(next.is_some_and(|next| next > bench.now), "{next:?}");
+}
+
 /// Wherever it breaks, no other call ends, and nobody waits for ever for a word about it.
 #[test]
 fn if_a_transfer_breaks_everybody_hears_of_it() {
@@ -879,8 +941,8 @@ fn if_a_transfer_breaks_everybody_hears_of_it() {
         for fuse in 0.. {
             let mut bench = with_messages();
             let other = theirs(9);
-            bench.call_from(other, Caller::Device(device("103", 1)), "103");
             bench.talks(A, "101", "102");
+            bench.call_from(other, Caller::Device(device("103", 1)), "103");
             before(&mut bench);
             let caught = bench.exchange.caught();
             bench.exchange.fuse = Some(fuse);
