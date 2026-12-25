@@ -348,7 +348,11 @@ mod tests {
             ..home(2, 5)
         };
         assert!(has_home(215, moved.clone()));
-        assert!(!has_home(220, Home { missing: Duration::ZERO, ..moved }));
+        let back = Home {
+            missing: Duration::ZERO,
+            ..moved
+        };
+        assert!(!has_home(220, back));
     }
 
     #[test]
