@@ -124,10 +124,14 @@ pub struct Pair {
     pub theirs: Keys,
 }
 
+/// How one side of it is made. Ours takes whichever version the browser has.
+type Make = fn(Arc<Config>, DtlsCertificate, Instant) -> Dtls;
+
 /// One handshake, and the little that comes behind it.
 pub struct Handshake {
     identity: Arc<Identity>,
     dtls: Dtls,
+    make: Make,
     is_client: bool,
     /// Which certificate the other side has to have.
     expected: Print,
@@ -145,7 +149,11 @@ impl Handshake {
     }
 
     fn on(identity: &Arc<Identity>, expected: Print, is_client: bool) -> Self {
-        let mut dtls = Dtls::new_auto(
+        Self::made(identity, expected, is_client, Dtls::new_auto)
+    }
+
+    fn made(identity: &Arc<Identity>, expected: Print, is_client: bool, make: Make) -> Self {
+        let mut dtls = make(
             Arc::clone(&identity.config),
             identity.certificate.clone(),
             identity.start,
@@ -154,6 +162,7 @@ impl Handshake {
         Self {
             identity: Arc::clone(identity),
             dtls,
+            make,
             is_client,
             expected,
             is_right: false,
@@ -226,7 +235,7 @@ impl Handshake {
             return Err(Failed::Handshake);
         }
         let failures = self.failures;
-        *self = Self::on(&self.identity, self.expected, self.is_client);
+        *self = Self::made(&self.identity, self.expected, self.is_client, self.make);
         self.failures = failures;
         Ok(None)
     }

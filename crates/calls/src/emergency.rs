@@ -469,9 +469,10 @@ impl Help {
                 }
             }
             SignalEvent::Rejected { id, why, .. } => self.caller.rejected(id, why, office),
-            SignalEvent::Transfer { leg, .. } => not_transferred(leg, office),
-            // Nothing that a phone does that calls us, or nothing about a call.
+            // Nothing that a phone does that calls us, or nothing about a call. To a transfer, the
+            // exchange has said no.
             SignalEvent::Called { .. }
+            | SignalEvent::Transfer { .. }
             | SignalEvent::Trying { .. }
             | SignalEvent::Rings { .. }
             | SignalEvent::Answered { .. }
@@ -514,7 +515,8 @@ impl Help {
             SignalEvent::Offered { id, sdp, .. } => line.party.offered(id, sdp, office),
             SignalEvent::Accepted { id, sdp, .. } => line.party.accepted(id, sdp, office),
             SignalEvent::Rejected { id, why, .. } => line.party.rejected(id, why, office),
-            SignalEvent::Transfer { leg, .. } => not_transferred(leg, office),
+            // The exchange has said no.
+            SignalEvent::Transfer { .. } => {}
             // From here on, what a line says before somebody talks there.
             _ if is_joined => {}
             SignalEvent::Trying { .. } => self.tell(trunk, News::Replies, office)?,
@@ -1122,9 +1124,4 @@ impl Help {
         self.look_ahead();
         Ok(())
     }
-}
-
-fn not_transferred(leg: LegId, office: &mut Office) {
-    let result = Err(Cause::NotAllowed);
-    office.signal(SignalOrder::TransferResult { leg, result });
 }

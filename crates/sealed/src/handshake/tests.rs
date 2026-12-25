@@ -100,8 +100,10 @@ fn both_have_the_same_keys() {
 /// Safari and older browsers.
 #[test]
 fn an_older_browser_has_them_too() {
-    let old = Identity::with(Instant::now(), |builder| builder.dtls13_cipher_suites(&[]));
-    let mut both = Both::new(&Arc::new(old.unwrap()), &identity());
+    let [client, server] = [identity(), identity()];
+    let mut both = Both::new(&client, &server);
+    both.client = Handshake::made(&client, server.print(), true, Dtls::new_12);
+    both.client.next = Some(Duration::ZERO);
     both.run(|_| false).unwrap();
     both.has_agreed();
     assert_eq!(
@@ -177,6 +179,7 @@ fn it_ends_when_the_other_side_has_gone() {
 #[test]
 fn rubbish_in_front_does_not_end_it() {
     let [client, server] = [identity(), identity()];
+    let mut broken = Vec::new();
     for rubbish in [
         vec![22; 5],
         vec![22; 80],
@@ -189,16 +192,22 @@ fn rubbish_in_front_does_not_end_it() {
         ]
         .concat(),
     ] {
-        let mut both = Both::new(&client, &server);
-        let mut out = Vec::new();
-        let done = both.server.receive(both.now, &rubbish, &mut out);
-        assert_eq!(done, Ok(None), "{rubbish:?}");
-        both.run(|_| false).unwrap();
-        both.has_agreed();
-        // Nor afterwards.
-        let done = both.server.receive(both.now, &rubbish, &mut out);
-        assert_eq!(done, Ok(None), "{rubbish:?}");
+        let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut both = Both::new(&client, &server);
+            let mut out = Vec::new();
+            let done = both.server.receive(both.now, &rubbish, &mut out);
+            assert_eq!(done, Ok(None), "{rubbish:?}");
+            both.run(|_| false).unwrap();
+            both.has_agreed();
+            // Nor afterwards.
+            let done = both.server.receive(both.now, &rubbish, &mut out);
+            assert_eq!(done, Ok(None), "{rubbish:?}");
+        }));
+        if tried.is_err() {
+            broken.push(rubbish.len());
+        }
     }
+    assert!(broken.is_empty(), "{broken:?}");
 }
 
 #[test]
