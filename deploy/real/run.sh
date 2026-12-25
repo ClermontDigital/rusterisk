@@ -1688,7 +1688,8 @@ if [ "$part" = docker ]; then
   }
   set -- "$(named checked)" "$(named turns)" "$(named plain)"
   echo "Docker: \"compose ps --status running --quiet\" names ${3% *} for a service that runs. For one that \"compose stop\" has stopped it names ${1% *} and ends with ${1#* }, and for one that has no container ${2% *} and ${2#* }."
-  want 'compose ps --status running names what runs, and nothing that was stopped' "$1, $3" '0 0, 1 0'
+  want 'compose ps --status running names what runs, nothing that was stopped, and nothing for a service that has no container' \
+    "$1, $2, $3" '0 0, 0 0, 1 0'
   before=$(how '{{.State.StartedAt}}' plain)
   restart_docker
   sleep 3
