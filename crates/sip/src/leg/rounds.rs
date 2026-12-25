@@ -126,7 +126,7 @@ impl Leg {
             .header("Contact", contact(cx.us))
             .header("Allow", ALLOW);
         let request = named(draft, self.record).finish(Some(&sdp));
-        let invite = InviteSent::new(cx.now, branch, cseq, self.path, request, cx.out);
+        let invite = InviteSent::new(cx.now, branch, cseq, cx.us, self.path, request, cx.out);
         self.invite = Invite::Sent(invite.after(cx.now, waited));
         self.rounds.now = Some(id);
         self.cancel = Cancel::No;

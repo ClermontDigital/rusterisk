@@ -227,7 +227,7 @@ impl Leg {
     pub fn call(call: NewCall<'_>, cx: &mut Context<'_>) -> Self {
         let (request, branch, dialog) = call.write(cx.us);
         let (party, first) = (call.party, NewCall::FIRST);
-        let mut invite = InviteSent::new(cx.now, branch, first, party.path, request, cx.out);
+        let mut invite = InviteSent::new(cx.now, branch, first, cx.us, party.path, request, cx.out);
         if is_for_help_on_a_line(party.id, &party.peer) {
             invite = invite.often(cx.now);
         }
@@ -595,7 +595,7 @@ impl Leg {
         let branch = invite.branch.clone();
         let draft = self
             .dialog
-            .draft(&Method::Cancel, &branch, invite.cseq, cx.us);
+            .draft(&Method::Cancel, &branch, invite.cseq, invite.us);
         let draft = match reason {
             Some(reason) => draft.header("Reason", reason),
             None => draft,
@@ -962,8 +962,11 @@ impl Leg {
             return;
         }
         // It repeats its no until it gets this, also when we are at another round already.
-        let ack =
-            |dialog: &Dialog| dialog.draft(&Method::Ack, &response.branch, response.cseq, cx.us);
+        let us = match &self.invite {
+            Invite::Sent(invite) if is_last => invite.us,
+            Invite::Sent(_) | Invite::Received(_) => cx.us,
+        };
+        let ack = |dialog: &Dialog| dialog.draft(&Method::Ack, &response.branch, response.cseq, us);
         let ack = match self.dialog.their_tag {
             Some(_) => ack(&self.dialog),
             None => ack(&self.dialog.with_tag_of(response)),
