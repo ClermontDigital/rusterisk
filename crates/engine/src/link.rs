@@ -382,8 +382,6 @@ impl Desk {
 
     async fn talk(self: Arc<Self>, stream: UnixStream) {
         let Err(why) = self.converse(stream).await;
-        #[cfg(test)]
-        eprintln!("FOUND: the server is gone: {why}");
         if !matches!(why, Over::NoHello | Over::OtherVersion(_)) {
             info!(%why, "the server is gone");
             return;
