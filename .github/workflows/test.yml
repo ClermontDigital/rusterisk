@@ -176,6 +176,26 @@ jobs:
       # The real container, as compose.yaml describes it. It must not know those numbers.
       - run: cargo test --locked --package engine --test container -- --ignored
         if: ${{ !cancelled() }}
+      # A build that fails for another reason proves nothing, so this looks for the reason.
+      - name: A release has neither these numbers nor the notes in place of the sentence
+        if: ${{ !cancelled() }}
+        env:
+          RUSTERISK_RELEASE: "1"
+        run: |
+          refuses() {
+            why=$1 said=$RUNNER_TEMP/said
+            shift
+            if "$@" > "$said" 2>&1 || ! grep "panicked: $why" "$said"; then
+              echo "::error::This built a release, or failed for another reason: $*"
+              cat "$said"
+              exit 1
+            fi
+          }
+          refuses "a release must not have the numbers" \
+            cargo check --locked --package engine --features faults
+          # As a release is built. Once a person has read the sentence, this has to work.
+          refuses "a release needs the sentence" docker build --progress plain \
+            --build-arg RUSTERISK_RELEASE --file crates/engine/Dockerfile .
 
   front:
     name: Front image and limits
@@ -716,13 +736,13 @@ jobs:
   both:
     name: The engine and the real server
     runs-on: ubuntu-24.04
-    # Usually 11, and more than half of it is for the two images.
+    # Usually 11, and more than half of it is for the images.
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Both wait most of the time. Together they build the two images only once.
+      # Both wait most of the time. Together they build the images only once.
       - run: |
           tests/run.sh --disks > "$RUNNER_TEMP/disks" 2>&1 &
           disks=$! bad=0
