@@ -75,7 +75,7 @@ fn bench_on(
             site,
             settings: Vec::new(),
             is_shut: false,
-            without_sign_in: Vec::new(),
+            without_sign_in: vec!["192.168.0.0/16".parse().unwrap()],
         },
         clock,
         to_exchange,
@@ -1557,6 +1557,11 @@ fn the_status_names_the_lines_with_the_addresses_of_an_office() {
     // If nobody may call without a sign-in, or only from elsewhere, there is nothing to say.
     assert_eq!(*warnings(two, &[]), []);
     assert_eq!(*warnings(two, &["10.0.0.0/8"]), []);
+
+    // The server hears of it as well.
+    let bench = bench(own_user(), Some(with_three_lines([100; 3], two)));
+    let warnings = bench.status(&mut bench.server()).warnings;
+    assert!(warnings.contains(&told("Line 1, Line 3")[0]), "{warnings:?}");
 }
 
 fn only(kind: DeviceKind) -> Site {
