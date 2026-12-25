@@ -920,7 +920,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_slow: true,
     };
     // A list cannot hold this machine and be missing as well.
-    let settings: [Box<str>; 2] = [longest.as_str(); 2].map(Box::from);
+    let settings: [Box<str>; 3] = [longest.as_str(); 3].map(Box::from);
     let with_list = Facts {
         site: Some(&site),
         phones: &phones,
@@ -945,7 +945,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     // Everything but that there is no site.
     assert_eq!(with_list.warnings().len(), 20);
     let without_list = Facts {
-        settings: &settings[..1],
+        settings: &settings[..2],
         is_shut: true,
         ..with_list
     };
