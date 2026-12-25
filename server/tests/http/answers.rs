@@ -87,6 +87,7 @@ async fn answers() -> Value {
     let mut all = about_an_extension().await;
     all.extend(about_accounts().await);
     all.push(("GET audit", about_calls_for_help().await));
+    all.extend(about_offices().await);
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
     statuses.push(("held", about_a_held_database().await));
@@ -182,6 +183,32 @@ async fn about_accounts() -> Answers {
         ("POST accounts", invited),
         ("POST account/authenticator/start", enrolment),
         ("POST account/authenticator/finish", codes),
+    ]
+}
+
+/// An area code that is asked for, refused, confirmed and written down.
+async fn about_offices() -> Answers {
+    let test = TestServer::with(|config| config.url = SITE.parse().ok()).await;
+    let mut anna = Person::first(&test, "anna").await;
+    let path = "/api/v1/offices/1";
+    let mut refused = Vec::new();
+    for area_code in ["7", "07"] {
+        let body = json!({"area_code": area_code});
+        let answer = anna.call(&test, "PATCH", path, body).await;
+        assert!(matches!(answer.status, 400 | 403), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let body = json!({"area_code": "07", "confirm": anna.confirm()});
+    let changed = good(anna.call(&test, "PATCH", path, body).await);
+    let list = anna.call(&test, "GET", "/api/v1/offices", Value::Null);
+    let list = good(list.await);
+    let record = anna.call(&test, "GET", "/api/v1/audit", Value::Null);
+    let record = good(record.await)["entries"][0].clone();
+    vec![
+        ("GET offices", list),
+        ("PATCH offices/1", changed),
+        ("errors of offices/1", refused.into()),
+        ("audit entry of offices/1", record),
     ]
 }
 
