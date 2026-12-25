@@ -49,14 +49,26 @@ impl Who {
     }
 }
 
-/// Somebody who hears that no line can take their call.
+/// How far a call for help has come. Of a caller's own calls, the first one here gives way first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// The caller hears that nobody can be reached for now.
+    Listens,
+    /// Lines are tried, and nobody has answered yet.
+    Tries,
+    /// Somebody has answered. This one never gives way.
+    Talks,
+}
+
+/// Somebody who calls for help, and hears a sentence as long as no line can take the call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listener {
     pub who: Who,
     pub address: Where,
+    pub stage: Stage,
     /// Not if others have all places that this one could have, and none of them gives way.
     pub has_place: bool,
-    /// When the engine asked for the sentence.
+    /// When the engine asked for the sentence, for the last time.
     pub since: Duration,
     /// When it could begin, or could begin anew. `None`: not yet.
     pub heard_since: Option<Duration>,
@@ -174,16 +186,19 @@ impl New {
     }
 
     /// The oldest of their own calls from the same address, because whoever dials again has given
-    /// up the one before. At its other addresses a device can be in several places at once, and
-    /// there everybody has one call before anybody has two.
+    /// up the one before. One that hears the sentence goes before one that still tries its lines,
+    /// and one in which somebody has answered never goes. At its other addresses a device can be in
+    /// several places at once, and there everybody has one call before anybody has two.
     fn instead_of_own(&self, own: &[(u64, &Listener)]) -> Option<u64> {
         let is_second = |(n, call): &(u64, &Listener)| {
             let mut others = own.iter().filter(|(other, _)| other != n);
             others.any(|(_, other)| other.address == call.address)
         };
         let oldest = |gives_way: &dyn Fn(&(u64, &Listener)) -> bool| {
-            let calls = own.iter().filter(|call| gives_way(call));
-            calls.map(|(n, _)| *n).min()
+            let calls = own.iter().filter(|(_, call)| call.stage != Stage::Talks);
+            let calls = calls.filter(|call| gives_way(call));
+            let first = calls.map(|(n, call)| (call.stage, *n)).min();
+            first.map(|(_, n)| n)
         };
         if self.who.is_over_tls() {
             // Anybody can give a name. So the call of whoever gave it first goes on as long as
@@ -193,9 +208,11 @@ impl New {
         oldest(&|(_, call)| call.address == self.address).or_else(|| oldest(&is_second))
     }
 
-    /// One over TLS goes first in any case. All others keep their place until they have heard the
-    /// sentence whole, except from somebody with time left if they have none.
+    /// Only those that hear the sentence give way. One over TLS goes first in any case. All others
+    /// keep their place until they have heard the sentence whole, except from somebody with time
+    /// left if they have none.
     fn instead_of_others<'a>(&self, calls: impl Iterator<Item = &'a (u64, &'a Listener)>) -> Room {
+        let calls = calls.filter(|(_, call)| call.stage == Stage::Listens);
         let give_way = calls.filter_map(|(n, call)| {
             let (is_over_tls, hears) = (call.who.is_over_tls(), call.hears(self.now));
             let gives_way = match hears {

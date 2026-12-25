@@ -59,8 +59,10 @@ pub enum News {
     /// Or it sends sound before anybody answers, because the service can begin with a recording.
     Rings,
     Answers,
-    /// Somebody has answered, and we cannot use the sound.
+    /// Somebody has answered, and we cannot use the sound. Or we have none for this line.
     IsUnusable,
+    /// Somebody has answered, and has hung up before the caller could be told.
+    IsGone,
     /// With this number, or with 0 if there was no reply at all.
     Refuses(u16),
 }
@@ -88,6 +90,32 @@ pub enum Step {
     Connect(TrunkId),
 }
 
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Try {
+                trunk: TrunkId(n),
+                makes_room,
+                why,
+            } => {
+                write!(f, "line {n} is tried")?;
+                if *makes_room {
+                    f.write_str(", and another call there ends")?;
+                }
+                write!(f, ": {why}")
+            }
+            Self::End {
+                trunk: TrunkId(n),
+                why,
+            } => write!(f, "line {n} is over: {why}"),
+            Self::Ring => f.write_str("the caller hears that it rings"),
+            Self::Sentence(why) => write!(f, "the caller hears the sentence: {why}"),
+            Self::Refuse(why) => write!(f, "the caller is told no: {why}"),
+            Self::Connect(TrunkId(n)) => write!(f, "the caller talks on line {n}"),
+        }
+    }
+}
+
 /// For the record and the log, so that nobody has to guess.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
@@ -100,6 +128,7 @@ pub enum Why {
     NothingRings,
     Refused(u16),
     Unusable,
+    Gone,
     /// Another one goes on ringing.
     RingsForLong,
     /// It rang in vain when the same phone dialled before.
@@ -120,6 +149,8 @@ pub enum Why {
     TooLong,
     /// Too many others call for help.
     NoPlace,
+    /// Something of ours has broken, so nobody can say which line is next.
+    Fault,
 }
 
 impl fmt::Display for Why {
@@ -134,7 +165,8 @@ impl fmt::Display for Why {
             Self::NothingRings => for_seconds(f, "nothing rings", OTHER_OFFICES_AFTER),
             Self::Refused(0) => f.write_str("no reply at all"),
             Self::Refused(code) => write!(f, "refused with {code}"),
-            Self::Unusable => f.write_str("answered without usable sound"),
+            Self::Unusable => f.write_str("without usable sound"),
+            Self::Gone => f.write_str("answered and hung up"),
             Self::RingsForLong => for_seconds(f, "rings", NEXT_LINE_WHILE_RINGING),
             Self::RangBefore => f.write_str("rang in vain before"),
             Self::TriesAgain => f.write_str("may have room by now"),
@@ -146,6 +178,7 @@ impl fmt::Display for Why {
             Self::NoneLeft => f.write_str("no line is left"),
             Self::TooLong => for_seconds(f, "nothing rings", SENTENCE_AFTER),
             Self::NoPlace => f.write_str("too many calls for help"),
+            Self::Fault => f.write_str("a fault"),
         }
     }
 }
@@ -282,9 +315,12 @@ impl Search {
                 steps.push(Step::Connect(trunk));
                 self.end_all(Why::OtherAnswered, &mut steps);
             }
-            News::IsUnusable => {
+            News::IsUnusable | News::IsGone => {
                 self.forget(trunk);
-                let why = Why::Unusable;
+                let why = match news {
+                    News::IsGone => Why::Gone,
+                    _ => Why::Unusable,
+                };
                 steps.push(Step::End { trunk, why });
                 self.at_once = Some(why);
             }
@@ -345,6 +381,7 @@ impl Search {
     }
 
     /// The lines that have a call of this search.
+    #[cfg(test)]
     pub fn going(&self) -> impl Iterator<Item = TrunkId> {
         self.going.iter().map(|it| it.trunk)
     }
