@@ -12,4 +12,5 @@ mod rtp;
 mod sdp;
 mod way;
 
+pub use clip::HAS_SENTENCE;
 pub use relay::{Out, Settings, Sound};
