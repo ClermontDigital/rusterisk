@@ -645,8 +645,8 @@ impl Exchange {
         let mut entries = Vec::new();
         let whose = self.attempt(now, attempt, arrival.is_at_home, &mut entries);
         match self.find_place(now, number, &arrival, whose.as_ref(), &mut entries) {
-            Ok((listener, gives_way)) => {
-                if let Some(n) = gives_way {
+            Ok((listener, over)) => {
+                for n in over {
                     self.end_help(now, n, Cause::MadeRoom, out);
                 }
                 self.speak(now, arrival, listener, whose, out);
@@ -659,8 +659,8 @@ impl Exchange {
         out.append(&mut entries);
     }
 
-    /// Whether whoever calls for help can hear that there is no line, and which call has to end for
-    /// that. The error is why not.
+    /// Whether whoever calls for help can hear that there is no line, and which calls have to end
+    /// for that. The error is why not.
     fn find_place(
         &mut self,
         now: Duration,
@@ -668,7 +668,7 @@ impl Exchange {
         arrival: &Arrival,
         whose: Option<&Whose>,
         out: &mut Vec<Output>,
-    ) -> Result<(Listener, Option<u64>), Cause> {
+    ) -> Result<(Listener, Vec<u64>), Cause> {
         let (record, from) = (arrival.record, &arrival.from);
         if self.has_stopped || !self.has_sentence {
             return Err(Cause::NoTrunk);
@@ -685,18 +685,23 @@ impl Exchange {
             has_time: self.has_time(now, whose, out),
             now,
         };
-        let room = self.ask(now, record, "who has a place", |exchange| {
-            let calls = exchange.help.iter().map(|(n, help)| (*n, &help.listener));
-            new.room(calls, nobody_can_sign_in(&exchange.site))
+        let found = self.ask(now, record, "who has a place", |exchange| {
+            let calls = || exchange.help.iter().map(|(n, help)| (*n, &help.listener));
+            let room = new.room(calls(), nobody_can_sign_in(&exchange.site));
+            (room, new.given_up(calls()))
         });
         // Whatever breaks here, they can hear it as long as there is a leg.
-        let (has_place, gives_way) = match room.unwrap_or(Room::OnlyToListen) {
-            Room::Free => (true, None),
-            Room::InPlaceOf(n) => (true, Some(n)),
-            Room::OnlyToListen => (false, None),
+        let (room, mut over) = found.unwrap_or((Room::OnlyToListen, Vec::new()));
+        let has_place = match room {
+            Room::Free => true,
+            Room::InPlaceOf(n) => {
+                over.push(n);
+                true
+            }
+            Room::OnlyToListen => false,
             Room::Taken => return Err(Cause::Full),
         };
-        if gives_way.is_none() && self.room(arrival.leg.lane) == 0 {
+        if over.is_empty() && self.room(arrival.leg.lane) == 0 {
             return Err(Cause::Full);
         }
         let listener = Listener {
@@ -708,7 +713,7 @@ impl Exchange {
             is_protected: new.has_time,
             is_quiet: false,
         };
-        Ok((listener, gives_way))
+        Ok((listener, over))
     }
 
     /// Lets a desk phone hear that there is no line.
