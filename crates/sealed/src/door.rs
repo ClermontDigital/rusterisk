@@ -240,6 +240,13 @@ impl Door {
         self.seals.is_some()
     }
 
+    /// Whether what we seal now can reach somebody: there are keys, and an address has shown that
+    /// they are there.
+    pub fn is_heard(&self, now: Duration) -> bool {
+        let is_there = |place: &Place| place.proven.is_some() && place.is_good(now);
+        self.is_ready() && self.places.iter().any(is_there)
+    }
+
     /// `None` if the question is not signed as it should be. Then nothing has changed, and there is
     /// no reply. `fresh` is a random number for a question of ours.
     pub fn asked(
