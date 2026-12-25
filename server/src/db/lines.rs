@@ -19,11 +19,13 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use super::{
     Action, Caller, Db, DbError,
-    changes::{Changed, LineIs, Made, What},
+    changes::{Changed, LineIs, Made, NewPort, What},
     extension_id_from, found, from_unix_seconds,
     groups::{Use, User, Uses, Why},
     offices::{Office, office},
-    problem, text, unix_seconds,
+    problem,
+    routes::PhonesAt,
+    text, unix_seconds,
 };
 use crate::{
     config::MOST_MINUTES,
@@ -232,6 +234,7 @@ pub(super) struct Given<'a> {
     /// Of whoever makes it.
     pub session: Option<&'a SecretHash>,
     pub now: SystemTime,
+    pub phones_at: &'a (dyn Fn() -> PhonesAt + Send + Sync),
 }
 
 impl Given<'_> {
@@ -440,6 +443,7 @@ impl Db {
             vault: self.vault(),
             session: by.session.as_ref(),
             now,
+            phones_at: &*self.phones_at,
         }
     }
 
@@ -573,15 +577,15 @@ pub(super) async fn add_line(
     )
     .await?;
     let mut words = InWords { connection };
-    let to = words.line(&line).await?;
+    let to = words.line(&line, &[]).await?;
     changed.note_all(None, Some(to));
     let goes_to = words.goes_to(&new.target).await?;
     changed.note(What::Target, None, Some(goes_to));
     changed.office = Some((home.id, home.name.to_string()));
-    changed.made = Some(Made {
+    changed.made = Some(Made::Line(NewPort {
         id: line.id,
         our_port: line.our_port,
-    });
+    }));
     changed.line = Some(LineIs::of(&line));
     Ok(changed)
 }
@@ -667,7 +671,8 @@ pub(super) async fn change_line(
     update_line(connection, &after).await?;
     let mut changed = Changed::of(Action::ChangeLine);
     let mut words = InWords { connection };
-    let (from, to) = (words.line(&before).await?, words.line(&after).await?);
+    let from = words.line(&before, &after.provider.networks).await?;
+    let to = words.line(&after, &before.provider.networks).await?;
     changed.note_all(Some(from), Some(to));
     if let (Some(before), Some(after)) = (&before.sign_in, &after.sign_in) {
         if before.user != after.user {
@@ -1135,6 +1140,14 @@ pub(super) fn some_of(mut all: Vec<String>) -> String {
     }
 }
 
+/// The first five. Those that are not among the others, which it had before or has afterwards, come
+/// first, or a list of more than five could change unseen.
+pub(super) fn networks_in_words(networks: &[Net], others: &[Net]) -> Option<String> {
+    let (new, both): (Vec<_>, Vec<_>) = networks.iter().partition(|net| !others.contains(net));
+    let all: Vec<_> = new.into_iter().chain(both).map(Net::to_string).collect();
+    (!all.is_empty()).then(|| some_of(all))
+}
+
 /// How people know what a line has.
 pub(super) struct InWords<'a> {
     pub connection: &'a mut SqliteConnection,
@@ -1142,9 +1155,13 @@ pub(super) struct InWords<'a> {
 
 impl InWords<'_> {
     /// Each field that a line can have, with nothing where it has nothing.
-    async fn line(&mut self, line: &Line) -> Result<Vec<(What, Option<String>)>, DbError> {
+    /// Networks that are not among the `others` come first.
+    async fn line(
+        &mut self,
+        line: &Line,
+        others: &[Net],
+    ) -> Result<Vec<(What, Option<String>)>, DbError> {
         let provider = &line.provider;
-        let networks = provider.networks.iter().map(Net::to_string).collect();
         let office = office(self.connection, line.office).await?;
         let callback = match line.callback {
             Some(id) => Some(self.extension(id).await?),
@@ -1156,7 +1173,10 @@ impl InWords<'_> {
             (What::Office, Some(office.name.to_string())),
             (What::Server, Some(provider.server.to_string())),
             (What::Port, provider.port.map(|port| port.to_string())),
-            (What::Networks, Some(some_of(networks))),
+            (
+                What::Networks,
+                networks_in_words(&provider.networks, others),
+            ),
             (What::Inside, Some(yes_or_no(provider.inside).into())),
             (What::Domain, provider.domain.as_ref().map(Host::to_string)),
             (
@@ -1244,18 +1264,6 @@ impl Changed {
         );
         self.note(What::Allowed, from.map(allowed), Some(allowed(to)));
     }
-}
-
-/// Whether an office with a line would be left without what people leave out when they dial.
-pub(super) async fn needs_area_code(
-    connection: &mut SqliteConnection,
-    office: OfficeId,
-) -> Result<bool, DbError> {
-    let line = sqlx::query("SELECT 1 FROM lines WHERE office = ?")
-        .bind(office.0)
-        .fetch_optional(connection)
-        .await?;
-    Ok(line.is_some())
 }
 
 /// As it is stored, because an invalid one must not keep a line from being changed.

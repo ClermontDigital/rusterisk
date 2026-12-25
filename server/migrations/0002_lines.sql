@@ -6,10 +6,22 @@ CREATE TABLE offices (
     id        INTEGER NOT NULL PRIMARY KEY,
     name      TEXT    NOT NULL UNIQUE,
     -- What people leave out when they dial a number nearby. Null: nobody has said it yet.
-    area_code TEXT    CHECK (area_code IN ('02', '03', '07', '08'))
+    area_code TEXT    CHECK (area_code IN ('02', '03', '07', '08')),
+    -- Where its phones are, with spaces between them. A phone that calls from there is in this
+    -- office, whatever it says.
+    networks  TEXT    NOT NULL DEFAULT ''
 ) STRICT;
 
 INSERT INTO offices (id, name) VALUES (1, 'Office');
+
+-- The highest ID that an office has ever had. None is used again.
+ALTER TABLE site ADD COLUMN last_office INTEGER NOT NULL DEFAULT 1;
+
+-- Where a desk phone stands, if somebody has said it. An app can be anywhere.
+ALTER TABLE devices ADD COLUMN office INTEGER
+    REFERENCES offices (id) CHECK (office IS NULL OR kind = 'desk');
+
+CREATE INDEX devices_by_office ON devices (office);
 
 -- Extensions that ring together.
 CREATE TABLE groups (

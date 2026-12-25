@@ -4,11 +4,27 @@ use rusterisk_server::types::MailAddress;
 use serde_json::{Value, json};
 
 use crate::{
+    fake_engine,
+    lines::{LINES, confirmed, first, office as with_phones},
     people::{PASSWORD, Person, SITE, site, wait_for_the_next_code},
     support::{Response, TestServer, until},
 };
 
+const OFFICES: &str = "/api/v1/offices";
 const HOME: &str = "/api/v1/offices/1";
+const DESK_PHONES: &str = "/api/v1/desk-phones/office";
+
+/// One with nothing in it.
+fn office(id: u32, name: &str, area_code: impl Into<Value>) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "area_code": area_code.into(),
+        "networks": [],
+        "lines": [],
+        "desk_phones": 0,
+    })
+}
 
 async fn change(test: &TestServer, person: &mut Person, body: Value) -> Response {
     person.call(test, "PATCH", HOME, body).await
@@ -183,10 +199,7 @@ async fn a_wrong_confirmation_changes_nothing_and_counts() {
 async fn the_admin_token_can_look_and_not_change() {
     let test = site().await;
     let offices = test.admin("GET", "/api/v1/offices", Value::Null).await;
-    assert_eq!(
-        offices.json(),
-        json!([{"id": 1, "name": "Office", "area_code": null, "lines": []}])
-    );
+    assert_eq!(offices.json(), json!([office(1, "Office", Value::Null)]));
     for confirm in [Value::Null, json!({"password": PASSWORD, "totp": "000000"})] {
         let body = json!({"area_code": "07", "confirm": confirm});
         let refused = test.admin("PATCH", HOME, body).await;
@@ -261,4 +274,249 @@ async fn an_office_is_called_something_else() {
         let refused = test.admin("PUT", path, body).await;
         assert_eq!(refused.refusal(), expected);
     }
+}
+
+/// The desk phones, each with the extension that it belongs to and the office that it names.
+async fn desk_phones(test: &TestServer, person: &mut Person) -> Vec<(String, String, Value)> {
+    let extensions = "/api/v1/extensions";
+    let extensions = person.call(test, "GET", extensions, Value::Null).await;
+    let mut phones = Vec::new();
+    for extension in extensions.json().as_array().unwrap() {
+        for phone in extension["devices"].as_array().unwrap() {
+            let text = |value: &Value| value.as_str().unwrap().to_owned();
+            let number = text(&extension["number"]);
+            phones.push((number, text(&phone["username"]), phone["office"].clone()));
+        }
+    }
+    phones
+}
+
+#[tokio::test]
+async fn a_second_office_comes_with_its_phones_and_goes() {
+    let (test, mut alice) = with_phones().await;
+    let north = json!({"name": "North", "area_code": "03", "networks": ["192.168.7.0/24"]});
+    let first_say = alice.call(&test, "POST", OFFICES, north.clone()).await;
+    let home = json!({"id": 1, "name": "Office"});
+    let expected = json!({"code": "office_without_area_code", "office": home});
+    assert_eq!(first_say.refusal(), (409, expected));
+    let both = json!({"area_code": "07", "networks": ["192.168.1.0/24"]});
+    let changed = confirmed(&test, &mut alice, "PATCH", HOME, &both).await;
+    assert_eq!(changed.status, 200, "{changed:?}");
+    let added = confirmed(&test, &mut alice, "POST", OFFICES, &north).await;
+    let id = added.json()["id"].clone();
+    let expected = json!({"id": id, "applied": true, "lines": "not_used_yet"});
+    assert_eq!((added.status, added.json()), (201, expected));
+
+    let phones = desk_phones(&test, &mut alice).await;
+    let [(_, one, nowhere), (_, two, _)] = &phones[..] else {
+        panic!("{phones:?}");
+    };
+    assert_eq!(*nowhere, Value::Null);
+    let body = json!({"office": id, "phones": [one, two]});
+    let placed = confirmed(&test, &mut alice, "PUT", DESK_PHONES, &body).await;
+    assert_eq!(
+        (placed.status, placed.json()),
+        (200, json!({"applied": true, "lines": "not_used_yet"}))
+    );
+    let body = json!({"office": null, "phones": [two]});
+    confirmed(&test, &mut alice, "PUT", DESK_PHONES, &body).await;
+    let offices: Vec<_> = desk_phones(&test, &mut alice).await;
+    let offices: Vec<_> = offices.into_iter().map(|(.., office)| office).collect();
+    assert_eq!(offices, [id.clone(), Value::Null]);
+    let list = alice.call(&test, "GET", OFFICES, Value::Null).await.json();
+    let mut expected = [office(1, "Office", "07"), office(0, "North", "03")];
+    expected[0]["networks"] = json!(["192.168.1.0/24"]);
+    expected[1]["networks"] = json!(["192.168.7.0/24"]);
+    expected[1]["id"] = id.clone();
+    expected[1]["desk_phones"] = json!(1);
+    assert_eq!(list, json!(expected));
+
+    // The call engine hears of all this, also as long as it uses no lines.
+    let site = test.engine.site().unwrap();
+    assert_eq!(site.offices[1].name.as_str(), "North");
+    assert_eq!(site.offices[1].networks[0].to_string(), "192.168.7.0/24");
+    let named = |place: usize| site.extensions[place].devices[0].office;
+    assert_eq!(named(0).map(|it| json!(it.0)), Some(id.clone()));
+    assert_eq!(named(1), None);
+
+    let path = format!("{OFFICES}/{id}");
+    let refused = alice.call(&test, "DELETE", &path, json!({})).await;
+    let used = json!({"kind": "extension", "id": "101", "name": "Reception", "why": "desk_phone"});
+    let (status, error) = refused.refusal();
+    assert_eq!((status, &error["code"]), (409, &json!("in_use")));
+    assert_eq!(error["used_by"][0]["why"], used["why"]);
+    assert_eq!(error["used_by"][0]["id"], used["id"]);
+    let body = json!({"office": 1, "phones": [one]});
+    confirmed(&test, &mut alice, "PUT", DESK_PHONES, &body).await;
+    let gone = confirmed(&test, &mut alice, "DELETE", &path, &json!({})).await;
+    assert_eq!(gone.status, 200, "{gone:?}");
+    let last = alice.call(&test, "DELETE", HOME, json!({})).await;
+    assert_eq!(last.refusal(), (409, json!({"code": "last_office"})));
+}
+
+#[tokio::test]
+async fn what_is_wrong_with_an_office_is_said_at_its_place() {
+    let (test, mut alice) = with_phones().await;
+    let both = json!({"area_code": "07", "networks": ["192.168.1.0/24"]});
+    confirmed(&test, &mut alice, "PATCH", HOME, &both).await;
+    let north = json!({"name": "North", "area_code": "03", "networks": []});
+    let with = |field: &str, value: Value| {
+        let mut north = north.clone();
+        north[field] = value;
+        north
+    };
+    let network = |code: &str, at: u32| json!({"code": code, "field": "networks", "at": at});
+    let mut taken = network("network_taken", 0);
+    taken["office"] = json!({"id": 1, "name": "Office"});
+    let field = |code: &str, field: &str| json!({"code": code, "field": field});
+    let many = vec!["10.0.0.0/24"; 51];
+    for (body, status, expected) in [
+        (with("name", json!("")), 400, field("invalid_name", "name")),
+        (
+            with("name", json!("Office")),
+            409,
+            field("name_exists", "name"),
+        ),
+        (
+            with("area_code", json!("04")),
+            400,
+            field("invalid_area_code", "area_code"),
+        ),
+        (
+            with("area_code", Value::Null),
+            400,
+            json!({"code": "invalid_body"}),
+        ),
+        (
+            with("networks", json!(["10.0.0.0/24", "10.0.0.0/33"])),
+            400,
+            network("invalid_network", 1),
+        ),
+        (
+            with("networks", json!(["127.0.0.1"])),
+            400,
+            network("invalid_network", 0),
+        ),
+        (
+            with("networks", json!(["203.0.113.7"])),
+            400,
+            network("public_network", 0),
+        ),
+        (with("networks", json!(["192.168.0.0/16"])), 409, taken),
+        (
+            with("networks", json!(many)),
+            400,
+            field("invalid_networks", "networks"),
+        ),
+        (
+            with("lines", json!([])),
+            400,
+            json!({"code": "invalid_body"}),
+        ),
+    ] {
+        let refused = alice.call(&test, "POST", OFFICES, body.clone()).await;
+        assert_eq!(refused.refusal(), (status, expected), "{body}");
+    }
+    let phones = desk_phones(&test, &mut alice).await;
+    let one = &phones[0].1;
+    let phone = |at: u32| json!({"code": "invalid_phone", "field": "phones", "at": at});
+    for (body, expected) in [
+        (json!({"office": 1, "phones": [one, one]}), phone(1)),
+        (json!({"office": 1, "phones": [one, "d1"]}), phone(1)),
+        (json!({"office": 1, "phones": ["not a phone"]}), phone(0)),
+        (
+            json!({"office": 9, "phones": [one]}),
+            field("invalid_office", "office"),
+        ),
+        (
+            json!({"office": 1, "phones": []}),
+            field("invalid_phones", "phones"),
+        ),
+        (
+            json!({"office": 1, "phones": vec![one; 201]}),
+            field("invalid_phones", "phones"),
+        ),
+        (json!({"phones": [one]}), json!({"code": "invalid_body"})),
+    ] {
+        let refused = alice.call(&test, "PUT", DESK_PHONES, body.clone()).await;
+        assert_eq!(refused.refusal(), (400, expected), "{body}");
+    }
+}
+
+/// Whoever adds a phone knows where they put it.
+#[tokio::test]
+async fn a_new_desk_phone_can_say_where_it_stands() {
+    let (test, mut alice) = with_phones().await;
+    let kitchen = json!({"number": "103", "name": "Kitchen", "office": 1});
+    let devices = "/api/v1/extensions/102/devices";
+    let extensions = "/api/v1/extensions";
+    for (path, body) in [(extensions, kitchen), (devices, json!({"office": 1}))] {
+        let mut elsewhere = body.clone();
+        elsewhere["office"] = json!(2);
+        let refused = alice.call(&test, "POST", path, elsewhere).await;
+        let expected = json!({"code": "invalid_office", "field": "office"});
+        assert_eq!(refused.refusal(), (400, expected), "{path}");
+        let added = alice.call(&test, "POST", path, body).await;
+        assert_eq!(added.status, 201, "{added:?}");
+    }
+    let record = alice.call(&test, "GET", "/api/v1/audit", Value::Null).await;
+    let changes = json!([{"what": "office", "from": null, "to": "Office"}]);
+    assert_eq!(record.json()["entries"][0]["changes"], changes);
+    let phones = desk_phones(&test, &mut alice).await;
+    let named = phones
+        .iter()
+        .map(|(number, _, office)| (&**number, office.as_u64()));
+    let mut named: Vec<_> = named.collect();
+    named.sort_unstable();
+    let expected = [
+        ("101", None),
+        ("102", None),
+        ("102", Some(1)),
+        ("103", Some(1)),
+    ];
+    assert_eq!(named, expected);
+}
+
+/// The call engine has said where the phones are, and whoever confirms the change reads it.
+#[tokio::test]
+async fn whoever_moves_phones_hears_what_emergency_services_see() {
+    let (test, mut alice) = with_phones().await;
+    confirmed(&test, &mut alice, "POST", LINES, &first()).await;
+    let north = json!({"name": "North", "area_code": "03", "networks": []});
+    let id = confirmed(&test, &mut alice, "POST", OFFICES, &north)
+        .await
+        .json()["id"]
+        .clone();
+    let mut sales = first();
+    sales.as_object_mut().unwrap().remove("limits");
+    sales["name"] = json!("Sales");
+    sales["office"] = id.clone();
+    sales["main_number"] = json!("03 5550 0002");
+    confirmed(&test, &mut alice, "POST", LINES, &sales).await;
+
+    let phones = desk_phones(&test, &mut alice).await;
+    let phones: Vec<_> = phones.into_iter().map(|(_, phone, _)| phone).collect();
+    let mut there = fake_engine::phone(&id_of(&phones[0]));
+    there.address = ::types::Where::Direct("192.168.7.20".parse().unwrap());
+    let mut over_tls = fake_engine::phone(&id_of(&phones[1]));
+    over_tls.address = ::types::Where::Front("192.168.7.21".parse().unwrap());
+    test.engine.has_phones(vec![there, over_tls]);
+    let path = format!("{OFFICES}/{id}");
+    let body = json!({"networks": ["192.168.7.0/24"]});
+    let moved = json!([{"id": id, "name": "North", "phones": 1}]);
+    until(async || {
+        let asked = alice
+            .browser
+            .clone()
+            .call(&test, "PATCH", &path, body.clone())
+            .await;
+        let (status, error) = asked.refusal();
+        assert_eq!((status, &error["code"]), (403, &json!("confirm_needed")));
+        error["emergency"]["phones"] == moved
+    })
+    .await;
+}
+
+fn id_of(phone: &str) -> ::types::DeviceId {
+    ::types::DeviceId::parse(phone).unwrap()
 }

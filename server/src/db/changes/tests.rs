@@ -11,15 +11,24 @@ use super::{
     *,
 };
 use crate::types::{
-    DisplayName, ExtensionNumber, MailAddress, SecretHash, SipDigest, new_device_id, new_password,
+    AreaCode, DisplayName, ExtensionNumber, MailAddress, SecretHash, SipDigest, new_device_id,
+    new_password,
 };
 
 const HOME: OfficeId = OfficeId(1);
 
 fn to(area_code: &str) -> Change {
-    Change::AreaCode {
-        office: HOME,
-        to: Some(AreaCode::parse(area_code).unwrap()),
+    of(HOME, Some(area_code))
+}
+
+fn of(office: OfficeId, area_code: Option<&str>) -> Change {
+    let area_code = area_code.map(|code| AreaCode::parse(code).unwrap());
+    Change::ChangeOffice {
+        office,
+        to: OfficeChange {
+            area_code: Some(area_code),
+            networks: None,
+        },
     }
 }
 
@@ -75,10 +84,7 @@ async fn one_that_is_only_tried_leaves_everything_as_it_was() {
     assert!(before.iter().any(|line| line.starts_with("offices: 1,")));
     db.try_out(&by, &to("07")).await.unwrap();
     assert_eq!(everything(&db).await, before);
-    let nowhere = Change::AreaCode {
-        office: OfficeId(2),
-        to: None,
-    };
+    let nowhere = of(OfficeId(2), None);
     let tried = db.try_out(&by, &nowhere).await;
     assert!(matches!(tried, Err(DbError::NotFound)), "{tried:?}");
     assert_eq!(everything(&db).await, before);
@@ -125,10 +131,7 @@ async fn one_that_is_saved_is_in_the_record_and_in_a_mail() {
 #[tokio::test]
 async fn one_that_changes_nothing_is_no_news() {
     let (_dir, db, by, proof) = setup().await;
-    let change = Change::AreaCode {
-        office: HOME,
-        to: None,
-    };
+    let change = of(HOME, None);
     let saved = db.save(&by, &change, &proof, Some(&caretaker())).await;
     assert!(matches!(saved, Ok(Saved::Done(_))), "{saved:?}");
     assert_eq!(count(&db, "SELECT count(*) FROM mail_notices").await, 0);
@@ -178,10 +181,7 @@ async fn one_that_cannot_be_made_any_more_costs_no_proof() {
         .await
         .unwrap();
     let before = everything(&db).await;
-    let nowhere = Change::AreaCode {
-        office: OfficeId(2),
-        to: None,
-    };
+    let nowhere = of(OfficeId(2), None);
     for proof in [&proof, &recovery] {
         let saved = db.save(&by, &nowhere, proof, Some(&caretaker())).await;
         let is_refused = matches!(saved, Ok(Saved::Refused(DbError::NotFound)));

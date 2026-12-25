@@ -123,7 +123,7 @@ async fn a_line_is_added_changed_and_removed() {
     let expected = json!({
         "code": "confirm_needed",
         "can_call_outside": {"extensions": 2, "phones": 2},
-        "emergency": {"lines": ["Reception"], "offices": []},
+        "emergency": {"lines": ["Reception"], "offices": [], "phones": []},
     });
     assert_eq!(asked.refusal(), (403, expected));
     assert_eq!(list(&test, &mut alice).await, empty);
@@ -160,7 +160,10 @@ async fn a_line_is_added_changed_and_removed() {
     let offices = alice
         .call(&test, "GET", "/api/v1/offices", Value::Null)
         .await;
-    let home = json!({"id": 1, "name": "Office", "area_code": "07", "lines": [id]});
+    let home = json!({
+        "id": 1, "name": "Office", "area_code": "07", "networks": [], "lines": [id],
+        "desk_phones": 0,
+    });
     assert_eq!(offices.json(), json!([home]));
     // An engine that uses no lines hears nothing of one.
     let site = test.engine.site().unwrap();
@@ -777,7 +780,7 @@ async fn somebody_is_rung_when_emergency_services_call_back() {
     let to = |callback: &str| json!({"callback": callback});
     let asked = alice.call(&test, "PUT", &route, to("102")).await;
     let expected = json!({
-        "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": []},
+        "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": [], "phones": []},
     });
     assert_eq!(asked.refusal(), (403, expected));
     assert_eq!(now(&mut alice).await.0, Value::Null);
@@ -823,7 +826,7 @@ async fn somebody_is_rung_when_emergency_services_call_back() {
         let asked = alice.call(&test, "DELETE", path, meant).await;
         let offices = json!([{"id": 1, "name": "Office", "shown": shown}]);
         let expected = json!({
-            "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": offices},
+            "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": offices, "phones": []},
         });
         assert_eq!(asked.refusal(), (403, expected));
     }

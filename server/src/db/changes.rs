@@ -7,29 +7,38 @@ use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
 use super::{
-    Action, Caller, Db, DbError, Proof, found,
+    Action, Caller, Db, DbError, Proof,
     lines::{
-        Given, Limits, LineChange, LineError, NewLine, add_line, change_limits, change_line,
-        needs_area_code, order_lines, remove_line, some_of,
+        Given, Limits, LineChange, NewLine, add_line, change_limits, change_line, order_lines,
+        remove_line, some_of,
     },
     mail::insert_line_notice,
     newcomers::Newcomer,
     numbers::{NewNumbers, NumbersChange, add_numbers, change_numbers, remove_numbers},
-    offices::office,
+    offices::{
+        NewOffice, OfficeChange, add_office, change_office, place_desk_phones, remove_office,
+    },
     outside::{Callers, Outside, Unseen, change_outside},
     routes::{Emergency, Routes, WhyNoRoute, change_callback},
     sent::ROUTE_REMOVED,
 };
 use crate::{
     mail::Caretaker,
-    types::{AreaCode, DeviceId, ExtensionNumber},
+    types::{DeviceId, ExtensionNumber},
 };
 
 #[derive(Debug, Clone)]
 pub enum Change {
-    AreaCode {
+    AddOffice(NewOffice),
+    ChangeOffice {
         office: OfficeId,
-        to: Option<AreaCode>,
+        to: OfficeChange,
+    },
+    RemoveOffice(OfficeId),
+    /// In which office these desk phones stand. `None`: nobody knows.
+    PlaceDeskPhones {
+        phones: Vec<DeviceId>,
+        office: Option<OfficeId>,
     },
     AddLine(Box<NewLine>),
     ChangeLine {
@@ -106,9 +115,16 @@ pub struct LineIs {
     pub main_number: String,
 }
 
+/// What is new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    Line(NewPort),
+    Office(OfficeId),
+}
+
 /// What a new line was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Made {
+pub struct NewPort {
     pub id: TrunkId,
     pub our_port: u16,
 }
@@ -123,6 +139,10 @@ pub struct Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum What {
     AreaCode,
+    /// Of an office.
+    PhoneNetworks,
+    DeskPhones,
+    OfficeOfPhones,
     Office,
     Server,
     Port,
@@ -162,6 +182,9 @@ impl What {
     fn as_str(self) -> &'static str {
         match self {
             Self::AreaCode => "area_code",
+            Self::PhoneNetworks => "phone_networks",
+            Self::DeskPhones => "desk_phones",
+            Self::OfficeOfPhones => "office_of_phones",
             Self::Office => "office",
             Self::Server => "server",
             Self::Port => "port",
@@ -196,6 +219,9 @@ impl What {
     pub fn in_words(self) -> &'static str {
         match self {
             Self::AreaCode => "Area code",
+            Self::PhoneNetworks => "Networks of its phones",
+            Self::DeskPhones => "Desk phones",
+            Self::OfficeOfPhones => "Office where they stand",
             Self::Office => "Office",
             Self::Server => "Server of the provider",
             Self::Port => "Port of the provider",
@@ -232,6 +258,7 @@ impl What {
         match self {
             Self::Shows => "the main number of the line",
             Self::OwnMinutesADay => "as many as everybody has",
+            Self::OfficeOfPhones => "not known",
             _ => "not set",
         }
     }
@@ -269,7 +296,8 @@ impl Changed {
 
     /// Whether there is something to record.
     pub(super) fn is_anything(&self) -> bool {
-        !self.fields.is_empty() || self.action.is_about_a_newcomer()
+        let can_be_bare = self.action.is_about_a_newcomer() || self.action == Action::RemoveOffice;
+        !self.fields.is_empty() || can_be_bare
     }
 
     /// The numbers that this is about. Of many, only the first five.
@@ -292,7 +320,7 @@ impl Changed {
 /// How saving one has ended.
 #[derive(Debug)]
 pub enum Saved {
-    /// With what a new line was given.
+    /// With what is new.
     Done(Option<Made>),
     /// The proof was used by somebody else meanwhile, or is none any more.
     NotConfirmed,
@@ -313,6 +341,7 @@ impl DbError {
             | Self::InUse(_)
             | Self::LastRoute { .. }
             | Self::Line(_)
+            | Self::Office(_)
             | Self::TooManyDevices
             | Self::LastAccount
             | Self::BreaksRule(_) => true,
@@ -341,13 +370,15 @@ impl Change {
     ) -> Result<Changed, DbError> {
         let unseen = Unseen::read(connection).await?;
         let callers = Callers::read(connection).await?;
-        let before = Routes::read(connection).await?;
+        // Once, so that a phone that moves meanwhile does not count.
+        let phones_at = (given.phones_at)();
+        let before = Routes::read(connection, &phones_at).await?;
         let mut changed = self.make_alone(connection, given).await?;
         unseen.may_become(Unseen::read(connection).await?)?;
         let news = callers.news(connection).await?;
         // Whoever has just added somebody need not look for them.
         changed.can_call_outside = news.filter(|_| !changed.action.is_about_a_newcomer());
-        let after = Routes::read(connection).await?;
+        let after = Routes::read(connection, &phones_at).await?;
         changed.emergency = before.until(&after);
         let lost = changed.emergency.iter().flat_map(|it| &it.offices);
         let lost: Vec<_> = lost.cloned().collect();
@@ -383,7 +414,10 @@ impl Change {
                 without_emergency, ..
             } => (WhyNoRoute::RouteRemoved, *without_emergency),
             // None of these can do that.
-            Self::AreaCode { .. }
+            Self::AddOffice(_)
+            | Self::ChangeOffice { .. }
+            | Self::RemoveOffice(_)
+            | Self::PlaceDeskPhones { .. }
             | Self::AddLine(_)
             | Self::SetRoute { .. }
             | Self::OrderLines(_)
@@ -402,7 +436,12 @@ impl Change {
         given: &Given<'_>,
     ) -> Result<Changed, DbError> {
         match self {
-            Self::AreaCode { office, to } => change_area_code(connection, *office, *to).await,
+            Self::AddOffice(new) => add_office(connection, given, new).await,
+            Self::ChangeOffice { office, to } => change_office(connection, *office, to).await,
+            Self::RemoveOffice(office) => remove_office(connection, *office).await,
+            Self::PlaceDeskPhones { phones, office } => {
+                place_desk_phones(connection, phones, *office).await
+            }
             Self::AddLine(new) => add_line(connection, given, new).await,
             Self::ChangeLine { line, to, .. } => change_line(connection, given, *line, to).await,
             Self::RemoveLine {
@@ -423,29 +462,6 @@ impl Change {
             Self::Newcomer(newcomer) => newcomer.come(connection, given).await,
         }
     }
-}
-
-async fn change_area_code(
-    connection: &mut SqliteConnection,
-    id: OfficeId,
-    to: Option<AreaCode>,
-) -> Result<Changed, DbError> {
-    let before = office(connection, id).await?;
-    if to.is_none() && needs_area_code(connection, id).await? {
-        return Err(LineError::NoAreaCode.into());
-    }
-    let word = |code: AreaCode| code.as_str().to_owned();
-    let to = to.map(word);
-    let result = sqlx::query("UPDATE offices SET area_code = ? WHERE id = ?")
-        .bind(&to)
-        .bind(id.0)
-        .execute(connection)
-        .await?;
-    found(result.rows_affected())?;
-    let mut changed = Changed::of(Action::ChangeOffice);
-    changed.note(What::AreaCode, before.area_code.map(word), to);
-    changed.office = Some((id, before.name.to_string()));
-    Ok(changed)
 }
 
 impl Db {

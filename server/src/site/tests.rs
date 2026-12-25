@@ -46,6 +46,7 @@ fn device(kind: DeviceKind) -> Device {
             DeviceKind::Desk | DeviceKind::Browser => None,
         },
         woken_by: None,
+        office: None,
         created_at: SystemTime::UNIX_EPOCH,
     }
 }
@@ -82,6 +83,7 @@ fn office(id: u32, name: &str, area_code: Option<&str>) -> Office {
         id: OfficeId(id),
         name: DisplayName::parse(name).unwrap(),
         area_code: area_code.map(|code| AreaCode::parse(code).unwrap()),
+        networks: Vec::new(),
     }
 }
 

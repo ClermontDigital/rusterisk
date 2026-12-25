@@ -453,7 +453,7 @@ fn office_for_engine(office: Office) -> link::Office {
     link::Office {
         id: office.id,
         name: office.name,
-        networks: Vec::new(),
+        networks: office.networks,
         area_code: area_code.into(),
     }
 }
@@ -485,7 +485,7 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
         can_wake: device
             .woken_by
             .is_some_and(|provider| facts.reach.covers(provider)),
-        office: None,
+        office: device.office,
     };
     link::Extension {
         id: extension.id,

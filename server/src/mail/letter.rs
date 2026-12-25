@@ -532,7 +532,11 @@ impl Caretaker {
             }
             let (from, to) = (one(&field.from), one(&field.to));
             match changed.action {
-                Action::AddLine | Action::AddNumbers | Action::CreateExtension => {
+                Action::AddLine
+                | Action::AddNumbers
+                | Action::CreateExtension
+                | Action::AddDeskPhone
+                | Action::AddOffice => {
                     format!("- {what}: {to}\n")
                 }
                 Action::RemoveLine | Action::RemoveNumbers => format!("- {what}: {from}\n"),
@@ -543,7 +547,8 @@ impl Caretaker {
         let numbers = changed.some_numbers();
         let numbers = numbers.map_or_else(String::new, |some| format!("- Numbers: {some}\n"));
         let introduced = match changed.action {
-            Action::AddLine => "This is what it has:",
+            Action::AddLine | Action::AddOffice => "This is what it has:",
+            Action::RemoveOffice => "It had no line and no desk phone.",
             Action::RemoveLine | Action::RemoveNumbers => "This is gone:",
             Action::AddNumbers => "These are new:",
             Action::ChangeNumbers => "This is about:",
@@ -621,7 +626,12 @@ impl Caretaker {
 
 /// What it means for calls to emergency services.
 fn about_emergency(changed: &Changed) -> String {
-    let Some(Emergency { lines, offices }) = &changed.emergency else {
+    let Some(Emergency {
+        lines,
+        offices,
+        phones,
+    }) = &changed.emergency
+    else {
         return String::new();
     };
     let mut text = String::new();
@@ -640,6 +650,13 @@ fn about_emergency(changed: &Changed) -> String {
                  services, they see a number of {other}, and may go to that address.\n\n"
             ),
         };
+    }
+    for (_, name, many) in phones {
+        text += &format!(
+            "Phones that show emergency services a number of {name} after this, and not that of \
+             another office any more: {many}. Emergency services go to the address of that number.\
+             \n\n"
+        );
     }
     let is_gone = matches!(
         changed.action,
@@ -682,6 +699,18 @@ fn what_was_done(changed: &Changed) -> (String, String) {
         fields.any(|field| field.what == what && minutes(&field.to) > minutes(&field.from))
     };
     match changed.action {
+        Action::AddOffice => (
+            format!("An office was added: {office}"),
+            format!("added the office {office}"),
+        ),
+        Action::RemoveOffice => (
+            format!("An office was removed: {office}"),
+            format!("removed the office {office}"),
+        ),
+        Action::PlaceDeskPhones => (
+            "Desk phones stand in another office".into(),
+            "said in which office desk phones stand".into(),
+        ),
         Action::AddLine => (
             format!("A phone line was added: {line}"),
             format!("added the phone line {line} for the office {office}"),

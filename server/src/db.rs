@@ -10,7 +10,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use ::types::FullNumber;
+use ::types::{FullNumber, OfficeId};
 use link::Broken;
 use sqlx::{
     ConnectOptions, Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
@@ -56,7 +56,7 @@ pub use self::{
         SetUp, SetupFor, StoredAccount,
     },
     audit::{Action, AuditEntry, Caller, Counted, Only, Refusal, Who},
-    changes::{Change, Changed, Field, LineIs, Made, Saved, What},
+    changes::{Change, Changed, Field, LineIs, Made, NewPort, Saved, What},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
     journal::{JournalEntry, Seen},
@@ -68,11 +68,11 @@ pub use self::{
     mail::{Claim, DueMail, DueNotice, Patience},
     newcomers::{DeskPhone, Newcomer},
     numbers::{NUMBERS_AT_ONCE, NewNumber, NewNumbers, NumbersChange},
-    offices::Office,
+    offices::{NewOffice, Office, OfficeChange, OfficeError, are_office_networks},
     outside::Outside,
     push::Sleeper,
     restored::{Recipient, Restored},
-    routes::{Emergency, NoRoute, WhyNoRoute},
+    routes::{Emergency, NoRoute, PhonesAt, WhyNoRoute},
     sent::{Removed, RouteRemoved},
     voicemail::{
         ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
@@ -123,6 +123,8 @@ pub enum DbError {
     NoSuchTarget,
     #[error("a line cannot be like this: {0:?}")]
     Line(LineError),
+    #[error("an office cannot be like this: {0:?}")]
+    Office(OfficeError),
     /// It cannot go before something else is changed.
     #[error("still in use: {0:?}")]
     InUse(Uses),
@@ -248,6 +250,8 @@ pub struct Device {
     pub connection_key: Option<KeyHash>,
     /// The provider whose pushes can wake it, if it has sent a token.
     pub woken_by: Option<&'static str>,
+    /// Where a desk phone stands, if somebody has said it.
+    pub office: Option<OfficeId>,
     pub created_at: SystemTime,
 }
 
@@ -308,6 +312,7 @@ pub struct Db {
     rules: Arc<LineRules>,
     /// `None` if the key of this machine cannot be read.
     vault: Option<Arc<Vault>>,
+    phones_at: Arc<dyn Fn() -> PhonesAt + Send + Sync>,
 }
 
 impl Db {
@@ -380,6 +385,7 @@ impl Db {
             keep: Keep::default(),
             rules: Arc::default(),
             vault: None,
+            phones_at: Arc::new(PhonesAt::new),
         })
     }
 
@@ -396,6 +402,15 @@ impl Db {
     pub fn with_line_rules(self, rules: LineRules) -> Self {
         Self {
             rules: Arc::new(rules),
+            ..self
+        }
+    }
+
+    /// From now on, this says where phones are. So a change can say for how many of them emergency
+    /// services see another address after it.
+    pub fn with_phones_at(self, phones_at: impl Fn() -> PhonesAt + Send + Sync + 'static) -> Self {
+        Self {
+            phones_at: Arc::new(phones_at),
             ..self
         }
     }
@@ -701,7 +716,7 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
                 (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
                  AND v.heard = 0 AND v.wanted IS NULL) AS new_messages, \
                 d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at, \
-                d.connection_key, d.push_provider, d.push_token, d.push_environment \
+                d.connection_key, d.push_provider, d.push_token, d.push_environment, d.office \
          FROM extensions e LEFT JOIN devices d ON d.extension_id = e.id \
          ORDER BY length(e.number), e.number, d.kind, d.created_at, d.username",
     )
@@ -889,6 +904,7 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<Broken>) -> Result<Option<Dev
             target.ok().map(|target| target.provider())
         }
     };
+    let office: Option<i64> = row.try_get("office")?;
     Ok(Some(Device {
         username,
         kind,
@@ -897,6 +913,8 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<Broken>) -> Result<Option<Dev
         digest,
         connection_key,
         woken_by,
+        // The table has only those that there are.
+        office: office.and_then(|id| u32::try_from(id).ok()).map(OfficeId),
         created_at: from_unix_seconds(row.try_get("created_at")?),
     }))
 }

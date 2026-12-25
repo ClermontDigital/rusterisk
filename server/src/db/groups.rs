@@ -117,6 +117,10 @@ pub enum Why {
     MainNumber,
     /// People see it whom this extension calls.
     Shown,
+    /// The line belongs to this office.
+    Office,
+    /// A desk phone of this extension stands in this office.
+    DeskPhone,
 }
 
 /// Nobody reads more at once.
