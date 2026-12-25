@@ -182,6 +182,8 @@ impl Kept for Help {
 /// its timer, and put back when the step is finished. A step that breaks ends its call and no other.
 pub struct Exchange {
     settings: Settings,
+    /// See `with_sentence`.
+    has_sentence: bool,
     site: Arc<Site>,
     random: Box<dyn Random>,
     /// The phones that have signed in.
@@ -224,6 +226,7 @@ impl Exchange {
     pub fn new(settings: Settings, site: Arc<Site>, random: Box<dyn Random>) -> Self {
         Self {
             settings,
+            has_sentence: false,
             site,
             random,
             places: BTreeMap::new(),
@@ -248,6 +251,14 @@ impl Exchange {
             #[cfg(test)]
             most_legs: usize::MAX,
         }
+    }
+
+    /// Whether sound can say that no line takes a call for help. Without that, people would wait in
+    /// a call that their phone shows as connected. So as long as nobody says that it can, they get
+    /// a 503.
+    pub fn with_sentence(mut self, can_say_it: bool) -> Self {
+        self.has_sentence = can_say_it;
+        self
     }
 
     pub fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
@@ -647,10 +658,13 @@ impl Exchange {
         out: &mut Vec<Output>,
     ) -> Result<(Listener, Option<u64>), Cause> {
         let (record, from) = (arrival.record, &arrival.from);
+        if self.has_stopped || !self.has_sentence {
+            return Err(Cause::NoTrunk);
+        }
         let can_hear = self.ask(now, record, "what its phone is", |exchange| {
             can_hear(&exchange.site, from, number)
         });
-        if self.has_stopped || !can_hear.unwrap_or(true) {
+        if !can_hear.unwrap_or(true) {
             return Err(Cause::NoTrunk);
         }
         let new = New {
