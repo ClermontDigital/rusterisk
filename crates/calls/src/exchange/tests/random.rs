@@ -1572,6 +1572,8 @@ impl Town {
         let is_right = match must {
             Must::Nothing => out.is_empty(),
             Must::Reply => {
+                // Whether that is possible is asked apart from the call.
+                can_break = matches!(input, Input::Signal(SignalEvent::Transfer { .. }));
                 let [Output::Signal(order)] = out else {
                     panic!("{context}");
                 };
@@ -1874,6 +1876,24 @@ fn is_written_down(
         }
         _ => false,
     }
+}
+
+/// Another leg of whoever has this one, for a transfer. Now and then it is that of somebody else.
+fn another_of(exchange: &Exchange, leg: LegId, which: Index) -> Option<LegId> {
+    let device = |leg: LegId| {
+        let call = exchange.calls.get(&exchange.legs.get(&leg)?.call)?;
+        call.device_at(leg)
+    };
+    let own = device(leg);
+    let all = exchange.legs.keys().copied();
+    let (mine, others): (Vec<_>, Vec<_>) = all
+        .filter(|other| *other != leg)
+        .partition(|other| device(*other) == own);
+    let from = match mine.is_empty() || which.index(10) == 0 {
+        true => others,
+        false => mine,
+    };
+    (!from.is_empty()).then(|| *which.get(&from))
 }
 
 /// What it means that a phone has done something.

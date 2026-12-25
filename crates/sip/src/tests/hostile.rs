@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use types::{OfferId, Rejection, Side};
+use types::{OfferId, Rejection, Side, limits};
 
 use super::{
     lines::{PROVIDER, call_out, changes, help, line, mobile, urgent},
@@ -24,9 +24,14 @@ struct Office {
     dead: BTreeSet<LegId>,
     /// The rounds of which nobody knows yet how they end.
     rounds: BTreeMap<(LegId, OfferId), Next>,
+    /// The calls that a phone wants to give away, and since when.
+    transfers: BTreeMap<LegId, Duration>,
     made: u64,
     /// The number of the last new request of a phone in a call.
     number: u32,
+    /// How a phone names the last call that it has said something about: its name, our tag, and its
+    /// own.
+    other: Option<(String, Option<String>, Option<String>)>,
     has_line: bool,
 }
 
@@ -56,8 +61,10 @@ impl Office {
             open: BTreeSet::new(),
             dead: BTreeSet::new(),
             rounds: BTreeMap::new(),
+            transfers: BTreeMap::new(),
             made: 0,
             number: 1000,
+            other: None,
             has_line: true,
         }
     }
@@ -132,6 +139,14 @@ impl Office {
                 SignalEvent::Rings { leg, .. }
                 | SignalEvent::Answered { leg, .. }
                 | SignalEvent::Confirmed { leg } => assert!(self.open.contains(&leg)),
+                SignalEvent::Transfer { leg, joining, .. } => {
+                    assert!(self.open.contains(&leg) && leg.lane == Lane::Ordinary);
+                    assert!(joining.is_none_or(|other| other != leg && self.open.contains(&other)));
+                    // One at a time, but nobody waits for us for ever.
+                    let last = self.transfers.insert(leg, self.world.now);
+                    let time = limits::TRANSFER_REPLY_WITHIN;
+                    assert!(last.is_none_or(|last| self.world.now >= last + time));
+                }
                 SignalEvent::Registered { .. } | SignalEvent::Unregistered { .. } => {}
                 other => panic!("{other:?}"),
             }
@@ -159,6 +174,10 @@ impl Office {
                     }
                 }
                 "CANCEL" | "BYE" => self.say(at, got.reply("200 OK", "", "")),
+                "NOTIFY" => {
+                    self.say(at, got.reply("200 OK", "", ""));
+                    self.say(at, got.reply("481 Gone", "", ""));
+                }
                 "ACK" => {
                     let text = got.text.replace("ACK", "BYE").replace(OFFICE, at);
                     let text = text.replace("From: ", "Swap: ").replace("To: ", "From: ");
@@ -215,12 +234,69 @@ impl Office {
                 ),
             );
         }
+        self.say_that_somebody_else_takes_it(at, got, from, to);
+    }
+
+    /// To give this call away, or to join it with one that somebody has said something about.
+    fn say_that_somebody_else_takes_it(
+        &mut self,
+        at: &'static str,
+        got: &Got,
+        from: &str,
+        to: &str,
+    ) {
+        let phone = match at {
+            ANNA_AT => &mut self.anna,
+            _ => &mut self.ben,
+        };
+        let call = got.header("Call-ID");
+        let tag = |of: &str| of.split_once(";tag=").map(|(_, tag)| tag.to_owned());
+        let own = (call.to_owned(), tag(to), tag(from));
+        let mut joins = vec![String::new()];
+        if let Some((call, Some(ours), Some(theirs))) = self.other.replace(own) {
+            let call = call.replace('@', "%40");
+            joins.push(format!("?Replaces={call};to-tag={ours};from-tag={theirs}"));
+        }
+        let mut said = Vec::new();
+        for other in joins {
+            self.number += 1;
+            let number = self.number;
+            let signed = phone.authorization("REFER", "sip:a@b");
+            said.push(format!(
+                "REFER sip:a@b SIP/2.0\r\nVia: SIP/2.0/UDP {at};branch=z9hG4bK{number}\r\n\
+                 From: {from}\r\nTo: {to}\r\nCall-ID: {call}\r\nCSeq: {number} REFER\r\n\
+                 Refer-To: <sip:103@b{other}>\r\n{signed}Content-Length: 0\r\n\r\n",
+                at = at.rsplit('/').next().unwrap(),
+            ));
+        }
+        for refer in said {
+            self.say(at, refer);
+        }
+    }
+
+    /// The exchange says yes or no to one of those. After a yes, the leg ends.
+    fn give_away(&mut self, which: usize) {
+        let mut legs = self.transfers.keys().copied();
+        let Some(leg) = legs.nth(which / 2 % self.transfers.len().max(1)) else {
+            return;
+        };
+        self.transfers.remove(&leg);
+        let is_yes = which.is_multiple_of(2);
+        let result = is_yes.then_some(()).ok_or(Cause::NotFound);
+        self.world
+            .order(SignalOrder::TransferResult { leg, result });
+        self.look();
+        if is_yes && self.open.contains(&leg) {
+            self.world.end(leg, Cause::HungUp);
+            self.is_dead(leg);
+        }
     }
 
     fn is_dead(&mut self, leg: LegId) {
         self.open.remove(&leg);
         self.dead.insert(leg);
         self.rounds.retain(|(of, _), _| *of != leg);
+        self.transfers.remove(&leg);
     }
 
     /// The exchange says something about one of the rounds that the phones have begun.
@@ -291,6 +367,7 @@ impl Office {
             }
             (13, _) => self.a_line_is_called(which.is_multiple_of(2)),
             (14, _) => self.the_site_changes(),
+            (15 | 16, _) => self.give_away(which),
             (_, _) => self.wait([0.1, 0.5, 5.0, 33.0][which % 4]),
         }
         self.look();
@@ -418,7 +495,7 @@ proptest! {
 
     #[test]
     fn anything_in_any_order(
-        steps in proptest::collection::vec((0..15u8, any::<usize>()), 1..120),
+        steps in proptest::collection::vec((0..17u8, any::<usize>()), 1..120),
     ) {
         let mut office = Office::new();
         for (what, which) in steps {

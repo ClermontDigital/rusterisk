@@ -160,6 +160,7 @@ struct Faults {
     call_ends: Complaints,
     record_begins_anew: Complaints,
     useless_sound: Complaints,
+    no_transfer: Complaints,
     help: Reports,
     /// Somebody talks to emergency services. However many call in vain, that is not left out.
     help_that_came: Reports,
@@ -667,11 +668,8 @@ impl Exchange {
                     self.attempt(now, attempt, is_at_home, out);
                 }
             }
-            // For later stages. Until then a phone hears that it cannot have this, and its call
-            // goes on.
-            SignalEvent::Transfer { leg, .. } if self.legs.contains_key(&leg) => {
-                let result = Err(Cause::NotAllowed);
-                out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
+            SignalEvent::Transfer { leg, to, joining } => {
+                self.transfer(now, leg, &to, joining, out);
             }
             // Each phone says this after our answer, and only of a line does anything wait for it.
             SignalEvent::Confirmed { leg } => {
@@ -680,7 +678,7 @@ impl Exchange {
                     self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
                 }
             }
-            SignalEvent::Asked { .. } | SignalEvent::Transfer { .. } => {}
+            SignalEvent::Asked { .. } => {}
         }
     }
 
@@ -908,7 +906,8 @@ impl Exchange {
             }
         };
         let calls = self.calls.values();
-        let calls = calls.filter(|call| call.lane() == Lane::Ordinary && call.is_caller(device));
+        let calls = calls.filter(|call| call.lane() == Lane::Ordinary);
+        let calls = calls.filter(|call| call.is_started_by(device));
         let (mut all, mut outside) = (0, 0);
         for call in calls {
             all += 1;
@@ -2020,6 +2019,8 @@ fn sign_ins(site: &Site) -> BTreeMap<&DeviceId, (DeviceKind, Option<&SipDigest>)
     let sign_ins = devices.map(|device| (&device.id, (device.kind, device.digest.as_ref())));
     sign_ins.collect()
 }
+
+mod transfer;
 
 #[cfg(test)]
 mod tests;

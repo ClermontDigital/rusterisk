@@ -102,6 +102,8 @@ pub struct Sip {
     known: Lanes<BTreeSet<LegId>>,
     /// These make room for a call for help.
     leaves: BTreeSet<LegId>,
+    /// These want to transfer their call and have heard nothing yet.
+    pub transfers: BTreeSet<LegId>,
     said: u32,
 }
 
@@ -172,6 +174,7 @@ impl Sip {
 
     pub fn end(&mut self, leg: LegId, event: SignalEvent) {
         self.legs.remove(&leg);
+        self.transfers.remove(&leg);
         self.say(event, leg);
     }
 
@@ -217,7 +220,8 @@ impl Sip {
                 self.reply(leg, reply);
             }
             (Does::TakeBack, State::Talks) => self.take_back(leg),
-            (Does::Transfer, State::Talks) => self.transfer(leg),
+            // Nobody has this number.
+            (Does::Transfer, State::Talks) => self.transfer(leg, "555", None),
             _ => {}
         }
     }
@@ -229,10 +233,13 @@ impl Sip {
         }
     }
 
-    fn transfer(&mut self, leg: LegId) {
-        let to = Dialled::parse("103").unwrap();
-        let joining = None;
-        self.say(SignalEvent::Transfer { leg, to, joining }, leg);
+    /// There is one at a time.
+    pub fn transfer(&mut self, leg: LegId, to: &str, joining: Option<LegId>) {
+        let is_up = self.legs[&leg].state == State::Talks;
+        if is_up && self.transfers.insert(leg) {
+            let to = Dialled::parse(to).unwrap();
+            self.say(SignalEvent::Transfer { leg, to, joining }, leg);
+        }
     }
 
     fn take_back(&mut self, leg: LegId) {
@@ -327,6 +334,11 @@ impl Sip {
             // Its own news about the end of this leg may be on the way.
             SignalOrder::End { leg, .. } => {
                 self.legs.remove(&leg);
+                self.transfers.remove(&leg);
+            }
+            SignalOrder::TransferResult { leg, .. } => {
+                let has_asked = self.transfers.remove(&leg);
+                assert!(has_asked || !self.legs.contains_key(&leg), "{leg:?}");
             }
             SignalOrder::Check { lane: which, legs } => {
                 for leg in &legs {
@@ -410,9 +422,7 @@ impl Sip {
                     self.say(SignalEvent::Asked { leg, phone }, leg);
                 }
             }
-            SignalOrder::Progress { .. }
-            | SignalOrder::TransferResult { .. }
-            | SignalOrder::LetThrough { .. } => {}
+            SignalOrder::Progress { .. } | SignalOrder::LetThrough { .. } => {}
         }
     }
 }

@@ -68,13 +68,21 @@ impl Record {
         }
     }
 
-    pub fn answered(&mut self, now: Duration, by: Party) -> Entry {
-        self.answered = Some(now);
+    /// `instead_of`: who has transferred the call. The time of the first answer stays.
+    pub fn answered(&mut self, now: Duration, by: Party, instead_of: Option<Party>) -> Entry {
+        self.answered.get_or_insert(now);
         Entry::Answered {
             record: self.id,
             by,
-            // Nothing can be transferred yet.
-            instead_of: None,
+            instead_of,
+        }
+    }
+
+    /// The two calls of whoever has transferred are one now, and this one goes on.
+    pub fn joined(&self, other: &Self) -> Entry {
+        Entry::Joined {
+            record: other.id,
+            into: self.id,
         }
     }
 

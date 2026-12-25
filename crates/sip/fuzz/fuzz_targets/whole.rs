@@ -22,8 +22,8 @@ use sip::{Out, Path, Settings, Sip};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, Dialled, DigestSum,
     DisplayName, ExtensionId, ExtensionNumber, FullNumber, Lane, LegId, Maker, Net, Now, OfferId,
-    OfficeId, REALM, RecordId, Registration, Rejection, Repeatable, Sdp, Secret, Shown, Side, SignalEvent,
-    SignalOrder, SipDigest, Timestamp, ToSend, TrunkId, Where,
+    OfficeId, REALM, RecordId, Registration, Rejection, Repeatable, Sdp, Secret, Shown, Side,
+    SignalEvent, SignalOrder, SipDigest, Timestamp, ToSend, TrunkId, Where,
 };
 
 #[derive(Clone, Copy)]
@@ -478,11 +478,17 @@ impl World {
                 (at(phone.at), head)
             }
             1 => {
-                let method = *input.choose(&["INVITE", "ACK", "BYE", "CANCEL", "INFO"])?;
+                let methods = ["INVITE", "ACK", "BYE", "CANCEL", "INFO", "REFER", "NOTIFY"];
+                let method = *input.choose(&methods)?;
                 let phone = *input.choose(&[ANNA, BEN])?;
                 let via = *input.choose(&phone.vias)?;
                 let contact = *input.choose(&CONTACTS)?;
-                (self.other_end(input)?, self.goes_on(method, via, contact))
+                let mut head = self.goes_on(method, via, contact);
+                if method == "REFER" {
+                    head += &self.signature(phone.id, method, "sip:192.168.1.2");
+                    head += &self.goes_to(*input.choose(&["103", "000", "anna"])?, input)?;
+                }
+                (self.other_end(input)?, head)
             }
             _ => {
                 let status = *input.choose(&[
@@ -517,6 +523,23 @@ impl World {
             _ => "Content-Length: 0\r\n\r\n".to_owned(),
         };
         Ok((path, head + &body))
+    }
+
+    /// To whom a phone gives its call, or with which other one it joins that.
+    fn goes_to(&self, number: &str, input: &mut Unstructured<'_>) -> arbitrary::Result<String> {
+        let sub = *input.choose(&["", "", "Refer-Sub: false\r\n"])?;
+        if input.ratio(1u8, 2u8)? {
+            return Ok(format!("Refer-To: <sip:{number}@192.168.1.2>\r\n{sub}"));
+        }
+        let tag = |name| {
+            let (_, tag) = self.header(name).split_once(";tag=").unwrap_or_default();
+            tag
+        };
+        let (call, from, to) = (self.header("Call-ID"), tag("From"), tag("To"));
+        Ok(format!(
+            "Refer-To: <sip:{number}@192.168.1.2?Replaces={call};to-tag={to};from-tag={from}>\r\n\
+             {sub}"
+        ))
     }
 
     /// Whoever got the last packet, or another machine of the same provider.
@@ -663,7 +686,7 @@ impl World {
             },
             8 => SignalOrder::TransferResult {
                 leg,
-                result: Ok(()),
+                result: input.ratio(1u8, 2u8)?.then_some(()).ok_or(Cause::NotFound),
             },
             9 => SignalOrder::Ask { leg },
             _ => SignalOrder::End {

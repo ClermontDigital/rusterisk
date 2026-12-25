@@ -19,6 +19,8 @@ const END_KEY: u8 = b'#';
 
 #[derive(Debug)]
 pub struct Machine {
+    /// Whose messages these are.
+    pub extension: ExtensionId,
     stage: Stage,
     /// Then this stage is over.
     pub until: Duration,
@@ -65,13 +67,19 @@ impl Call {
             number: self.shown.number.clone(),
             device: self.caller.end.device().cloned(),
         });
-        self.is_at(Stage::Asks, limits::MESSAGES_REPLY_WITHIN, office);
+        let until = office.now.saturating_add(limits::MESSAGES_REPLY_WITHIN);
+        self.machine = Some(Machine {
+            extension,
+            stage: Stage::Asks,
+            until,
+        });
         true
     }
 
     fn is_at(&mut self, stage: Stage, time: Duration, office: &Office) {
-        let until = office.now.saturating_add(time);
-        self.machine = Some(Machine { stage, until });
+        if let Some(machine) = &mut self.machine {
+            (machine.stage, machine.until) = (stage, office.now.saturating_add(time));
+        }
     }
 
     fn stage(&self) -> Option<Stage> {
@@ -94,6 +102,11 @@ impl Call {
     }
 
     fn answers(&mut self, office: &mut Office) -> Outcome {
+        if self.has_answer {
+            // Somebody has transferred the call to these messages.
+            self.plays_greeting(office);
+            return self.greets(office);
+        }
         match mem::replace(&mut self.reply, Reply::Asked) {
             Reply::Offer(sdp) => return self.takes(sdp, office),
             // Sound makes one after the other, and only the last one counts.
@@ -117,7 +130,7 @@ impl Call {
     fn takes(&mut self, sdp: Sdp, office: &mut Office) -> Outcome {
         let leg = self.caller.leg.id;
         // In this order, or the greeting could begin too late.
-        office.sound(SoundOrder::TakeMessage { leg });
+        self.plays_greeting(office);
         office.signal(SignalOrder::Answer {
             leg,
             shown: None,
@@ -127,7 +140,18 @@ impl Call {
             true => self.caller.has_agreed(THEIRS, None),
             false => self.caller.has_offer(THEIRS, None, office.now),
         }
+        self.has_answer = true;
         self.record.stops_ringing(office.now);
+        self.greets(office)
+    }
+
+    fn plays_greeting(&mut self, office: &mut Office) {
+        let leg = self.caller.leg.id;
+        office.sound(SoundOrder::TakeMessage { leg });
+        self.caller.has_heard_enough();
+    }
+
+    fn greets(&mut self, office: &mut Office) -> Outcome {
         // No greeting is as long as that.
         self.is_at(Stage::Greets, ROUND_TIME, office);
         self.agree(office)
