@@ -1,0 +1,9 @@
+GET /ws HTTP/1.1
+Host: pbx.example
+Connection: Upgrade
+Upgrade: websocket
+Sec-WebSocket-Version: 13
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Protocol: sip
+Authorization: Bearer 6f0c6d1e
+

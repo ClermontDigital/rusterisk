@@ -40,6 +40,12 @@ jobs:
             target: line
           - part: preface
             target: problem
+          - part: preface
+            target: app
+          - part: webs
+            target: frames
+          - part: webs
+            target: opening
           - part: front
             target: certificates
           - part: types
