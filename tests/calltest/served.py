@@ -110,7 +110,7 @@ def knows_no_phone(phone):
     got = phone.register(timeout=1)
     check(got.signed == [], f"without a list of phones, a sign-in gets {got}")
     got = phone.invite("101")
-    check(got.status == 503, f"without a list of phones, a call gets {got}")
+    check(got.signed and got.status == 503, f"without a list of phones, a call gets {got}")
 
 
 def removed(site, server, talkers):
