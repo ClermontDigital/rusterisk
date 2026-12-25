@@ -1409,7 +1409,7 @@ impl Town {
             SignalOrder::TransferResult { leg, .. } | SignalOrder::Ask { leg } => {
                 self.in_signalling(*leg);
             }
-            SignalOrder::LetThrough { .. } => panic!("no trunk works yet"),
+            SignalOrder::LetThrough { .. } => {}
             SignalOrder::Check { lane, legs } => {
                 let known = self.ledger.iter().filter(|(_, leg)| leg.in_signalling);
                 let known = known.map(|(id, _)| id).filter(|leg| leg.lane == *lane);

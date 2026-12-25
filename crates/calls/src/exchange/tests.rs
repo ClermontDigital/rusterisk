@@ -212,6 +212,8 @@ struct Bench {
     uses: Vec<Entry>,
     /// Whether signalling hears of each call to a phone that emergency services may be calling back.
     expects_help: bool,
+    /// Which numbers signalling lets through, each time that it is told.
+    let_through: Vec<Vec<FullNumber>>,
 }
 
 impl Bench {
@@ -234,6 +236,7 @@ impl Bench {
             asked: Vec::new(),
             uses: Vec::new(),
             expects_help: false,
+            let_through: Vec::new(),
         };
         assert_eq!(bench.wait(0), []);
         bench
@@ -292,6 +295,10 @@ impl Bench {
         out.retain(|output| match output {
             Output::Signal(SignalOrder::Ask { leg }) => {
                 self.asked.push(*leg);
+                false
+            }
+            Output::Signal(SignalOrder::LetThrough { numbers }) => {
+                self.let_through.push(numbers.clone());
                 false
             }
             Output::Journal(

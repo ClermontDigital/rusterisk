@@ -170,8 +170,9 @@ impl Signalling for StandIn {
         Vec::new()
     }
 
-    fn busy(&mut self, refuse_ordinary: bool) {
-        self.refuses.store(refuse_ordinary, Ordering::SeqCst);
+    fn take(&mut self, new_calls: sip::NewCalls) {
+        let refuses = new_calls != sip::NewCalls::All;
+        self.refuses.store(refuses, Ordering::SeqCst);
     }
 
     fn recover(&mut self, _: &mut sip::Out) {

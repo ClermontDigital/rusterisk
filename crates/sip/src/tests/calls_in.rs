@@ -200,6 +200,53 @@ fn what_we_want_in_a_call_can_be_signed() {
     assert_eq!(signature(&bye).1, "n1");
 }
 
+/// Whoever has called for help may be called back.
+#[test]
+fn a_few_calls_come_in_although_memory_is_short() {
+    let mut world = world(vec![line()]);
+    let let_through = |world: &mut World, numbers: &[&str]| {
+        let numbers = numbers.iter().map(|it| FullNumber::parse(it).unwrap());
+        world.order(SignalOrder::LetThrough {
+            numbers: numbers.collect(),
+        });
+    };
+    let mut n = 0;
+    let mut comes = |world: &mut World| {
+        n += 1;
+        world.wait(0.2);
+        world.packets.clear();
+        world.send(PROVIDER, &usual(n));
+        let (_, got) = world.packets.last().unwrap();
+        let is_taken = got.start().contains(" 100 ");
+        assert_eq!(is_taken, !got.start().contains(" 486 "), "{}", got.start());
+        is_taken.then(|| comes_in(world, 1))
+    };
+    let_through(&mut world, &[MAIN, SALES]);
+    assert!(comes(&mut world).is_some());
+    world.sip.take(NewCalls::CallsBack);
+    let first = comes(&mut world);
+    for _ in 1..limits::CALL_BACKS_LET_THROUGH {
+        assert!(comes(&mut world).is_some());
+    }
+    assert_eq!(comes(&mut world), None);
+    world.end(first.unwrap(), Cause::NoAnswer);
+    assert!(comes(&mut world).is_some());
+    assert_eq!(comes(&mut world), None);
+
+    // Only for these numbers, and only as long as there is any memory at all.
+    let mut world = self::world(vec![line()]);
+    world.sip.take(NewCalls::CallsBack);
+    assert_eq!(comes(&mut world), None);
+    let_through(&mut world, &[SALES]);
+    let_through(&mut world, &[MAIN]);
+    assert_eq!(comes(&mut world), None);
+    let_through(&mut world, &[SALES]);
+    world.sip.take(NewCalls::OnlyForHelp);
+    assert_eq!(comes(&mut world), None);
+    world.sip.take(NewCalls::CallsBack);
+    assert!(comes(&mut world).is_some());
+}
+
 #[test]
 fn the_caller_gives_up() {
     let mut world = world(vec![line()]);
@@ -378,7 +425,7 @@ fn emergency_numbers() -> Vec<String> {
 
 #[test]
 fn a_call_from_outside_has_an_ordinary_place_or_none() {
-    let refuse = |world: &mut World| world.sip.busy(true);
+    let refuse = |world: &mut World| world.sip.take(NewCalls::CallsBack);
     let fill = |world: &mut World| {
         for n in 0..limits::LEGS {
             call_out(world, leg(n.try_into().unwrap()), 1, mobile());

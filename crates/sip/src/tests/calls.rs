@@ -733,17 +733,6 @@ fn a_hidden_caller() {
 }
 
 #[test]
-fn an_order_for_a_later_stage_harms_no_call() {
-    let mut world = World::new();
-    let numbers = vec![FullNumber::parse("+61733334444").unwrap()];
-    world.order(SignalOrder::LetThrough { numbers });
-    let (leg, _) = talk_to_ben(&mut world, 1);
-    world.nothing_went_out();
-    world.no_event();
-    assert_eq!(world.sip.open(), [leg]);
-}
-
-#[test]
 fn a_repeated_200_gets_the_ack_again() {
     let mut world = World::new();
     let (leg, invite) = ring_ben(&mut world, 1);

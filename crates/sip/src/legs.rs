@@ -57,6 +57,10 @@ impl Legs {
         self.legs.contains_key(&id)
     }
 
+    pub fn is_open(&self, id: LegId) -> bool {
+        self.legs.get(&id).is_some_and(Leg::is_open)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Leg> {
         self.legs.values()
     }

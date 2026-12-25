@@ -302,6 +302,8 @@ pub struct Exchange {
     rooms: Rooms,
     /// Whom emergency services may call back.
     called_for_help: CalledForHelp,
+    /// See `SignalOrder::LetThrough`. This is what signalling was told last.
+    let_through: Vec<FullNumber>,
     has_stopped: bool,
     caught: u64,
     faults: Faults,
@@ -349,6 +351,7 @@ impl Exchange {
             redials: Redials::default(),
             rooms: Rooms::default(),
             called_for_help: CalledForHelp::default(),
+            let_through: Vec::new(),
             has_stopped: false,
             caught: 0,
             faults: Faults::default(),
@@ -389,6 +392,7 @@ impl Exchange {
             Input::Stop => self.stop(now, out),
             Input::Attempts(entries) => {
                 self.called_for_help.remember(now, wall, &entries);
+                self.lets_through(now, false, out);
                 self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
             Input::UsedUp(earlier) => {
@@ -469,6 +473,7 @@ impl Exchange {
         if !self.has_stopped && self.next_check <= now {
             self.next_check = now.saturating_add(CHECK_EVERY);
             self.check(out);
+            self.lets_through(now, true, out);
             let asked = self.pairs.values_mut();
             let asked = asked.flat_map(|pair| pair.reach.asks(true, now));
             out.extend(asked.map(|leg| Output::Signal(SignalOrder::Ask { leg })));
@@ -493,6 +498,16 @@ impl Exchange {
                 lane,
                 legs: legs(|leg| leg.in_sound),
             }));
+        }
+    }
+
+    /// Which calls signalling takes although memory is short. This is said once more now and then as
+    /// well, as long as there are any.
+    fn lets_through(&mut self, now: Duration, once_more: bool, out: &mut Vec<Output>) {
+        let numbers = self.called_for_help.numbers(now);
+        if numbers != self.let_through || once_more && !numbers.is_empty() {
+            self.let_through.clone_from(&numbers);
+            out.push(Output::Signal(SignalOrder::LetThrough { numbers }));
         }
     }
 
@@ -1386,6 +1401,7 @@ impl Exchange {
         if catch_unwind(AssertUnwindSafe(hears)).is_err() {
             self.no_answer(now, record, "who may be called back");
         }
+        self.lets_through(now, false, out);
         let Some(whose) = whose else {
             return write_down(entries, now, out);
         };
@@ -1572,6 +1588,7 @@ impl Exchange {
             crowd.keep_only(now, &all, &lines, written);
         });
         self.called_for_help.keep_only(&lines, &all);
+        self.lets_through(now, false, out);
         self.rooms.keep_only(&lines);
         self.down.retain(|line| lines.contains(line));
         self.unknown.retain(|line, numbers| {
