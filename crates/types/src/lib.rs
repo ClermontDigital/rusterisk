@@ -14,6 +14,9 @@ mod sound;
 mod text;
 mod world;
 
+/// Whether any part has the numbers that break the engine on purpose.
+pub const HAS_FAULTS: bool = cfg!(feature = "faults");
+
 // Set by whoever builds a release.
 #[cfg(feature = "faults")]
 const _: () = assert!(
