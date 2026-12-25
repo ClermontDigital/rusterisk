@@ -2,12 +2,12 @@
 
 use types::limits;
 
-use super::*;
+use super::{registering::with_a_trunk, *};
 
 const SERVER: &str = "sip:192.168.1.2";
 const PEOPLE: &[(&str, &str)] = &[(ANNA, "anna's"), (BEN, "ben's")];
 
-fn without_a_list() -> World {
+pub fn without_a_list() -> World {
     let mut small = Site::clone(&site(&[]));
     small.revision = 0;
     World::with(Arc::new(small))
@@ -156,12 +156,19 @@ fn the_log_says_once_a_minute_that_there_is_no_list() {
     }
 }
 
-/// Nobody else says that somebody has called for help.
+/// Nobody else says that somebody has called for help, because a trunk is no phone.
 #[test]
-fn a_call_for_help_gets_503_and_has_a_line_of_its_own() {
+fn a_call_for_help_from_the_address_of_a_trunk_gets_503_and_has_a_line_of_its_own() {
+    let mut small = Site::clone(&with_a_trunk("192.168.1.11"));
+    small.revision = 0;
+    small.extensions.clear();
+    for other in ["192.168.1.12", "192.168.1.13"] {
+        small.trunks[0].networks.push(other.parse().unwrap());
+    }
+    let small = Arc::new(small);
     let lines = Lines::default();
     with_log(&lines, || {
-        let mut world = without_a_list();
+        let mut world = World::with(small);
         for _ in 0..2 {
             for phone in &mut phones() {
                 phone.invite(&mut world, "000");
