@@ -3,11 +3,7 @@
 //!
 //! Nothing else goes by it. A phone rings where it is signed in now.
 
-use std::{
-    collections::BTreeMap,
-    net::{IpAddr, Ipv6Addr},
-    time::Duration,
-};
+use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 use types::{DeviceId, SipDigest, limits};
 
@@ -47,7 +43,7 @@ pub struct Homes(BTreeMap<DeviceId, Known>);
 impl Homes {
     pub fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
         let home = self.0.get(device);
-        home.is_some_and(|home| home.address == network(address))
+        home.is_some_and(|home| home.address == address.to_canonical())
     }
 
     /// This device has signed a `REGISTER` at this address. `is_here`: it is signed in there now.
@@ -60,7 +56,7 @@ impl Homes {
         address: IpAddr,
         is_here: bool,
     ) -> bool {
-        let address = network(address);
+        let address = address.to_canonical();
         let Some(home) = self.0.get_mut(device) else {
             if is_here {
                 self.begin(now, device, Some(digest), address);
@@ -120,7 +116,7 @@ impl Homes {
     /// What was kept is the home, however late it comes and wherever the device has signed in since
     /// the start.
     pub fn restore(&mut self, now: Duration, kept: Home, digest: Option<&SipDigest>) {
-        let address = network(kept.address);
+        let address = kept.address.to_canonical();
         let known = self.0.get(&kept.device);
         if known.is_some_and(|known| known.address == address) {
             // It has been there since the start, so nothing is missing any more.
@@ -141,7 +137,7 @@ impl Homes {
         address: IpAddr,
     ) {
         if !self.0.contains_key(device) {
-            self.begin(now, device, Some(digest), network(address));
+            self.begin(now, device, Some(digest), address.to_canonical());
         }
     }
 
@@ -163,18 +159,6 @@ impl Homes {
             digest: digest.cloned(),
         };
         self.0.insert(device.clone(), home);
-    }
-}
-
-/// An address without its port. With IPv6 a device changes the second half by itself, often every
-/// day.
-fn network(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
-        IpAddr::V6(address) => {
-            let network = address.to_bits() & (u128::MAX << 64);
-            Ipv6Addr::from_bits(network).into()
-        }
-        address @ IpAddr::V4(_) => address,
     }
 }
 
@@ -388,16 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn a_home_with_ipv6_is_the_first_64_bits() {
-        for (home, at, is_home) in [
-            (HERE, "::ffff:192.168.1.12", true),
-            ("::ffff:192.168.1.12", HERE, true),
-            ("2001:db8::1", "2001:db8::a:b:c:d", true),
-            ("2001:db8::1", "2001:db8:0:1::1", false),
-        ] {
+    fn an_address_is_the_same_as_a_socket_for_both_kinds_says_it() {
+        let mapped = "::ffff:192.168.1.12";
+        for (home, at) in [(HERE, mapped), (mapped, HERE)] {
             let mut world = World::default();
             world.signs_in(home);
-            assert_eq!(world.is_home(at), is_home, "{home} {at}");
+            assert!(world.is_home(at), "{home} {at}");
         }
     }
 
