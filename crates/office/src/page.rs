@@ -89,6 +89,8 @@ struct Sealed {
     has_way: bool,
     asks_at: Option<Duration>,
     has_failed: bool,
+    /// Something sealed has come from the office, so it has the keys as well.
+    has_heard: bool,
     /// The call has ended. What still comes is opened, and nothing more is begun.
     is_over: bool,
 }
@@ -117,6 +119,7 @@ impl Page {
             has_way: false,
             asks_at: None,
             has_failed: false,
+            has_heard: false,
             is_over: false,
         };
         self.sealed.insert(call, sealed);
@@ -153,6 +156,8 @@ impl Page {
     pub fn knows(&mut self, now: Duration, call: usize, to: SocketAddr, seal: &Seal) {
         if let Some(sealed) = self.sealed.get_mut(&call) {
             sealed.browser.knows(seal.words.clone(), seal.print);
+            // Another certificate means other keys.
+            sealed.has_heard &= sealed.browser.is_ready();
             sealed.to = Some(to);
             if !sealed.is_over {
                 sealed.asks_at.get_or_insert(now);
@@ -160,10 +165,11 @@ impl Page {
         }
     }
 
-    /// Whether this call has its keys.
+    /// Whether both have the keys of this call. A page has them first, and knows that the office
+    /// has them when something sealed comes from there.
     pub fn is_ready(&self, call: usize) -> bool {
         let sealed = self.sealed.get(&call);
-        sealed.is_some_and(|sealed| sealed.browser.is_ready())
+        sealed.is_some_and(|sealed| sealed.browser.is_ready() && sealed.has_heard)
     }
 
     /// Whether a handshake of this call came to nothing. Then it is of no use any more.
@@ -243,8 +249,14 @@ impl Page {
                 }
                 Opened::Nothing
             }
-            Ok(Heard::Sound(sound)) => Opened::Sound(sound),
-            Ok(Heard::Report(report)) => Opened::Report(report),
+            Ok(Heard::Sound(sound)) => {
+                sealed.has_heard = true;
+                Opened::Sound(sound)
+            }
+            Ok(Heard::Report(report)) => {
+                sealed.has_heard = true;
+                Opened::Report(report)
+            }
             Ok(Heard::Nothing | Heard::Question | Heard::Ready) | Err(_) => Opened::Nothing,
         })
     }
