@@ -262,8 +262,7 @@ const NOT_SAVED: &str = "The call engine uses the changes, but cannot save them 
 /// Changes are counted. One is in effect once the count that was applied reaches it.
 #[derive(Debug)]
 struct Progress {
-    /// `None` while it is connected.
-    away_since: Option<Instant>,
+    link: Link,
     link_trouble: Option<LinkTrouble>,
     wanted: u64,
     tried: u64,
@@ -283,6 +282,31 @@ struct Progress {
 }
 
 impl Progress {
+    fn new(reach: Reach) -> Self {
+        Self {
+            link: Link::new(false),
+            link_trouble: None,
+            wanted: 1,
+            tried: 0,
+            applied: 0,
+            since: SystemTime::now(),
+            reason: None,
+            unsaved_since: None,
+            reach,
+            problems: Vec::new(),
+            set_aside: None,
+            status: None,
+            journal_fails: false,
+        }
+    }
+
+    /// The time goes on from the last change, whatever happens again.
+    fn set_link(&mut self, is_up: bool) {
+        if self.link.is_up != is_up {
+            self.link = Link::new(is_up);
+        }
+    }
+
     fn want(&mut self) -> u64 {
         if self.applied == self.wanted {
             self.since = SystemTime::now();
@@ -306,6 +330,35 @@ pub struct Pending {
 pub struct LinkTrouble {
     pub kind: &'static str,
     pub reason: Cow<'static, str>,
+}
+
+impl LinkTrouble {
+    /// It has said something, so it is only this server that it does not work with.
+    pub fn engine_runs(&self) -> bool {
+        !matches!(self.kind, "unreachable" | "silent")
+    }
+}
+
+/// Whether the engine is there, and since when that has been so without a break.
+#[derive(Debug, Clone, Copy)]
+pub struct Link {
+    pub is_up: bool,
+    pub since: SystemTime,
+    began: Instant,
+}
+
+impl Link {
+    fn new(is_up: bool) -> Self {
+        Self {
+            is_up,
+            since: SystemTime::now(),
+            began: Instant::now(),
+        }
+    }
+
+    pub fn lasts(&self) -> Duration {
+        self.began.elapsed()
+    }
 }
 
 /// How things are, for whoever wants to replace the engine or this server.
@@ -357,21 +410,7 @@ impl Engine {
         settings: EngineSettings,
         timing: EngineTiming,
     ) -> (Self, mpsc::Receiver<WakeEvent>, JoinHandle<()>) {
-        let progress = Arc::new(watch::Sender::new(Progress {
-            away_since: Some(Instant::now()),
-            link_trouble: None,
-            wanted: 1,
-            tried: 0,
-            applied: 0,
-            since: SystemTime::now(),
-            reason: None,
-            unsaved_since: None,
-            reach: settings.facts.reach,
-            problems: Vec::new(),
-            set_aside: None,
-            status: None,
-            journal_fails: false,
-        }));
+        let progress = Arc::new(watch::Sender::new(Progress::new(settings.facts.reach)));
         let look = Arc::<Notify>::default();
         let engine = Self {
             progress: progress.clone(),
@@ -447,7 +486,11 @@ impl Engine {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.progress.borrow().away_since.is_none()
+        self.link().is_up
+    }
+
+    pub fn link(&self) -> Link {
+        self.progress.borrow().link
     }
 
     /// How things are now. The engine is asked at once how it is, or called at once if it is gone,
@@ -461,8 +504,8 @@ impl Engine {
             emergency: status.emergency_legs,
         });
         Look {
-            away: progress.away_since.map(|since| since.elapsed()),
-            has_site: progress.away_since.is_none() && progress.applied == progress.wanted,
+            away: (!progress.link.is_up).then(|| progress.link.lasts()),
+            has_site: progress.link.is_up && progress.applied == progress.wanted,
             legs,
         }
     }
@@ -523,6 +566,37 @@ impl Engine {
                 sleep(timing.warn_every).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Engine {
+    /// Without a loop, so that a test says how things are.
+    pub fn for_tests() -> Self {
+        Self {
+            progress: Arc::new(watch::Sender::new(Progress::new(Reach::default()))),
+            look: Arc::default(),
+            wait: Duration::ZERO,
+        }
+    }
+
+    /// It has been like this for so long.
+    pub fn has_link(&self, is_up: bool, lasts: Duration) {
+        let link = Link {
+            is_up,
+            since: SystemTime::now() - lasts,
+            began: Instant::now() - lasts,
+        };
+        self.progress.send_modify(|progress| progress.link = link);
+    }
+
+    pub fn has_trouble(&self, kind: &'static str) {
+        let trouble = LinkTrouble {
+            kind,
+            reason: "Something is wrong.".into(),
+        };
+        self.progress
+            .send_modify(|progress| progress.link_trouble = Some(trouble));
     }
 }
 
@@ -652,7 +726,7 @@ impl Worker {
             self.tried_at = Instant::now();
             let trouble = self.talk().await;
             self.progress.send_modify(|progress| {
-                progress.away_since.get_or_insert_with(Instant::now);
+                progress.set_link(false);
                 progress.status = None;
             });
             self.settles = None;
@@ -732,7 +806,7 @@ impl Worker {
         self.refused.clear();
         let mut is_waiting = false;
         self.progress.send_modify(|progress| {
-            progress.away_since = None;
+            progress.set_link(true);
             progress.link_trouble = None;
             if !has_it && progress.applied == progress.wanted {
                 progress.want();

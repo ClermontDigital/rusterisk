@@ -172,6 +172,12 @@ impl Server {
             move || mailer.clone().run(receivers.clone())
         };
         let mut side_parts = vec![tokio::spawn(keep_running("mail", START_AGAIN_AFTER, send))];
+        if caretaker.is_none() {
+            warn!(
+                "RUSTERISK_WARNING_MAIL is missing or not valid, so nobody gets a mail when phones \
+                 do not work"
+            );
+        }
         if let Some(caretaker) = caretaker.clone() {
             let (engine, mailer) = (engine.clone(), mailer.clone());
             let timing = config.timing.engine.clone();
@@ -190,11 +196,13 @@ impl Server {
             side_parts.push(tokio::spawn(warn));
         }
         let warn = {
-            let (gate, db, mailer) = (gate.clone(), db.clone(), mailer.clone());
+            let (engine, gate) = (engine.clone(), gate.clone());
+            let (db, mailer) = (db.clone(), mailer.clone());
             let (caretaker, data_dir) = (caretaker.clone(), data_dir.clone());
             let rules = config.warnings.clone();
             move || {
                 let warnings = Warnings {
+                    engine: engine.clone(),
                     gate: gate.clone(),
                     db: db.clone(),
                     mailer: mailer.clone(),
@@ -381,6 +389,7 @@ mod tests {
         test_log::capture,
         types::MailAddress,
         voicemail::{VoicemailRules, office::until},
+        warnings::WarningRules,
     };
 
     fn config(dir: &Path) -> Config {
@@ -476,6 +485,51 @@ mod tests {
         sleep(every * 2).await;
         assert_eq!(mails.received().len(), count, "all is well again");
         server.shutdown().await;
+    }
+
+    /// The first time as after a power cut from which only the server has come back.
+    #[tokio::test]
+    async fn mails_say_that_the_engine_is_gone_and_that_it_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mails = FakeServer::start().await;
+        let soon = Duration::from_millis(100);
+        let config = Config {
+            warnings: WarningRules {
+                look_every: Duration::from_millis(10),
+                gone_after: soon,
+                back_after: soon,
+                ..WarningRules::default()
+            },
+            ..config_with_mail(dir.path(), &mails, Duration::from_secs(60))
+        };
+        let fake = FakeEngine::stopped(dir.path());
+        let server = Server::start(config).await.unwrap();
+        let mut expected = Vec::new();
+        for _ in 0..2 {
+            fake.stop();
+            expected.push("Phones may not work, because the call engine is gone");
+            until(|| async { (mails.subjects() == expected).then_some(()) }).await;
+            fake.start_again();
+            expected.push("The call engine is back");
+            until(|| async { (mails.subjects() == expected).then_some(()) }).await;
+        }
+        assert_eq!(mails.received()[0].to, ["sam@office.example"]);
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_log_says_when_nobody_gets_a_mail() {
+        let says = "RUSTERISK_WARNING_MAIL is missing or not valid";
+        for (has_address, count) in [(false, 1), (true, 0)] {
+            let (logged, _guard) = capture(tracing::Level::WARN);
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = config(dir.path());
+            if has_address {
+                config.mail.warnings = MailAddress::parse("sam@office.example").ok();
+            }
+            Server::start(config).await.unwrap().shutdown().await;
+            assert_eq!(logged.text().matches(says).count(), count);
+        }
     }
 
     /// Whatever runs the service starts it again. Otherwise no stolen phone could be removed until

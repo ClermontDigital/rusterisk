@@ -1395,6 +1395,11 @@ async fn it_counts_for_how_long_the_engine_has_been_gone() {
     setup.fake.start_again();
     setup.until_connected(true).await;
     assert_eq!(away(), None);
+    let there = setup.engine.link();
+    sleep(a_while).await;
+    let still = setup.engine.link();
+    assert!(there.is_up && still.is_up && still.since == there.since);
+    assert!(still.lasts() >= a_while);
     let stopped = Instant::now();
     setup.fake.stop();
     setup.until_connected(false).await;
