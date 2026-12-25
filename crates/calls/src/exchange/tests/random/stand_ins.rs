@@ -382,9 +382,21 @@ impl Sip {
                     self.go_on(leg);
                 }
             }
+            // Whatever comes of it, that alone ends no call.
+            SignalOrder::Ask { leg } => {
+                if self.legs.contains_key(&leg) {
+                    self.said += 1;
+                    let phone = match self.said % 4 {
+                        0 => Presence::Replied,
+                        1 => Presence::Outside,
+                        2 => Presence::Gone,
+                        _ => Presence::Mute,
+                    };
+                    self.say(SignalEvent::Asked { leg, phone }, leg);
+                }
+            }
             SignalOrder::Progress { .. }
             | SignalOrder::TransferResult { .. }
-            | SignalOrder::Ask { .. }
             | SignalOrder::LetThrough { .. } => {}
         }
     }
