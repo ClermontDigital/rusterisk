@@ -29,7 +29,7 @@ use types::{
 use super::{Attempt, Earlier};
 
 /// With whom a call counts. That stays so to its end, wherever its phone signs in meanwhile.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Whose {
     /// A device at its home.
     Here(DeviceId),
