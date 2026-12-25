@@ -12,6 +12,7 @@ use crate::{
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Page {
     only: Option<Only>,
     before: Option<i64>,
