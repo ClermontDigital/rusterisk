@@ -24,7 +24,7 @@ if grep -qxF "SERVER_IMAGE=$new" .env; then next='Nothing was changed. That imag
 docker image inspect "$new" > /dev/null 2>&1 || docker pull "$new"
 next='The old server is stopped or is being stopped, its data is as it was. Type: docker compose restart --no-deps -t 30 server   Then begin again.'
 docker compose stop -t 30 server
-if test -s "$data/rusterisk.db-journal"; then echo 'The server did not end cleanly: its database has a journal that is not empty.'; false; fi
+if test -s "$data/rusterisk.db-journal"; then echo 'The server did not end cleanly: its database has a journal that is not empty.'; next="$next   If this comes again: docker compose logs server"; false; fi
 if test -e "$data/rusterisk.db-wal"; then next='The database has a journal of another kind (rusterisk.db-wal), which this script does not know. Type: docker compose restart --no-deps -t 30 server   Then ask before you try again.'; false; fi
 made=yes; rm -f "${copies:?}/next.db" "${data:?}"/{before.new,before.new-journal}
 cp -a "$data/rusterisk.db" "$copies/next.db"; sync            # before the new release runs at all. No container ever sees this one
