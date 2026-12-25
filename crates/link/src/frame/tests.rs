@@ -345,10 +345,14 @@ fn line(n: usize) -> LineStatus {
         calls: 3,
         minutes: 100,
         seen_at: Some(address),
+        seen_port: Some(u16::MAX),
         unlisted: vec![address; limits::STRANGE_THINGS_TOLD],
         unknown: vec![longest; limits::STRANGE_THINGS_TOLD],
         // In JSON, no is longer than yes.
         lacks_password: false,
+        signed_in_elsewhere: false,
+        held_back: false,
+        why_failed: Some("w".repeat(limits::WHY_FAILED_CHARACTERS).into()),
     }
 }
 
