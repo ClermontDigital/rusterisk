@@ -52,6 +52,7 @@ type Statuses =
   | "emergency_only"
   | "goes_back"
   | "second_places"
+  | "line_password"
   | "older_copy"
   | "failing"
   | "unreadable"
@@ -107,9 +108,13 @@ interface Answers {
   "PATCH lines/1": Written<LinesApplied>;
   "GET lines": Written<LineList>;
   "GET lines, without the settings": Written<LineList>;
+  "GET lines, one signs in": Written<LineList>;
+  "GET lines, one with a lost password": Written<LineList>;
   "GET limits": Written<Limits>;
   "GET offices, one with a line": Written<Office[]>;
   "audit entry of lines/1": Written<AuditEntry>;
+  "audit entry of lines/1, which signs in now": Written<AuditEntry>;
+  "audit entry of lines/1, with another password": Written<AuditEntry>;
   /** The form of every refusal. */
   error: { error: { code: string; message: string } };
   /** `field` is there when one field of the request is wrong. */

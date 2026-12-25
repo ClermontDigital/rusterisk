@@ -30,14 +30,18 @@ const TEXTS: Record<string, string> = {
   invalid_order:
     "Somebody else has added or removed a line meanwhile. Close this, open it again and choose " +
     "the order anew.",
-  invalid_sign_in:
-    "This version cannot sign in to a provider yet. A line needs a provider that knows you by " +
-    "your address.",
+  invalid_secret: "A password has 1 to 128 characters, all in one line.",
+  password_needed:
+    "Enter the password as well. The saved one counts only for the server that it was entered for, " +
+    "and only while it can be read.",
   lines_full: "There are as many lines as there can be. Remove one that is no longer used first.",
   numbers_full:
     "There are as many numbers as there can be. Remove one that is no longer used first.",
 
   // These mean something else at another field.
+  "invalid_user sign_in.user":
+    "This user name has 1 to 128 letters, digits and signs, and no spaces or quotes. Enter it as " +
+    "it stands in the provider's letter.",
   "invalid_number main_number":
     "This cannot be the main number of a line. Enter it as you dial it, such as 07 5550 1234. It " +
     "is a landline or a mobile number, because people cannot see a call from a 13, 1300, 1800 or " +
