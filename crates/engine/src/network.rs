@@ -2253,7 +2253,7 @@ mod tests {
         }
         let of_lines = bench.of_lines.clone();
         let watch = async {
-            while of_lines.0.lock().unwrap().len() < 1 + all.len() {
+            while of_lines.0.lock().unwrap().len() < 2 + all.len() {
                 time::sleep(Duration::from_millis(1)).await;
             }
             drop(orders);
@@ -2261,7 +2261,7 @@ mod tests {
         let run = bench.thread.run(pending(), &pulse);
         let both = async { tokio::join!(run, watch) };
         time::timeout(LONG, both).await.unwrap();
-        let expected = [OfLines::Machine(1)].into_iter();
+        let expected = [OfLines::Machine(1), OfLines::MaySignIn(false)].into_iter();
         let expected: Vec<_> = expected.chain(all.map(OfLines::IsAt)).collect();
         assert_eq!(bench.of_lines.take(), expected);
     }
