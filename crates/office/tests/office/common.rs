@@ -102,6 +102,45 @@ pub fn connect(office: &mut Office, caller: PhoneId, number: &str, callee: Phone
     both_talk(office, caller, callee)
 }
 
+/// This phone calls for help with this SIP address, and a voice says that no line can take the call.
+/// `false` if a storm was in the way.
+pub fn hears_that_there_is_no_line(
+    office: &mut Office,
+    phone: PhoneId,
+    uri: &str,
+    weather: Weather,
+) -> bool {
+    let patience = office.patience();
+    office.call_for_help(phone, uri);
+    office.wait("the voice, or the end of the call", patience, |o| {
+        o.heard_recording(phone) > 0 || has_ended(o, phone)
+    });
+    is(office, phone, State::Talking) && hears_the_engine(office, phone, weather)
+}
+
+/// A phone hears what the engine plays, without gaps apart from those that the network makes.
+/// `false` if a storm has ended the call meanwhile.
+pub fn hears_the_engine(office: &mut Office, phone: PhoneId, weather: Weather) -> bool {
+    let before = office.heard_recording(phone);
+    office.run(5 * SECOND);
+    let heard = office.heard_recording(phone) - before;
+    if !is(office, phone, State::Talking) {
+        assert_eq!(weather, Weather::Storm, "the call has ended");
+        return false;
+    }
+    // Each of the 250 packets passes the network once.
+    let enough = match weather {
+        Weather::Fine => 248..=252,
+        Weather::EveryThird => 160..=175,
+        Weather::Storm => 120..=250,
+    };
+    assert!(
+        enough.contains(&heard),
+        "{heard} of 250 packets came, not {enough:?}"
+    );
+    true
+}
+
 /// Everyone who is still in a call hangs up, and nothing may be left.
 pub fn close(mut office: Office) {
     for phone in 0..office.phones.len() {
