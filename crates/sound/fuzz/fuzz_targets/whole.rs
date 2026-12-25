@@ -1,8 +1,8 @@
 //! A whole `Sound` gets orders, packets and time, in any order, also those that do not fit.
 //!
 //! Beside it runs a short list of what has to be true: which legs there are, which port each of
-//! them has, who is joined with whom, where a phone or a line can be by what it has said, and when a
-//! line hears silence.
+//! them has, who is joined with whom, where a phone or a line can be by what it has said, and when
+//! a line hears silence.
 
 #![no_main]
 
@@ -260,8 +260,8 @@ struct Leg {
 }
 
 impl Leg {
-    /// A phone is where it has signed in from, or in a place on a local network that it has named in
-    /// a round that can count.
+    /// A phone is where it has signed in from, or in a place on a local network that it has named
+    /// in a round that can count.
     ///
     /// A line is where its list says. In a call for help it can also be where it has said, but not
     /// where phones are. It is still there after it has named a place that does not count.
@@ -346,7 +346,8 @@ impl Leg {
         self.lives && self.hears && self.peer.is_line() && self.has_agreed()
     }
 
-    /// Nobody talks to a line that hears it, and each packet is as long as the time to the next one.
+    /// Nobody talks to a line that hears it, and each packet is as long as the time to the next
+    /// one.
     fn check_silence(&mut self, now: Duration, packet: &[u8]) {
         assert!(self.peer.is_line(), "nobody has asked for a clip");
         assert!(now >= self.silent_until, "it hears two at once");
