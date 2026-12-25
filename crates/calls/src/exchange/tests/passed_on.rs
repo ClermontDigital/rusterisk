@@ -2,7 +2,7 @@
 //! or because somebody has such a number in their `then`.
 
 use link::Budget;
-use types::ToSend;
+use types::{Clip, ToSend};
 
 use super::{calls_out::open_site, lines::main_number, *};
 
@@ -41,7 +41,7 @@ fn site_for(target: Target, lines: u32) -> Site {
     }
 }
 
-fn change(site: &mut Site, number: &str) -> &mut Extension {
+fn change<'a>(site: &'a mut Site, number: &str) -> &'a mut Extension {
     let mut extensions = site.extensions.iter_mut();
     extensions.find(|it| it.number.as_str() == number).unwrap()
 }
