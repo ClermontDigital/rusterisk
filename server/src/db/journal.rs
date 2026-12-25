@@ -182,6 +182,7 @@ impl Db {
                 connected,
                 more,
                 more_tried,
+                more_connected,
                 waited,
                 ..
             }) => EmergencyCall {
@@ -201,7 +202,9 @@ impl Db {
                 counted: Some(Counted {
                     at: called_at(entry.at.into(), *waited),
                     more: *more,
-                    more_tried: *more_tried,
+                    // They are some of those, whatever the engine says.
+                    more_tried: (*more_tried).min(*more),
+                    more_connected: *more_connected,
                 }),
             },
             Err(_) if entry.store == Store::Emergency => EmergencyCall {
