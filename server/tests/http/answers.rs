@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{
     fake_engine::{self, Fault},
+    lines::{LINES, first, with_lines},
     people::{self, Authenticator, Browser, Person, SITE, wait_for_the_next_code},
     support::{Message, Response, TestServer, until},
 };
@@ -35,6 +36,8 @@ async fn the_web_pages_are_tested_with_what_this_server_answers() {
     }
 }
 
+const NAMED_BY_TIME: [&str; 5] = ["id", "group", "group_id", "lines", "line_id"];
+
 /// Everything that differs each time becomes the same.
 fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
     match value {
@@ -49,8 +52,8 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
             }
         }
         Value::Number(_) if name == "free_percent" => *value = 50.into(),
-        // There is one group, and it is named by the time.
-        Value::Number(id) if ["id", "group", "group_id"].contains(&name) => {
+        // There is one group and one line, and both are named by the time.
+        Value::Number(id) if NAMED_BY_TIME.contains(&name) => {
             if id.as_u64().is_some_and(|id| id > 1_000_000_000) {
                 *value = 1.into();
             }
@@ -95,6 +98,7 @@ async fn answers() -> Value {
     all.push(("GET audit", about_calls_for_help().await));
     all.extend(about_offices().await);
     all.extend(about_groups().await);
+    all.extend(about_lines().await);
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
     statuses.push(("held", about_a_held_database().await));
@@ -274,6 +278,56 @@ async fn about_groups() -> Answers {
         ("PATCH groups/1", changed),
         ("DELETE groups/1", removed),
         ("audit entry of groups/1", record),
+    ]
+}
+
+/// The first line, why one is refused, and what is written down about it.
+async fn about_lines() -> Answers {
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    let mut refused = Vec::new();
+    let mut wrong = first();
+    wrong["networks"] = json!(["203.0.113.0/24", "10.0.0.1"]);
+    let mut too_many = first();
+    too_many["limits"]["minutes_a_day"] = json!(9_999);
+    for line in [first(), wrong, too_many] {
+        let answer = anna.call(&test, "POST", LINES, line).await;
+        assert!(matches!(answer.status, 400 | 403 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let mut confirmed = async |method: &str, path: &str, mut body: Value| {
+        body["confirm"] = anna.confirm();
+        let answer = good(anna.call(&test, method, path, body).await);
+        wait_for_the_next_code(&test).await;
+        answer
+    };
+    let added = confirmed("POST", LINES, first()).await;
+    let path = format!("{LINES}/{}", added["id"]);
+    let changed = confirmed("PATCH", &path, json!({"calls": 10})).await;
+    let mut read = async |path: &str| {
+        let path = format!("/api/v1/{path}");
+        good(anna.call(&test, "GET", &path, Value::Null).await)
+    };
+    let lines = read("lines").await;
+    let limits = read("limits").await;
+    let offices = read("offices").await;
+    let record = read("audit").await["entries"][0].clone();
+    let without = TestServer::start().await;
+    vec![
+        ("POST lines", added),
+        ("PATCH lines/1", changed),
+        ("GET lines", lines),
+        (
+            "GET lines, without the settings",
+            get(&without, "lines").await,
+        ),
+        ("GET limits", limits),
+        ("GET offices, one with a line", offices),
+        ("errors about lines", refused.into()),
+        ("audit entry of lines/1", record),
     ]
 }
 

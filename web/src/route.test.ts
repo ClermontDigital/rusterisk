@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { extensionPath, pairingAddress, parseRoute } from "./route.ts";
+import { ADD_LINE, extensionPath, linePath, pairingAddress, parseRoute } from "./route.ts";
 
 test("addresses lead to their pages", () => {
   assert.deepEqual(parseRoute("/"), { page: "extensions" });
   assert.deepEqual(parseRoute(extensionPath("101")), { page: "extension", number: "101" });
-  for (const page of ["groups", "activity", "account", "setup", "pair", "voicemail"]) {
+  assert.deepEqual(parseRoute(linePath(1_767_225_600)), { page: "line", id: 1_767_225_600 });
+  assert.deepEqual(parseRoute(ADD_LINE), { page: "add-line" });
+  for (const page of ["groups", "lines", "activity", "account", "setup", "pair", "voicemail"]) {
     assert.deepEqual(parseRoute(`/${page}`), { page });
   }
 });
@@ -17,6 +19,9 @@ test("anything else is no page", () => {
     "/extensions/0",
     "/extensions/1234567",
     "/extensions/a",
+    "/lines/0",
+    "/lines/12345678901",
+    "/lines/new",
     "/x",
   ]) {
     assert.deepEqual(parseRoute(path), { page: "unknown" }, path);

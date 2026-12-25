@@ -1,6 +1,7 @@
 // The audit record in plain words.
 
 import type { AuditEntry, EmergencyCall } from "./api.ts";
+import { FIELDS, recorded } from "./lines.ts";
 import { dateAndTime, day, startOfDay } from "./time.ts";
 
 export type Kind = "change" | "refused" | "emergency";
@@ -102,12 +103,22 @@ function who({ who }: AuditEntry): string {
 
 /** Every entry can be read on its own, so nothing here depends on the one before it. */
 export function describe(entry: AuditEntry): Line {
-  const notes = entry.clock_wrong ? [withoutTime(entry)] : [];
+  const notes = [...(entry.clock_wrong ? [withoutTime(entry)] : []), ...whatChanged(entry)];
   if (entry.refused) return { kind: "refused", text: refusal(entry), notes };
   if (entry.action.startsWith("emergency_")) {
     return { kind: "emergency", text: emergency(entry), notes: [...notes, ...aboutCall(entry)] };
   }
   return { kind: "change", text: change(entry), notes };
+}
+
+/** Each part of a change that somebody has confirmed, such as "Calls at once: 4, now 10." */
+function whatChanged({ changes }: AuditEntry): string[] {
+  return (changes ?? []).map(({ what, from, to }) => {
+    const name = FIELDS[what] ?? what.replaceAll("_", " ");
+    if (from === null) return `${name}: ${recorded(what, to)}.`;
+    if (to === null) return `${name}: ${recorded(what, from)}, now nothing.`;
+    return `${name}: ${recorded(what, from)}, now ${recorded(what, to)}.`;
+  });
 }
 
 function withoutTime(entry: AuditEntry): string {
@@ -123,6 +134,7 @@ function change(entry: AuditEntry): string {
   const device = entry.device ?? "?";
   const account = entry.account ?? "?";
   const group = entry.group ?? "?";
+  const line = entry.line ?? "?";
   const own = entry.who.kind === "account" && entry.who.name === entry.account;
   switch (entry.action) {
     case "create_extension":
@@ -186,6 +198,20 @@ function change(entry: AuditEntry): string {
       return `${by} removed the group ${group}`;
     case "change_office":
       return `${by} changed the office ${entry.office ?? "?"}`;
+    case "rename_office":
+      return `${by} renamed the office ${entry.office ?? "?"}`;
+    case "add_line":
+      return `${by} added the phone line ${line}`;
+    case "change_line":
+      return `${by} changed the phone line ${line}`;
+    case "rename_line":
+      return `${by} renamed the phone line ${line}`;
+    case "remove_line":
+      return `${by} removed the phone line ${line}`;
+    case "order_lines":
+      return `${by} changed the order of the phone lines`;
+    case "change_limits":
+      return `${by} changed the limits for calls to the outside`;
     case "use_recovery_code":
       return `${by} used a recovery code instead of the authenticator`;
     case "try_site_again":

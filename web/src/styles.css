@@ -531,6 +531,7 @@ legend {
   font-size: 0.9375rem;
 }
 .field input:not([type="checkbox"]),
+.field textarea,
 .field select {
   width: 100%;
   min-height: 2.75rem;
@@ -542,6 +543,7 @@ legend {
   font: inherit;
 }
 .field input[aria-invalid="true"],
+.field textarea[aria-invalid="true"],
 .field select[aria-invalid="true"] {
   border: 2px solid var(--rust-text);
 }
@@ -822,6 +824,20 @@ dialog > h2 {
 .stays ul {
   padding-left: 1.25rem;
   list-style: disc;
+}
+
+/* Lines */
+
+.listed {
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+.numbered {
+  padding-left: 1.5rem;
+  list-style: decimal;
+}
+.page-form {
+  max-width: 38rem;
 }
 
 /* Shown once */

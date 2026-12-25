@@ -10,6 +10,7 @@ import { type ComponentType, createElement } from "react";
 import type {
   Account,
   Extension,
+  LineList,
   LinkedMessage,
   Message,
   SessionState,
@@ -139,6 +140,15 @@ export const LINKED: LinkedMessage = {
   message: MESSAGE,
   expires_at: "2026-02-07T09:30:00Z",
 };
+/** While nobody has added one, on a machine that has all it needs. */
+export const NO_LINES: LineList = {
+  lines: "not_used_yet",
+  settings_missing: [],
+  most_minutes_a_day: 2000,
+  our_address: "198.51.100.7",
+  next_port: 5062,
+  items: [],
+};
 const ACCOUNT: Account = {
   name: "anna",
   created_at: "2026-01-30T09:30:00Z",
@@ -179,6 +189,9 @@ export function server(answers: Server = {}): Server {
     "GET status": () => FINE,
     "GET extensions": () => [RECEPTION],
     "GET groups": () => [],
+    "GET lines": () => NO_LINES,
+    "GET limits": () => null,
+    "GET offices": () => [{ id: 1, name: "Head office", area_code: "07", lines: [] }],
     "GET extensions/101/voicemail": () => VOICEMAIL,
     "GET accounts": () => [ACCOUNT],
     "GET audit": () => ({ entries: [], more: false }),
