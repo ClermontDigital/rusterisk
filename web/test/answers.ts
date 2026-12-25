@@ -43,6 +43,7 @@ type Statuses =
   | "previous"
   | "emergency_only"
   | "goes_back"
+  | "second_places"
   | "older_copy"
   | "failing"
   | "unreadable"
