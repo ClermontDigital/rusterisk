@@ -7,12 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{AppState, error::ApiError};
 use crate::{
-    db::{AuditEntry, Counted},
+    db::{AuditEntry, Counted, Only},
     time::rfc3339,
 };
 
 #[derive(Deserialize)]
 pub struct Page {
+    only: Option<Only>,
     before: Option<i64>,
     limit: Option<u32>,
 }
@@ -93,10 +94,10 @@ pub async fn list(
     let page = page.ok_or(ApiError::new(
         StatusCode::BAD_REQUEST,
         "invalid_query",
-        "\"before\" is the ID of an entry, and \"limit\" is 1 to 100.",
+        "\"before\" is the ID of an entry, \"limit\" is 1 to 100, and \"only\" is \"emergencies\".",
     ))?;
     let limit = page.limit.unwrap_or(50);
-    let (entries, more) = state.db.audit(page.before, limit).await?;
+    let (entries, more) = state.db.audit(page.only, page.before, limit).await?;
     Ok(Json(AuditView {
         entries: entries.into_iter().map(Into::into).collect(),
         more,

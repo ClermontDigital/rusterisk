@@ -129,7 +129,7 @@ async fn the_record_says_when_a_call_was_and_how_many_have_no_entry() {
     let calls = calls.map(|(seconds, seq)| later(emergency(seq, STRANGER, None, false), seconds));
     let calls: Vec<_> = calls.collect();
     db.save_journal(journal(1), &calls).await.unwrap();
-    let (mut record, _) = db.audit(None, 10).await.unwrap();
+    let (mut record, _) = db.audit(None, None, 10).await.unwrap();
     record.reverse();
     let before = record.iter().map(|entry| {
         assert_eq!(unix_seconds(entry.at), 1_798_065_060, "it was written then");
@@ -211,7 +211,7 @@ async fn a_journal_that_was_forgotten_is_not_saved_twice() {
     assert_eq!(again, [(Calls, 1), (Emergency, 1)]);
     assert_eq!(saved(&db, Calls).await.len(), 4);
     assert_eq!(saved(&db, Emergency).await.len(), 1);
-    let (audit, _) = db.audit(None, 10).await.unwrap();
+    let (audit, _) = db.audit(None, None, 10).await.unwrap();
     assert_eq!(audit.len(), 1);
 }
 
@@ -282,7 +282,7 @@ async fn an_emergency_call_and_its_line_in_the_audit_record_are_saved_together()
     repair.await.unwrap();
     db.save_journal(journal(1), &call).await.unwrap();
     assert_eq!(saved(&db, Store::Emergency).await.len(), 1);
-    let (entries, _) = db.audit(None, 20).await.unwrap();
+    let (entries, _) = db.audit(None, None, 20).await.unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action, "emergency_call_failed");
 }
@@ -314,7 +314,7 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
     ];
     db.save_journal(journal(1), &calls).await.unwrap();
     db.save_journal(journal(1), &calls).await.unwrap();
-    let (entries, _) = db.audit(None, 20).await.unwrap();
+    let (entries, _) = db.audit(None, None, 20).await.unwrap();
     let oldest_first = entries.iter().rev();
     let shown: Vec<_> = oldest_first
         .filter(|entry| entry.action.starts_with("emergency"))
@@ -356,7 +356,7 @@ async fn an_emergency_call_from_a_damaged_extension_is_recorded() {
         .unwrap();
     let call = emergency(1, ::types::Caller::Device(phone), None, false);
     db.save_journal(journal(1), &[call]).await.unwrap();
-    let (entries, _) = db.audit(None, 1).await.unwrap();
+    let (entries, _) = db.audit(None, None, 1).await.unwrap();
     assert_eq!(entries[0].number.as_deref(), Some("112"));
     assert_eq!(entries[0].extension.as_deref(), Some("\u{fffd}1"));
 }
