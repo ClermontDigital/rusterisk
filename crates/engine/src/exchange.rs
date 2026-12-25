@@ -16,6 +16,7 @@ use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent,
 
 use crate::{
     complaints::{Complaints, Discreet},
+    hours::Hours,
     journal::Journal,
     link::{Seen, Task},
     memory::Memory,
@@ -92,6 +93,7 @@ pub struct ExchangeThread<R> {
     pub to_sound: Sender<SoundOrder>,
     pub memory: Memory,
     pub journal: Journal,
+    pub hours: Hours,
 }
 
 impl<R: Rules> ExchangeThread<R> {
@@ -104,6 +106,11 @@ impl<R: Rules> ExchangeThread<R> {
         let mut result = Ok(());
         while !self.from_network.is_over() && !self.from_sound.is_over() {
             pulse.beat();
+            // Before anything else, so that no call goes by what was so before.
+            let now = self.clock.now();
+            if let Some(closed) = self.hours.news(now) {
+                self.rules.handle(now, Input::Closed(closed), &mut out);
+            }
             let due = self.rules.next_due();
             let is_due = due.is_some_and(|due| self.clock.until(due).is_zero());
             if is_due {
@@ -176,6 +183,7 @@ impl<R: Rules> ExchangeThread<R> {
                 // what it says when it uses the new one comes only after this.
                 let order = network::Order::Site(Arc::clone(&site), from, use_it.clone());
                 if self.to_network.send(order).is_ok() {
+                    self.hours.uses(Arc::clone(&site));
                     self.rules.handle(self.clock.now(), Input::Site(site), out);
                     let _ = use_it.try_send(());
                 }
@@ -307,8 +315,8 @@ mod tests {
     use link::Store;
     use tracing::Level;
     use types::{
-        Caller, DeviceId, Dialled, FullNumber, RecordId, Repeatable, Sdp, Timestamp, TrunkId,
-        WayIn, Where,
+        Caller, DeviceId, Dialled, FullNumber, RecordId, Repeatable, ScheduleId, Sdp, Timestamp,
+        TrunkId, WayIn, Where,
     };
 
     use super::*;
@@ -442,6 +450,7 @@ mod tests {
                 to_sound,
                 memory: Memory::default(),
                 journal: test_support::journal(&disk::begin(Duration::ZERO).0),
+                hours: Hours::of(None),
             };
             let bench = Self {
                 thread,
@@ -781,6 +790,39 @@ mod tests {
                 assert_eq!((says, passed_on), ([false, true], vec![]));
             }
         }
+    }
+
+    /// A call that waits already goes by the hours of now, and not by those of before.
+    #[test]
+    fn the_rules_hear_which_schedules_are_closed_before_the_next_call() {
+        let never_open = |schedules: u32| {
+            let mut site = test_support::site();
+            let mut schedule = site.schedules.remove(0);
+            schedule.week.clear();
+            schedule.special.clear();
+            let all = (1..=schedules).map(|n| link::Schedule {
+                id: ScheduleId(n),
+                ..schedule.clone()
+            });
+            site.schedules = all.collect();
+            Arc::new(site)
+        };
+        let mut bench = Bench::new(5, None);
+        bench.thread.hours = Hours::of(Some(never_open(1)));
+        let site = never_open(2);
+        let (use_it, _in_use) = tokio::sync::mpsc::channel(2);
+        let task = Task::Site(Arc::clone(&site), ComesFrom::Server, use_it);
+        bench.link.send(task).unwrap();
+        bench.signal(Lane::Ordinary, 1);
+        bench.signal(Lane::Ordinary, 2);
+        let expected = [
+            Input::Closed(vec![ScheduleId(1)]),
+            signal(Lane::Ordinary, 1),
+            Input::Site(site),
+            Input::Closed(vec![ScheduleId(1), ScheduleId(2)]),
+            signal(Lane::Ordinary, 2),
+        ];
+        assert_eq!(bench.run(), expected);
     }
 
     #[test]
