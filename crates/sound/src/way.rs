@@ -149,12 +149,18 @@ pub struct Way {
     /// it has our answer, so these packets are heard but do not say where it is. The same if the
     /// address that a line names does not count.
     left: Option<SocketAddr>,
+    /// Nobody knows where a line is now, so ours still goes to where it was. That is never so for a
+    /// phone, because it could have named a place from which nothing has ever come.
+    is_lost: bool,
 }
 
 impl Way {
     /// Another round counts. The next packet shows again where the phone is, also when it names
     /// the same place as before, because a router may have changed the port since.
-    pub fn begin(&mut self, named: Option<SocketAddr>) {
+    ///
+    /// Reports can be without a place although the address counts: there is no port behind the
+    /// last one. Then they go nowhere until one has come, and nobody is lost.
+    pub fn begin(&mut self, named: Option<SocketAddr>, is_lost: bool) {
         let port = |place: SocketAddr| place.port();
         let has_moved = self.named.is_some() && self.named.map(port) != named.map(port);
         let left = self.found().or(self.named);
@@ -162,6 +168,7 @@ impl Way {
         *self = Self {
             named,
             left,
+            is_lost,
             ..Self::default()
         };
     }
@@ -175,7 +182,7 @@ impl Way {
     /// Where a line was before it named an address that does not count. `None` if its last one
     /// does.
     pub fn before(&self) -> Option<SocketAddr> {
-        self.left.filter(|_| self.named.is_none())
+        self.left.filter(|_| self.is_lost)
     }
 
     /// Whether a packet from there is one of the phone.
