@@ -1,5 +1,7 @@
 //! A made-up desk phone, written from RFC 3261 and on its own. It knows nothing about the parts
 //! under test, and complains about everything that a real phone could trip over.
+//!
+//! It also stands for whoever talks at the other end of a phone line, see `line.rs`.
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -15,9 +17,9 @@ use crate::{
 };
 
 /// The timers of RFC 3261, table 4.
-const T1: Duration = Duration::from_millis(500);
-const T2: Duration = Duration::from_secs(4);
-const GIVE_UP: Duration = Duration::from_secs(32);
+pub const T1: Duration = Duration::from_millis(500);
+pub const T2: Duration = Duration::from_secs(4);
+pub const GIVE_UP: Duration = Duration::from_secs(32);
 /// Phones stop by themselves when a caller has gone and nobody could tell them.
 const RINGS_AT_MOST: Duration = Duration::from_secs(60);
 /// A phone that was signed in and gets no reply any more.
@@ -62,6 +64,9 @@ pub struct Habits {
     pub sends_from: Option<u16>,
     /// Writes things into its first INVITE that hardly any phone writes. See `oddly`.
     pub dials_oddly: bool,
+    /// Says 183 with a description in place of 180, and sends its sound from then on: a provider
+    /// that plays its own ringing tone, or a voice that says why nobody answers (RFC 3960).
+    pub talks_early: bool,
 }
 
 impl Default for Habits {
@@ -83,6 +88,7 @@ impl Default for Habits {
             contact: String::new(),
             sends_from: None,
             dials_oddly: false,
+            talks_early: false,
         }
     }
 }
@@ -216,6 +222,8 @@ pub struct Call {
     pub ear: Ear,
     /// The engine itself speaks here, and nobody else.
     pub is_for_help: bool,
+    /// The same, until somebody at the other end of a line answers.
+    pub can_reach_line: bool,
     pub voice: Option<Voice>,
     /// Where its sound comes from, and where the phone listens to it.
     pub sound_port: u16,
@@ -331,7 +339,10 @@ struct Challenge {
 pub struct Phone {
     pub user: String,
     pub password: String,
-    who: u16,
+    /// It says this with all of its sound, so that others know who talks.
+    pub who: u16,
+    /// Whoever talks at the other end of a line. Calls come for any number there.
+    pub is_behind_provider: bool,
     /// Where its packets come from.
     pub address: SocketAddr,
     /// What it believes and writes. Different behind NAT.
@@ -377,6 +388,7 @@ impl Phone {
             user: login.user,
             password: login.password,
             who,
+            is_behind_provider: false,
             address,
             says: address,
             office,
@@ -420,15 +432,29 @@ impl Phone {
     }
 
     pub fn dial_address(&mut self, now: Duration, uri: String) -> usize {
+        let from = format!("<sip:{}@{}>", self.user, self.office.ip());
+        let to = format!("<{uri}>");
+        self.dial_as(now, uri, (&from, &to), Vec::new())
+    }
+
+    /// The same with any `From` and `To`, and with more headers.
+    pub fn dial_as(
+        &mut self,
+        now: Duration,
+        uri: String,
+        (from, to): (&str, &str),
+        more: Vec<(String, String)>,
+    ) -> usize {
         let mark = self.word();
-        let here = format!("<sip:{}@{}>;tag={mark}", self.user, self.office.ip());
-        let there = format!("<{uri}>");
+        let here = format!("{from};tag={mark}");
+        let there = to.to_owned();
         let id = self.word();
         let first = 1 + self.number() % 5000;
         let mut invite = self.new_request("INVITE", &uri, (&here, &there), &id, first);
         invite
             .headers
             .push(("Contact".into(), format!("<{}>", self.contact())));
+        invite.headers.extend(more);
         let mut terms = Terms::default();
         let sound_port = self.free_port();
         if !self.habits.offers_late {
@@ -450,8 +476,12 @@ impl Phone {
             reason: None,
             changed: now,
             both_know_the_end: None,
-            ear: Ear::default(),
+            ear: Ear {
+                is_filled: self.is_behind_provider,
+                ..Ear::default()
+            },
             is_for_help: false,
+            can_reach_line: false,
             voice: None,
             sound_port,
             moves_to: None,
@@ -635,9 +665,15 @@ impl Phone {
                     let kind = packet.get(1).map(|kind| kind & 0x7f);
                     let codec = codecs.iter().find(|codec| Some(**codec) == kind);
                     let codec = *codec.unwrap_or(agreed);
+                    let is_of_line = call.can_reach_line && talk::is_said(packet);
                     match codec {
-                        _ if call.is_for_help => call.ear.recording(now, codec, packet),
+                        _ if call.is_for_help && !is_of_line => {
+                            call.ear.recording(now, codec, packet)
+                        }
                         KEYS => call.ear.key(packet),
+                        _ if call.ear.is_filled && talk::is_silence(packet) => {
+                            call.ear.silence(codec, packet)
+                        }
                         _ => call.ear.packet(now, codec, packet),
                     }
                 } else {
@@ -713,8 +749,7 @@ impl Phone {
             self.out.push((port, to, packet));
         }
         if it.state == State::Ringing && it.rings_at.take_if(|at| *at <= now).is_some() {
-            let reply = self.reply_to_invite(call, 180, "Ringing");
-            self.reply(&reply, 180, call);
+            self.rings(now, call);
         } else if it.answer_at.is_some_and(|at| at <= now) {
             self.answer(now, call);
         } else if it.state == State::Ringing && it.rings_until.is_some_and(|at| at <= now) {
@@ -724,6 +759,26 @@ impl Phone {
             };
             self.refuse(now, call, code, reason);
         }
+    }
+
+    fn rings(&mut self, now: Duration, call: usize) {
+        let Some(it) = self.calls.get(call).filter(|_| self.habits.talks_early) else {
+            let reply = self.reply_to_invite(call, 180, "Ringing");
+            return self.reply(&reply, 180, call);
+        };
+        let agreed = talk::read(&it.invite.body)
+            .ok()
+            .and_then(|wanted| self.agree(now, call, &wanted, Direction::BOTH));
+        // Then its answer will say no.
+        let Some(sound) = agreed else {
+            return;
+        };
+        let mut reply = self.reply_to_invite(call, 183, "Session Progress");
+        reply
+            .headers
+            .push(("Contact".into(), format!("<{}>", self.contact())));
+        reply.body = sound;
+        self.reply(&reply, 183, call);
     }
 
     /// Timers A, B, D, E, F and K.
@@ -837,6 +892,8 @@ impl Phone {
         let uri = self.contact();
         match &message.start {
             Start::Request { uri: to, .. } if *to == uri => {}
+            // Its provider knows every number, and has looked at this one.
+            _ if self.is_behind_provider && !is_later(message) => {}
             _ => return Err(format!("not to our contact, which is {uri}")),
         }
         let id = message.need("Call-ID");
@@ -865,8 +922,12 @@ impl Phone {
             reason: None,
             changed: now,
             both_know_the_end: None,
-            ear: Ear::default(),
+            ear: Ear {
+                is_filled: self.is_behind_provider,
+                ..Ear::default()
+            },
             is_for_help: false,
+            can_reach_line: false,
             voice: None,
             sound_port,
             moves_to: None,
@@ -1078,14 +1139,19 @@ impl Phone {
 
     fn acknowledged(&mut self, now: Duration, message: &Message) -> Result<(), String> {
         let call = self.call_of(message).ok_or("an ACK for no call")?;
-        // For an answer it goes to our contact (12.2.1.1), and for a refusal to where its INVITE
-        // went (17.1.1.3), which is the same.
-        let contact = self.contact();
-        if !matches!(&message.start, Start::Request { uri, .. } if *uri == contact) {
-            return Err(format!("an ACK that is not to our contact, {contact}"));
-        }
         let number = message.cseq().map(|(number, _)| number);
         let branch = message.branch().unwrap_or_default();
+        // For an answer it goes to our contact (12.2.1.1), and for a refusal to where its INVITE
+        // went (17.1.1.3).
+        let is_no = |got: &Got| got.code >= 300 && !got.is_later && got.branch == branch;
+        let first = self.calls.get(call).map(|it| &it.invite.start);
+        let wanted = match first {
+            Some(Start::Request { uri, .. }) if self.got.iter().any(is_no) => uri.clone(),
+            _ => self.contact(),
+        };
+        if !matches!(&message.start, Start::Request { uri, .. } if *uri == wanted) {
+            return Err(format!("an ACK that is not to {wanted}"));
+        }
         let invites = self
             .got
             .iter_mut()
@@ -2208,7 +2274,7 @@ fn oddly(invite: Message) -> Message {
     odd
 }
 
-fn word(random: &mut Repeatable) -> String {
+pub fn word(random: &mut Repeatable) -> String {
     let mut bytes = [0; 8];
     random.fill(&mut bytes);
     format!("{:016x}", u64::from_le_bytes(bytes))
@@ -2252,7 +2318,7 @@ fn check_number(last: &str, sdp: &str, missed: u64) -> Result<Option<String>, St
     Ok((is > was + 1 + missed).then_some(went))
 }
 
-fn hash(text: &str) -> String {
+pub fn hash(text: &str) -> String {
     Md5::digest(text)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -2260,7 +2326,7 @@ fn hash(text: &str) -> String {
 }
 
 /// Replaces a header, or adds it.
-fn set(message: &mut Message, name: &str, value: String) {
+pub fn set(message: &mut Message, name: &str, value: String) {
     let mut found = message.headers.iter_mut().filter(|(is, _)| is == name);
     match found.next() {
         Some((_, old)) => *old = value,

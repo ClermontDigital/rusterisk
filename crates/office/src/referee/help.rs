@@ -1,13 +1,17 @@
-//! What holds for each call to emergency services as long as no line takes one, because the site has
-//! none or each of them refuses.
+//! What holds for each call to emergency services.
 //!
-//! While a line is tried, whoever calls waits for that, and then the sentence has to come. No line
-//! rings here, so that it comes after `SENTENCE_AFTER` at the latest.
+//! While a line is tried, whoever calls waits for that, and then the sentence has to come. If no
+//! line rings, it comes after `SENTENCE_AFTER` at the latest. Nobody hears it while a line rings or
+//! somebody talks there.
 //!
-//! Whoever calls hears the sentence or gets a 503, in time. That ends only if somebody hangs up or
-//! dials again, if a new call takes the place, after two minutes, or with the engine. Each such call
-//! is in the journal, in an entry of its own or as a number in one, and once more for each other line
-//! that is called for it. One that signalling has refused leads to that and to nothing else.
+//! As long as no line takes the call, whoever calls hears the sentence or gets a 503, in time. That
+//! ends only if somebody hangs up or dials again, if a new call takes the place, after two minutes,
+//! or with the engine. Once somebody talks on a line, the call ends only if one of the two hangs up,
+//! or with the engine.
+//!
+//! Each call is in the journal, in an entry of its own or as a number in one, once more for each
+//! other line that is called for it, and once more for the line where somebody answers. One that
+//! signalling has refused leads to that and to nothing else.
 //!
 //! In `crates/calls`, a test holds the exact rules for who gives way and for which entries wait.
 
@@ -62,8 +66,15 @@ struct Plea {
     address: Where,
     /// When the exchange has heard of it.
     since: Duration,
-    /// The legs on lines that are tried for it.
+    /// The legs on lines that are tried for it, or that have it.
     tries: BTreeSet<LegId>,
+    /// Those that ring or have answered, and those that have answered.
+    ringing: BTreeSet<LegId>,
+    answered: BTreeSet<LegId>,
+    /// Since when none rings any more.
+    quiet_since: Duration,
+    /// The line that had the call has gone.
+    is_left: bool,
     /// Since when no line is tried any more.
     alone_since: Duration,
     /// A voice is of no use to whoever has dialled 106.
@@ -90,8 +101,16 @@ impl Plea {
         is_device(&self.who.0)
     }
 
+    /// Somebody talks to whoever has called.
+    fn is_connected(&self) -> bool {
+        self.is_answered && !self.answered.is_empty()
+    }
+
     /// Whether somebody else can have the place.
     fn can_give_way(&self, now: Duration) -> bool {
+        if self.is_connected() {
+            return false;
+        }
         let is_heard = match self.ready {
             Some(since) => since + SENTENCE_HEARD_AFTER <= now,
             None => self.since + SENTENCE_PROTECTED <= now,
@@ -134,6 +153,8 @@ pub struct Help {
     /// The lines that were called for each of them.
     called: BTreeSet<(RecordId, TrunkId)>,
     in_vain: BTreeSet<RecordId>,
+    /// Those that somebody has answered on a line.
+    reached: BTreeSet<RecordId>,
     /// Devices that have an entry, at home or elsewhere.
     known: BTreeSet<(Caller, bool)>,
     /// The first call of a device has to be written at once.
@@ -229,6 +250,10 @@ impl Help {
                     address: *address,
                     since: now,
                     tries: BTreeSet::new(),
+                    ringing: BTreeSet::new(),
+                    answered: BTreeSet::new(),
+                    quiet_since: now,
+                    is_left: false,
                     alone_since: now,
                     is_text: number.to_send() == "106",
                     wants_offer: sdp.is_none(),
@@ -271,8 +296,23 @@ impl Help {
                     plea.is_confirmed = true;
                 }
             }
+            SignalEvent::Rings { leg, .. } | SignalEvent::Answered { leg, .. } => {
+                let mut pleas = self.pleas.values_mut();
+                let Some(plea) = pleas.find(|plea| plea.tries.contains(leg)) else {
+                    return;
+                };
+                plea.ringing.insert(*leg);
+                if matches!(event, SignalEvent::Answered { .. }) {
+                    plea.answered.insert(*leg);
+                    self.reached.insert(plea.record);
+                }
+            }
             SignalEvent::Gone { leg, why } => {
                 let Some(plea) = self.pleas.remove(leg) else {
+                    let mut pleas = self.pleas.values_mut();
+                    if let Some(plea) = pleas.find(|plea| plea.answered.contains(leg)) {
+                        plea.is_left = true;
+                    }
                     return;
                 };
                 let is_right = match why {
@@ -390,7 +430,8 @@ impl Help {
                 };
                 plea.is_answered = true;
                 plea.goes_on_by = None;
-                let is_right = plea.wants_offer || plea.ready.is_some();
+                let hears_somebody = plea.ready.is_some() || !plea.ringing.is_empty();
+                let is_right = plea.wants_offer || hears_somebody;
                 let text = format!("{leg:?}");
                 self.need(is_right, "calls", "an answer without the sentence", &text);
             }
@@ -407,6 +448,12 @@ impl Help {
     }
 
     fn can_end(&mut self, now: Duration, leg: LegId, plea: &Plea, why: Cause) -> bool {
+        if plea.is_left || plea.is_connected() {
+            return self.has_stopped || plea.is_left;
+        }
+        if !plea.ringing.is_empty() && !self.has_stopped && !plea.has_failed {
+            return false;
+        }
         match why {
             Cause::NoTrunk => {
                 let is_over = now >= plea.alone_since + SENTENCE_TIME;
@@ -439,6 +486,10 @@ impl Help {
                 let Some(plea) = self.pleas.get_mut(leg) else {
                     return;
                 };
+                if *repeat && *clips == [Clip::Ringing] && !plea.ringing.is_empty() {
+                    plea.plays = false;
+                    return;
+                }
                 if !plea.plays && !plea.tries.is_empty() {
                     plea.waits_for_line(now);
                     self.can_be_answered(*leg, now);
@@ -479,6 +530,13 @@ impl Help {
         };
         let leg = *leg;
         plea.tries.remove(&line);
+        if plea.ringing.remove(&line) {
+            plea.quiet_since = now;
+        }
+        if plea.answered.remove(&line) && plea.is_left {
+            // Whoever has talked there has hung up, and nothing else can come of this call.
+            return;
+        }
         if plea.plays {
             plea.alone_since = now;
         } else {
@@ -512,6 +570,7 @@ impl Help {
         self.first.remove(record);
         let from = (by.clone(), *address, dialled.clone());
         let line = tried.as_ref().map(|tried| tried.trunk);
+        let is_reached = self.reached.contains(record);
         let is_right = if let Some(its) = self.unwritten.remove(record) {
             self.written += 1;
             let is_right = its == from;
@@ -519,10 +578,11 @@ impl Help {
                 .insert(*record, (its, line.into_iter().collect()));
             is_right
         } else {
-            // One more about the same call has to name another line.
+            // One more about the same call names another line, or says that somebody has answered.
             let entry = self.entries.get_mut(record);
             entry.is_some_and(|(its, lines)| {
-                *its == from && line.is_some_and(|line| lines.insert(line))
+                let is_new = line.is_some_and(|line| lines.insert(line));
+                *its == from && (is_new || *connected)
             })
         };
         let text = format!("{entry:?}");
@@ -534,7 +594,8 @@ impl Help {
         );
         let was_called = line.is_none_or(|line| self.called.contains(&(*record, line)));
         self.need(was_called, "calls", "this line was not called", &text);
-        self.need(!connected, "calls", "nobody has answered", &text);
+        let is_true = !connected || is_reached;
+        self.need(is_true, "calls", "nobody has answered", &text);
     }
 
     // --- After each step ---
@@ -543,8 +604,15 @@ impl Help {
         let mut wrong = Vec::new();
         for (leg, plea) in &self.pleas {
             let is_tried = !plea.tries.is_empty();
-            if !plea.plays && is_tried {
-                if plea.since + SENTENCE_AFTER < now {
+            if !plea.ringing.is_empty() || plea.is_left {
+                if plea.plays {
+                    wrong.push((
+                        *leg,
+                        "the sentence, and a line rings or somebody talks there",
+                    ));
+                }
+            } else if !plea.plays && is_tried {
+                if plea.since.max(plea.quiet_since) + SENTENCE_AFTER < now {
                     wrong.push((*leg, "the sentence waits too long for a line"));
                 }
             } else if !plea.plays {
