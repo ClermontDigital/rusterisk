@@ -3,7 +3,6 @@ the engine has written down about calls. The disks are full, take nothing, are t
 copies, and either side is killed at any moment.
 """
 
-import random
 import sqlite3
 import time
 
@@ -81,8 +80,8 @@ def engine_is_killed(office, ledger):
     """What the phones have heard before that is there, and nothing twice."""
     killed = []
     with Callers(office, CALLERS) as callers:
-        for _ in range(3):
-            time.sleep(random.uniform(0.5, 1.5))
+        for seconds in (0.5, 1, 1.5):
+            time.sleep(seconds)
             asked = time.monotonic()
             kill("engine")
             start("engine")
@@ -174,8 +173,8 @@ def site_set_aside(office, ledger, in_use_since):
 def server_is_killed(office, ledger):
     """What it had saved and not confirmed comes again, and must not be there twice."""
     with Callers(office, CALLERS) as callers:
-        for _ in range(8):
-            time.sleep(random.uniform(0.2, 1))
+        for tenths in range(2, 10):  # not at random, because everyone can read along
+            time.sleep(tenths / 10)
             kill("server")
             start("server")
         office.agree(AGAIN)
