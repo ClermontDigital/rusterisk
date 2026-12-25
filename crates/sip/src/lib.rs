@@ -51,7 +51,7 @@ use crate::{
     message::{
         ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
     },
-    registrar::{self, Change, Registrar},
+    registrar::{Change, Registrar},
     transaction::{Key, Replies},
     whose::Whose,
 };
