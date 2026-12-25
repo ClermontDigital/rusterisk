@@ -2,7 +2,10 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-use crate::message::{Draft, Method, Response};
+use crate::{
+    host,
+    message::{Draft, Method, Response},
+};
 
 /// How we write to the other end of a call.
 #[derive(Debug, Clone)]
@@ -36,6 +39,29 @@ pub struct Ack {
 }
 
 impl Dialog {
+    /// For a question to somebody outside of every call. `name` stands in it for us, and nothing
+    /// else may have it.
+    pub fn outside(name: &str, uri: &str, cseq: u32, us: SocketAddr) -> Self {
+        let host = host(us);
+        Self {
+            call_id: format!("{name}@{host}").into(),
+            ours: format!("<sip:rusterisk@{host}>;tag={name}").into(),
+            theirs: format!("<{uri}>").into(),
+            their_tag: None,
+            answer_tag: None,
+            target: uri.into(),
+            routes: Vec::new(),
+            cseq,
+        }
+    }
+
+    /// Whether somebody is there. For one outside of every call (RFC 3261, 11.1).
+    pub fn question(&self, branch: &str, us: SocketAddr) -> Draft {
+        self.draft(&Method::Options, branch, self.cseq, us)
+            .header("Contact", contact(us))
+            .header("Accept", "application/sdp")
+    }
+
     pub fn bytes(&self) -> usize {
         let tags = [&self.their_tag, &self.answer_tag].into_iter().flatten();
         let texts = [&self.call_id, &self.ours, &self.theirs, &self.target];
