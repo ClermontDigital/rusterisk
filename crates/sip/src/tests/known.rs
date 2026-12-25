@@ -127,6 +127,63 @@ fn a_call_is_known_where_its_phone_goes() {
     assert_eq!(known(&world), [false; 3]);
 }
 
+/// Where nobody is any more since the last time.
+fn left(world: &mut World) -> Vec<IpAddr> {
+    std::mem::take(&mut world.gone)
+}
+
+/// What goes out in the step that ends it is still for somebody whom we knew.
+#[test]
+fn an_address_is_gone_once_when_its_call_ends() {
+    let mut world = World::new();
+    let caller = Caller::calls(&mut world, "000");
+    assert!(left(&mut world).is_empty());
+    world.end(caller.leg, Cause::NoTrunk);
+    world.got_one(ANNA_AT, "503");
+    assert_eq!(left(&mut world), [ip(ANNA_AT)]);
+    // It has not heard that.
+    world.send(ANNA_AT, &caller.invite);
+    world.got_one(ANNA_AT, "503");
+    assert!(left(&mut world).is_empty());
+}
+
+#[test]
+fn an_address_is_gone_with_the_last_one_there() {
+    let mut world = World::new();
+    let (mut anna, mut ben) = (Phone::anna(), Phone::ben());
+    ben.at = "192.168.1.11:5070".into();
+    anna.register(&mut world);
+    ben.register(&mut world);
+    leaves(&mut world, &mut anna);
+    assert!(left(&mut world).is_empty());
+    leaves(&mut world, &mut ben);
+    assert_eq!(left(&mut world), [ip(ANNA_AT)]);
+
+    anna.register(&mut world);
+    moves(&mut world, &mut anna, OTHER);
+    assert_eq!(left(&mut world), [ip(ANNA_AT)]);
+    // The site does not have it any more.
+    let site = site(&[(BEN, "ben's")]);
+    world.act(|sip, now, out| sip.site(now, site, out));
+    assert_eq!(left(&mut world), [ip(OTHER)]);
+}
+
+#[test]
+fn an_address_is_not_gone_while_a_phone_or_a_call_is_there() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    let contact = ben.register(&mut world);
+    call_ben(&mut world, contact);
+    leaves(&mut world, &mut ben);
+    assert!(left(&mut world).is_empty());
+    ben.register(&mut world);
+    world.end(leg(1), Cause::HungUp);
+    world.got_one(BEN_AT, "CANCEL");
+    assert!(left(&mut world).is_empty());
+    leaves(&mut world, &mut ben);
+    assert_eq!(left(&mut world), [ip(BEN_AT)]);
+}
+
 /// Whoever sends the packets lets others go first.
 #[test]
 fn what_asks_a_phone_whether_it_is_there_begins_with_its_method() {
