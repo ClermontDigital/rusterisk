@@ -569,47 +569,83 @@ mod tests {
         }
     }
 
+    /// What a client of these tests speaks through.
+    type Speaks<'a> = Stream<'a, ClientConnection, TcpStream>;
+
+    /// A front that leads nowhere.
+    fn a_front(role: Role) -> Front {
+        let tls = testing::tls(role, true, false);
+        let log = Log::new(steady::Log::default());
+        Front::new(role, PathBuf::from("/nowhere"), tls, log)
+    }
+
+    /// A client connects to the front and asks for the name of that front. After the handshake
+    /// it does what it is told, in a thread of its own. Gives the front's end of the connection
+    /// and that thread. The kernel keeps so much for the connection each way, if that is said.
+    async fn greeted<T: Send + 'static>(
+        front: &Front,
+        keeps: Option<u32>,
+        does: impl FnOnce(&mut Speaks<'_>) -> T + Send + 'static,
+    ) -> (Client, thread::JoinHandle<T>) {
+        let name = match front.role {
+            Role::Phones => testing::PHONES_NAME,
+            Role::Web => testing::NAME,
+        };
+        let socket = TcpSocket::new_v4().unwrap();
+        if let Some(keeps) = keeps {
+            socket.set_recv_buffer_size(keeps).unwrap();
+            socket.set_send_buffer_size(keeps).unwrap();
+        }
+        let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        socket.bind(own).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let at = listener.local_addr().unwrap();
+        let thread = thread::spawn(move || {
+            let mut tcp = TcpStream::connect(at).unwrap();
+            let name = ServerName::try_from(name).unwrap();
+            let config = Arc::new(health::config().unwrap());
+            let mut connection = ClientConnection::new(config, name).unwrap();
+            does(&mut Stream::new(&mut connection, &mut tcp))
+        });
+        let (tcp, _) = listener.accept().await.unwrap();
+        let Ok((ours, _)) = greet(front, tcp, Instant::now() + LONG).await else {
+            panic!("the handshake has failed");
+        };
+        (ours, thread)
+    }
+
+    /// A place for a connection from this machine.
+    fn place(front: &Front) -> Arc<Mark> {
+        let entered = front
+            .places
+            .enter(Ipv4Addr::LOCALHOST, std::time::Instant::now());
+        let Ok((_, mark)) = entered else {
+            panic!("there was no place");
+        };
+        mark
+    }
+
     /// The engine says something and ends, and the kernel takes all of it. So the phone could
     /// be told that this is the end, and the connection is given back, as one that has ended in
     /// the ordinary way. Nobody has let go of it, and the phone gets what the engine said last.
     #[test]
     fn a_phone_that_was_told_the_end_is_given_back() {
-        let tls = testing::tls(Role::Phones, true, false);
-        let log = Log::new(steady::Log::default());
-        let front = Front::new(Role::Phones, PathBuf::from("/nowhere"), tls, log);
+        let front = a_front(Role::Phones);
         let (question, answer) = (b"a question", b"what the engine says last");
         let runtime = runtime::Builder::new_current_thread().enable_all().build();
         runtime.unwrap().block_on(async {
-            let socket = TcpSocket::new_v4().unwrap();
-            let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-            socket.bind(own).unwrap();
-            let listener = socket.listen(1).unwrap();
-            let at = listener.local_addr().unwrap();
-            let phone = thread::spawn(move || {
-                let mut tcp = TcpStream::connect(at).unwrap();
-                let name = ServerName::try_from(testing::PHONES_NAME).unwrap();
-                let config = Arc::new(health::config().unwrap());
-                let mut client = ClientConnection::new(config, name).unwrap();
-                let mut tls = Stream::new(&mut client, &mut tcp);
+            let (client, phone) = greeted(&front, None, move |tls| {
                 tls.write_all(question).unwrap();
                 // Until the front says that this is the end, as TLS has it.
                 let mut came = Vec::new();
                 tls.read_to_end(&mut came).unwrap();
                 came
-            });
-            let (tcp, _) = listener.accept().await.unwrap();
-            let Ok((client, _)) = greet(&front, tcp, Instant::now() + LONG).await else {
-                panic!("the handshake has failed");
-            };
+            })
+            .await;
             let (backend, mut behind) = Behind::pair().unwrap();
             backend.set_nonblocking(true).unwrap();
             let backend = UnixStream::from_std(backend).unwrap();
-            let entered = front
-                .places
-                .enter(Ipv4Addr::LOCALHOST, std::time::Instant::now());
-            let Ok((_, mark)) = entered else {
-                panic!("there was no place");
-            };
+            let mark = place(&front);
             let engine = thread::spawn(move || {
                 let mut asked = vec![0; question.len()];
                 behind.read_exact(&mut asked).unwrap();
@@ -630,47 +666,29 @@ mod tests {
     /// so it finds what the phone said first, and that the engine takes nothing more. Gives
     /// how the connection ended, whether the phone was told the end, and what the phone got.
     fn as_the_engine_ends(last_words: Vec<u8>) -> (End, bool, io::Result<Vec<u8>>) {
-        let tls = testing::tls(Role::Phones, true, false);
-        let log = Log::new(steady::Log::default());
-        let front = Front::new(Role::Phones, PathBuf::from("/nowhere"), tls, log);
+        let front = a_front(Role::Phones);
         let runtime = runtime::Builder::new_current_thread().enable_all().build();
         runtime.unwrap().block_on(async {
-            let socket = TcpSocket::new_v4().unwrap();
-            let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-            socket.bind(own).unwrap();
-            let listener = socket.listen(1).unwrap();
-            let at = listener.local_addr().unwrap();
             let (said, has_said) = std::sync::mpsc::channel();
-            let phone = thread::spawn(move || {
-                let mut tcp = TcpStream::connect(at).unwrap();
-                let name = ServerName::try_from(testing::PHONES_NAME).unwrap();
-                let config = Arc::new(health::config().unwrap());
-                let mut client = ClientConnection::new(config, name).unwrap();
-                let mut tls = Stream::new(&mut client, &mut tcp);
+            // The kernel keeps much on both sides of the front, so that it takes all of the
+            // last words at once, however fast the phone is.
+            let much = 1024 * 1024;
+            let (client, phone) = greeted(&front, Some(much), move |tls| {
                 tls.write_all(b"one more question").unwrap();
                 tls.flush().unwrap();
                 said.send(()).unwrap();
                 // Until the front says that this is the end, as TLS has it, or lets go.
                 let mut came = Vec::new();
                 tls.read_to_end(&mut came).map(|_| came)
-            });
-            let (tcp, _) = listener.accept().await.unwrap();
-            let Ok((client, _)) = greet(&front, tcp, Instant::now() + LONG).await else {
-                panic!("the handshake has failed");
-            };
+            })
+            .await;
             let (backend, mut behind) = Behind::pair().unwrap();
-            // The kernel keeps much behind the front, so that all of the last words wait in it.
             let much = 1024 * 1024;
             sockopt::set_socket_send_buffer_size(&behind, much).unwrap();
             sockopt::set_socket_recv_buffer_size(&backend, much).unwrap();
             backend.set_nonblocking(true).unwrap();
             let backend = UnixStream::from_std(backend).unwrap();
-            let entered = front
-                .places
-                .enter(Ipv4Addr::LOCALHOST, std::time::Instant::now());
-            let Ok((_, mark)) = entered else {
-                panic!("there was no place");
-            };
+            let mark = place(&front);
             behind.write_all(&last_words).unwrap();
             drop(behind);
             has_said.recv_timeout(LONG).unwrap();
@@ -707,32 +725,16 @@ mod tests {
     /// connection passes on what a round allows, and asks to be called again.
     #[test]
     fn one_connection_passes_on_only_so_much_in_one_round() {
-        let tls = testing::tls(Role::Web, true, false);
-        let log = Log::new(steady::Log::default());
-        let front = Front::new(Role::Web, PathBuf::from("/nowhere"), tls, log);
+        let front = a_front(Role::Web);
         let runtime = runtime::Builder::new_current_thread().enable_all().build();
         runtime.unwrap().block_on(async {
             // The kernel keeps much for this connection, so that it is the front that decides
             // how much goes on.
-            let socket = TcpSocket::new_v4().unwrap();
-            socket.set_recv_buffer_size(1024 * 1024).unwrap();
-            let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-            socket.bind(own).unwrap();
-            let listener = socket.listen(1).unwrap();
-            let at = listener.local_addr().unwrap();
-            let sender = thread::spawn(move || {
-                let mut tcp = TcpStream::connect(at).unwrap();
-                let name = ServerName::try_from(testing::NAME).unwrap();
-                let config = Arc::new(health::config().unwrap());
-                let mut client = ClientConnection::new(config, name).unwrap();
-                let mut tls = Stream::new(&mut client, &mut tcp);
+            let (client, sender) = greeted(&front, Some(1024 * 1024), |tls| {
                 // Until the front has gone, which is long before it has taken all of this.
                 let _ = tls.write_all(&vec![7; 4 * 1024 * 1024]);
-            });
-            let (tcp, _) = listener.accept().await.unwrap();
-            let Ok((client, _)) = greet(&front, tcp, Instant::now() + LONG).await else {
-                panic!("the handshake has failed");
-            };
+            })
+            .await;
             let (backend, mut behind) = Behind::pair().unwrap();
             // Behind the front the kernel keeps much as well. By itself it keeps less than
             // one round on some systems, and then it would not be the front that decides.
@@ -742,12 +744,7 @@ mod tests {
             backend.set_nonblocking(true).unwrap();
             behind.set_nonblocking(true).unwrap();
             let backend = UnixStream::from_std(backend).unwrap();
-            let entered = front
-                .places
-                .enter(Ipv4Addr::LOCALHOST, std::time::Instant::now());
-            let Ok((_, mark)) = entered else {
-                panic!("there was no place");
-            };
+            let mark = place(&front);
             let now = Instant::now();
             let mut passing = Passing {
                 front: &front,
