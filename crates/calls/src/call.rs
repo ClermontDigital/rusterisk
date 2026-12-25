@@ -70,6 +70,9 @@ pub struct Call {
     /// Whoever calls is there for sure: a phone that has signed in, or somebody on a line who has our
     /// answer. Until then nothing that the call does has an effect outside of it.
     is_confirmed: bool,
+    /// Our answer has arrived there. The network can lose it, and whoever does not have it yet
+    /// hears nothing of what the engine plays.
+    is_reached: bool,
     /// Whoever calls has our answer. After that it is never told again that it rings or that
     /// somebody has answered.
     has_answer: bool,
@@ -188,6 +191,7 @@ impl Call {
             shown: plan.shown,
             caller,
             is_confirmed,
+            is_reached: false,
             has_offered: false,
             has_answer: false,
             may_be_help: plan.back.is_some(),
@@ -329,12 +333,24 @@ impl Call {
         called.filter_map(|it| it.whose.clone())
     }
 
-    /// This leg has our answer.
+    /// This leg has our answer: it says so, or its sound comes to where the answer says. From a
+    /// line, sound proves nothing. `true`: something waits for this, so `confirmed` comes next.
+    pub fn is_reached(&mut self, leg: LegId, by_sound: bool) -> bool {
+        // A phone can send sound before our answer, if it knows already where.
+        let is_proof = !by_sound || self.has_answer && self.is_confirmed;
+        if leg != self.caller.leg.id || self.is_reached || !is_proof {
+            return false;
+        }
+        self.is_reached = true;
+        !self.is_confirmed || self.machine.as_ref().is_some_and(Machine::waits_for_caller)
+    }
+
     pub fn confirmed(&mut self, leg: LegId, office: &mut Office) -> Outcome {
-        if leg == self.caller.leg.id && !self.is_confirmed {
+        if !self.is_confirmed {
             self.is_confirmed = true;
             office.sound(SoundOrder::Start { leg });
         }
+        self.greets(office);
         Ok(())
     }
 

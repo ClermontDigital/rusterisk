@@ -202,7 +202,12 @@ impl House {
             }
             Act::Hears { leg, what } => {
                 let recorded: Vec<_> = self.recorded.iter().copied().collect();
-                if !recorded.is_empty() {
+                let asked: Vec<_> = self.asked.keys().copied().collect();
+                if recorded.is_empty() && !asked.is_empty() {
+                    let leg = *leg.get(&asked);
+                    let says = &mut self.sound.says[index(leg.lane)];
+                    says.push_back(SoundEvent::FirstSound { leg });
+                } else if !recorded.is_empty() {
                     let (leg, since) = (*leg.get(&recorded), self.bench.now);
                     let digit = |digit| SoundEvent::Digit { leg, digit };
                     let events = [
@@ -364,6 +369,11 @@ impl House {
             self.follow(output);
         }
         let is_left = matches!(input, Input::Message(MessageEvent::Left { .. }));
+        if let Input::Signal(SignalEvent::Confirmed { leg }) = &input
+            && self.asked.contains_key(leg)
+        {
+            assert!(self.recorded.contains(leg), "nobody listens to {leg:?}");
+        }
         if !has_broken {
             assert_eq!(self.left - was_left, u64::from(is_left), "{input:?}");
         }
@@ -382,9 +392,6 @@ impl House {
                     SignalOrder::Check { lane, .. } => self.sip.is_checked(*lane),
                     SignalOrder::End { leg, why } if *why == Cause::MadeRoom => {
                         self.sip.has_to_make_room(*leg);
-                    }
-                    SignalOrder::Answer { leg, .. } if self.asked.contains_key(leg) => {
-                        assert!(self.recorded.contains(leg), "nobody listens to {leg:?}");
                     }
                     _ => {}
                 }
