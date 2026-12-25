@@ -344,6 +344,8 @@ fn line(n: usize) -> LineStatus {
         seen_at: Some(address),
         unlisted: vec![address; limits::STRANGE_THINGS_TOLD],
         unknown: vec![longest; limits::STRANGE_THINGS_TOLD],
+        // In JSON, no is longer than yes.
+        lacks_password: false,
     }
 }
 
@@ -730,6 +732,8 @@ fn no_reason_quotes_a_value() {
         "\"2026-12-25\"",
         "\"NZ\"",
         "\"https://office.example.com\"",
+        "{ \"This\": \"example\" }",
+        "\"This\"",
         "null",
         "true",
     ] {
@@ -741,6 +745,8 @@ fn no_reason_quotes_a_value() {
     for why in [revision, reason(format!(r#"{{"Hello":{secret}}}"#))] {
         assert!(!why.contains("hunter2"), "{why}");
     }
+    let why = apply("\"example\"", "2222222");
+    assert!(!why.contains("2222222"), "{why}");
     // What helps to find the mistake is still there.
     let why = apply("\"zone\"", "\"colour\"");
     assert!(why.starts_with("unknown field `colour`"), "{why}");

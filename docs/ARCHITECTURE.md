@@ -186,7 +186,17 @@ A number that can be shown is not a 13, 1300, 1800 or 190 number, because those 
 
 **A site that breaks a rule is refused whole.** Three things also need a flag from the server, because they are usually an accident: a site without phones that replaces one with phones, a site from another database, and a site that takes the last route for 000 away from any office. An office that never had a route is accepted, and the pages warn about it.
 
-**Lines are only for an engine that uses them.** `uses_lines` in `Hello` is about the program, and stays the same as long as it runs. How each line is comes in `Status`. Today every engine says no, and one that says nothing about it uses none. **Planned:** as long as the engine says no, the site that the server sends has no line, no outside number, no route for 000 and no limits for minutes, and no extension shows a number. If the engine had such a route before, for example because an older release has come back, the server says with its flag that this is meant. What an administrator has entered stays in the database, is checked with every change, and goes to the engine once one says yes.
+**Lines are only for an engine that uses them.** `uses_lines` in `Hello` is about the program, and stays the same as long as it runs. How each line is comes in `Status`. Today every engine says no, and one that says nothing about it uses none. **Planned:** as long as the engine says no, the site that the server sends has no line, no outside number, no route for 000 and no limits for minutes, and no extension shows a number. If the engine had such a route before, for example because an older release has come back, the server says with its flag that this is meant. It leaves lines out, and says so, only once it has read the `Hello` of this connection, and never while it does not know yet what the engine says. What an administrator has entered stays in the database, is checked with every change, and goes to the engine once one says yes.
+
+**The password of a line** always stands in the site as one of two things: `This`, with the password, or `Kept`, which is the one that the engine has. If neither is there, nobody can read the site, so a mistake never looks like `Kept`.
+
+**Planned: a password that the server cannot open,** for example because its key is lost, goes to the engine as `Kept`, and no other one does. So a stolen phone can be removed on that day too.
+
+- The engine puts in the password from the site that it uses, and from nowhere else, if the ID of the line, its `server` and the sign-in name are the same. So no password goes to somebody else. It does so before it checks the site, uses it or writes it to its disk, where the password stands as it is.
+- Without a match the engine takes the site all the same, because without it there may be no phones and no way to 000. Only that line has no password then. It makes no ordinary calls and is still tried for 000, and it never counts as a line without a sign-in. `lacks_password` in the status names it.
+- As long as the engine has not read its disk after a start, it refuses a site with `Kept`, or it would forget a password that it has, and the server sends it again. If the disk cannot be read at all, the engine takes the site.
+- Once the server can open the password again and the status names the line, it makes one new revision, so that the engine gets it.
+- The engine never tells anybody a password, also not in the reason for a refusal.
 
 **One bad row must not block everything else,** such as removing a stolen phone. So the server leaves out the rows that `check` names, and those that an older engine refuses, and warns about them on the pages. `then of extension <id>` and `then of group <id>` are rows of their own. Without one of these, only the `then` is gone, and the phones stay. If a `then` leads in a circle, `check` names that `then` and no number that leads to it. Whoever has added or changed something that was left out gets `applied: false`.
 
@@ -464,7 +474,7 @@ None of these exists yet. A route moves into the table above together with the c
 
 **What is in use cannot be deleted.** An extension that a number, a group or a route for 000 needs gets `409 in_use`, with what needs it. The server compares the whole site before and after each change, so nobody can bring it into a state that the engine refuses.
 
-**The password of a line** can be written and never read. A new `server` clears it, or whoever changes the address would be sent the password. No line can be made while `RUSTERISK_WARNING_MAIL` or `RUSTERISK_MOST_MINUTES_A_DAY` is not set. Each confirmed change sends a mail there.
+**The password of a line** can be written and never read. A new `server` needs it again in the same request, or whoever changes the address would be sent the password. As long as the server cannot open it, a new sign-in name needs it as well. No line can be made while `RUSTERISK_WARNING_MAIL` or `RUSTERISK_MOST_MINUTES_A_DAY` is not set. Each confirmed change sends a mail there.
 
 ### What the GUI has to say
 
@@ -591,7 +601,7 @@ The call shows what the extension `shows`, or else the main number of the first 
 
 | | |
 |---|---|
-| Next line | It has no address, is full, is at its limit, or does not reply in any way for 4 seconds. Before it rings also 401 or 407 after our answer, 402, 403, 408, 484, 488 and 5xx |
+| Next line | It has no address or lacks its password, is full, is at its limit, or does not reply in any way for 4 seconds. Before it rings also 401 or 407 after our answer, 402, 403, 408, 484, 488 and 5xx |
 | Not the next line | 100 and a challenge are replies and stop the 4 seconds. Busy, no such number, a refusal by the person, and whatever comes after it rings |
 | A line that is out of order | Comes last, but is never left out |
 | A late answer of an earlier line | Gets `ACK` and `BYE` at once |
@@ -624,6 +634,7 @@ The owner pays for whatever is dialled, also after a break-in. An answered call 
 
 - All of them count the last 24 hours, by a clock that nobody sets while the engine runs.
 - At 80 percent the page, an event and a mail say so. At 100 percent new calls to the outside are refused, and a desk phone hears why. At 120 percent calls overseas end. National ones go on until the longest time of a call.
+- **Minutes count while a call is up,** each as it begins, and not only when the call ends. Otherwise 100 percent would come hours too late. What is up at that moment goes on, so there can be up to 240 minutes more for each of these calls. That is why two things at the provider belong to the limits: how many calls it carries at once, and a limit of its own for a day. Ask for both when you order a line. The mails about minutes come from the server, and the engine writes the same into its log.
 - Of the limits of an extension, the site and the line, the smallest holds. The site is not refused if they do not fit each other, or lowering a limit in a hurry could fail.
 - An administrator can raise a limit with a confirmation, up to `RUSTERISK_MOST_MINUTES_A_DAY` and `RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY` in the settings. More takes someone who can sign in to the machine.
 - **The engine reads these two settings itself,** and they hold whatever the site says. A site that has more is taken as it is, and the engine counts with the smaller number. It does not refuse such a site, or a phone could not be removed until the numbers fit, and it does not change it, so the whole number holds again once the setting allows it. The percentages are those of the smaller number. The status warns as long as the two differ. The minutes that are used up belong to the engine and not to a site, so neither a new line nor another database begins them anew.
