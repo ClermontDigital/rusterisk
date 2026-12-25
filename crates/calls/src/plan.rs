@@ -69,6 +69,20 @@ pub fn can_hear(site: &Site, from: &Caller, number: EmergencyNumber) -> bool {
     is_desk && number.to_send() != "106"
 }
 
+/// What a phone shows while whoever calls for help hears that there is no line. Without that it
+/// shows the number and a clock, and somebody else in the room can believe that help is on its way.
+///
+/// `None` if there is a line. Once a line can answer such a call, the words have to go away again,
+/// and nobody knows of any phone whether they do. `None` as well if the engine has no site yet,
+/// because there may be a line that it does not know. Every site has an office.
+pub fn not_connected(site: &Site, number: EmergencyNumber) -> Option<Shown> {
+    let is_known = !site.offices.is_empty();
+    (is_known && site.trunks.is_empty()).then(|| Shown {
+        number: Some(number.dialled().into()),
+        name: Some("NOT CONNECTED".into()),
+    })
+}
+
 /// The error is why nobody rings.
 pub fn plan(site: &Site, call: Ordinary<'_>) -> Result<OrdinaryPlan, Cause> {
     let Ordinary { from, dialled } = call;

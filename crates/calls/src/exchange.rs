@@ -18,7 +18,7 @@ use crate::{
     emergency::Help,
     leg::{End, Leg, Office, Place},
     places::{Listener, New, Room, Who},
-    plan::{OrdinaryPlan, can_hear, emergency, office, owner, plan},
+    plan::{OrdinaryPlan, can_hear, emergency, not_connected, office, owner, plan},
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
     round::Party,
 };
@@ -649,7 +649,7 @@ impl Exchange {
                 for n in over {
                     self.end_help(now, n, Cause::MadeRoom, out);
                 }
-                self.speak(now, arrival, listener, whose, out);
+                self.speak(now, number, arrival, listener, whose, out);
             }
             Err(why) => out.push(Output::Signal(SignalOrder::End {
                 leg: arrival.leg,
@@ -720,6 +720,7 @@ impl Exchange {
     fn speak(
         &mut self,
         now: Duration,
+        number: EmergencyNumber,
         arrival: Arrival,
         listener: Listener,
         whose: Option<Whose>,
@@ -728,12 +729,15 @@ impl Exchange {
         if let Some(whose) = &whose {
             self.count(now, out, |crowd, _| crowd.listens(now, whose));
         }
+        let shown = self.ask(now, arrival.record, "what its phone shows", |exchange| {
+            not_connected(&exchange.site, number)
+        });
         let record = Record::of_help(self.new_call(), arrival.record, now);
         // Who that is stands in the entry for the attempt, and nobody asks for it here.
         let who = party(&arrival, None);
         let end = End::of_device(who, DeviceKind::Desk, arrival.address);
         let caller = Party::new(Leg::of_caller(arrival.leg), end, 0);
-        let help = Help::new(record, caller, listener, whose);
+        let help = Help::new(record, caller, listener, whose, shown.flatten());
         self.know(&help);
         self.step(now, help, out, |help, office| {
             help.begin(arrival.sdp, office)
