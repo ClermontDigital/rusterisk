@@ -717,6 +717,8 @@ test("the page says that a call can be missing in the record", async () => {
   assert.match(text, /from the 21st call of a phone within ten minutes/);
   assert.match(limits, /RECORD_WHOLE_OF_DEVICE: usize = 20;/);
   assert.match(limits, /RECORD_WITHIN: Duration = Duration::from_secs\(10 \* 60\);/);
+  assert.match(text, /from the 6th of a phone that has not signed in/);
+  assert.match(limits, /RECORD_WHOLE_OF_ADDRESS: usize = 5;/);
   // The longest wait is this one twice.
   assert.match(text, /some calls from the last 20 minutes can be missing/);
   assert.match(limits, /RECORD_SELDOM: Duration = Duration::from_secs\(10 \* 60\);/);
