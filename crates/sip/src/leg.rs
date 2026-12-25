@@ -21,6 +21,7 @@ use crate::{
     leg::rounds::Rounds,
     message::{ALLOW, Draft, Method, Request, Response},
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key, RequestSent, Step},
+    whose::Whose,
 };
 
 /// How many phones behind one address can answer the same call. All but the first are sent away.
@@ -78,6 +79,8 @@ pub struct Leg {
     pub peer: Caller,
     /// Where our requests go.
     pub path: Path,
+    /// With whom it counts, if a phone calls for help.
+    pub whose: Option<Whose>,
     /// Ours, and no other leg has it.
     pub tag: Box<str>,
     /// Of the last `INVITE` that came from the phone.
@@ -212,6 +215,7 @@ impl Leg {
             record,
             peer,
             path,
+            whose: None,
             tag,
             key: None,
             began,
@@ -931,7 +935,11 @@ fn code_for(why: Cause) -> u16 {
         Cause::Busy => 486,
         Cause::NotAllowed | Cause::DeviceRemoved => 403,
         Cause::NoCodec => 488,
-        Cause::Full | Cause::NoTrunk | Cause::LimitReached | Cause::MadeRoom => 503,
+        Cause::Full
+        | Cause::DeviceFull
+        | Cause::NoTrunk
+        | Cause::LimitReached
+        | Cause::MadeRoom => 503,
         Cause::Broken => 500,
         Cause::HungUp
         | Cause::NoAnswer

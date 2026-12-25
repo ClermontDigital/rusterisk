@@ -426,6 +426,7 @@ fn phones(count: usize) -> Places {
         contact: "sip:phone@192.168.1.5".into(),
         address: ([192, 168, 1, 5], 5060).into(),
         seconds_left: 3000,
+        signed_with: None,
     };
     let (phones, homes) = (vec![phone; count], Vec::new());
     Places { phones, homes }

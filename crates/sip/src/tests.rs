@@ -8,8 +8,10 @@ mod home;
 mod hostile;
 mod log;
 mod odd;
+mod places;
 mod ports;
 mod registering;
+mod room;
 mod rounds;
 mod upkeep;
 
@@ -23,9 +25,9 @@ use std::{
 use link::{Device, Extension, PhoneStatus, Site};
 use md5::{Digest, Md5};
 use types::{
-    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionId,
-    ExtensionNumber, Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret, Shown,
-    SignalEvent, SignalOrder, SipDigest, Timestamp,
+    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
+    ExtensionId, ExtensionNumber, Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret,
+    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp,
 };
 
 use crate::{Out, Path, Settings, Sip};
@@ -79,6 +81,13 @@ fn site(devices: &[(&str, &str)]) -> Arc<Site> {
         extensions: devices.iter().enumerate().map(extension).collect(),
         ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     })
+}
+
+/// What is kept with the place of a phone that has this password.
+fn signed_with(id: &str, password: &str) -> Option<DigestSum> {
+    let password = Secret::parse(password).unwrap();
+    let digest = SipDigest::new(&DeviceId::parse(id).unwrap(), &password);
+    Some(DigestSum::of(&digest))
 }
 
 /// A message that a phone got.
