@@ -4,6 +4,7 @@ use proptest::prelude::*;
 use types::{Clip, Lane, Maker, OfferId, Repeatable, Side, Timestamp, Unusable, limits::SDP_BYTES};
 
 use super::*;
+use crate::{g711::Converter, sdp::Codec};
 
 mod clips;
 mod emergency;
@@ -402,12 +403,60 @@ fn an_answer_with_several_codecs() {
     assert_eq!(bench.heard(10002, B_AT, &rtp(0, 2, 0, 1, b"2")).number, 0);
 
     // B says that it does only one, and sends the other one all the same. A has offered that, but
-    // after our answer it need not listen for it any more.
+    // after our answer it need not listen for it any more, so it gets the one that was agreed.
     let mut bench = Bench::new([10000, 10002]);
     let (_, answer) = bench.call("0 8", "8");
     assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8");
     assert_eq!(bench.heard(10002, B_AT, &rtp(8, 1, 0, 1, b"1")).number, 8);
-    assert_eq!(bench.packet(10002, B_AT, &rtp(0, 2, 0, 1, b"2")), []);
+    let other = bench.heard(10002, B_AT, &rtp(0, 2, 0, 1, &[0xff]));
+    assert_eq!((other.number, other.sound), (8, vec![0xd5]));
+}
+
+/// Two that have both called us, so that nobody could ask one of them for what the other one has.
+#[test]
+fn a_phone_with_a_law_and_one_with_u_law_hear_each_other() {
+    let mut bench = Bench::new([10000, 10002]);
+    let own = "a=rtpmap:96 telephone-event/8000\r\n";
+    for (leg, address, port, formats) in [(A, A_IP, 5004, "8 101"), (B, B_IP, 6000, "0 96")] {
+        bench.open(leg, address);
+        bench.take_offer(leg, &(sdp(address, port, formats) + own));
+        bench.ours(leg, THEIRS, None);
+    }
+    bench.join(A, B);
+    let every: Vec<u8> = (0..=u8::MAX).collect();
+    let step = every.len() as u32;
+    let (a, b) = ((Codec::Pcma, 8, 101), (Codec::Pcmu, 0, 96));
+    for (port, from, to, says, hears) in [(10000, A_AT, B_AT, a, b), (10002, B_AT, A_AT, b, a)] {
+        let first = bench.heard(port, from, &rtp(says.1, 1, 0, 1, &every));
+        assert_eq!((first.to.as_str(), first.number), (to, hears.1));
+        // Each byte has another one, and nothing else about the packet is different.
+        let mut expected = every.clone();
+        let converter = Converter::new(says.0, hears.0).unwrap();
+        converter.convert(&mut expected);
+        assert_eq!(first.sound, expected);
+        assert_ne!(first.sound, every);
+        let second = bench.heard(port, from, &rtp(says.1, 2, step, 1, &every));
+        assert_eq!(clips::in_a_row(&[first, second]).len(), 2 * every.len());
+        // The keys have their own numbers and stay as they are.
+        let key = [5, 0x0a, 0, 160];
+        let heard = bench.heard(port, from, &rtp(says.2, 3, 2 * step, 1, &key));
+        assert_eq!((heard.number, heard.sound), (hears.2, key.to_vec()));
+    }
+}
+
+/// B has not agreed on keys, so it hears nothing of one.
+#[test]
+fn a_key_is_never_heard_as_sound() {
+    let mut bench = Bench::new([10000, 10002]);
+    for (leg, address, port, formats) in [(A, A_IP, 5004, "8 101"), (B, B_IP, 6000, "0")] {
+        bench.open(leg, address);
+        bench.take_offer(leg, &sdp(address, port, formats));
+        bench.ours(leg, THEIRS, None);
+    }
+    bench.join(A, B);
+    let key = rtp(101, 1, 0, 1, &[5, 0x0a, 0, 160]);
+    assert_eq!(bench.packet(10000, A_AT, &key), []);
+    assert_eq!(bench.heard(10000, A_AT, &rtp(8, 2, 0, 1, b"1")).number, 0);
 }
 
 #[test]
@@ -677,18 +726,19 @@ fn a_second_answer_counts() {
     let mut sequence = 0;
     let mut hears = |bench: &mut Bench, number| {
         sequence += 1;
-        let out = bench.packet(10000, A_AT, &rtp(number, sequence, 0, 1, b"1"));
-        out.first().map(|(_, to, _)| to.port())
+        let heard = bench.heard(10000, A_AT, &rtp(number, sequence, 0, 1, b"1"));
+        (heard.to, heard.number)
     };
+    let at = |port, number| (format!("{B_IP}:{port}"), number);
     bench.heard(10002, "192.168.1.30:7000", &rtp(0, 1, 0, 1, b"1"));
     // The same again changes nothing.
     bench.take_answer(B, &sdp(B_IP, 6000, "0"));
-    assert_eq!(hears(&mut bench, 0), Some(7000));
-    assert_eq!(hears(&mut bench, 8), None);
+    assert_eq!(hears(&mut bench, 0), at(7000, 0));
+    assert_eq!(hears(&mut bench, 8), at(7000, 0));
     // Another port: what we knew of the last one is worth nothing.
     bench.take_answer(B, &sdp(B_IP, 6002, "8"));
-    assert_eq!(hears(&mut bench, 0), None);
-    assert_eq!(hears(&mut bench, 8), Some(6002));
+    assert_eq!(hears(&mut bench, 0), at(6002, 8));
+    assert_eq!(hears(&mut bench, 8), at(6002, 8));
 }
 
 #[test]

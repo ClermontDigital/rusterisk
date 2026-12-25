@@ -146,6 +146,7 @@ fn entries() -> Vec<Entry> {
         connected: false,
         more: u32::MAX,
         more_tried: u32::MAX,
+        more_connected: u32::MAX,
         waited: u32::MAX,
     };
     let mut entries = vec![
@@ -377,6 +378,7 @@ fn how_messages_look() {
             connected: true,
             more: 7,
             more_tried: 2,
+            more_connected: 1,
             waited: 20,
         },
     };
@@ -388,7 +390,7 @@ fn how_messages_look() {
             r#""by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","#,
             r#""encrypted":false,"dialled":"000","office":1,"#,
             r#""tried":{"trunk":1,"shown":"+61733334444"},"connected":true,"#,
-            r#""more":7,"more_tried":2,"waited":20}}}}"#
+            r#""more":7,"more_tried":2,"more_connected":1,"waited":20}}}}"#
         )
     );
     let ticket = Order::Ticket {
@@ -819,6 +821,7 @@ fn an_older_and_a_newer_attempt_are_understood() {
         connected,
         more: 0,
         more_tried: 0,
+        more_connected: 0,
         waited: 0,
     };
     let json = serde_json::to_string(&entry(false)).unwrap();
@@ -829,7 +832,11 @@ fn an_older_and_a_newer_attempt_are_understood() {
         assert_ne!(other, json);
         serde_json::from_str::<Entry>(&other).unwrap()
     };
-    let older = [r#","more":0,"more_tried":0,"waited":0"#, r#","waited":0"#];
+    let older = [
+        r#","more":0,"more_tried":0,"more_connected":0,"waited":0"#,
+        r#","more_connected":0,"waited":0"#,
+        r#","more_connected":0"#,
+    ];
     for fields in older {
         assert_eq!(with(fields, ""), entry(false));
     }

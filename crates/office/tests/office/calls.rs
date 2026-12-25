@@ -844,7 +844,7 @@ fn habits_of_phones() {
     }
 }
 
-/// The two have no codec in common, and nothing is converted yet.
+/// The one has only µ-law, and the other one only A-law.
 #[test]
 fn no_common_codec() {
     in_all_weathers(|setup| {

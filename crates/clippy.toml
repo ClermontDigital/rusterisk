@@ -3,9 +3,13 @@
 allow-unwrap-in-tests = true
 allow-indexing-slicing-in-tests = true
 
-# Each of these takes a name as well as an address, and asks the system about the name. Only one
+# Most of these take a name as well as an address, and ask the system about the name. Only one
 # function will do that, for the lines, and it is planned. Whoever has an address uses what takes
-# nothing else: `connect_timeout`, `try_send_to`, or what `socket2`, `mio` and `TcpSocket` have.
+# nothing else: `connect_timeout`, `sendto` of `rustix`, or what `socket2`, `mio` and `TcpSocket`
+# have.
+#
+# The two that begin with `try_` ask the runtime, and it may not have looked at the socket yet.
+# `sendto` and `recvfrom` of `rustix` ask the system itself.
 disallowed-methods = [
     { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
     { path = "std::net::TcpListener::bind", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
@@ -19,4 +23,6 @@ disallowed-methods = [
     { path = "tokio::net::UdpSocket::bind", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
     { path = "tokio::net::UdpSocket::connect", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
     { path = "tokio::net::UdpSocket::send_to", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "tokio::net::UdpSocket::try_send_to", reason = "the runtime can say that there is no room when there is, and then the packet is lost" },
+    { path = "tokio::net::UdpSocket::try_recv_from", reason = "the runtime can say that nothing is there when something is" },
 ]

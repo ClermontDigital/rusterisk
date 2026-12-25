@@ -4,6 +4,7 @@
 //! no threads. `crates/engine` gives it those.
 
 mod clip;
+mod g711;
 mod leg;
 mod relay;
 mod rtcp;
@@ -11,4 +12,5 @@ mod rtp;
 mod sdp;
 mod way;
 
+pub use clip::HAS_SENTENCE;
 pub use relay::{Out, Settings, Sound};

@@ -195,6 +195,11 @@ impl<T: Message> Sender<T> {
         (self.wake)();
         Ok(())
     }
+
+    /// The receiver is gone, and nobody takes anything any more.
+    pub fn is_over(&self) -> bool {
+        lock(&self.lanes).receiver_is_gone
+    }
 }
 
 impl<T> Drop for Sender<T> {
@@ -676,9 +681,9 @@ mod tests {
     fn nothing_is_kept_for_a_receiver_that_is_gone() {
         let bench = bench();
         bench.fill(Lane::Ordinary);
-        assert!(bench.crowd.is_here());
+        assert!(bench.crowd.is_here() && !bench.sender.is_over());
         drop(bench.receiver);
-        assert!(!bench.crowd.is_here());
+        assert!(!bench.crowd.is_here() && bench.sender.is_over());
         for n in 0..=QUEUE_MESSAGES {
             assert_eq!(bench.sender.send(ready(Lane::Ordinary, n)), Ok(()));
         }

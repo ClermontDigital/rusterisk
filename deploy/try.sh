@@ -203,6 +203,14 @@ if [ "${1:-}" = breaks ]; then
   broken 'a part of it does not ask who runs it' real/run.sh 's/^\(  if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMENT:-}" != github-hosted \]\) || \[ "\$(id -u)" != 0 \]; then$/\1; then/'
   broken 'it makes an installation in whatever folder it stands in' real/run.sh '/^  \[ "\$PWD" = \/etc\/rusterisk \] || /d'
   broken 'it says where it makes an installation, and goes on' real/run.sh 's/^\(  \[ "\$PWD" = \/etc\/rusterisk \] || { echo [^;]*\); exit 2; }$/\1; }/'
+  broken 'it makes a network before it has asked the second time' real/run.sh 's/^export REAL_DOCKER$/ip netns add rusterisk-outside/'
+  broken 'it goes on when the name of its network is taken' real/run.sh 's/^\(    ip netns add rusterisk-outside\) || return 1$/\1/'
+  broken 'it goes on when the name of its cable is taken' real/run.sh 's/^\(    ip link add rusterisk-out0 .*\) || return 1$/\1/'
+  broken 'it takes away a cable that it has not made' real/run.sh 's/^    case \$outside_made in \*cable) \(.*\) ;; esac$/    \1/'
+  broken 'it takes away a network that it has not made' real/run.sh 's/^    case \$outside_made in network\*) \(.*\) ;; esac$/    \1/'
+  broken 'the names of its network are not its own' real/run.sh 's/rusterisk-out/out/g'
+  broken 'nothing takes its network away after a stop' real/run.sh '/^  trap outside_away EXIT$/d'
+  broken 'it asks about the way out without its network' real/run.sh 's/^  if \[ "\$outside_ready" = 0 \]; then$/  if true; then/'
   # The compose file of an installation: each rule of the list, once.
   y=compose.yaml; engine='/^  engine:$/,/^  phones:$/'; phones='/^  phones:$/,/^  web:$/'; web='/^  web:$/,/^  server:$/'; server='/^  server:$/,/^networks:$/'
   broken 'the compose file does not say that it is not for use yet' $y '1d'
@@ -481,7 +489,7 @@ want 'the run with the real docker takes a folder for a small disk of its own wh
 want 'and not when it lies on the disk of its parent, when that disk is larger, or when nobody can say' "$(disk 1 1 64) $(disk 7 1 1025) $(disk 7 1 480000000) $(disk 7 1 64 yes) $(disk 7 1 none)" 'no no no no no'
 want 'it fills a disk only after that look, with no more than a small disk holds, and writes nothing there before' "$(grep -c 'dd if=' "$from/real/run.sh") $(grep -c '^  small "\$c" && dd if=/dev/zero of="\$c/filler" bs=4k count=16 > /dev/null 2>&1$' "$from/real/run.sh") $(grep -A1 '^  mount -t tmpfs -o size=64k,mode=0700 tmpfs "\$c"$' "$from/real/run.sh" | grep -c '^  small "\$c" || {$')" '1 1 1'
 # It changes the machine, so it asks where it is: at its top, once more right before its first command that changes the machine, and in each part.
-# Of that file, only these few lines run here, and only when they are one whole "if". Nothing else of it runs anywhere but on GitHub.
+# Of that file, these few lines run here, and only when they are one whole "if". Besides them only the function above and the two below do. Nothing else of it runs anywhere but on GitHub.
 printf '%s\n' '#!/bin/bash' 'echo "$ID_U"' > "$top/disk/id"; chmod +x "$top/disk/id"
 lines_of() { sed -n "$1,$(($1+$2-1))p" "$from/real/run.sh"; }                                  # LINE LINES: these lines of it
 where() {   # LINE LINES GITHUB_ACTIONS RUNNER_ENVIRONMENT ID: what these lines do on such a machine
@@ -494,12 +502,27 @@ ask_part='^  if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMEN
 g1=$(grep -n "$ask_top" "$from/real/run.sh" | sed -n 1p | cut -d : -f 1); g2=$(grep -n "$ask_top" "$from/real/run.sh" | sed -n 2p | cut -d : -f 1); g1=${g1:-1}; g2=${g2:-1}
 no='Only as root on a runner that GitHub hosts, where nothing of an installation is. '
 want 'the run with the real docker asks where it is at its top, and with the same lines once more' "$(grep -c "$ask_top" "$from/real/run.sh") $(lines_of "$g2" 5)" "2 $(lines_of "$g1" 5)"
-want 'nothing before that second time changes the machine, and the first command that does comes right after it' "$(sed -n "1,${g2}p" "$from/real/run.sh" | grep -cE '^((twice|docker|install|mount|umount|rm|dd|systemctl|curl|chown|chmod|mkdir|touch|cp|mv|ln|tee|cd|fresh|start) |[A-Za-z]+=\$\((mktemp|image) )') $(lines_of $((g2+6)) 1)" '0 W=$(mktemp -d) || exit 1'
+want 'nothing before that second time changes the machine, and the first command that does comes right after it' "$(sed -n "1,${g2}p" "$from/real/run.sh" | grep -cE '^((twice|docker|install|mount|umount|rm|dd|systemctl|curl|chown|chmod|mkdir|touch|cp|mv|ln|tee|cd|ip|fresh|start) |[A-Za-z]+=\$\((mktemp|image) )') $(lines_of $((g2+6)) 1)" '0 W=$(mktemp -d) || exit 1'
 want 'the second time it goes on only as root on a runner that GitHub hosts' "$(where "$g2" 5 '' github-hosted 0)$(where "$g2" 5 true self-hosted 0)$(where "$g2" 5 true github-hosted 501)" "$no$no$no"
 want 'each part of it asks once more, as its first step' "$(grep -c "$ask_part" "$from/real/run.sh") $(grep -A2 '^if \[ "\$part" = [a-z-]* \]; then$' "$from/real/run.sh" | grep -c "$ask_part")" '5 5'
 no='Only as root on a runner that GitHub hosts. '; said=; while read -r g; do said="$said$(where "$g" 4 true github-hosted 0)$(where "$g" 4 '' github-hosted 0)$(where "$g" 4 true self-hosted 0)$(where "$g" 4 true github-hosted 501)"; done < <(grep -n "$ask_part" "$from/real/run.sh" | cut -d : -f 1)
 want 'and a part goes on only as root on a runner that GitHub hosts' "$said" "goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no$no"
 want 'it makes its installation only where it stands in /etc/rusterisk, and asks that before anything else' "$(grep -A1 '^fresh() {' "$from/real/run.sh" | grep -c '^  \[ "\$PWD" = /etc/rusterisk \] || { echo .This makes an installation, and only where it stands in /etc/rusterisk\..; exit 2; }$')" 1
+# It puts a network beside the machine for one look. The two functions that make it and take it away run here, and no line more, with a stand-in for ip that writes down what it is asked.
+mkdir "$top/net"; printf '%s\n' '#!/bin/bash' 'echo "ip $*" >> "$NET"; case "$*" in "$TAKEN"*) exit 1 ;; esac' > "$top/net/ip"; chmod +x "$top/net/ip"
+beside() {   # TAKEN: what they ask of ip when the command that begins so fails, as it does for a name that is there already
+  local text; text=$(sed -n -e '/^  outside_make() {$/,/^  }$/p' -e '/^  outside_away() {$/,/^  }$/p' "$from/real/run.sh")
+  [ "$(grep -c '^  outside_[a-z]*() {$' <<< "$text")" = 2 ] || { echo 'not the two functions'; return; }
+  : > "$top/net/log"
+  # shellcheck disable=SC2034
+  ( export NET=$top/net/log TAKEN=$1 PATH="$top/net:$PATH"; outside_made=; listener=; eval "$text"; outside_make; echo "ends with $?" >> "$NET"; outside_away ) > /dev/null 2>&1
+  tr '\n' '|' < "$top/net/log"
+}
+net='ip netns add rusterisk-outside|'; cable='ip link add rusterisk-out0 type veth peer name rusterisk-out1 netns rusterisk-outside|'
+want 'when the name of its network is taken, it makes nothing more and takes nothing away' "$(beside 'netns add')" "${net}ends with 1|"
+want 'when the name of its cable is taken, it takes away the network that it has made, and no cable' "$(beside 'link add')" "$net${cable}ends with 1|ip netns del rusterisk-outside|"
+want 'when it has made both, it gives each end its address and takes both away' "$(beside none)" "$net${cable}ip addr add 192.0.2.1/30 dev rusterisk-out0|ip link set rusterisk-out0 up|ip -n rusterisk-outside addr add 192.0.2.2/30 dev rusterisk-out1|ip -n rusterisk-outside link set rusterisk-out1 up|ends with 0|ip link del rusterisk-out0|ip netns del rusterisk-outside|"
+want 'it takes them away after a stop as well, and asks about the way out only when all of it is made' "$(grep -A3 '^  trap outside_away EXIT$' "$from/real/run.sh" | tr '\n' '|') $(grep -c '^  if \[ "\$outside_ready" = 0 \]; then$' "$from/real/run.sh")" "  trap outside_away EXIT|  trap 'exit 1' INT TERM HUP|  outside_make|  outside_ready=\$?| 1"
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then

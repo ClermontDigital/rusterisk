@@ -16,7 +16,8 @@ use types::{
 };
 
 use crate::{
-    clip::{self, Convert, Playing},
+    clip::{self, Playing},
+    g711::Converter,
     rtcp,
     rtp::{Frame, HEADER, Header, Incoming, Outgoing},
     sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
@@ -289,7 +290,7 @@ impl Leg {
         let due = if due + CATCH_UP < now { now } else { due };
         self.play_at = Some(due + length);
         match playing.sound(clip::bytes(length), &mut self.silence) {
-            Some(sound) => (self.packet(due, &sound), false),
+            Some(sound) => (self.packet(due, sound), false),
             None => {
                 self.stop_playing();
                 (None, true)
@@ -298,10 +299,11 @@ impl Leg {
     }
 
     /// Lets this phone hear sound in A-law.
-    fn packet(&mut self, due: Duration, sound: &[u8]) -> Option<Packet> {
-        let (to, (number, convert)) = (self.hears_at()?, self.clip_format()?);
+    fn packet(&mut self, due: Duration, mut sound: Vec<u8>) -> Option<Packet> {
+        let (to, (number, converter)) = (self.hears_at()?, self.clip_format()?);
+        converter.convert(&mut sound);
         let mut packet = vec![0; HEADER];
-        packet.extend(sound.iter().map(|byte| convert(*byte)));
+        packet.append(&mut sound);
         let sound = HEADER..packet.len();
         let header = self.outgoing.play(due, number, sound.len());
         Some((self.port, to, header.write(&mut packet, &sound)?))
@@ -309,10 +311,19 @@ impl Leg {
 
     /// The number and the converter of the first codec that both have agreed on and that clips can
     /// be heard in.
-    fn clip_format(&self) -> Option<(u8, Convert)> {
+    fn clip_format(&self) -> Option<(u8, Converter)> {
         let agreed = self.current().filter(|round| round.is_agreed())?;
         let mut sounds = agreed.answer()?.sounds();
-        sounds.find_map(|(number, codec)| Some((number, clip::converter(codec)?)))
+        sounds.find_map(|(number, codec)| Some((number, Converter::new(Codec::Pcma, codec)?)))
+    }
+
+    /// The number and the converter for what the other phone says in this codec. As it is, if this
+    /// one takes that.
+    fn format(&self, codec: Codec) -> Option<(u8, Converter)> {
+        let takes = self.takes()?;
+        let same = takes.number_of(codec).map(|number| (number, codec));
+        let (number, heard) = same.or_else(|| takes.sounds().next())?;
+        Some((number, Converter::new(codec, heard)?))
     }
 
     pub fn make_offer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
@@ -630,9 +641,10 @@ impl Leg {
             return None;
         }
         let to = self.hears_at()?;
-        let number = self.takes()?.number_of(frame.codec)?;
+        let (number, converter) = self.format(frame.codec)?;
         let header = self.outgoing.pass(now, frame, number)?;
-        let packet = header.write(packet, &frame.sound)?;
+        let mut packet = header.write(packet, &frame.sound)?;
+        converter.convert(packet.get_mut(HEADER..)?);
         self.silence = 0;
         Some((self.port, to, packet))
     }

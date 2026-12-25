@@ -1,13 +1,17 @@
 //! What the call engine has written down, as it said it.
 
+use std::time::{Duration, SystemTime};
+
 use ::types::{Caller, JournalId, Timestamp, WayIn};
 use link::{Entry, Store};
 use sqlx::{Row, SqliteConnection};
 
 use super::{
     Db, DbError,
-    audit::{EmergencyCall, Outcome},
+    audit::{Counted, EmergencyCall, Outcome},
+    unix_seconds,
 };
+use crate::calls::LastEmergency;
 
 /// One entry as it came.
 #[derive(Debug, Clone)]
@@ -18,6 +22,12 @@ pub struct JournalEntry {
     /// `Err`: this server cannot read it, so it is kept as it is.
     pub entry: Result<Entry, Box<str>>,
 }
+
+/// No entry waits for more than 20 minutes. If the engine says more than this, that makes no sense.
+const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// If a call is further ahead than this, the clock was wrong then or is wrong now.
+const CLOCKS_DIFFER: Duration = Duration::from_secs(60);
 
 /// Up to which number everything was saved.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,16 +57,26 @@ fn name(store: Store) -> &'static str {
 
 impl Db {
     /// When somebody last tried to call emergency services.
-    pub async fn last_emergency(&self) -> Result<Option<Timestamp>, DbError> {
+    pub async fn last_emergency(&self) -> Result<LastEmergency, DbError> {
         // The one that came last can be older, if the engine was without its disk for a while.
-        let row = sqlx::query("SELECT max(at) AS at FROM journal WHERE store = 'emergency'");
-        let row = row.fetch_one(&self.pool).await?;
-        let at: Option<i64> = row.try_get("at")?;
-        let Some(at) = at else {
-            return Ok(None);
-        };
-        let at = Timestamp::from_millisecond(at);
-        Ok(Some(at.map_err(|_| DbError::Corrupt("time of a call"))?))
+        let now = unix_seconds(SystemTime::now() + CLOCKS_DIFFER);
+        let row = sqlx::query(
+            "WITH calls AS \
+             (SELECT id, ifnull(called_at, at) AS called FROM audit WHERE kind = 'emergency') \
+             SELECT (SELECT called FROM calls ORDER BY id DESC LIMIT 1) AS came_last, \
+             (SELECT max(called) FROM calls WHERE called <= ?) AS newest",
+        );
+        let row = row.bind(now).fetch_one(&self.pool).await?;
+        let came_last: Option<i64> = row.try_get("came_last")?;
+        let newest: Option<i64> = row.try_get("newest")?;
+        Ok(match (came_last, newest) {
+            (None, _) => LastEmergency::Never,
+            (Some(came_last), Some(newest)) if came_last <= now => {
+                let at = Timestamp::from_second(newest);
+                LastEmergency::At(at.map_err(|_| DbError::Corrupt("time of a call"))?)
+            }
+            _ => LastEmergency::WrongClock,
+        })
     }
 
     pub async fn journal_seen(&self, journal: JournalId) -> Result<Seen, DbError> {
@@ -164,6 +184,9 @@ impl Db {
                 dialled,
                 tried,
                 connected,
+                more,
+                more_tried,
+                waited,
                 ..
             }) => EmergencyCall {
                 device: match by {
@@ -181,18 +204,31 @@ impl Db {
                     (false, Some(_)) => Outcome::Tried,
                     (false, None) => Outcome::Failed,
                 },
+                counted: Some(Counted {
+                    at: called_at(entry.at.into(), *waited),
+                    more: *more,
+                    more_tried: *more_tried,
+                }),
             },
             Err(_) if entry.store == Store::Emergency => EmergencyCall {
                 device: None,
                 address: None,
                 number: None,
                 outcome: Outcome::Unknown,
+                counted: None,
             },
             _ => return Ok(()),
         };
         self.record_emergency_call(connection, entry.at.into(), call)
             .await
     }
+}
+
+/// When the call was, if its entry was written so many seconds later.
+fn called_at(written: SystemTime, waited: u32) -> Option<SystemTime> {
+    let waited = Duration::from_secs(waited.into());
+    let at = written.checked_sub(waited)?;
+    (waited <= LONGEST_WAIT && at >= SystemTime::UNIX_EPOCH).then_some(at)
 }
 
 async fn seen(connection: &mut SqliteConnection, journal: JournalId) -> Result<Seen, DbError> {
