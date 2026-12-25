@@ -22,7 +22,8 @@ pub const ASKING: Duration = Duration::from_secs(1);
 /// After an ordinary end, what the client has not confirmed has this long. Then the front lets
 /// go of the connection, and the kernel keeps nothing of it.
 pub const LEAVING: Duration = Duration::from_secs(2);
-/// So many connections have that at a time, outside the places. One more, and the oldest goes.
+/// So many connections have that at a time, outside the places. For one more, the address
+/// that has the most of them gives up its oldest.
 pub const LEAVERS: usize = 64;
 
 /// A new client waits this long for an engine or a server that is away, because some phones wait
