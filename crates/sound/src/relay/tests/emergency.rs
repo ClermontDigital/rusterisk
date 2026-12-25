@@ -1,6 +1,19 @@
 //! What is different in an emergency call.
 
-use std::{ops::Range, slice};
+use std::{
+    ops::Range,
+    slice,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use tracing::{
+    Event, Level, Metadata, Subscriber,
+    span::{Attributes, Id, Record},
+    subscriber::{set_global_default, with_default},
+};
 
 use super::{clips::in_a_row, *};
 use crate::clip::recording;
@@ -233,6 +246,69 @@ fn the_last_offer_of_the_phone_counts_and_until_then_what_was_agreed() {
     let next = make(CALLER, our(2), None);
     assert_eq!(bench.order(next), does_not_fit(our(2)));
     bench.hear_each_other(7200, 6000);
+}
+
+/// Counts the errors in the log.
+struct Errors(Arc<AtomicUsize>);
+
+impl Subscriber for Errors {
+    fn enabled(&self, line: &Metadata<'_>) -> bool {
+        *line.level() == Level::ERROR
+    }
+
+    fn event(&self, _: &Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Nobody here uses spans.
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+}
+
+fn errors_of(run: impl FnOnce()) -> usize {
+    // While there is only one log, `tracing` asks the thread that comes to a line first whether
+    // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
+    let _ = set_global_default(Errors(Arc::default()));
+    let errors = Arc::new(AtomicUsize::new(0));
+    with_default(Errors(Arc::clone(&errors)), run);
+    errors.load(Ordering::Relaxed)
+}
+
+/// Signalling never lets one through, so without this line nobody would look for the reason.
+#[test]
+fn an_offer_in_an_open_round_is_an_error_in_the_log_once_for_each_call() {
+    let offer = |n| take_offer(CALLER, their(n), &sdp(A_IP, 7000, "8"));
+    for _ in 0..2 {
+        let mut bench = Bench::new([10000, 10002]);
+        let errors = errors_of(|| {
+            bench.call_between([CALLER, LINE], "8", "8");
+            // One after the other, as it should be.
+            for n in 1..4 {
+                assert_eq!(bench.order(offer(n)), []);
+                bench.ours(CALLER, their(n), Some(LINE));
+            }
+            assert_eq!(bench.order(offer(4)), []);
+        });
+        assert_eq!(errors, 0);
+        let errors = errors_of(|| assert_eq!(bench.order(offer(5)), []));
+        assert_eq!(errors, 1);
+        let errors = errors_of(|| {
+            for n in 6..9 {
+                assert_eq!(bench.order(offer(n)), []);
+            }
+        });
+        assert_eq!(errors, 0);
+    }
 }
 
 /// Whoever calls dials again. Only in a call for help is that too much to ask.

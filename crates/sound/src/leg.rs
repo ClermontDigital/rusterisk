@@ -1,6 +1,7 @@
 //! One phone in one call: what we have agreed on with it, what comes from it and what it hears.
 
 use std::{
+    mem,
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -135,6 +136,8 @@ pub struct Leg {
     said: Option<Sdp>,
     /// The lowest numbers that the next round of ours and the next one of theirs can have.
     next: (u32, u32),
+    /// The log has it that an offer came too early. Once is enough to look for the reason.
+    is_told: bool,
     /// The newest one.
     round: Option<Round>,
     /// The one that was agreed before it. It counts until the newest one is agreed too, and again
@@ -186,6 +189,7 @@ impl Leg {
             version: 1,
             said: None,
             next: (0, 0),
+            is_told: false,
             round: None,
             before: None,
             earlier: None,
@@ -469,6 +473,10 @@ impl Leg {
         *next = id.n.saturating_add(1);
         if let Some(open) = open {
             self.withdraw(open);
+            // Signalling refuses such an offer, so it is a mistake of ours that this one is here.
+            if !mem::replace(&mut self.is_told, true) {
+                tracing::error!(leg = ?self.id, "an offer took the place of an open round");
+            }
         }
         self.earlier = self.before.take();
         self.before = self.round.take();
