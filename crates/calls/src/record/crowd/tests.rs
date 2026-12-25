@@ -83,8 +83,9 @@ struct Diary {
     calls: u32,
     calls_of: BTreeMap<Who, u32>,
     who: BTreeMap<RecordId, Who>,
-    /// Those that have reached a line.
+    /// Those that have reached a line, and those that somebody has answered there.
     on_line: BTreeSet<RecordId>,
+    answered: BTreeSet<RecordId>,
     /// When those who count together have tried each line last.
     tried: BTreeMap<(Who, Option<u32>), Duration>,
     /// When there was something new about each call.
@@ -99,17 +100,18 @@ fn time(at: Duration) -> Timestamp {
     Timestamp::from_millisecond(milliseconds).unwrap()
 }
 
-/// What matters here about an entry: the call, whether it was answered, and how many others it
-/// speaks for.
-fn parts(entry: &Entry) -> (RecordId, bool, u32, u32) {
+/// What matters here about an entry: the call, whether it was answered, and the numbers of those
+/// that were left out.
+fn parts(entry: &Entry) -> (RecordId, bool, u32, u32, u32) {
     match entry {
         Entry::Emergency {
             record,
             connected,
             more,
             more_tried,
+            more_connected,
             ..
-        } => (*record, *connected, *more, *more_tried),
+        } => (*record, *connected, *more, *more_tried, *more_connected),
         other => panic!("{other:?}"),
     }
 }
@@ -125,6 +127,7 @@ impl Diary {
             calls_of: BTreeMap::new(),
             who: BTreeMap::new(),
             on_line: BTreeSet::new(),
+            answered: BTreeSet::new(),
             tried: BTreeMap::new(),
             heard: BTreeMap::new(),
             waits: BTreeMap::new(),
@@ -209,18 +212,22 @@ impl Diary {
             shown: FullNumber::parse("+61733334444").unwrap(),
         });
         attempt.connected = connected;
-        attempt.more = more;
+        attempt.left_out.calls = more;
         self.on_line.extend(line.map(|_| call.record));
+        self.answered.extend(connected.then_some(call.record));
         self.calls += more;
         let expected = attempt.clone();
         let entries = self.entries_of(|crowd, out| crowd.hear(now, &call.whose, attempt, out));
         assert!(entries.len() <= 1, "{entries:?}");
         if let Some(entry) = entries.first() {
             // Nothing of it has changed but the numbers.
-            let (_, _, more, more_tried) = parts(entry);
+            let (_, _, calls, tried, connected) = parts(entry);
             let expected = Attempt {
-                more,
-                more_tried,
+                left_out: LeftOut {
+                    calls,
+                    tried,
+                    connected,
+                },
                 ..expected
             };
             assert_eq!(*entry, expected.entry(now));
@@ -311,7 +318,8 @@ impl Diary {
         self.crowd.remember(self.since_start(), wall, entries);
     }
 
-    /// Each call is in entries of its own, or in one `more` of those with whom it counts.
+    /// Each call is in entries of its own, or in one `more` of those with whom it counts. And each
+    /// answer is in an entry, or in one `more_connected`.
     #[track_caller]
     fn check(&self) {
         for (who, calls) in &self.calls_of {
@@ -325,6 +333,12 @@ impl Diary {
             let left_out = self.on_line.difference(&written);
             let left_out = left_out.filter(|record| self.who[*record] == *who);
             assert_eq!(more_tried, left_out.count(), "{who:?}");
+            let connected = entries.iter().filter(|entry| entry.1);
+            let more_connected: usize = entries.iter().map(|entry| entry.4 as usize).sum();
+            let answered = self.answered.iter();
+            let answered = answered.filter(|record| self.who[*record] == *who);
+            let said = connected.count() + more_connected;
+            assert_eq!(said, answered.count(), "{who:?}");
         }
     }
 }
@@ -794,9 +808,28 @@ fn a_call_counts_once_however_many_entries_it_has() {
     diary.over(&second);
     diary.call(&phone(1), HOME, &[1]);
     diary.wait(60 * SECOND);
-    // The first one has an entry already, so only the second one counts.
+    // The first one has an entry already, so only its answer counts, and all of the second one.
     let (_, entry) = diary.written.last().unwrap();
-    assert_eq!(parts(entry), (name(23), true, 1, 1));
+    assert_eq!(parts(entry), (name(23), true, 1, 1, 1));
+    diary.check();
+}
+
+/// From the 21st call on, an entry about an answer can be left out. Then a number says it, also if
+/// the call has an entry for its line.
+#[test]
+fn nobody_can_say_that_an_answered_call_was_not() {
+    let mut diary = Diary::new();
+    diary.flood(&phone(1), HOME, &[1], 20, Duration::ZERO);
+    for (line, is_answered) in [(2, true), (1, true), (1, false)] {
+        let call = diary.begin(&phone(1), HOME);
+        // Line 2 is new.
+        assert_eq!(diary.hear(&call, Some(line), false, 0), line == 2);
+        assert!(!is_answered || !diary.hear(&call, Some(line), true, 0));
+        diary.over(&call);
+    }
+    diary.wait(60 * SECOND);
+    let (_, entry) = diary.written.last().unwrap();
+    assert_eq!(parts(entry), (name(23), false, 1, 1, 2));
     diary.check();
 }
 
@@ -833,7 +866,7 @@ fn an_entry_says_what_is_new_only_if_nothing_is_missing() {
     };
     let new = attempt(1, Some(1), true);
     let mut same = new.clone();
-    (same.more, same.more_tried) = (3, 2);
+    same.left_out.calls = 3;
     assert!(new.is_in(&same.entry(3 * SECOND)));
     for other in [
         attempt(2, Some(1), true),
@@ -1123,7 +1156,11 @@ proptest! {
                     open.push(call);
                 }
                 Action::GoesOn { call, line, connected } if !open.is_empty() => {
-                    diary.hear(call.get(&open), Some(line), connected, 0);
+                    let call = call.get(&open);
+                    // After an answer, there is nothing new before the end.
+                    if !diary.answered.contains(&call.record) {
+                        diary.hear(call, Some(line), connected, 0);
+                    }
                 }
                 Action::Over { call } if !open.is_empty() => {
                     let call = open.swap_remove(call.index(open.len()));
