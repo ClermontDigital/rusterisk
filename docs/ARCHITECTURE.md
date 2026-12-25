@@ -785,7 +785,7 @@ The engine speaks SIP over UDP with desk phones. **Planned:** over UDP with trun
 
 ## Sound
 
-Each packet is passed on when it arrives. Nothing is converted, except between the two kinds of G.711. Nothing is stored, except a message that someone leaves. A lost packet stays a gap with its number, so that the phone can hide it as usual.
+Each packet is passed on when it arrives. Nothing is converted. **Planned:** only between the two kinds of G.711, with a table, see below. Nothing is stored, except a message that someone leaves. A lost packet stays a gap with its number, so that the phone can hide it as usual.
 
 | Codec | For |
 |---|---|
