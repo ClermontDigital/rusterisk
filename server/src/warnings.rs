@@ -1,6 +1,6 @@
 //! Tells whoever looks after the site what only somebody on the machine can repair: a call engine
-//! that is gone, pages that are shut, and a disk that is nearly full. These mails do not wait in the
-//! database, because its disk can be what is wrong.
+//! that is gone, a certificate that is wrong or about to end, pages that are shut, and a disk that
+//! is nearly full. These mails do not wait in the database, because its disk can be what is wrong.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -16,11 +16,13 @@ use tokio::{
 use tracing::{debug, warn};
 
 use crate::{
+    certificates::{Front, Fronts, Trouble},
     db::{Db, from_unix_seconds, unix_seconds},
     engine::{Engine, LinkTrouble},
     files,
     mail::{Caretaker, Letter, Mailer},
     shut::{Gate, Shut, Trial, Waits},
+    time::rfc3339,
 };
 
 const ENGINE: &str = "engine";
@@ -73,6 +75,7 @@ pub enum Warning {
     },
     NoFolder,
     Waits(Waits),
+    Certificate(Front, Trouble),
     /// Only so many percent are free.
     Disk(u8),
 }
@@ -86,6 +89,15 @@ impl Warning {
             Self::Waits(Waits::NoMachine) => "no_machine",
             Self::Waits(Waits::OtherMachine) => "other_machine",
             Self::Waits(Waits::OlderCopy) => "older_copy",
+            Self::Certificate(front, trouble) => match (front, trouble) {
+                (Front::Web, Trouble::Missing) => "web_missing",
+                (Front::Web, Trouble::Refused) => "web_refused",
+                (Front::Web, Trouble::Ends(_)) => "web_ends",
+                (Front::Phones, Trouble::Missing) => "phones_missing",
+                (Front::Phones, Trouble::Refused) => "phones_refused",
+                (Front::Phones, Trouble::Ends(_)) => "phones_ends",
+                (_, Trouble::RefusedByPhones { .. }) => "refused_by_phones",
+            },
             Self::Disk(_) => "disk",
         }
     }
@@ -103,6 +115,7 @@ impl Warning {
 pub struct Warnings {
     pub engine: Engine,
     pub gate: Gate,
+    pub fronts: Fronts,
     pub db: Db,
     pub mailer: Arc<Mailer>,
     pub caretaker: Option<Caretaker>,
@@ -124,14 +137,17 @@ struct Known {
 
 impl Warnings {
     /// Runs until it is stopped from outside.
-    pub async fn run(self) {
+    pub async fn run(mut self) {
         let mut known = HashMap::new();
         loop {
             // First, so that a server which ends again and again does not mail each time.
             sleep(self.rules.look_every).await;
-            for warning in self.look().await {
-                let known = self.known(warning.word(), &mut known).await;
-                self.tell(warning, known).await;
+            // Before anything that needs the disk.
+            if let Some(gone) = self.engine_is_gone() {
+                self.tell(gone, &mut known).await;
+            }
+            for warning in self.look(SystemTime::now()).await {
+                self.tell(warning, &mut known).await;
             }
             let link = self.engine.link();
             if link.is_up && link.lasts() >= self.rules.back_after {
@@ -160,15 +176,22 @@ impl Warnings {
         }
     }
 
-    async fn look(&self) -> Vec<Warning> {
-        let mut found = Vec::new();
+    fn engine_is_gone(&self) -> Option<Warning> {
         let link = self.engine.link();
-        if !link.is_up && link.lasts() >= self.rules.gone_after {
-            found.push(Warning::Engine {
-                since: link.since,
-                trouble: self.engine.link_trouble(),
-            });
-        }
+        let is_gone = !link.is_up && link.lasts() >= self.rules.gone_after;
+        is_gone.then(|| Warning::Engine {
+            since: link.since,
+            trouble: self.engine.link_trouble(),
+        })
+    }
+
+    async fn look(&mut self, now: SystemTime) -> Vec<Warning> {
+        let signed_in = self.engine.encrypted_phones();
+        let certificates = self.fronts.look(now, signed_in, &self.db).await;
+        let mut found: Vec<_> = certificates
+            .into_iter()
+            .map(|(front, trouble)| Warning::Certificate(front, trouble))
+            .collect();
         let trial = self.gate.trial().await;
         if self.gate.takes_long(trial)
             && let Some(since) = self.gate.since(trial)
@@ -185,7 +208,8 @@ impl Warnings {
         found
     }
 
-    async fn tell(&self, mut warning: Warning, known: &mut Known) {
+    async fn tell(&self, mut warning: Warning, known: &mut HashMap<&'static str, Known>) {
+        let known = self.known(warning.word(), known).await;
         if let (Warning::Engine { since, .. }, Some((first, _))) = (&mut warning, known.said) {
             // It has not been back since that mail, but for a moment, or this server was away.
             *since = from_unix_seconds(first);
@@ -267,6 +291,24 @@ impl Warnings {
             Warning::Trial { file, .. } => self.gate.why(Shut::Trial(Trial::On(*file))),
             Warning::NoFolder => self.gate.why(Shut::Trial(Trial::NoFolder)),
             Warning::Waits(waits) => self.gate.why(Shut::Data(*waits)),
+            Warning::Certificate(front, trouble) => {
+                let front = front.name();
+                match trouble {
+                    Trouble::Missing => {
+                        format!("the front \"{front}\" has no certificate that it can use")
+                    }
+                    Trouble::Refused => {
+                        format!("the front \"{front}\" refuses its newest certificate")
+                    }
+                    Trouble::Ends(at) => {
+                        let at = rfc3339(*at);
+                        format!("the end of the certificate of the front \"{front}\" is {at}")
+                    }
+                    Trouble::RefusedByPhones { .. } => {
+                        format!("desk phones may refuse the certificate of the front \"{front}\"")
+                    }
+                }
+            }
             Warning::Disk(free) => format!("only {free} % of the disk with the data is free"),
         }
     }
@@ -294,13 +336,18 @@ mod tests {
 
     use super::*;
     use crate::{
+        certificates::Refusal,
+        db::{Caller, NewDevice},
+        fake_engine::phone,
         mail::{
             MailTiming,
             fake::{FakeServer, Mood},
         },
         test_log::capture,
         time::local_minute,
-        types::MailAddress,
+        types::{
+            DisplayName, ExtensionNumber, MailAddress, SipDigest, new_device_id, new_password,
+        },
         voicemail::{Voicemail, VoicemailRules, office::until},
     };
 
@@ -326,7 +373,9 @@ mod tests {
         async fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let db = Db::open(&dir.path().join("test.db")).await.unwrap();
-            fs::create_dir(dir.path().join("trial")).unwrap();
+            for folder in ["trial", "problem/web", "problem/phones"] {
+                fs::create_dir_all(dir.path().join(folder)).unwrap();
+            }
             let mails = FakeServer::start().await;
             let engine = Engine::for_tests();
             engine.has_link(true, Duration::ZERO);
@@ -351,6 +400,7 @@ mod tests {
             Warnings {
                 engine: self.engine.clone(),
                 gate: Gate::for_tests(self.dir.path(), waits),
+                fronts: Fronts::new(self.dir.path().join("problem")),
                 db: self.db.clone(),
                 mailer: Arc::new(mailer),
                 caretaker: Some(Caretaker {
@@ -392,6 +442,12 @@ mod tests {
             self.mails.subjects()
         }
 
+        /// What a front has written.
+        fn says(&self, front: Front, text: &str) {
+            let folder = self.dir.path().join("problem").join(front.name());
+            fs::write(folder.join("problem"), text).unwrap();
+        }
+
         fn is_on_trial_since(&self, since: SystemTime) {
             let file = fs::File::create(self.dir.path().join("trial/trial")).unwrap();
             file.set_modified(since).unwrap();
@@ -403,6 +459,7 @@ mod tests {
     const DISK: &str = "The disk with the server's data is nearly full";
     const GONE: &str = "Phones may not work, because the call engine is gone";
     const BACK: &str = "The call engine is back";
+    const ENDS: &str = "The certificate for the web pages ends soon";
 
     /// Long enough to look many times.
     async fn a_while() {
@@ -492,6 +549,92 @@ mod tests {
         site.is_on_trial_since(first + day);
         let warnings = site.warnings(None, QUICK);
         assert_eq!(site.after(warnings, 2, &[]).await, [TRIAL; 2]);
+    }
+
+    #[tokio::test]
+    async fn a_certificate_that_ends_soon_is_mailed_each_day() {
+        let site = Site::new().await;
+        let in_a_week = SystemTime::now() + Duration::from_secs(7 * 24 * 60 * 60);
+        site.says(Front::Web, &format!("ends 1 {}\n", unix_seconds(in_a_week)));
+        let running = tokio::spawn(site.warnings(None, QUICK).run());
+        site.until_mails(1).await;
+        a_while().await;
+        assert_eq!(site.mails.subjects(), [ENDS]);
+        // Another one in between changes nothing about that.
+        site.says(Front::Web, "");
+        a_while().await;
+        site.says(Front::Web, &format!("ends 1 {}\n", unix_seconds(in_a_week)));
+        a_while().await;
+        running.abort();
+        assert_eq!(site.mails.subjects(), [ENDS]);
+        site.sql("UPDATE warned SET at = at - 86401").await;
+        let warnings = site.warnings(None, QUICK);
+        assert_eq!(site.after(warnings, 2, &["web_ends"]).await, [ENDS; 2]);
+    }
+
+    /// Each is another thing to do.
+    #[tokio::test]
+    async fn every_trouble_of_every_front_has_its_own_mail() {
+        let site = Site::new().await;
+        let ends = unix_seconds(SystemTime::now());
+        site.says(Front::Web, &format!("current_refused 1 1\nends 1 {ends}\n"));
+        site.says(
+            Front::Phones,
+            &format!("current_refused 1 1\nends 1 {ends}\n"),
+        );
+        let words = ["web_refused", "web_ends", "phones_refused", "phones_ends"];
+        site.after(site.warnings(None, QUICK), 4, &words).await;
+        site.says(Front::Web, "no_certificate 1 1\n");
+        site.says(Front::Phones, "no_certificate 1 1\n");
+        let words = ["web_missing", "phones_missing"];
+        let subjects = site.after(site.warnings(None, QUICK), 6, &words).await;
+        assert_eq!(
+            subjects,
+            [
+                "The newest certificate for the web pages is refused",
+                "The certificate for the web pages has ended",
+                "The newest certificate for desk phones over the internet is refused",
+                "The certificate for desk phones over the internet has ended",
+                "There is no certificate for the web pages",
+                "There is no certificate for desk phones over the internet",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn only_phones_that_were_connected_with_encryption_count_as_gone() {
+        let site = Site::new().await;
+        let [encrypted, open] = ["101", "102"].map(|number| (number, new_device_id()));
+        for (number, username) in [&encrypted, &open] {
+            let digest = SipDigest::new(username, &new_password());
+            let number = ExtensionNumber::parse(number).unwrap();
+            let name = DisplayName::parse("Reception").unwrap();
+            let desk = NewDevice {
+                username,
+                digest: &digest,
+            };
+            let by = Caller::admin();
+            let added = site.db.create_extension(&by, &number, &name, desk);
+            added.await.unwrap();
+        }
+        let mut warnings = site.warnings(None, QUICK);
+        let now = SystemTime::now();
+        let mut both = [&encrypted.1, &open.1].map(phone);
+        both[0].encrypted = true;
+        site.engine.has_phones(both.into());
+        assert_eq!(warnings.look(now).await, []);
+        site.engine.has_phones(Vec::new());
+        assert_eq!(warnings.look(now).await, []);
+        let later = now + 5 * MINUTE;
+        let text = format!("phone_expired 1 {}\n", unix_seconds(later));
+        site.says(Front::Phones, &text);
+        let gone = Trouble::RefusedByPhones {
+            why: vec![Refusal::Ended],
+            gone: vec![ExtensionNumber::parse(encrypted.0).unwrap()],
+        };
+        let expected = Warning::Certificate(Front::Phones, gone);
+        assert_eq!(expected.word(), "refused_by_phones");
+        assert_eq!(warnings.look(later).await, [expected]);
     }
 
     /// Also over a new start of the server, and when the engine is there for a moment.
@@ -685,8 +828,13 @@ mod tests {
             ..site.warnings(None, low)
         };
         site.engine.has_link(false, MINUTE);
+        site.says(Front::Phones, "no_certificate 1 1\n");
         assert_eq!(site.after(warnings, 0, &[]).await, [""; 0]);
-        for line in ["of the disk with the data is free", "has not been reached"] {
+        for line in [
+            "of the disk with the data is free",
+            "has not been reached",
+            "has no certificate that it can use",
+        ] {
             assert_eq!(logged.text().matches(line).count(), 1, "{line}");
         }
     }

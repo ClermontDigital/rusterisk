@@ -8,6 +8,7 @@ use std::{
 use jiff::tz::TimeZone;
 
 use crate::{
+    certificates::{Front, Refusal, Trouble},
     config::Config,
     db::{Message, Removed},
     engine::{InUse, LinkTrouble, SetAside},
@@ -16,6 +17,9 @@ use crate::{
     types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
     warnings::Warning,
 };
+
+/// So many extensions are named in a mail about desk phones.
+const NAMED: usize = 20;
 
 /// The scripts for updates keep the data from before one for a week.
 const WAY_BACK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -235,6 +239,7 @@ impl Caretaker {
             Warning::Engine { since, trouble } => {
                 return self.engine_is_gone(*since, trouble.as_ref());
             }
+            Warning::Certificate(front, trouble) => return self.certificate(*front, trouble),
             Warning::Trial { since, .. } => (
                 "An update is still on trial",
                 format!(
@@ -335,6 +340,68 @@ impl Caretaker {
         }
     }
 
+    fn certificate(&self, front: Front, trouble: &Trouble) -> Letter {
+        let name = front.name();
+        let no_pages = "nobody can open the pages or use the app. This does not stop desk phones \
+                        or calls.";
+        let (what, without, after) = match front {
+            Front::Web => ("the web pages", no_pages, no_pages),
+            Front::Phones => (
+                "desk phones over the internet",
+                "no desk phone can connect over the internet. Those outside cannot call anybody \
+                 then, not even emergency services. In an emergency, call from a mobile phone.",
+                "a desk phone that checks it cannot connect over the internet. It cannot call \
+                 anybody then, not even emergency services.",
+            ),
+        };
+        let (subject, mut text) = match trouble {
+            Trouble::Missing => (
+                format!("There is no certificate for {what}"),
+                format!(
+                    "The program in the container \"{name}\" has no certificate that it can use. \
+                     Until it has one, {without}\n\n\
+                     Somebody on the machine has to put one into the folder tls/{name}. If there \
+                     is one, the log of that container says what is wrong with it.\n\n"
+                ),
+            ),
+            Trouble::Refused => (
+                format!("The newest certificate for {what} is refused"),
+                format!(
+                    "The program in the container \"{name}\" refuses the newest certificate for \
+                     {what}, and its log says why. If the one before is still good, that one stays \
+                     in use. When it ends, {after}\n\n\
+                     Somebody on the machine has to put a good one into the folder tls/{name}.\n\n"
+                ),
+            ),
+            Trouble::Ends(at) => {
+                let is_over = *at <= SystemTime::now();
+                let (ends, then) = if is_over {
+                    ("has ended", "It has ended on")
+                } else {
+                    ("ends soon", "It ends on")
+                };
+                let at = local_minute(*at, &self.zone);
+                (
+                    format!("The certificate for {what} {ends}"),
+                    format!(
+                        "{then} {at}. After that, {after}\n\n\
+                         Somebody on the machine has to put a new one into the folder \
+                         tls/{name}.\n\n"
+                    ),
+                )
+            }
+            Trouble::RefusedByPhones { why, gone } => {
+                return refused_by_phones(why, gone);
+            }
+        };
+        text += "This mail comes once a day until then.\n";
+        Letter {
+            subject,
+            text,
+            recording: None,
+        }
+    }
+
     /// For whoever got the mail that it was gone.
     pub fn engine_is_back(&self, gone: SystemTime, back: SystemTime) -> Letter {
         Letter {
@@ -411,6 +478,37 @@ impl Caretaker {
             text,
             recording: None,
         }
+    }
+}
+
+fn refused_by_phones(why: &[Refusal], gone: &[ExtensionNumber]) -> Letter {
+    let why: Vec<_> = why
+        .iter()
+        .map(|refusal| match refusal {
+            Refusal::UnknownRoot => "- It is not known who has signed it.\n",
+            Refusal::Ended => "- It has ended, or the clock of the phone is wrong.\n",
+            Refusal::Other => "- There is another reason, which nobody has said.\n",
+        })
+        .collect();
+    let mut numbers: Vec<_> = gone.iter().take(NAMED).map(ToString::to_string).collect();
+    if let Some(more) = gone.len().checked_sub(NAMED).filter(|more| *more > 0) {
+        numbers.push(format!("{more} more"));
+    }
+    Letter {
+        subject: "Desk phones may refuse our certificate".into(),
+        text: format!(
+            "Desk phones of these extensions were connected with encryption, and are gone now: \
+             {}.\n\n\
+             Somebody has refused the certificate for desk phones since then, for this \
+             reason:\n{}\n\
+             That can have been a stranger, and the phones can be gone for another reason. So look \
+             at one of them. While it cannot connect, it cannot call anybody, not even emergency \
+             services.\n\n\
+             This mail comes at most once a day.\n",
+            numbers.join(", "),
+            why.concat(),
+        ),
+        recording: None,
     }
 }
 
@@ -583,6 +681,61 @@ mod tests {
         let text = caretaker.engine_is_back(since, back).text;
         assert!(text.contains(" again since 24 Dec 2026, 10:31."), "{text}");
         assert!(text.contains(" it since 24 Dec 2026, 09:31."), "{text}");
+    }
+
+    /// Whoever reads it has to know what stops, and what to do on the machine.
+    #[test]
+    fn a_certificate_that_is_wrong() {
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: Some("https://pbx.example".into()),
+            zone: TimeZone::get("Australia/Melbourne").unwrap(),
+        };
+        let ago = Trouble::Ends(UNIX_EPOCH + Duration::from_secs(1_734_993_060));
+        // In the year 2096.
+        let later = Trouble::Ends(UNIX_EPOCH + Duration::from_secs(4_000_000_000));
+        for (trouble, words) in [
+            (Trouble::Missing, "Until it has one, "),
+            (Trouble::Refused, "that one stays in use. When it ends, "),
+            (ago, "It has ended on 24 Dec 2024, 09:31. After that, "),
+            (later, "It ends on 2 Oct 2096, 17:06. After that, "),
+        ] {
+            for (front, folder, stops) in [
+                (Front::Web, "tls/web", "does not stop desk phones or calls"),
+                (Front::Phones, "tls/phones", "not even emergency services"),
+            ] {
+                let warning = Warning::Certificate(front, trouble.clone());
+                let text = caretaker.warning(&warning).text;
+                assert!(text.contains(words), "{words}: {text}");
+                assert!(text.contains(folder), "{folder}: {text}");
+                assert!(text.contains(stops), "{stops}: {text}");
+                // The pages do not say it yet, and may not open.
+                assert!(!text.contains("https://"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn phones_that_may_refuse_the_certificate() {
+        let numbers = |count| (101..101 + count).map(|it: u32| it.to_string());
+        let written = |count| {
+            let gone = numbers(count).map(|it| ExtensionNumber::parse(&it).unwrap());
+            refused_by_phones(
+                &[Refusal::UnknownRoot, Refusal::Ended],
+                &gone.collect::<Vec<_>>(),
+            )
+        };
+        let text = written(2).text;
+        assert!(text.contains(" are gone now: 101, 102.\n"), "{text}");
+        assert!(
+            text.contains("who has signed it.\n- It has ended"),
+            "{text}"
+        );
+        assert!(text.contains("can have been a stranger"), "{text}");
+        assert!(!written(20).text.contains(" more"));
+        // The subject of a mail has no room for a thousand, and nobody reads that many.
+        let text = written(1_000).text;
+        assert!(text.contains(", 120, 980 more.\n"), "{text}");
     }
 
     /// Whoever chooses a new password has to know what else may be known.

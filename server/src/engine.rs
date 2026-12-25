@@ -546,6 +546,14 @@ impl Engine {
         progress.status.as_ref().map(|(status, _)| status.clone())
     }
 
+    /// Those that are signed in over an encrypted connection. `None` if nobody knows.
+    pub fn encrypted_phones(&self) -> Option<Vec<DeviceId>> {
+        let progress = self.progress.borrow();
+        let (status, _) = progress.status.as_ref()?;
+        let encrypted = status.phones.iter().filter(|phone| phone.encrypted);
+        Some(encrypted.map(|phone| phone.device.clone()).collect())
+    }
+
     /// Nothing of the journal is lost when this is false. The engine keeps it until it is saved.
     pub fn saves_journal(&self) -> bool {
         !self.progress.borrow().journal_fails
@@ -597,6 +605,30 @@ impl Engine {
         };
         self.progress
             .send_modify(|progress| progress.link_trouble = Some(trouble));
+    }
+
+    /// These are signed in.
+    pub fn has_phones(&self, phones: Vec<link::PhoneStatus>) {
+        let status = EngineStatus {
+            version: "0.1.0".into(),
+            revision: 1,
+            saved: true,
+            takes_apps: false,
+            legs: 0,
+            emergency_legs: 0,
+            memory_kb: 0,
+            processor_ms: 0,
+            phones,
+            lines: Vec::new(),
+            offices: Vec::new(),
+            minutes: 0,
+            overseas_minutes: 0,
+            dropped: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let status = Some((Box::new(status), Instant::now()));
+        self.progress
+            .send_modify(|progress| progress.status = status);
     }
 }
 
