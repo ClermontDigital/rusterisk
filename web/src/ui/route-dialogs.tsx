@@ -6,6 +6,7 @@ import { ApiError, api, type Extension, type LineList, type PhoneLine } from "..
 import { apart, inOrder } from "../extensions.ts";
 import { extensionName } from "../groups.ts";
 import {
+  endsCalls,
   meansForHelp,
   type NoRoute,
   saying,
@@ -100,10 +101,22 @@ export function MeansIt({ last: { offices, isMeant, setMeant } }: { last: LastRo
   );
 }
 
+/** In the second step of every change to a line. */
+export function EndsCalls({ steps }: { steps: TwoSteps }) {
+  const text = steps.needed === null ? null : endsCalls(steps.needed);
+  if (text === null) return null;
+  return (
+    <p>
+      <strong>{text}</strong>
+    </p>
+  );
+}
+
 /** In the second step of every change that can mean something for calls to 000. */
 export function MeansForHelp({ steps, list }: { steps: TwoSteps; list: LineList }) {
   if (steps.needed === null) return null;
-  const { offices, lines, phones } = meansForHelp(steps.needed);
+  const means = meansForHelp(steps.needed);
+  const { offices, phones } = means;
   return (
     <>
       {offices.map((office) => (
@@ -117,7 +130,7 @@ export function MeansForHelp({ steps, list }: { steps: TwoSteps; list: LineList 
         </p>
       ))}
       {/* Before lines are used, nobody can have tried one. */}
-      {lines.length > 0 && list.lines !== "not_used_yet" && <p>{tryAgain(lines)}</p>}
+      {list.lines !== "not_used_yet" && tryAgain(means).map((text) => <p key={text}>{text}</p>)}
     </>
   );
 }

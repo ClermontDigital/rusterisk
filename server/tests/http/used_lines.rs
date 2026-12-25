@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// A server whose engine uses lines, with one line, and its ID.
-async fn office() -> (TestServer, Person, Value) {
+pub async fn office() -> (TestServer, Person, Value) {
     let test = TestServer::without_engine(|config| {
         with_lines(config);
         config.timing.engine.ask_every = Duration::from_millis(20);
@@ -34,7 +34,7 @@ async fn office() -> (TestServer, Person, Value) {
 }
 
 /// The first line, once it is in this state.
-async fn once(test: &TestServer, alice: &mut Person, state: &Value) -> Value {
+pub async fn once(test: &TestServer, alice: &mut Person, state: &Value) -> Value {
     let looks = async {
         loop {
             let line = list(test, alice).await["items"][0].clone();
@@ -48,7 +48,7 @@ async fn once(test: &TestServer, alice: &mut Person, state: &Value) -> Value {
     found.unwrap_or_else(|_| panic!("it never becomes {state}"))
 }
 
-fn ready() -> LineStatus {
+pub fn ready() -> LineStatus {
     LineStatus {
         calls: 2,
         minutes: 31,
@@ -56,8 +56,22 @@ fn ready() -> LineStatus {
     }
 }
 
+/// With all that can be said of a line, though never of one and the same.
+pub fn in_trouble() -> LineStatus {
+    LineStatus {
+        seen_at: "198.51.100.7".parse().ok(),
+        seen_port: Some(5062),
+        signed_in_elsewhere: true,
+        held_back: true,
+        why_failed: Some("The provider says 403.".into()),
+        unlisted: vec!["192.0.2.77".parse().unwrap()],
+        unknown: Dialled::parse("0755509999").into_iter().collect(),
+        ..ready()
+    }
+}
+
 /// Somebody calls a mobile phone over it, hears somebody there, and hangs up.
-fn calls_a_mobile(test: &TestServer, id: &Value) {
+pub fn calls_a_mobile(test: &TestServer, id: &Value) {
     let call = UseId::parse(&"b".repeat(32)).unwrap();
     // A change counts for the engine from the next second on.
     let at = |seconds| {
@@ -107,19 +121,7 @@ async fn a_line_that_is_used_says_how_it_is() {
     });
     assert_eq!(line["now"], now);
 
-    test.engine.has_line(
-        "Reception",
-        LineStatus {
-            seen_at: "198.51.100.7".parse().ok(),
-            seen_port: Some(5062),
-            signed_in_elsewhere: true,
-            held_back: true,
-            why_failed: Some("The provider says 403.".into()),
-            unlisted: vec!["192.0.2.77".parse().unwrap()],
-            unknown: Dialled::parse("0755509999").into_iter().collect(),
-            ..ready()
-        },
-    );
+    test.engine.has_line("Reception", in_trouble());
     let line = once(&test, &mut alice, &json!("ready")).await;
     let missing = json!(["held_back", "signed_in_elsewhere", "proof"]);
     assert_eq!(line["emergency_missing"], missing);
