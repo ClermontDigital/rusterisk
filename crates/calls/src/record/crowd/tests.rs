@@ -814,6 +814,47 @@ fn the_counts_go_on_after_a_restart() {
     }
 }
 
+/// If the disk was slow, what it has from before the start comes after calls of this run. Then it
+/// counts as if it had come in time.
+#[test]
+fn what_comes_late_counts_all_the_same() {
+    for (by, address) in [
+        (phone(1), HOME),
+        (phone(1), AWAY),
+        (STRANGER, HOME),
+        (over_tls(1), HOME),
+    ] {
+        let mut diary = Diary::new();
+        let is_first = |diary: &mut Diary, line| {
+            let call = diary.begin(&by, address);
+            let is_written = diary.hear(&call, Some(line), false, 0);
+            diary.over(&call);
+            is_written
+        };
+        // So many that there is only one entry in 10 minutes.
+        diary.flood(&by, address, &[1], 300, 60 * SECOND);
+        assert!(is_first(&mut diary, 2));
+        let entries = diary.start_again(10 * SECOND);
+        // Nobody knows of all that yet.
+        assert!(diary.call(&by, address, &[1]));
+        assert!(is_first(&mut diary, 3));
+
+        diary.remember(entries);
+        assert!(!diary.call(&by, address, &[1]));
+        for (line, is_new) in [(2, false), (3, false), (4, true)] {
+            assert_eq!(is_first(&mut diary, line), is_new, "{by:?} {line}");
+        }
+        // The day is the one that had begun before the start.
+        diary.wait(RECORD_DAY - SECOND - diary.now);
+        assert!(!diary.call(&by, address, &[1]));
+        diary.wait(SECOND);
+        assert!(diary.call(&by, address, &[1]));
+        diary.wait(2 * RECORD_SELDOM);
+        assert_eq!(diary.crowd.next_due(), None);
+        diary.check();
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Action {
     /// So many calls, one after the other.
