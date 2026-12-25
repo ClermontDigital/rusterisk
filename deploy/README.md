@@ -70,6 +70,20 @@ of them has run on the machine of an installation.
 compose file takes from the machine is in it, with the user that the compose file gives the
 service. It runs `machine-id` on a file and a folder of its own.
 
+## The guide
+
+[GUIDE.md](GUIDE.md) leads a person who has never seen the project from a new machine in Google
+Cloud to an installation, step by step. Each step says what to type and what shows that it worked.
+It is not for use yet and says so in its first lines: nobody has gone through it on a machine.
+What is not built yet is marked `Planned:` there, with one list of all of it at the head, and such
+a step gives nothing to type.
+
+`try.sh` holds the guide to the files beside it. The folders and keys that it shows have the owners
+and modes of the file for tmpfiles. Every file of `deploy/` that it installs is there. Every line
+of `.env` that it names is in `example.env`, and it counts the lines that have a value as the two
+files give them. It starts no service together with another, and each start takes the lock of the
+scripts.
+
 ## Trying them
 
     deploy/try.sh           every way through the three scripts
