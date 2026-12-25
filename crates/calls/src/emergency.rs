@@ -603,7 +603,7 @@ impl Help {
             }
             self.broken_at = Some(now);
         }
-        self.without_search(news)
+        self.without_search(news, office.now)
     }
 
     fn begin_search(&mut self, office: &mut Office) -> Vec<Step> {
@@ -628,7 +628,7 @@ impl Help {
         });
         let steps: Vec<_> = tries.collect();
         if self.about.can_hear || steps.is_empty() {
-            return [steps, self.without_search(None)].concat();
+            return [steps, self.without_search(None, now)].concat();
         }
         steps
     }
@@ -644,7 +644,7 @@ impl Help {
         lines.into_iter().take(LINES_AT_ONCE).map(|line| line.trunk)
     }
 
-    fn without_search(&self, news: Option<(TrunkId, News)>) -> Vec<Step> {
+    fn without_search(&self, news: Option<(TrunkId, News)>, now: Duration) -> Vec<Step> {
         if let Some((trunk, News::Answers)) = news {
             let others = self.tried.iter().map(|line| line.trunk);
             let others = others.filter(|other| *other != trunk);
@@ -657,8 +657,10 @@ impl Help {
         } else if self.about.can_hear {
             (!self.hears_sentence()).then_some(Step::Sentence(Why::Fault))
         } else {
-            // What is tried can still ring, and `ends` says how long that may take.
-            self.tried.is_empty().then_some(Step::Refuse(Why::Fault))
+            // What is tried can still ring, and `ends` says how long that may take. It can have
+            // broken just when that was over.
+            let is_over = self.ends().is_some_and(|at| at <= now);
+            (is_over || self.tried.is_empty()).then_some(Step::Refuse(Why::Fault))
         };
         step.into_iter().collect()
     }
