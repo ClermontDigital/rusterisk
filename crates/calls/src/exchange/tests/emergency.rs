@@ -36,13 +36,19 @@ pub(super) fn speaks(leg: LegId) -> [Output; 4] {
     ]
 }
 
+/// Somebody has dialled 000 at a site without a line.
 fn answered(leg: LegId) -> Output {
+    answered_with(leg, Some("000"))
+}
+
+/// With what the phone shows, if it shows that nobody is connected.
+fn answered_with(leg: LegId, number: Option<&str>) -> Output {
+    let shown = number.map(|number| Shown {
+        number: Some(number.into()),
+        name: Some("NOT CONNECTED".into()),
+    });
     let sdp = sdp("ours");
-    Output::Signal(SignalOrder::Answer {
-        leg,
-        shown: None,
-        sdp,
-    })
+    Output::Signal(SignalOrder::Answer { leg, shown, sdp })
 }
 
 fn caller() -> Caller {
@@ -143,6 +149,55 @@ fn a_phone_without_an_offer_hears_it_too() {
     assert_eq!(bench.wait(SENTENCE - 2), []);
     assert_eq!(bench.wait(1), over());
     assert!(bench.is_empty());
+}
+
+impl Bench {
+    /// What the phone gets when the sentence can begin.
+    fn answer_to(&mut self, from: Caller, number: &str) -> Vec<Output> {
+        self.call_from(HELP, from, number);
+        assert_eq!(self.ours(HELP, T0), []);
+        self.ready(HELP)
+    }
+}
+
+/// Somebody else in the room could believe that help is on its way. The number stays, because the
+/// phone takes it from there when somebody dials again.
+#[test]
+fn a_phone_shows_that_nobody_is_connected() {
+    for (dialled, number) in [
+        ("000", "000"),
+        ("112", "112"),
+        ("0000", "0000"),
+        ("+61000", "000"),
+        ("000#", "000"),
+    ] {
+        for from in [caller(), STRANGER, over_tls("101", 1)] {
+            let out = Bench::new().answer_to(from, dialled);
+            assert_eq!(out, [answered_with(HELP, Some(number))], "{dialled}");
+        }
+    }
+    // What is left of a site on the disk has no revision.
+    let mut bench = Bench::new();
+    let site = site().for_emergency();
+    assert_eq!(site.revision, 0);
+    bench.handle(Input::Site(Arc::new(site)));
+    assert_eq!(bench.answer_to(caller(), "000"), [answered(HELP)]);
+}
+
+/// Nobody knows whether the words would go away when the line answers.
+#[test]
+fn with_a_line_or_without_a_site_a_phone_shows_what_it_wants() {
+    let empty = Site::empty(DatabaseId::generate(&mut Repeatable::new(1)));
+    for site in [
+        site_with_a_trunk(),
+        site_with_a_trunk().for_emergency(),
+        empty,
+    ] {
+        let mut bench = Bench::new();
+        bench.handle(Input::Site(Arc::new(site)));
+        let out = bench.answer_to(caller(), "000");
+        assert_eq!(out, [answered_with(HELP, None)]);
+    }
 }
 
 /// Nobody waits in silence.
