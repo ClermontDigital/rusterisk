@@ -228,6 +228,20 @@ export interface AuditEntry {
   call?: EmergencyCall | null;
 }
 
+/** A place with phones. */
+export interface Office {
+  id: number;
+  name: string;
+  /** Null while nobody has said it. */
+  area_code: string | null;
+}
+
+/** The answer to a change that is about lines. */
+export interface LinesApplied extends Applied {
+  /** Whether the engine uses lines. Null while nobody knows. */
+  lines: "used" | "not_used_yet" | null;
+}
+
 /** Which entries of the record: these, or all. */
 export type Only = "emergencies" | null;
 
