@@ -875,7 +875,7 @@ async fn the_record_says_who_changed_what() {
     let shown: Vec<_> = entries
         .iter()
         .map(|e| {
-            assert_eq!(e.as_object().unwrap().len(), 10);
+            assert_eq!(e.as_object().unwrap().len(), 11);
             assert!(e["at"].as_str().unwrap().ends_with('Z'));
             let is_local = e["who"]["kind"] == "command";
             assert_eq!(e["address"].is_null(), is_local);
