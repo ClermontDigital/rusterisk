@@ -64,6 +64,7 @@ pub fn settings() -> Settings {
         site_file: None,
         address: Some(HERE),
         listen: None,
+        external: None,
         place: Place::Office,
         local: vec!["127.0.0.0/8".parse().unwrap()],
         emergency_without_sign_in: true,
@@ -733,6 +734,22 @@ fn it_says_when_a_setting_for_tests_was_left_behind() {
     warns(&mut server, "Settings are used that are only for tests");
     drop(server);
     office.close();
+}
+
+#[test]
+fn signalling_and_sound_know_the_address_outside() {
+    for external in [None, Some(Ipv4Addr::new(203, 0, 113, 7))] {
+        let settings = Settings {
+            external,
+            ..settings()
+        };
+        let office = (HERE, settings.phone_port).into();
+        let signalling = for_signalling(&settings, office);
+        let sound = for_sound(&settings, HERE.into());
+        let external = external.map(IpAddr::from);
+        assert_eq!([signalling.public, sound.public], [external; 2]);
+        assert_eq!((signalling.office, sound.office), (office, HERE.into()));
+    }
 }
 
 #[test]

@@ -238,6 +238,24 @@ fn has_sentence(settings: &Settings) -> bool {
     types::HAS_FAULTS
 }
 
+fn for_signalling(settings: &Settings, office: SocketAddr) -> sip::Settings {
+    sip::Settings {
+        office,
+        public: settings.external.map(IpAddr::from),
+        local: settings.local.clone(),
+        emergency_without_sign_in: settings.emergency_without_sign_in,
+    }
+}
+
+fn for_sound(settings: &Settings, office: IpAddr) -> ::sound::Settings {
+    ::sound::Settings {
+        office,
+        public: settings.external.map(IpAddr::from),
+        local: settings.local.clone(),
+        ports: settings.ports_of_legs(),
+    }
+}
+
 fn new_runtime() -> Result<Runtime, StartError> {
     let mut builder = runtime::Builder::new_current_thread();
     builder.enable_all().build().map_err(StartError::System)
@@ -455,19 +473,6 @@ impl Engine<Exchange, Sip, Sound> {
         let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
         let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
-        let sip_settings = sip::Settings {
-            office,
-            // There is no setting for it yet, and nothing that needs it.
-            public: None,
-            local: settings.local.clone(),
-            emergency_without_sign_in: settings.emergency_without_sign_in,
-        };
-        let sound_settings = ::sound::Settings {
-            office: office.ip(),
-            public: None,
-            local: settings.local.clone(),
-            ports: settings.ports_of_legs(),
-        };
         Ok(Self {
             clock,
             rules: Exchange::new(
@@ -476,8 +481,8 @@ impl Engine<Exchange, Sip, Sound> {
                 Box::new(random()?),
             )
             .with_sentence(has_sentence(settings)),
-            signalling: Sip::new(sip_settings, site, Box::new(random()?)),
-            bridge: Sound::new(sound_settings, Box::new(random()?)),
+            signalling: Sip::new(for_signalling(settings, office), site, Box::new(random()?)),
+            bridge: Sound::new(for_sound(settings, office.ip()), Box::new(random()?)),
             socket,
             early,
             ports,
@@ -489,6 +494,7 @@ impl Engine<Exchange, Sip, Sound> {
                     .chain(about_networks.map(Box::from))
                     .collect(),
                 is_shut,
+                is_hidden: settings.is_hidden(office.ip()),
                 without_sign_in: settings.without_sign_in(),
             },
             before: found.before,

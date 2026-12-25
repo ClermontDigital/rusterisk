@@ -21,7 +21,7 @@ use sound::Sound;
 use thiserror::Error;
 use tracing::warn;
 use tracing_subscriber::filter::{LevelFilter, Targets};
-use types::{Lane, Net, limits};
+use types::{Lane, Net, Private, limits, may_be_named};
 
 use crate::complaints::Discreet;
 
@@ -29,6 +29,7 @@ const SITE_FILE: &str = "RUSTERISK_SITE_FILE";
 const ADDRESS: &str = "RUSTERISK_ADDRESS";
 const LISTEN: &str = "RUSTERISK_LISTEN";
 const LOCAL_NETS: &str = "RUSTERISK_LOCAL_NETS";
+const EXTERNAL_ADDRESS: &str = "RUSTERISK_EXTERNAL_ADDRESS";
 const PLACE: &str = "RUSTERISK_PLACE";
 const EMERGENCY_WITHOUT_SIGN_IN: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN";
 const LOG: &str = "RUSTERISK_LOG";
@@ -155,6 +156,8 @@ pub struct Settings {
     pub address: Option<Ipv4Addr>,
     /// The address to open ports on. `None`: the same.
     pub listen: Option<Ipv4Addr>,
+    /// Where others reach this machine from outside. `None`: at the same address as phones.
+    pub external: Option<Ipv4Addr>,
     pub place: Place,
     /// Where desk phones may be.
     pub local: Vec<Net>,
@@ -197,6 +200,7 @@ impl Settings {
             site_file: site_file.map(PathBuf::from),
             address: None,
             listen: None,
+            external: None,
             place: Place::Office,
             local: PRIVATE.map(|(address, bits)| net(address, bits)).into(),
             emergency_without_sign_in: true,
@@ -214,6 +218,9 @@ impl Settings {
         }
         if let Some(value) = get(LISTEN)? {
             settings.listen = Some(parse(LISTEN, &value, "an IPv4 address")?);
+        }
+        if let Some(value) = get(EXTERNAL_ADDRESS)? {
+            settings.external = Some(external_address(&value)?);
         }
         if let Some(value) = get(PLACE)? {
             settings.place = match value.as_str() {
@@ -297,6 +304,13 @@ impl Settings {
         format!("{ordinary} ordinary legs and {emergency} about 000")
     }
 
+    /// Lines outside are told an address that is not one on the internet. `office` is the one of the
+    /// phones.
+    pub fn is_hidden(&self, office: IpAddr) -> bool {
+        let told = self.external.map_or(office, IpAddr::from);
+        !may_be_named(told, &[], &[], Private::Refused)
+    }
+
     /// No desk phone can be in one of the local networks. While the engine opens only IPv4 ports,
     /// none calls from an IPv6 one.
     pub fn is_shut(&self) -> bool {
@@ -348,6 +362,17 @@ fn phone_address(value: &str) -> Result<Ipv4Addr, StartError> {
     if address.is_unspecified() || address.is_multicast() || address.is_broadcast() {
         let reason = format_args!("has to be the address of this machine, not {address}");
         return Err(wrong(ADDRESS, reason));
+    }
+    Ok(address)
+}
+
+/// A private one can be right, because a provider can be reached through a network of its own. A name
+/// is not looked up yet.
+fn external_address(value: &str) -> Result<Ipv4Addr, StartError> {
+    let address: Ipv4Addr = parse(EXTERNAL_ADDRESS, value, "an IPv4 address")?;
+    if !may_be_named(address.into(), &[], &[], Private::Allowed) {
+        let reason = format_args!("has to be where others reach this machine, not {address}");
+        return Err(wrong(EXTERNAL_ADDRESS, reason));
     }
     Ok(address)
 }
@@ -552,6 +577,7 @@ mod tests {
             (SITE_FILE, "/site.json"),
             (ADDRESS, "192.168.1.5"),
             (LISTEN, "0.0.0.0"),
+            (EXTERNAL_ADDRESS, "203.0.113.7"),
             (PLACE, "cloud"),
             (LOCAL_NETS, "192.168.1.0/24, 127.0.0.1"),
             (EMERGENCY_WITHOUT_SIGN_IN, "no"),
@@ -568,6 +594,7 @@ mod tests {
             site_file: Some("/site.json".into()),
             address: Some(Ipv4Addr::new(192, 168, 1, 5)),
             listen: Some(Ipv4Addr::UNSPECIFIED),
+            external: Some(Ipv4Addr::new(203, 0, 113, 7)),
             place: Place::Cloud,
             local: ["192.168.1.0/24", "127.0.0.1/32"]
                 .map(|net| net.parse().unwrap())
@@ -610,6 +637,21 @@ mod tests {
         ] {
             let settings = settings(&[(PLACE, place), (LOCAL_NETS, nets)]).unwrap();
             assert_eq!(settings.is_shut(), expected, "{place}: {nets}");
+        }
+    }
+
+    #[test]
+    fn lines_have_to_be_told_an_address_on_the_internet() {
+        for (external, office, expected) in [
+            ("", [192, 168, 1, 5], true),
+            ("", [203, 0, 113, 7], false),
+            ("203.0.113.7", [192, 168, 1, 5], false),
+            ("10.1.2.3", [192, 168, 1, 5], true),
+            ("10.1.2.3", [203, 0, 113, 7], true),
+        ] {
+            let settings = settings(&[(EXTERNAL_ADDRESS, external)]).unwrap();
+            let is_hidden = settings.is_hidden(office.into());
+            assert_eq!(is_hidden, expected, "{external} {office:?}");
         }
     }
 
@@ -719,6 +761,7 @@ mod tests {
         let names = [
             ADDRESS,
             LISTEN,
+            EXTERNAL_ADDRESS,
             PLACE,
             LOCAL_NETS,
             EMERGENCY_WITHOUT_SIGN_IN,
@@ -744,6 +787,12 @@ mod tests {
             (ADDRESS, "255.255.255.255"),
             (ADDRESS, "224.0.0.1"),
             (LISTEN, "192.168.1"),
+            (EXTERNAL_ADDRESS, "pbx.example.com"),
+            (EXTERNAL_ADDRESS, "2001:db8::1"),
+            (EXTERNAL_ADDRESS, "0.0.0.0"),
+            (EXTERNAL_ADDRESS, "127.0.0.1"),
+            (EXTERNAL_ADDRESS, "169.254.1.1"),
+            (EXTERNAL_ADDRESS, "255.255.255.255"),
             (PLACE, "Cloud"),
             (PLACE, "home"),
             (LOCAL_NETS, "192.168.1.0/33"),
