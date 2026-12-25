@@ -253,6 +253,8 @@ struct Opened {
     /// What phones are told.
     office: SocketAddr,
     socket: net::UdpSocket,
+    /// What `make_room` says.
+    room: Option<&'static str>,
     ports: Ports,
 }
 
@@ -266,11 +268,12 @@ impl Opened {
         settings::allow_open_files(settings.sound_ports.len())?;
         let socket = settings::open_port(listen, settings.phone_port)?;
         mark([&socket], Mark::Signalling);
-        share::make_room(&socket);
+        let room = share::make_room(&socket);
         let ports = Ports::open(listen, settings.sound_ports.clone())?;
         Ok(Self {
             office,
             socket,
+            room,
             ports,
         })
     }
@@ -429,6 +432,7 @@ impl Engine<Exchange, Sip, Sound> {
         let Opened {
             office,
             socket,
+            room,
             ports,
         } = opened;
         let route = settings::default_address().ok();
@@ -473,7 +477,7 @@ impl Engine<Exchange, Sip, Sound> {
                 user: server,
                 site: found.site,
                 settings: warnings(settings)
-                    .chain(about_networks.map(Box::from))
+                    .chain(about_networks.into_iter().chain(room).map(Box::from))
                     .collect(),
                 is_shut,
                 without_sign_in: settings.without_sign_in(),
