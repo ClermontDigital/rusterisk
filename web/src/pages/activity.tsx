@@ -27,21 +27,26 @@ export function ActivityPage() {
       <PageTitle title="Activity" />
       <p>
         Who changed what, what was refused, and calls to emergency numbers. Nobody can change this
-        record here.
+        record here. A call can be missing, so a missing entry does not prove that nobody called.
       </p>
-      <p className="hint">
-        Most calls to an emergency number have an entry of their own here. If somebody calls again
-        and again, later calls are only counted: from the 21st call of a phone within ten minutes,
-        from the 6th of a phone that has not signed in, and sooner if there are very many calls. An
-        entry then says how many more calls have none. If the call engine breaks down or loses its
-        power, some calls from the last 20 minutes can be missing. A call can also be missing if it
-        never reached the call engine, or if the phone could not sign in. So a missing entry does
-        not prove that nobody called.
-      </p>
-      <p className="hint">
-        The newest 1,000 entries about emergency numbers are kept, and besides them the first and
-        the last one of each phone, and of all calls from phones that had not signed in.
-      </p>
+      <details>
+        <summary>Which calls can be missing</summary>
+        <p>
+          Most calls to an emergency number have an entry of their own here. If somebody calls again
+          and again, most of the later calls are only counted: from the 21st call of a phone within
+          ten minutes, and sooner if there are very many calls. An entry then says how many more
+          calls have none.
+        </p>
+        <p>
+          If the call engine breaks down or loses its power, some calls from the last 20 minutes can
+          be missing. A call can also be missing if it never reached the call engine, or if the
+          phone could not sign in.
+        </p>
+        <p>
+          The newest 1,000 entries about emergency numbers are kept, and besides them the first and
+          the last one of each phone.
+        </p>
+      </details>
       <LoadState loaded={loaded} />
       {data !== null && entries.length === 0 && <p>Nothing has happened yet.</p>}
       {byDay(entries).map(({ name, entries }) => (

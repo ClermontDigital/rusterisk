@@ -160,7 +160,7 @@ function emergency(entry: AuditEntry): string {
     case "emergency_call_tried":
       return (
         `${from} called ${number}. A phone line was tried. If it answered, another entry says ` +
-        "so. Without one, the call did not connect"
+        "so. Without one, the call most likely did not connect"
       );
     case "emergency_call_failed":
       return (
@@ -175,8 +175,10 @@ function emergency(entry: AuditEntry): string {
 
 function notes({ call, who }: AuditEntry): string[] {
   const list: string[] = [];
+  if (!call?.at) {
+    list.push("The time shown is when this was written down. The call can have been earlier.");
+  }
   if (call && call.more > 0) list.push(withoutEntry(call, who.kind === "device"));
-  if (!call?.at) list.push("This is when it was written down. The call can have been earlier.");
   return list;
 }
 

@@ -706,11 +706,22 @@ test("a call from before midnight is under its own day, and each day is there on
 
 test("the page says that a call can be missing in the record", async () => {
   const page = open("/activity", server({}));
-  await page.sees("So a missing entry does not prove that nobody called.");
-  await page.sees("The newest 1,000 entries about emergency numbers are kept");
-  // The number is that of the server.
-  const source = readFileSync(new URL("../../server/src/db/audit.rs", import.meta.url), "utf8");
-  assert.match(source, /\bemergencies: 1_000,/);
+  await page.sees("so a missing entry does not prove that nobody called.");
+  const more = document.querySelector("details");
+  assert.doesNotMatch(words(more), /does not prove/, "that is there before anybody opens it");
+  const text = words(more);
+  assert.match(text, /^Which calls can be missing/);
+  // The numbers are those of the call engine and of the server.
+  const source = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const limits = source("crates/types/src/limits.rs");
+  assert.match(text, /from the 21st call of a phone within ten minutes/);
+  assert.match(limits, /RECORD_WHOLE_OF_DEVICE: usize = 20;/);
+  assert.match(limits, /RECORD_WITHIN: Duration = Duration::from_secs\(10 \* 60\);/);
+  // The longest wait is this one twice.
+  assert.match(text, /some calls from the last 20 minutes can be missing/);
+  assert.match(limits, /RECORD_SELDOM: Duration = Duration::from_secs\(10 \* 60\);/);
+  assert.match(text, /The newest 1,000 entries about emergency numbers are kept/);
+  assert.match(source("server/src/db/audit.rs"), /\bemergencies: 1_000,/);
 });
 
 test("every right password with a wrong code is an entry of its own", async () => {
