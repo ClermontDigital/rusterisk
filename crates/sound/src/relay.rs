@@ -233,7 +233,7 @@ impl Sound {
     fn open(&mut self, now: Now, id: LegId, signed_in_from: IpAddr, out: &mut Out) {
         let most = match id.lane {
             Lane::Emergency => EMERGENCY_LEGS,
-            Lane::Ordinary => LEGS,
+            Lane::Ordinary => self.ports.ordinary,
         };
         if self.ports.legs().any(|leg| leg == id) {
             return self.refuse(id, "it is open already", out);
@@ -259,7 +259,8 @@ impl Sound {
         self.ports.give_back(leg);
     }
 
-    /// Compares our legs with those of the exchange, because an order or an event can get lost.
+    /// Compares our legs with those of the exchange, because an order or an event can get lost. A
+    /// leg that it does not know ends, in every kind of call: nobody else could close it.
     fn check(&mut self, now: Now, lane: Lane, known: &[LegId], out: &mut Out) {
         for leg in known {
             if !self.legs.contains_key(leg) {
@@ -279,7 +280,8 @@ impl Sound {
     }
 
     /// Does one step of offer and answer, which may give something to say. If it fails, the round
-    /// is over, and what was agreed before it stays. A step that does not fit changes nothing.
+    /// is over, and what was agreed before the step stays, also in this round. A step that does not
+    /// fit changes nothing.
     fn round(
         &mut self,
         leg: LegId,
@@ -288,18 +290,24 @@ impl Sound {
         out: &mut Out,
         work: impl FnOnce(&mut Leg, Option<&Leg>) -> Result<Option<Sdp>, Problem>,
     ) {
+        let known = self.legs.get(&leg);
+        let is_agreed = known.is_some_and(|leg| leg.has_agreed_in(id));
         let done = self.step(leg, like, out, |leg, like, _| {
             let done = work(leg, like.as_deref());
-            if matches!(done, Err(Problem::Unusable(_) | Problem::NoNews)) {
+            let has_failed = matches!(done, Err(Problem::Unusable(_) | Problem::NoNews));
+            if has_failed && !is_agreed {
                 leg.withdraw(id);
             }
             leg.follow();
             (done, leg.turned())
         });
         let Some((done, turned)) = done else {
-            // After a panic, only legs of an emergency call are still here. They stay as they were.
+            // After a panic, only legs of an emergency call are still here. For them it is a step
+            // that has failed.
             let stays = self.step(leg, None, out, |leg, _, _| {
-                leg.withdraw(id);
+                if !is_agreed {
+                    leg.withdraw(id);
+                }
                 leg.follow();
             });
             if stays.is_some() {
@@ -393,7 +401,8 @@ impl Sound {
     /// if `id` is gone or the work has panicked. After a panic nothing is sent or said of what the
     /// work had to send or say, its legs have failed, and no other call is touched.
     ///
-    /// Both legs of an emergency call go back even then: disturbed sound is better than none.
+    /// If one of them is in an emergency call, they go back even then: disturbed sound is better
+    /// than none.
     fn step<T>(
         &mut self,
         id: LegId,
@@ -439,8 +448,8 @@ struct Ports {
     free: VecDeque<u16>,
     /// With the time when the leg was opened.
     used: HashMap<u16, (LegId, Duration)>,
-    /// So many legs of emergency calls have a port, whatever ordinary calls need.
-    kept: usize,
+    /// So many legs of ordinary calls can have one. The others are for emergency calls.
+    ordinary: usize,
 }
 
 impl Ports {
@@ -451,21 +460,19 @@ impl Ports {
             .filter(|port| *port != 0 && port % 2 == 0);
         // Each of them once.
         let ports: BTreeSet<u16> = even.collect();
-        // Only tests have so few that nothing would be left for ordinary calls.
-        let is_enough = ports.len() > EMERGENCY_LEGS;
+        let ordinary = match ports.len().saturating_sub(EMERGENCY_LEGS) {
+            // Only tests have so few. There, all calls share them.
+            0 => ports.len(),
+            others => others.min(LEGS),
+        };
         Self {
             free: ports.into_iter().collect(),
             used: HashMap::new(),
-            kept: if is_enough { EMERGENCY_LEGS } else { 0 },
+            ordinary,
         }
     }
 
     fn take(&mut self, leg: LegId, now: Duration) -> Option<u16> {
-        let emergency = self.legs().filter(|leg| leg.lane == Lane::Emergency);
-        let kept = self.kept.saturating_sub(emergency.count());
-        if leg.lane == Lane::Ordinary && self.free.len() <= kept {
-            return None;
-        }
         let port = self.free.pop_front()?;
         self.used.insert(port, (leg, now));
         Some(port)
