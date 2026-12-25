@@ -589,9 +589,11 @@ impl Count {
     }
 
     /// Goes through what was before the start as if it happened now. If somebody has called since
-    /// the start, that has begun other 10 minutes, and this is not part of them.
+    /// the start, that has begun other 10 minutes, and this is not part of them. The day is the one
+    /// that had begun before.
     fn remember(&mut self, past: &Past) {
         self.begin_anew(past.at);
+        self.day_began = self.day_began.min(past.at);
         self.last_heard = self.last_heard.max(past.at);
         let entries = self.entries;
         self.wrote(past.at);
