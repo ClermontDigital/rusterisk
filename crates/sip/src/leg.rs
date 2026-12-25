@@ -931,7 +931,11 @@ fn code_for(why: Cause) -> u16 {
         Cause::Busy => 486,
         Cause::NotAllowed | Cause::DeviceRemoved => 403,
         Cause::NoCodec => 488,
-        Cause::Full | Cause::NoTrunk | Cause::LimitReached | Cause::MadeRoom => 503,
+        Cause::Full
+        | Cause::DeviceFull
+        | Cause::NoTrunk
+        | Cause::LimitReached
+        | Cause::MadeRoom => 503,
         Cause::Broken => 500,
         Cause::HungUp
         | Cause::NoAnswer
