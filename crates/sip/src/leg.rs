@@ -142,7 +142,7 @@ impl Party {
     /// The name of the call, if the other end may know it.
     fn told(&self) -> Option<RecordId> {
         match self.peer {
-            Caller::Device(_) | Caller::Stranger => Some(self.record),
+            Caller::Device(_) | Caller::Stranger(_) => Some(self.record),
             Caller::Trunk(_) => None,
         }
     }
@@ -240,7 +240,7 @@ impl Leg {
     pub fn device(&self) -> Option<&DeviceId> {
         match &self.peer {
             Caller::Device(device) => Some(device),
-            Caller::Stranger | Caller::Trunk(_) => None,
+            Caller::Stranger(_) | Caller::Trunk(_) => None,
         }
     }
 
