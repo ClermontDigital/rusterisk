@@ -972,6 +972,34 @@ A restart of a front resets its connections. **Planned:** Docker starts one that
 - The certificate in use ends within 14 days, or has ended. This is for every certificate, whoever made it.
 - Desk phones may refuse the certificate. Any stranger can make it look like that, so there is a mail only if a desk phone that was signed in with encryption has gone at that time or before, and has been gone for between 5 minutes and a day. After a restart of the whole machine the server does not know which phones were there, so this mail does not come then.
 
+**Planned: how the orders for certificates go** is in the file `state.json`, alone in the folder `certificates-state`. `rusterisk-certificates` writes it, and the server reads it for the status and for its mails. The form exists in `crates/types`. It is JSON, at most 4 KB:
+
+```json
+{
+  "form": 1,
+  "phones": {
+    "name": "phones.pbx.example",
+    "tries": 2,
+    "trying_since": "2026-12-25T01:00:00Z",
+    "next_at": "2026-12-26T01:01:09Z",
+    "chain_refused": "2026-12-25T01:01:09Z"
+  },
+  "web": {
+    "name": "pbx.example",
+    "tries": 0,
+    "trying_since": null,
+    "next_at": "2026-12-26T01:00:00Z",
+    "chain_refused": null
+  }
+}
+```
+
+- **Each of the two certificates has its own part.** `name` is the name of the last order, and everything beside it holds only for that name. `tries` says how many orders in a row have brought no certificate that is in use, with the one that is on its way. `trying_since` is when the first of them was made, and the next one comes at `next_at` or later. `chain_refused` is when the last certificate came that desk phones would refuse. After a success only `name` and `next_at` say anything.
+- **A try is saved before the order is made.** If it cannot be saved, there is no order. An authority gives out only a few certificates a week for one name, and so neither a restart nor a full disk uses them up.
+- **Whoever reads it** passes over words that it does not know, and a word that is missing says nothing. The server opens it like `problem`: never through a link, and without trust in any time. A missing file is no problem and is never shown as one, because a person can bring the certificates as well.
+- **`form` is the number of this form.** It goes up only if a word that is there already gets another meaning. A program that does not know the number takes nothing from the file, just as if it could not read it. The server says so in its log once a day. The certificate program begins anew, as if it had never made an order.
+- **There is no secret in it and no address of the account,** because the server reads it as another user. The key of the account stays in `certificates`.
+
 ## The app and the engine
 
 - **It shows its key first.** The app sends its connection key in the `Authorization` header when it opens the WebSocket. Without a valid one it gets 401, and no SIP is read. The connection can then sign in only as the device of that key.
