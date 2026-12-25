@@ -15,6 +15,7 @@ mod home;
 mod leg;
 mod legs;
 mod message;
+mod places;
 mod registrar;
 mod transaction;
 mod whose;
@@ -456,7 +457,12 @@ impl Sip {
 
     /// The phones that are signed in, for the status.
     pub fn phones(&self, now: Now) -> Vec<PhoneStatus> {
-        self.registrar.phones(now)
+        let mut phones = self.registrar.phones(now);
+        places::tell(&mut phones, |phone| {
+            let (device, address) = (&phone.device, phone.address);
+            self.homes.second_place(now.since_start, device, address)
+        });
+        phones
     }
 
     /// Where the phones are at home, to keep for a restart.
@@ -808,13 +814,13 @@ impl Sip {
         };
         if !self.auth.may_ask(now, &device, Wish::Ordinary) {
             // Its signature still says that it is there.
-            self.look_for_home(now, &device, remote.ip());
+            self.look_for_home(now, &device, remote.ip(), request);
             self.reply(500, path, request, out);
             return;
         }
         let random = &mut *self.random;
         let change = self.registrar.register(now, &device, path, request, random);
-        self.look_for_home(now, &device, remote.ip());
+        self.look_for_home(now, &device, remote.ip(), request);
         let code = change.as_ref().map_or_else(|(code, _)| *code, |_| 200);
         let contact = self.registrar.find(&device);
         let mut draft = request.echo.reply(code, &self.auth.tag(&request.echo));
@@ -852,7 +858,13 @@ impl Sip {
     }
 
     /// The device has signed a `REGISTER` at this address, whatever has come of it.
-    fn look_for_home(&mut self, now: Duration, device: &DeviceId, address: IpAddr) {
+    fn look_for_home(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        address: IpAddr,
+        request: &Request,
+    ) {
         let Some(digest) = self.auth.desk_phone(device) else {
             return;
         };
@@ -867,6 +879,8 @@ impl Sip {
                  one now"
             );
         }
+        let sign_in = (&*request.call_id, request.cseq);
+        self.homes.saw(now, device, address, Some(sign_in));
     }
 
     fn invite(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
@@ -896,6 +910,7 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
+        self.homes.saw(now, &device, remote.ip(), None);
         // Far more than a person can dial.
         let wish = match is_emergency {
             true => Wish::CallForHelp,
