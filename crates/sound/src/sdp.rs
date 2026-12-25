@@ -138,15 +138,13 @@ impl Formats {
     /// Both kinds of G.711, first the one that `like` begins with, because nobody has to exchange
     /// that. Everything else only if `like` can do it as well.
     ///
-    /// A phone keeps the keys that it has `agreed` on, also if `like` leaves them out. Some phones do
-    /// that only as long as they hold the call. When it is over, `agreed` is `None`.
-    pub fn to_offer(like: Option<&Self>, agreed: Option<&Self>) -> Self {
-        let keeps = |codec: Codec| !codec.is_sound() && agreed.is_some_and(|it| it.has(codec));
+    /// With `has_keys` it names keys, also if `like` leaves them out.
+    pub fn to_offer(like: Option<&Self>, has_keys: bool) -> Self {
         let sounds = like.into_iter().flat_map(Self::sounds);
         let mut codecs: Vec<Codec> = sounds.map(|(_, codec)| codec).collect();
         for codec in Codec::ALL {
             let is_wanted = Codec::G711.contains(&codec) || like.is_none_or(|like| like.has(codec));
-            if (is_wanted || keeps(codec)) && !codecs.contains(&codec) {
+            if (is_wanted || has_keys && !codec.is_sound()) && !codecs.contains(&codec) {
                 codecs.push(codec);
             }
         }
@@ -161,8 +159,8 @@ impl Formats {
     ///
     /// Phones send the first one. `like` decides about the order, because that phone has probably
     /// begun with its own first one. `before` is what this phone has agreed on already. Its sound
-    /// stays first if it can, and its keys stay as in `to_offer`. If they should not, `before` has
-    /// none.
+    /// stays first if it can, and its keys stay, also if `like` leaves them out. If they should not,
+    /// `before` has none.
     pub fn to_answer(offered: &Self, like: Option<&Self>, before: Option<&Self>) -> Option<Self> {
         let like = like.unwrap_or(offered);
         let sounds = before.into_iter().chain([like]).flat_map(Self::sounds);

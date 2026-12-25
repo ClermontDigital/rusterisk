@@ -516,6 +516,59 @@ fn keys_come_back_after_both_have_left_them_out() {
     assert_eq!(bench.order(make(A, our(3), Some(B))), no_news(A, our(3)));
 }
 
+/// It has gone on without them, and then the other one has given them up for it. Now it asks for our
+/// offer, so it can only answer what we name.
+#[test]
+fn a_phone_that_asks_for_our_offer_can_have_its_keys_back() {
+    let formats = |sdp: &str| {
+        line(sdp, "m=")
+            .split(' ')
+            .skip(3)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (a, b) = ((A, A_IP, 5004), (B, B_IP, 6000));
+    for ((one, ip, port), (other, other_ip, other_port)) in [(a, b), (b, a)] {
+        for wants_them in [false, true] {
+            let mut bench = Bench::new([10000, 10002]);
+            bench.call("8 101", "8 101");
+            assert_eq!(
+                bench.order(take_offer(one, their(1), &sdp(ip, port, "8"))),
+                []
+            );
+            assert_eq!(formats(&bench.ours(other, our(1), Some(one))), "8 0");
+            let agrees =
+                |n, formats| take_answer(other, our(n), &sdp(other_ip, other_port, formats));
+            assert_eq!(bench.order(agrees(1, "8")), []);
+            bench.ours(one, their(1), Some(other));
+
+            // Each time, as long as it has not said that it does without.
+            for n in 2..4 {
+                assert_eq!(formats(&bench.late_offer(one, their(n), other)), "8 0 101");
+                let answer = if wants_them { "8 101" } else { "8" };
+                let answer = take_answer(one, their(n), &sdp(ip, port, answer));
+                assert_eq!(bench.order(answer), []);
+                if wants_them && n == 2 {
+                    assert_eq!(formats(&bench.ours(other, our(n), Some(one))), "8 0 101");
+                    assert_eq!(bench.order(agrees(n, "8 101")), []);
+                } else {
+                    let asked = bench.order(make(other, our(n), Some(one)));
+                    assert_eq!(asked, no_news(other, our(n)));
+                }
+                assert_eq!(
+                    bench.order(make(one, our(n), Some(other))),
+                    no_news(one, our(n))
+                );
+            }
+            for (port, from) in [(10000, A_AT), (10002, B_AT)] {
+                bench.spoken += 1;
+                let key = rtp(101, bench.spoken, 0, 1, &[5, 0x0a, 0, 160]);
+                assert_eq!(!bench.packet(port, from, &key).is_empty(), wants_them);
+            }
+        }
+    }
+}
+
 /// B has no keys at first, so our offer to A names none. When B takes them, A hears of it, but only
 /// until it has said no. If it wants them later, it says so itself.
 #[test]

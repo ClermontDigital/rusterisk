@@ -38,7 +38,7 @@ fn streams(text: &str) -> Vec<&str> {
 
 #[test]
 fn an_offer() {
-    let formats = Formats::to_offer(None, None);
+    let formats = Formats::to_offer(None, false);
     let length = 30;
     let text = write(&origin(), &Ours { formats, length }, None);
     let expected = "v=0\r\n\
@@ -56,7 +56,7 @@ fn an_offer() {
     assert_eq!(text, expected);
 
     let address = "2001:db8::1".parse().unwrap();
-    let formats = Formats::to_offer(None, None);
+    let formats = Formats::to_offer(None, false);
     let origin = Origin {
         address,
         ..origin()
@@ -313,16 +313,15 @@ fn the_same_characters_are_spaces_everywhere() {
 #[test]
 fn offers_have_both_kinds_of_g711_and_else_only_what_the_other_phone_can_do() {
     let known = |rest: &str| read(&sound(rest)).unwrap().formats;
-    let like = |rest: &str| Formats::to_offer(Some(&known(rest)), None).0;
+    let like = |rest: &str| Formats::to_offer(Some(&known(rest)), false).0;
     // With the numbers that we always use, and the sound first.
     let digits = "a=rtpmap:96 telephone-event/8000";
     let all = like(&format!("5004 RTP/AVP 96 0 8\n{digits}"));
     assert_eq!(all, [(0, PCMU), (8, PCMA), (101, DIGITS)]);
     assert_eq!(like("5004 RTP/AVP 8"), [(8, PCMA), (0, PCMU)]);
     assert_eq!(like("5004 RTP/AVP 0"), [(0, PCMU), (8, PCMA)]);
-    // Whoever has agreed on keys keeps them.
-    let agreed = Formats(vec![(8, PCMA), (96, DIGITS)]);
-    let offer = Formats::to_offer(Some(&known("5004 RTP/AVP 0")), Some(&agreed));
+    // It can have keys all the same.
+    let offer = Formats::to_offer(Some(&known("5004 RTP/AVP 0")), true);
     assert_eq!(offer.0, [(0, PCMU), (8, PCMA), (101, DIGITS)]);
 }
 
