@@ -1648,10 +1648,11 @@ impl Exchange {
         let was_joined = call.is_joined();
         let was_confirmed = call.is_confirmed();
         let room = self.room_for(call.lane(), was_confirmed);
-        let mut lines = BTreeMap::new();
+        let (mut lines, mut passed_on) = (BTreeMap::new(), BTreeSet::new());
         if call.may_need_a_line() {
             self.minutes.forget(now);
             lines = self.lines_now(now);
+            passed_on.extend(self.calls.values().flat_map(Call::passed_on));
         }
         let mut done = Vec::new();
         let mut office = Office {
@@ -1661,6 +1662,7 @@ impl Exchange {
             closed: &self.closed,
             places: &self.places,
             lines: &lines,
+            passed_on: &passed_on,
             minutes: &self.minutes,
             random: &mut *self.random,
             room,
