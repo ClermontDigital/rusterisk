@@ -32,8 +32,9 @@ impl Write for Written {
 #[test]
 fn a_fault_of_ours_speaks_through_the_log_and_says_only_where_it_was() {
     let written = Written::default();
-    let begun = front::begin(written.clone());
-    assert!(begun.is_some());
+    let begun = front::begin(written.clone()).unwrap();
+    // The program itself speaks through the same log.
+    begun.say("ready");
 
     let in_its_hands = String::from("what a client has sent");
     let line = line!() + 1;
@@ -47,8 +48,11 @@ fn a_fault_of_ours_speaks_through_the_log_and_says_only_where_it_was() {
     assert!(fault.is_err());
     let said = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
     let lines: Vec<&str> = said.lines().collect();
-    assert_eq!(lines.len(), 1, "{said}");
+    assert_eq!(lines.len(), 2, "{said}");
+    let (time, rest) = lines[0].split_once(' ').unwrap();
+    assert!(time.len() == 20 && time.ends_with('Z'), "{said}");
+    assert_eq!(rest, "ready");
     let there = format!(" a fault of ours at {}:{line}:", file!());
-    assert!(lines[0].contains(&there), "{said}");
+    assert!(lines[1].contains(&there), "{said}");
     assert!(!said.contains("client"), "{said}");
 }

@@ -29,7 +29,8 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 | The server | Works with the link of the new engine: phones, the journal, waking phones, the status. The tests run both programs together, and stop, kill or hold up either of them. What the engine cannot do yet, or does only after a long time, is tested against a stand-in for it: waking phones, the longer waits for a site that it goes on failing with, and a site that it tries again by itself. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificates` yet |
 | The container of the server | In `compose.yaml` for development, beside the engine. It has no port, and nothing passes browsers on to it there |
 | The front | Built and tested by itself, with an image for desk phones and one for pages. No installation runs it yet, and the engine does not take phones from it yet |
-| Certificates from Let's Encrypt, the guide for an installation, backups | Not there. The compose file for an installation and the scripts for updates are, and are not for use yet, see "Containers" and "Installation, updates and backups" |
+| Certificates from Let's Encrypt | The program orders the one for pages, and is tested against a stand-in for Let's Encrypt. No installation runs it yet. The one for desk phones is not ordered yet, so a person has to bring it |
+| The guide for an installation, backups | Not there. The compose file for an installation and the scripts for updates are, and are not for use yet, see "Containers" and "Installation, updates and backups" |
 
 ## Principles
 
@@ -57,7 +58,7 @@ The first release has none of these: phones that ring in turn, calls to satellit
 | `crates/names` | One question to a name server, and what its answer says. It uses nothing else |
 | `crates/preface` | The line in front of a connection that the front passes on, and the form of the front's file `problem`, see "The front". The server reads both |
 | `crates/front` | The program `rusterisk-front`: ends TLS for desk phones and for pages, and passes the bytes on |
-| `crates/certificates` | **Planned.** The program `rusterisk-certificates`: orders certificates from Let's Encrypt |
+| `crates/certificates` | The program `rusterisk-certificates`: orders the certificate for pages from Let's Encrypt. **Planned:** the one for desk phones too |
 | `crates/steady` | The queue of the log and the watchdog, see "Inside the engine". It uses nothing else, so that other programs can have both |
 | `crates/engine` | The program `rusterisk-engine`: sockets, clock, threads and disk for the crates above |
 | `crates/office` | A whole office in one process, in fake time. Only for tests |
@@ -78,7 +79,7 @@ The mobile app lives in a separate repository.
 | `phones` | its own, no answer from outside | 10004 | TLS for desk phones on TCP 5061. Copies bytes to the engine |
 | `web` | its own, no answer from outside | 10003 | TLS on TCP 443. Copies bytes to the server |
 | `server` | its own, no port | 10001 | Pages, API, database, pushes and mail |
-| `certificates` | its own, no port | 10005 | Orders certificates from Let's Encrypt. Not needed with certificates of one's own |
+| `certificates` | its own, no port | 10005 | Orders the certificate for pages from Let's Encrypt. **Planned:** the one for desk phones too. Not needed with certificates of one's own |
 
 `phones` and `web` are the same program, see "The front". They run apart, so that a fault or a crowd on 443 never touches a desk phone. The engine uses the host's network, because publishing hundreds of ports for sound through a bridge is slow and hides the addresses of callers.
 
@@ -88,7 +89,7 @@ All containers run without root, with a read-only file system, without capabilit
 
 **Planned:** they come back after a restart of the machine, and go on while Docker itself starts again. When memory runs out, `server`, `certificates` and `web` go before `phones` and `engine`.
 
-The images of `engine`, `phones`, `web` and `server` have a health check. An update goes by it, and it never restarts anything.
+The images of `engine`, `phones`, `web` and `server` have a health check. An update goes by it, and it never restarts anything. The one of `certificates` has none.
 
 | **Planned:** below `/var/lib/rusterisk`, which only root can enter | Written by | Read by |
 |---|---|---|
@@ -97,9 +98,11 @@ The images of `engine`, `phones`, `web` and `server` have a health check. An upd
 | `voicemail`, in both containers `/voicemail` | `engine` | `server` |
 | `trial`, in the container `/trial`: whether a new server is on trial | root | `server` |
 | `copies`: the database from before the last update, for a week | root | nobody |
-| `tls/phones` and `tls/web`, in each container `/tls`, see "The front" | `certificates`, or a person | that front |
-| `certificates`, with the account key | `certificates` | |
+| `tls/phones` and `tls/web`, in the container of each front `/tls`, see "The front" | `certificates`, or a person | that front |
+| `certificates`, with the account key. Only its user can enter it | `certificates` | |
 | `certificates-state`, with `state.json`: how the orders go | `certificates` | `server` |
+
+`certificates` has three of these folders and can write in all of them: `tls/web` at `/tls/web`, `certificates` at `/certificates`, and `certificates-state` at `/certificates-state`.
 
 The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory (`tmpfs`), that belong to the program that opens them. If they were on the disk, a disk that hangs would hold up the engine as well. Each accepts only the users that it is for, which the kernel vouches for: `engine.sock` the server, and `web.sock` the front for pages and the server itself, for its own commands. Beside `engine.sock` is `engine.sock.lock`. The engine has it locked for as long as it runs, so no second one opens the same socket. Only the engine's user can open that file, so nobody else can hold it. **Planned:** the same holds for `phones.sock`, with the front for desk phones, and the file `problem` of each front is in such a volume too.
 
@@ -953,7 +956,7 @@ The engine's program knows one word. `rusterisk-engine healthcheck` says whether
 
 | Setting | Meaning |
 |---|---|
-| `RUSTERISK_NAME` | The one name of the site, such as `pbx.example`. The server answers only requests for this name, and without it nobody. The front for pages does not start without it. **Planned:** the next two are made from it |
+| `RUSTERISK_NAME` | The one name of the site, such as `pbx.example`. The server answers only requests for this name, and without it nobody. The front for pages and `rusterisk-certificates` do not start without it. **Planned:** the next two are made from it |
 | `RUSTERISK_URL` | The address people use for the web pages, such as `https://pbx.example`. Without it nobody can sign in. Its name has to be `RUSTERISK_NAME`, and it has no port. Otherwise browsers get `421`, and the log says so at the start |
 | `RUSTERISK_WS_URL` | The address that the app connects to, such as `wss://pbx.example/ws`. Without it no mobile phone can be paired |
 | `RUSTERISK_PHONES_NAME` | **Planned.** The name that desk phones connect to over TLS, such as `phones.pbx.example`. Never the same as `RUSTERISK_NAME`, so that the certificate of one is worth nothing for the other. Without it, port 5061 is not used, and the front for desk phones does not start. Every container gets it |
@@ -989,7 +992,9 @@ For a person on the machine, and for the scripts of an update. They run in the c
 
 **Places.** When all are taken, a new connection gets one from the address that holds the most. On 5061 only a connection whose handshake has not ended gives way: after it, the engine decides who stays. Each address has only so many handshakes in store, and what comes beyond that is closed. A connection on which no byte passes either way for a minute is closed, for desk phones after two.
 
-**Certificates** are files, one for each name: `current.pem` with the key and its chain, `previous.pem` with the one before, and for desk phones `roots.pem` with the roots that they know. For pages there is also `proof.pem`, while an authority asks whether a name is ours: it counts for an hour, for either name, and only on 443. A front looks at them once a second. It takes a new one without a restart, and only if its key fits, its name is right and it has not ended, for desk phones also only if it leads to one of those roots. Otherwise the one in use stays. Only a front that has just started and finds none that is right takes what it can get, also one that has ended: some phones do not check, and may have to call 000. What is wrong with its certificate, when that ends, and how often desk phones have refused it, a front writes into its file `problem`. **Planned:** `rusterisk-certificates` renews certificates after a third of their life, and tries again after 1, 10 and 100 minutes and then once a day. After a certificate that desk phones would refuse, it waits for a day at once. What it has ordered for another name holds up nothing, so nobody waits after correcting a name. A mail says when one is refused or about to end, or when no order has worked for a day.
+**Certificates** are files, one for each name: `current.pem` with the key and its chain, `previous.pem` with the one before, and for desk phones `roots.pem` with the roots that they know. For pages there is also `proof.pem`, while an authority asks whether a name is ours: it counts for an hour, for either name, and only on 443. A front looks at them once a second. It takes a new one without a restart, and only if its key fits, its name is right and it has not ended, for desk phones also only if it leads to one of those roots. Otherwise the one in use stays. Only a front that has just started and finds none that is right takes what it can get, also one that has ended: some phones do not check, and may have to call 000. What is wrong with its certificate, when that ends, and how often desk phones have refused it, a front writes into its file `problem`.
+
+**`rusterisk-certificates`** orders the certificate for pages. It looks at the files every 10 minutes, or sooner if something is due. It renews after a third of the certificate's life, and after a failure it tries again after 1, 10 and 100 minutes and then once a day. After a success it makes no other order for a day. It never writes a certificate that the front would refuse, and it keeps the one before only if that is still good. What it has ordered for another name holds up nothing, so nobody waits after correcting a name. Of its account with Let's Encrypt it keeps only the key, `account.pem` in `/certificates`. Whoever installs it agrees to the terms of Let's Encrypt, and whoever moves `current.pem` away gets a new certificate at the next look, at most one a day. **Planned:** it orders the one for desk phones too, and after one that desk phones would refuse, it waits for a day at once. A mail says when one is refused or about to end, or when no order has worked for a day.
 
 **Its health check** finishes a handshake from 127.0.0.1, and says yes once the front has run for 10 seconds. Nothing that comes from there is ever passed on. So a front never runs on the host's network, and nothing stands before it in its own container.
 
@@ -1005,7 +1010,7 @@ A restart of a front resets its connections. **Planned:** Docker starts one that
 - The certificate in use ends within 14 days, or has ended. This is for every certificate, whoever made it.
 - Desk phones may refuse the certificate. Any stranger can make it look like that, so there is a mail only if a desk phone that was signed in with encryption has gone at that time or before, and has been gone for between 5 minutes and a day. After a restart of the whole machine the server does not know which phones were there, so this mail does not come then.
 
-**Planned: how the orders for certificates go** is in the file `state.json`, alone in the folder `certificates-state`. `rusterisk-certificates` writes it, and the server reads it for the status and for its mails. The form exists in `crates/types`. It is JSON, at most 4 KB:
+**How the orders for certificates go** is in the file `state.json`, alone in the folder `certificates-state`. `rusterisk-certificates` writes it, and so far only the part `web` says anything. **Planned:** the server reads it for the status and for its mails. It is JSON, at most 4 KB:
 
 ```json
 {

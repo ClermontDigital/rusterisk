@@ -124,7 +124,7 @@ fn wrong(name: &'static str, reason: impl Display) -> StartError {
 }
 
 /// A name as clients send it: small letters, and never an address.
-fn client_name(setting: &'static str, value: &str) -> Result<String, StartError> {
+pub fn client_name(setting: &'static str, value: &str) -> Result<String, StartError> {
     let name = value.to_ascii_lowercase();
     let is_name = matches!(
         ServerName::try_from(name.as_str()),
