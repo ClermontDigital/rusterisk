@@ -424,6 +424,8 @@ pub struct SoundLeg {
     /// It has to play something, and has said that this can begin.
     plays: bool,
     is_ready: bool,
+    /// Whoever called has our answer, which is said once.
+    has_started: bool,
 }
 
 #[derive(Debug)]
@@ -621,6 +623,12 @@ impl Sound {
             }
             SoundOrder::Silence { leg } => {
                 self.legs.get_mut(&leg).unwrap().plays = false;
+                return true;
+            }
+            SoundOrder::Start { leg } => {
+                let it = self.legs.get_mut(&leg).unwrap();
+                assert!(!it.has_started, "{leg:?} has started before");
+                it.has_started = true;
                 return true;
             }
             SoundOrder::MakeAnswer { leg, id, .. } if self.legs[&leg].refused == Some(id) => {
