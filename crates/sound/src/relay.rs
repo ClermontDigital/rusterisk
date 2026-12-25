@@ -150,7 +150,12 @@ impl Sound {
         let other = self.legs.get(&leg).and_then(|leg| leg.joined);
         self.step(leg, other, out, |leg, other, out| {
             let was_quiet = leg.is_quiet;
-            if let Some(frame) = leg.take(now, from, packet) {
+            let frame = leg.take(now, from, packet);
+            // Before anything that it says, or the exchange would hear a key of somebody silent.
+            if was_quiet && !leg.is_quiet {
+                out.events.push(SoundEvent::FirstSound { leg: leg.id });
+            }
+            if let Some(frame) = frame {
                 match leg.records(now, &frame, packet) {
                     Some(Taken::Sound(recorded)) => out.recorded.push(recorded),
                     Some(Taken::Key(digit)) => {
@@ -161,9 +166,6 @@ impl Sound {
                 if let Some(other) = other {
                     out.packets.extend(other.send(now, &frame, packet));
                 }
-            }
-            if was_quiet && !leg.is_quiet {
-                out.events.push(SoundEvent::FirstSound { leg: leg.id });
             }
         });
     }
