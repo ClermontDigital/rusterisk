@@ -26,14 +26,18 @@ FULL_FOR = 2  # seconds
 # Then the server lets go of whoever reads nothing, and it is not full any more.
 FULL_WITHIN = 30  # seconds
 LOOKED_WITHIN = 3  # seconds. The one who watches the memory looks several times in each
-# Of the 128 MB that it may have. Outside a container it was 43, with what the kernel holds for it.
+# Of the 128 MB that it may have. The first run had 44.
 FRONT_MB = 64
+# The kernel holds 64 KB for each client that does not read, which is 17 MB for all of them. If it had
+# only what they have sent, that would be 5 at most. The first run had 20.
+WAITS_MB = 15
 NEWCOMER_WAITS = 1  # seconds
 BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
 ENGINE_AWAY = 5  # seconds that a front waits for whoever is behind it
 # What the kernel counts for a container, in this order: the memory of its program, files that were
-# read, what waits in connections over TCP, and what else it holds, also what waits in Unix sockets.
+# read, what waits in connections over TCP, and what else it holds. What waits in a Unix socket is in
+# the last one, and counts for whoever has sent it.
 PARTS = {"anon": "of its own", "file": "files", "sock": "TCP", "kernel": "kernel"}
 
 
@@ -138,6 +142,9 @@ def memory(since, until, ended_at):
     check(seen[-1]["front"]["swap"] == "0", "the front may use the swap")
     text = "\n".join(text)
     check(seen[-1]["front"]["peak"] < FRONT_MB * 1e6, f"the front had more than {FRONT_MB} MB\n{text}")
+    # Or it is small only because little was asked of it.
+    waits = max(each["front"]["parts"]["sock"] for each in full) / 1e6
+    check(waits > WAITS_MB, f"only {waits:.1f} MB wait for clients that do not read\n{text}")
     return text
 
 
