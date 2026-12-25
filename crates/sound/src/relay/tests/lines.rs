@@ -40,10 +40,17 @@ impl Outside {
         (Self { bench, sequence }, offer)
     }
 
+    /// What the line answers can be used, and the exchange hears so.
+    fn answers(&mut self, sdp: &str) {
+        let (leg, id) = (B, OURS);
+        let events = self.bench.order(take_answer(leg, id, sdp));
+        assert_eq!(events, [SoundEvent::Agreed { leg, id }]);
+    }
+
     /// The line answers, and wants its sound at port 9000 of this address.
     fn new(is_emergency: bool, address: &str) -> Self {
         let (mut call, _) = Self::begun(is_emergency, false, Some(PUBLIC));
-        call.bench.take_answer(B, &sdp(address, 9000, "8 101"));
+        call.answers(&sdp(address, 9000, "8 101"));
         call.bench.make_answer(A, B);
         call
     }
@@ -82,7 +89,7 @@ fn a_line_is_told_the_address_where_it_reaches_us() {
         let connection = format!("c=IN IP4 {expected}");
         assert_eq!(line(&offer, "c="), connection);
         assert!(line(&offer, "o=").ends_with(expected), "{offer}");
-        call.bench.take_answer(B, &sdp(LINE_IP, 9000, "8"));
+        call.answers(&sdp(LINE_IP, 9000, "8"));
         // A phone always knows the address in the office.
         let answer = call.bench.make_answer(A, B);
         assert_eq!(line(&answer, "c="), format!("c=IN IP4 {OFFICE}"));
@@ -180,10 +187,59 @@ fn a_line_is_heard_before_it_has_answered() {
         assert!(!call.is_heard(ELSEWHERE_AT));
         assert_eq!(call.to(), None);
         // It can answer from another machine.
-        let answer = sdp("203.0.113.6", 9002, "8");
-        call.bench.take_answer(B, &answer);
+        call.answers(&sdp("203.0.113.6", 9002, "8"));
         assert_eq!(call.to().unwrap(), "203.0.113.6:9002");
         assert!(call.is_heard("203.0.113.6:9002"));
         assert!(!call.is_heard(LINE_AT));
     }
+}
+
+/// A line can answer twice: before somebody is there, and then. What was agreed first holds if the
+/// second answer is of no use.
+#[test]
+fn each_answer_of_a_line_can_be_used_or_not() {
+    let useless = sdp("203.0.113.7", 9004, "18");
+    for is_emergency in [false, true] {
+        let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
+        call.answers(&sdp(LINE_IP, 9000, "8"));
+        call.answers(&sdp("203.0.113.6", 9002, "8"));
+        for (answer, why) in [
+            (useless.as_str(), Unusable::NoCommonCodec),
+            ("hello", Unusable::Malformed),
+        ] {
+            let events = call.bench.order(take_answer(B, OURS, answer));
+            assert_eq!(events, unusable(B, OURS, why));
+            assert_eq!(call.to().unwrap(), "203.0.113.6:9002");
+        }
+        // It can still say it better.
+        call.answers(&sdp(LINE_IP, 9000, "8"));
+        assert_eq!(call.to().unwrap(), LINE_AT);
+
+        // Without anything before it, the round is over.
+        let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
+        let events = call.bench.order(take_answer(B, OURS, &useless));
+        assert_eq!(events, unusable(B, OURS, Unusable::NoCommonCodec));
+        let events = call
+            .bench
+            .order(take_answer(B, OURS, &sdp(LINE_IP, 9000, "8")));
+        assert_eq!(events, [SoundEvent::Failed { leg: B }]);
+    }
+}
+
+/// Later both sides can change something as well.
+#[test]
+fn an_answer_of_a_line_is_agreed_in_each_round_and_one_of_a_phone_in_none() {
+    let mut call = Outside::new(false, LINE_IP);
+    let (leg, id) = (B, our(1));
+    call.bench.ours(leg, id, None);
+    let line = sdp(LINE_IP, 9002, "8");
+    let events = call.bench.order(take_answer(leg, id, &line));
+    assert_eq!(events, [SoundEvent::Agreed { leg, id }]);
+    // Now it asks, and the answer is ours.
+    assert_eq!(call.bench.order(take_offer(leg, their(0), &line)), []);
+    call.bench.ours(leg, their(0), Some(A));
+
+    call.bench.ours(A, our(0), None);
+    let phone = sdp(A_IP, 5004, "8");
+    assert_eq!(call.bench.order(take_answer(A, our(0), &phone)), []);
 }
