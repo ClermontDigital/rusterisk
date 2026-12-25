@@ -9,7 +9,7 @@ mod support;
 
 use std::{
     fs,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddr},
     process::Command,
     time::{Duration, Instant},
 };
@@ -410,7 +410,7 @@ fn engine_in(network: &Network, name: String, site: &Site, settings: &[&str]) ->
 /// Linux looks for an address that nobody has for about three seconds, and what is for it waits as
 /// long. All that waits may take only half of the room, however many such addresses there are, and
 /// also if phones were signed in there. Whoever is really there calls for help, and hears something
-/// at once: a phone that is signed in, and one that is not and has a challenge from before.
+/// at once: first one that is not signed in and has a challenge from before, then a phone that is.
 fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
     let network = Network::new(container);
     // As many that Linux keeps more for them than the whole buffer, if nothing limits that: at most
@@ -422,45 +422,55 @@ fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
     let (engine, address) = engine_in(&network, name, &site, &[]);
     engine.wait_until("this is the room for what waits to leave for phones");
     // This machine has the first address in each network of Docker.
-    let gateway = |network: &str| -> Ipv4Addr {
-        let gateway = "{{(index .IPAM.Config 0).Gateway}}";
-        let gateway = well(&["network", "inspect", "--format", gateway, network]);
-        gateway.trim().parse().unwrap()
-    };
-    let [here, elsewhere] = [gateway(&network.0), gateway("bridge")];
-    let [a, b, c, _] = here.octets();
+    let gateway = "{{(index .IPAM.Config 0).Gateway}}";
+    let gateway = well(&["network", "inspect", "--format", gateway, &network.0]);
+    let gateway: Ipv4Addr = gateway.parse().unwrap();
+    let [a, b, c, _] = gateway.octets();
     let there = |n: &str| format!("{a}.{b}.{}.{n}", c + 5);
+    let port: SocketAddr = format!("{address}:5060").parse().unwrap();
 
     let looks = || {
         let said = well(&["logs", &engine.0]);
         said.matches("half of the send buffer is in use").count()
     };
-    let look = |every: &str, addresses: &[String]| {
-        // The engine may ask it meanwhile whether it is still there, and it says yes.
-        let engine = format!("{address}:5060").parse().unwrap();
-        let mut phone = Phone::at(here, "101", engine);
-        phone.sign_in();
-        let mut stranger = Phone::at(elsewhere, "102", engine);
-        let challenges = [(); 5].map(|()| stranger.challenge("000"));
-        let before = looks();
+    let crowd = |every: &str, addresses: &[String]| {
         let mut how = vec!["--cap-add", "NET_ADMIN"];
         how.extend(["--sysctl", "net.ipv4.conf.all.arp_ignore=8"]);
         how.extend(["--sysctl", "net.ipv4.conf.all.arp_announce=2"]);
         how.extend([NODE, "node", "--eval", CROWD, &address, every]);
         how.extend(addresses.iter().map(String::as_str));
-        let crowd = Alone::run(format!("{}-crowd", container.project), &network.0, &how);
-        crowd.wait_until("everybody asks");
-        let soon = Duration::from_secs(4);
+        let everybody = Alone::run(format!("{}-crowd", container.project), &network.0, &how);
+        everybody.wait_until("everybody asks");
+        everybody
+    };
+    let soon = Duration::from_secs(4);
+    let had_no_room = |before| assert!(looks() > before, "there was always room for everybody");
+    let made_up: Vec<String> = (1..=100).map(|n: u8| there(&n.to_string())).collect();
+
+    // No phone has signed in here yet, so the engine knows the address only by an open call.
+    let mut stranger = Phone::at(gateway, "102", port);
+    let challenges = [(); 5].map(|()| stranger.challenge("000"));
+    let before = looks();
+    let everybody = crowd("100", &made_up);
+    stranger.waits(soon);
+    for (n, challenge) in challenges.iter().enumerate() {
+        let start = Instant::now();
+        let call = stranger.call_with("000", challenge);
+        let refused = stranger.expect("SIP/2.0 503");
+        stranger.accept_refusal(&call, &refused);
+        assert!(start.elapsed() < soon, "call {n}: {:?}", start.elapsed());
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    had_no_room(before);
+    drop(everybody);
+
+    let look = |every: &str, addresses: &[String]| {
+        // The engine may ask it meanwhile whether it is still there, and it says yes.
+        let mut phone = Phone::at(gateway, "101", port);
+        phone.sign_in();
+        let before = looks();
+        let _everybody = crowd(every, addresses);
         phone.waits(soon);
-        stranger.waits(soon);
-        for challenge in &challenges {
-            let start = Instant::now();
-            let call = stranger.call_with("000", challenge);
-            let refused = stranger.expect("SIP/2.0 503");
-            stranger.accept_refusal(&call, &refused);
-            assert!(start.elapsed() < soon, "{:?}", start.elapsed());
-            std::thread::sleep(Duration::from_millis(1500));
-        }
         for n in 0..10 {
             let start = Instant::now();
             // It begins without a signature, like the call of a phone that has not said anything
@@ -471,13 +481,8 @@ fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
             assert!(start.elapsed() < soon, "call {n}: {:?}", start.elapsed());
             std::thread::sleep(Duration::from_millis(1500));
         }
-        assert!(
-            looks() > before,
-            "there was room for everybody all the time"
-        );
+        had_no_room(before);
     };
-
-    let made_up: Vec<String> = (1..=100).map(|n: u8| there(&n.to_string())).collect();
     look("100", &made_up);
 
     let phones = gone

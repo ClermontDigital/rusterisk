@@ -234,6 +234,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             site: None,
             settings: Vec::new(),
             is_shut: false,
+            is_hidden: false,
             without_sign_in: Vec::new(),
         },
         before: Before::default(),
