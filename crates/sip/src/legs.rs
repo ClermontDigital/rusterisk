@@ -6,12 +6,13 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     time::Duration,
 };
 
-use types::{DeviceId, Lane, LegId, limits};
+use types::{Caller, DeviceId, Lane, LegId, limits};
 
-use crate::{leg::Leg, transaction::Key, whose::Whose};
+use crate::{Path, known::Known, leg::Leg, transaction::Key, whose::Whose};
 
 #[derive(Debug, Default)]
 pub struct Legs {
@@ -20,7 +21,9 @@ pub struct Legs {
     tags: BTreeMap<Box<str>, LegId>,
     invites: BTreeMap<Key, LegId>,
     /// Those that finish by themselves, and until when.
-    ended: BTreeSet<(Duration, LegId)>,
+    ended: BTreeMap<Lane, BTreeSet<(Duration, LegId)>>,
+    /// Where the other ends of those are that are open.
+    known: Known,
 }
 
 impl Legs {
@@ -50,9 +53,37 @@ impl Legs {
         self.legs.values()
     }
 
-    pub fn of_device(&mut self, device: &DeviceId) -> impl Iterator<Item = &mut Leg> {
-        let legs = self.legs.values_mut();
-        legs.filter(move |leg| leg.device() == Some(device))
+    /// The phone of this device has not replied to the usual question for a while.
+    pub fn phone_is_late(&mut self, device: &DeviceId, path: Path) {
+        for leg in self.legs.values_mut() {
+            if leg.device() == Some(device) {
+                leg.phone_is_late(path);
+            }
+        }
+    }
+
+    /// The device has signed in there.
+    pub fn phone_is_at(&mut self, device: &DeviceId, path: Path, was_at: Option<Path>, anew: bool) {
+        for leg in self.legs.values_mut() {
+            if leg.device() == Some(device) {
+                let before = leg.path;
+                leg.phone_is_at(path, was_at, anew);
+                if leg.is_open() {
+                    self.known.goes(before);
+                    self.known.comes(leg.path);
+                }
+            }
+        }
+    }
+
+    /// Whether the other end of an open leg is at this address.
+    pub fn knows(&self, address: IpAddr) -> bool {
+        self.known.has(address)
+    }
+
+    /// The addresses at which no open leg ends any more since this was last asked.
+    pub fn gone(&mut self) -> BTreeSet<IpAddr> {
+        self.known.gone()
     }
 
     /// Its timer goes with it, so it cannot fire again and again.
@@ -65,8 +96,16 @@ impl Legs {
         if let Some(at) = leg.next_due() {
             self.timers.remove(&(at, id));
         }
-        if let Some(at) = leg.forgotten_at() {
-            self.ended.remove(&(at, id));
+        if let Some(at) = leg.forgotten_at()
+            && let Some(ended) = self.ended.get_mut(&id.lane)
+        {
+            ended.remove(&(at, id));
+            if ended.is_empty() {
+                self.ended.remove(&id.lane);
+            }
+        }
+        if leg.is_open() {
+            self.known.goes(leg.path);
         }
         Some(leg)
     }
@@ -85,27 +124,44 @@ impl Legs {
             self.timers.insert((at, id));
         }
         if let Some(at) = leg.forgotten_at() {
-            self.ended.insert((at, id));
+            self.ended.entry(id.lane).or_default().insert((at, id));
+        }
+        if leg.is_open() {
+            self.known.comes(leg.path);
         }
         self.legs.insert(id, leg);
-        while self.ended.len() > limits::ENDED_CALLS
-            && let Some(id) = self.gives_way()
-        {
+        while let Some(id) = self.gives_way(id.lane) {
             self.take(id);
         }
     }
 
-    /// Of those that have ended, the oldest one of the phone that has the most. So the last messages
-    /// of a call never give way to another phone that calls again and again.
-    fn gives_way(&self) -> Option<LegId> {
-        let mut phones = BTreeMap::new();
-        for ended in &self.ended {
+    /// Which one has to go, if too many of this lane have ended. Calls for help and all others have
+    /// room of their own, so none of them ever gives way to one of the others.
+    ///
+    /// Those in which everything is said go first. Of them, and then of the others, it is the
+    /// oldest one of whoever has the most. So the last messages of a call never give way to another
+    /// phone that calls again and again. Among calls for help, those on a line go last: if 000
+    /// answers one that has ended, it has to hear that nobody is there any more.
+    fn gives_way(&self, lane: Lane) -> Option<LegId> {
+        let ended = self.ended.get(&lane)?;
+        if ended.len() <= limits::ENDED_CALLS {
+            return None;
+        }
+        let mut shares = BTreeMap::new();
+        for ended in ended {
             let (_, id) = ended;
-            let peer = &self.legs.get(id)?.peer;
-            let (count, _) = phones.entry(peer).or_insert((0_usize, Reverse(ended)));
+            let leg = self.legs.get(id)?;
+            let share = shares.entry((leg.owes_nothing(), &leg.peer));
+            let (count, _) = share.or_insert((0_usize, Reverse(ended)));
             *count += 1;
         }
-        let (_, Reverse((_, id))) = phones.into_values().max()?;
+        let goes_last = |peer: &Caller| lane == Lane::Emergency && matches!(peer, Caller::Trunk(_));
+        let shares = shares.into_iter();
+        let shares = shares.map(|((owes_nothing, peer), share)| {
+            let comes_first = (owes_nothing, !goes_last(peer));
+            (comes_first, share)
+        });
+        let (_, (_, Reverse((_, id)))) = shares.max()?;
         Some(*id)
     }
 

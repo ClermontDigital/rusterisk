@@ -1,5 +1,6 @@
 import type { Status } from "../api.ts";
 import { emergencyWarning, NOT_FROM_DESKS } from "../emergency.ts";
+import { NoPhoneIcon } from "./icons.tsx";
 
 interface EmergencyProps {
   status: Status | null;
@@ -14,6 +15,7 @@ export function EmergencyWarning({ status, isElsewhere = false }: EmergencyProps
   return (
     <aside className="no-line" aria-label="Emergency calls">
       <p className="inside">
+        <NoPhoneIcon />
         <strong>{warning}</strong> In an emergency, call from a mobile phone.
       </p>
     </aside>

@@ -945,7 +945,7 @@ mod tests {
             .unwrap();
         db.end_session(&session.id).await.unwrap();
         let before = db.extensions().await.unwrap().extensions;
-        let count = db.audit(None, 100).await.unwrap().0.len();
+        let count = db.audit(None, None, 100).await.unwrap().0.len();
         // There is an account now, so the admin token has ended as well.
         for by in [by, Caller::admin()] {
             let (other, digest) = desk_phone();
@@ -989,7 +989,7 @@ mod tests {
             }
         }
         assert_eq!(db.extensions().await.unwrap().extensions, before);
-        assert_eq!(db.audit(None, 100).await.unwrap().0.len(), count);
+        assert_eq!(db.audit(None, None, 100).await.unwrap().0.len(), count);
     }
 
     fn desk_phone() -> (DeviceId, SipDigest) {

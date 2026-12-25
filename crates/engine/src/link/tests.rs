@@ -6,7 +6,7 @@ use std::{
 
 use link::{EmergencyRoute, Entry, LineStatus, Office, Renumbered, Store};
 use tempfile::TempDir;
-use types::{DeviceId, Lane, TrunkId, limits};
+use types::{DeviceId, Lane, TrunkId, Where, limits};
 
 use super::*;
 use crate::{
@@ -61,22 +61,37 @@ fn bench_on(
     path: PathBuf,
     user: u32,
     site: Option<Arc<Site>>,
+    disk: (MadeUp, Kept<MadeUp>),
+    clock: Clock,
+) -> Bench {
+    bench_of(folder, link_at(path, user, site), disk, clock)
+}
+
+fn link_at(path: PathBuf, user: u32, site: Option<Arc<Site>>) -> Link {
+    Link {
+        path,
+        user,
+        site,
+        settings: Vec::new(),
+        is_shut: false,
+        is_hidden: false,
+        local: vec!["192.168.0.0/16".parse().unwrap()],
+    }
+}
+
+fn bench_of(
+    folder: TempDir,
+    link: Link,
     (files, kept): (MadeUp, Kept<MadeUp>),
     clock: Clock,
 ) -> Bench {
+    let path = link.path.clone();
     let (to_exchange, tasks) = queue(&Crowd::default(), || {});
     let memory = Memory::default();
     let (disk, disk_thread) = disk(kept, clock);
     let journal = test_support::journal(&disk);
     let link = LinkThread {
-        link: Link {
-            path: path.clone(),
-            user,
-            site,
-            settings: Vec::new(),
-            is_shut: false,
-            without_sign_in: vec!["192.168.0.0/16".parse().unwrap()],
-        },
+        link,
         clock,
         to_exchange,
         memory: memory.clone(),
@@ -555,7 +570,15 @@ fn the_status_says_how_things_are() {
         vec![OfficeStatus { office, emergency }]
     };
     for (site, warnings, offices) in [
-        (None, vec![NO_SITE.into()], vec![]),
+        (
+            None,
+            vec![
+                NO_SITE.into(),
+                NOBODY_CAN_SIGN_IN.into(),
+                STRANGERS_MAY_CALL.into(),
+            ],
+            vec![],
+        ),
         (
             Some(site()),
             vec![],
@@ -584,6 +607,7 @@ fn the_status_says_how_things_are() {
             emergency_legs: 2,
             phones: phones.clone(),
             dropped: dropped.clone(),
+            strangers_may_call_anyway: revision == 0,
         })
         .unwrap();
         let Some(Event::Status(status)) = server.hear() else {
@@ -717,7 +741,8 @@ fn the_status_says_how_the_last_starts_have_ended() {
         open(&files);
     }
     let failed = format!("{HAS_FAILED} 4");
-    let expected = [NO_SITE.into(), READS_NOTHING.into(), failed.into()];
+    let expected: [Box<str>; 4] =
+        [NO_SITE, NOBODY_CAN_SIGN_IN, READS_NOTHING, &failed].map(Box::from);
     assert_eq!(*warnings(files), expected);
 
     // Nobody but a person can bring a site now.
@@ -728,7 +753,8 @@ fn the_status_says_how_the_last_starts_have_ended() {
         kept.announce(sent(Arc::new(Site { revision, ..site() })));
     }
     let (failed, aside) = (format!("{HAS_FAILED} 4"), format!("{SET_ASIDE} 8"));
-    let expected = [NO_OTHER_SITE.into(), failed.into(), aside.into()];
+    let expected: [Box<str>; 4] =
+        [NO_OTHER_SITE, NOBODY_CAN_SIGN_IN, &failed, &aside].map(Box::from);
     assert_eq!(*warnings(files), expected);
 
     // That start was long ago.
@@ -736,7 +762,8 @@ fn the_status_says_how_the_last_starts_have_ended() {
     Kept::open_somewhere(files.clone());
     let kept = Kept::open_somewhere(files.clone());
     assert_eq!(kept.failed_at().len(), 1);
-    assert_eq!(*warnings_with(kept, files), [NO_SITE.into()]);
+    let expected = [NO_SITE.into(), NOBODY_CAN_SIGN_IN.into()];
+    assert_eq!(*warnings_with(kept, files), expected);
 }
 
 /// Whatever has gone wrong with the disk, this is what the people in the office notice of it.
@@ -763,12 +790,34 @@ fn the_status_says_so_while_the_engine_knows_no_phones() {
     for _ in 0..2 {
         let status = bench.status(&mut server);
         assert_eq!((status.revision, status.saved), (0, true));
-        assert_eq!(*status.warnings, [NO_LIST.into()]);
+        assert_eq!(*status.warnings, [NOBODY_CAN_SIGN_IN.into()]);
     }
     server.say(&apply(site()));
     bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
     assert!(bench.status(&mut server).warnings.is_empty());
+}
+
+/// What is left of an older site can have none of the phones that are still there. The newest one
+/// says which phones there are, also if it has none.
+#[test]
+fn the_status_says_when_nobody_can_sign_in() {
+    let disk = disk::Report::default();
+    let warnings = |revision, has_phones: bool| {
+        let mut site = Site { revision, ..site() };
+        if !has_phones {
+            site.extensions.iter_mut().for_each(|it| it.devices.clear());
+        }
+        let facts = Facts {
+            site: Some(&site),
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    assert_eq!(*warnings(0, false), [NOBODY_CAN_SIGN_IN.into()]);
+    for (revision, has_phones) in [(0, true), (7, false), (7, true)] {
+        assert_eq!(*warnings(revision, has_phones), []);
+    }
 }
 
 /// The only desk phone has gone to the workshop, which has the number that Zoë had in the site that
@@ -816,7 +865,7 @@ fn the_status_says_which_desk_phones_are_in_no_office() {
     let disk = disk::Report::default();
     let warnings = |site: &Site, address: &str| {
         let phones = [PhoneStatus {
-            address: address.parse().unwrap(),
+            address: Where::Direct(address.parse().unwrap()),
             ..signed_in(device.clone())
         }];
         let facts = Facts {
@@ -848,7 +897,9 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
         },
         settings: &[],
         is_shut: false,
-        without_sign_in: &[],
+        is_hidden: false,
+        local: &[],
+        strangers_may_call_anyway: false,
         now: Timestamp::UNIX_EPOCH,
     }
 }
@@ -857,6 +908,8 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
 #[test]
 fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let mut site = link::sample::largest();
+    // What is left of it.
+    site.revision = 0;
     let devices = site.extensions.iter_mut().flat_map(|it| &mut it.devices);
     for device in devices {
         device.kind = types::DeviceKind::Desk;
@@ -873,7 +926,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let phones: Vec<_> = devices
         .enumerate()
         .map(|(n, device)| PhoneStatus {
-            address: anywhere,
+            address: Where::Direct(anywhere),
             also_at: (n < limits::SECOND_PLACES_TOLD).then_some(anywhere),
             since: "2026-12-25T01:02:03.123456789Z".parse().unwrap(),
             model: types::PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
@@ -895,7 +948,6 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         failed_with: Some(u64::MAX),
         can_try: true,
         breaks: Some(longest.as_str().into()),
-        has_no_list: true,
         renumbered: renumbered.collect(),
         failed_at: vec![Timestamp::UNIX_EPOCH; 100],
         reads_nothing: true,
@@ -903,8 +955,9 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_behind: true,
         is_slow: true,
     };
-    // A list cannot hold this machine and be missing as well.
-    let settings: [Box<str>; 2] = [longest.as_str(); 2].map(Box::from);
+    // Two about tests, one about the list of networks and one about the room for what waits to
+    // leave. A list cannot hold this machine and be missing as well.
+    let settings: [Box<str>; 4] = [longest.as_str(); 4].map(Box::from);
     let with_list = Facts {
         site: Some(&site),
         phones: &phones,
@@ -922,18 +975,20 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         },
         settings: &settings,
         is_shut: false,
-        without_sign_in: &everywhere,
+        is_hidden: true,
+        local: &everywhere,
+        strangers_may_call_anyway: true,
         now: Timestamp::UNIX_EPOCH,
     };
-    // Everything but that there is no site.
-    assert_eq!(with_list.warnings().len(), 19);
+    // Everything but that there is no site, or one in which nobody can sign in.
+    assert_eq!(with_list.warnings().len(), 22);
     let without_list = Facts {
-        settings: &settings[..1],
+        settings: &settings[..3],
         is_shut: true,
         ..with_list
     };
     let warnings = without_list.warnings();
-    assert_eq!(warnings.len(), 19);
+    assert_eq!(warnings.len(), 22);
     assert!(warnings.len() <= limits::WARNINGS_TOLD);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
@@ -944,7 +999,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         DISK_IS_BEHIND,
         DISK_IS_SLOW,
         READS_NOTHING,
-        NO_LIST,
+        STRANGERS_MAY_CALL,
         SERVER_IS_WRONG,
         ONLY_IN_MEMORY,
         LEAVES_SOME,
@@ -960,7 +1015,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let lost =
         format!("{JOURNAL_WAS_FULL} {most} about 000, {most} about lines, {most} about calls");
     assert!(warnings.contains(&lost.into()), "{warnings:?}");
-    for start in [SMALL_LINES, WIDE_LINES] {
+    for start in [SMALL_LINES, WIDE_LINES, HIDDEN_FROM_LINES] {
         let whole = format!("{start} {line}, {line} and 18 more").into();
         assert!(warnings.contains(&whole), "{warnings:?}");
     }
@@ -1507,7 +1562,8 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
         site: Mutex::default(),
         settings: Vec::new(),
         is_shut,
-        without_sign_in: Vec::new(),
+        is_hidden: false,
+        local: Vec::new(),
         to_exchange,
         memory: Memory::default(),
         disk,
@@ -1563,12 +1619,12 @@ fn the_status_names_the_lines_that_two_calls_for_help_can_fill() {
 #[test]
 fn the_status_names_the_lines_with_the_addresses_of_an_office() {
     let disk = disk::Report::default();
-    let warnings = |networks, without_sign_in: &[&str]| {
+    let warnings = |networks, local: &[&str]| {
         let site = with_three_lines([100; 3], networks);
-        let nets = without_sign_in.iter().map(|net| net.parse().unwrap());
+        let local = local.iter().map(|net| net.parse().unwrap());
         let facts = Facts {
             site: Some(&site),
-            without_sign_in: &nets.collect::<Vec<Net>>(),
+            local: &local.collect::<Vec<Net>>(),
             ..nothing(&disk)
         };
         facts.warnings()
@@ -1582,7 +1638,7 @@ fn the_status_names_the_lines_with_the_addresses_of_an_office() {
     // Also without a route: it is about who calls, and not about which way.
     let two = [&office[..], &adapter, &office];
     assert_eq!(*warnings(two, &local), told("Line 1, Line 3"));
-    // If nobody may call without a sign-in, or only from elsewhere, there is nothing to say.
+    // If the phones are elsewhere, there is nothing to say.
     assert_eq!(*warnings(two, &[]), []);
     assert_eq!(*warnings(two, &["10.0.0.0/8"]), []);
 
@@ -1593,6 +1649,44 @@ fn the_status_names_the_lines_with_the_addresses_of_an_office() {
         warnings.contains(&told("Line 1, Line 3")[0]),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn the_status_names_the_lines_that_are_told_an_address_of_no_use() {
+    let disk = disk::Report::default();
+    let warnings = |is_hidden, inside: [bool; 3]| {
+        let mut site = with_three_lines([100; 3], [&[]; 3]);
+        for (line, inside) in site.trunks.iter_mut().zip(inside) {
+            line.inside = inside;
+        }
+        let facts = Facts {
+            site: Some(&site),
+            is_hidden,
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    let told = |names: &str| [Box::<str>::from(format!("{HIDDEN_FROM_LINES} {names}"))];
+    assert_eq!(*warnings(false, [false; 3]), []);
+    // Their providers are reached through a network of our own.
+    assert_eq!(*warnings(true, [true; 3]), []);
+    assert_eq!(*warnings(true, [true, false, true]), told("Line 2"));
+    let all = told("Line 1, Line 2 and 1 more");
+    assert_eq!(*warnings(true, [false; 3]), all);
+
+    // The server hears of it as well.
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let site = with_three_lines([100; 3], [&[]; 3]);
+    let link = Link {
+        is_hidden: true,
+        ..link_at(path, own_user(), Some(Arc::new(site)))
+    };
+    let files = MadeUp::default();
+    let kept = Kept::open_somewhere(files.clone());
+    let bench = bench_of(folder, link, (files, kept), Clock::start());
+    let warnings = bench.status(&mut bench.server()).warnings;
+    assert!(warnings.contains(&all[0]), "{warnings:?}");
 }
 
 fn only(kind: DeviceKind) -> Site {

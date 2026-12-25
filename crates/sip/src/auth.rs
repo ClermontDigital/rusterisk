@@ -19,6 +19,7 @@ use tracing::info;
 use types::{DeviceId, DeviceKind, DigestSum, REALM, Random, SipDigest, limits};
 
 use crate::{
+    answers::{Answer, Used},
     complaints::{Complaints, short},
     message::{Echo, Name, Request, Uri, split},
     pace::Pace,
@@ -81,15 +82,17 @@ pub enum Wish {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotSignedIn {
-    /// It has no signature, or a wrong one.
+    /// It has not answered any challenge.
     Unproven,
     /// It answers a challenge that is too old, or that this address never got. The phone tries again
     /// without asking anybody. Whether its password is right, it does not hear.
     Stale,
     /// After too many wrong passwords. This one was not even looked at, and it gets no reply.
     TooOften,
+    /// It has answered a good challenge, and not as one of the phones would.
+    Wrong(Answer),
     /// It has answered a good challenge, and there is no list to look for its name.
-    NoList,
+    NoList(Answer),
 }
 
 impl Auth {
@@ -205,14 +208,18 @@ impl Auth {
         request: &Request,
         is_emergency: bool,
     ) -> Result<DeviceId, NotSignedIn> {
-        use NotSignedIn::{NoList, Stale, TooOften, Unproven};
+        use NotSignedIn::{NoList, Stale, TooOften, Unproven, Wrong};
         let signed = match signature(request) {
             Ok(signed) => signed.ok_or(Unproven)?,
             Err(why) => {
                 if let Some(unsaid) = self.unusable.add(now) {
                     info!(unsaid, %address, "a phone cannot sign in: its Authorization {why}");
                 }
-                return Err(Unproven);
+                let answer = self.answer(now, address, request)?;
+                return Err(match self.nobody_can_sign_in() {
+                    true => NoList(answer),
+                    false => Wrong(answer),
+                });
             }
         };
         #[cfg(test)]
@@ -220,14 +227,16 @@ impl Auth {
         // This comes first. It proves that the sender is where the request says, so nothing is kept
         // of an address that somebody made up. And nobody finds out about a password past the brake
         // by answering a challenge that they made up.
-        let serial = self.serial(now, address, &signed.nonce).ok_or(Stale)?;
+        let challenge = self.serial(now, address, &signed.nonce).ok_or(Stale)?;
+        let count = signed.count;
+        let answer = Answer { challenge, count };
         // Every name and every password looks the same then, and none counts as a wrong one.
         if self.nobody_can_sign_in() {
-            return Err(NoList);
+            return Err(NoList(answer));
         }
         let Ok(id) = DeviceId::parse(&signed.user) else {
             self.wrong_name(now, address, &signed.user);
-            return Err(Unproven);
+            return Err(Wrong(answer));
         };
         let pair = (id, address.to_canonical());
         if !is_emergency && self.brake.holds(now, &pair) {
@@ -236,7 +245,7 @@ impl Auth {
         if !self.is_signed_by(&pair.0, &signed, request) {
             self.wrong_name(now, address, &signed.user);
             self.brake.failed(now, pair);
-            return Err(Unproven);
+            return Err(Wrong(answer));
         }
         // Or someone could take the signature of one call for a call to another number.
         if !signed.is_for(request) {
@@ -247,14 +256,31 @@ impl Auth {
                     "a phone cannot sign in: the uri that it signed is not the one of its request"
                 );
             }
-            return Err(Unproven);
+            return Err(Wrong(answer));
         }
-        let device = self.devices.get_mut(&pair.0).ok_or(Unproven)?;
-        if !device.used.take(serial, signed.count) {
+        let device = self.devices.get_mut(&pair.0).ok_or(Wrong(answer))?;
+        if !device.used.take(answer) {
             return Err(Stale);
         }
         self.brake.passed(&pair);
         Ok(pair.0)
+    }
+
+    /// What answers a challenge of ours in a request whose signature cannot be used.
+    fn answer(
+        &self,
+        now: Duration,
+        address: IpAddr,
+        request: &Request,
+    ) -> Result<Answer, NotSignedIn> {
+        let mut why = NotSignedIn::Unproven;
+        for (nonce, count) in request.headers.all(Name::Authorization).filter_map(answer) {
+            match self.serial(now, address, nonce) {
+                Some(challenge) => return Ok(Answer { challenge, count }),
+                None => why = NotSignedIn::Stale,
+            }
+        }
+        Err(why)
     }
 
     /// Whether this device exists and its password was used. That takes as long for one that does
@@ -411,36 +437,6 @@ impl Brake {
     }
 }
 
-/// The challenges that a device has used, each with its highest counter.
-#[derive(Debug, Clone, Default)]
-struct Used {
-    counters: Vec<(u64, u32)>,
-    /// This one and all before it are not remembered any more, so they are not accepted.
-    forgotten: Option<u64>,
-}
-
-impl Used {
-    /// Every counter of a challenge is good for one request, and only upwards.
-    fn take(&mut self, serial: u64, count: u32) -> bool {
-        if self.forgotten.is_some_and(|last| serial <= last) {
-            return false;
-        }
-        let mut known = self.counters.iter_mut();
-        if let Some((_, highest)) = known.find(|(known, _)| *known == serial) {
-            let is_new = count > *highest;
-            *highest = count.max(*highest);
-            return is_new;
-        }
-        self.counters.push((serial, count));
-        if self.counters.len() > limits::CHALLENGES_PER_DEVICE {
-            let oldest = self.counters.iter().map(|(serial, _)| *serial).min();
-            self.counters.retain(|(serial, _)| Some(*serial) != oldest);
-            self.forgotten = oldest;
-        }
-        true
-    }
-}
-
 /// The value of `Authorization`.
 struct Signed {
     user: String,
@@ -464,6 +460,23 @@ fn signature(request: &Request) -> Result<Option<Signed>, &'static str> {
         }
     }
     wrong
+}
+
+/// The challenge that a value of `Authorization` names, and the counter, whatever is wrong with the
+/// rest. A phone that does not count has 0.
+fn answer(value: &str) -> Option<(&str, u32)> {
+    let part = |name: &str| {
+        let parts = value.split(',').filter_map(|part| part.split_once('='));
+        // In front of the first name is the word `Digest`.
+        let mut parts = parts.filter_map(|(names, value)| {
+            let known = names.split_whitespace().next_back()?;
+            Some((known, value.trim().trim_matches('"')))
+        });
+        let found = parts.find(|(known, _)| known.eq_ignore_ascii_case(name));
+        found.map(|(_, value)| value)
+    };
+    let count = part("nc").and_then(|count| u32::from_str_radix(count, 16).ok());
+    Some((part("nonce")?, count.unwrap_or_default()))
 }
 
 impl Signed {
@@ -579,22 +592,24 @@ mod tests {
     }
 
     #[test]
-    fn counters_go_up_and_old_challenges_are_forgotten() {
-        let mut used = Used::default();
-        assert!(used.take(5, 1));
-        assert!(!used.take(5, 1));
-        assert!(used.take(5, 3));
-        assert!(!used.take(5, 2));
-        for serial in 10..10 + limits::CHALLENGES_PER_DEVICE as u64 {
-            assert!(used.take(serial, 1));
+    fn an_answer_that_cannot_be_used_still_names_its_challenge() {
+        for (value, expected) in [
+            ("Digest nonce=\"a.b\"", Some(("a.b", 0))),
+            (
+                "Digest username=\"\", NONCE = a.b , nc = \"0000001f\"",
+                Some(("a.b", 31)),
+            ),
+            ("nonce=a.b,nc=x", Some(("a.b", 0))),
+            (
+                "Digest username=\"a,b\"c\", cnonce=c, nonce=\"a.b\", nc=2",
+                Some(("a.b", 2)),
+            ),
+            ("Digest realm=\"rusterisk\", cnonce=\"a.b\"", None),
+            ("Digest", None),
+            ("", None),
+        ] {
+            assert_eq!(answer(value), expected, "{value}");
         }
-        assert_eq!(used.counters.len(), limits::CHALLENGES_PER_DEVICE);
-        for serial in [1, 4, 5] {
-            assert!(!used.take(serial, 9), "{serial}");
-        }
-        // Between those that are remembered, one can still be new.
-        assert!(used.take(6, 1));
-        assert!(!used.take(6, 2), "it was the oldest of nine");
     }
 
     #[test]

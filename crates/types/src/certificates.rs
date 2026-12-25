@@ -334,6 +334,9 @@ mod tests {
                 next_at: Some(other),
                 chain_refused: None,
             };
+            if other > now {
+                assert_eq!(order.failing_for(NAME, now), Duration::ZERO, "{other}");
+            }
             for later in [Duration::ZERO, MINUTE, 10 * MINUTE, DAY, 60 * DAY] {
                 assert_eq!(
                     order.wait(NAME, now + later),

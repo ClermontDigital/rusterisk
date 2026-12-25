@@ -241,6 +241,10 @@ def reject(status):
     return lambda incoming: incoming.reply(status)
 
 
+def forward(uri):
+    return lambda incoming: incoming.reply("302 Moved Temporarily", f"Contact: <{uri}>\r\n")
+
+
 def challenge(response):
     """Return the digest challenges in a response as a list of dicts."""
     found = []

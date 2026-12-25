@@ -23,6 +23,7 @@ mod network;
 mod panics;
 mod queue;
 mod settings;
+mod share;
 mod sound;
 #[cfg(test)]
 mod test_support;
@@ -224,6 +225,38 @@ fn warnings(settings: &Settings) -> impl Iterator<Item = Box<str>> {
         .chain(IS_FOR_TESTS.map(Box::from))
 }
 
+/// Whether whoever calls for help in vain hears what to do. As long as there is no recording, an
+/// engine that is built for tests can play notes in its place.
+fn has_sentence(settings: &Settings) -> bool {
+    if ::sound::HAS_SENTENCE || !settings.wants_notes {
+        return ::sound::HAS_SENTENCE;
+    }
+    if types::HAS_FAULTS {
+        warn!("whoever calls for help in vain hears notes in place of a sentence");
+    } else {
+        warn!("notes in place of a sentence need an engine that is built for tests");
+    }
+    types::HAS_FAULTS
+}
+
+fn for_signalling(settings: &Settings, office: SocketAddr) -> sip::Settings {
+    sip::Settings {
+        office,
+        public: settings.external.map(IpAddr::from),
+        local: settings.local.clone(),
+        emergency_without_sign_in: settings.emergency_without_sign_in,
+    }
+}
+
+fn for_sound(settings: &Settings, office: IpAddr) -> ::sound::Settings {
+    ::sound::Settings {
+        office,
+        public: settings.external.map(IpAddr::from),
+        local: settings.local.clone(),
+        ports: settings.ports_of_legs(),
+    }
+}
+
 fn new_runtime() -> Result<Runtime, StartError> {
     let mut builder = runtime::Builder::new_current_thread();
     builder.enable_all().build().map_err(StartError::System)
@@ -252,6 +285,8 @@ struct Opened {
     /// What phones are told.
     office: SocketAddr,
     socket: net::UdpSocket,
+    /// What `make_room` says.
+    room: Option<&'static str>,
     ports: Ports,
 }
 
@@ -265,10 +300,12 @@ impl Opened {
         settings::allow_open_files(settings.sound_ports.len())?;
         let socket = settings::open_port(listen, settings.phone_port)?;
         mark([&socket], Mark::Signalling);
+        let room = share::make_room(&socket);
         let ports = Ports::open(listen, settings.sound_ports.clone())?;
         Ok(Self {
             office,
             socket,
+            room,
             ports,
         })
     }
@@ -427,6 +464,7 @@ impl Engine<Exchange, Sip, Sound> {
         let Opened {
             office,
             socket,
+            room,
             ports,
         } = opened;
         let route = settings::default_address().ok();
@@ -441,28 +479,16 @@ impl Engine<Exchange, Sip, Sound> {
         let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
         let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
-        let sip_settings = sip::Settings {
-            office,
-            // There is no setting for it yet, and nothing that needs it.
-            public: None,
-            local: settings.local.clone(),
-            emergency_without_sign_in: settings.emergency_without_sign_in,
-        };
-        let sound_settings = ::sound::Settings {
-            office: office.ip(),
-            public: None,
-            local: settings.local.clone(),
-            ports: settings.ports_of_legs(),
-        };
         Ok(Self {
             clock,
             rules: Exchange::new(
                 settings.calls.clone(),
                 Arc::clone(&site),
                 Box::new(random()?),
-            ),
-            signalling: Sip::new(sip_settings, site, Box::new(random()?)),
-            bridge: Sound::new(sound_settings, Box::new(random()?)),
+            )
+            .with_sentence(has_sentence(settings)),
+            signalling: Sip::new(for_signalling(settings, office), site, Box::new(random()?)),
+            bridge: Sound::new(for_sound(settings, office.ip()), Box::new(random()?)),
             socket,
             early,
             ports,
@@ -471,10 +497,11 @@ impl Engine<Exchange, Sip, Sound> {
                 user: server,
                 site: found.site,
                 settings: warnings(settings)
-                    .chain(about_networks.map(Box::from))
+                    .chain(about_networks.into_iter().chain(room).map(Box::from))
                     .collect(),
                 is_shut,
-                without_sign_in: settings.without_sign_in(),
+                is_hidden: settings.is_hidden(office.ip()),
+                local: settings.local.clone(),
             },
             before: found.before,
             journal: Journal::new(book, disk.clone()),
@@ -533,6 +560,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             signalling: self.signalling,
             clock: self.clock,
             socket: self.socket,
+            has_room: share::half_is_free,
             rung: network_rung,
             orders: network_orders,
             to_exchange,

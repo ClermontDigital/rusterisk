@@ -1,0 +1,18 @@
+# NOT FOR USE YET: this has never run on the machine of an installation.
+# It lies in /etc/systemd/system. Before Docker starts, it writes the ID of this machine for the
+# server. If it fails, Docker and all containers start as always, and the server says what is wrong.
+[Unit]
+Description=The ID of this machine, for the server of Rusterisk
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/etc/rusterisk/machine-id
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+
+[Install]
+WantedBy=multi-user.target

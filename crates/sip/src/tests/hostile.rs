@@ -1,11 +1,14 @@
-//! Chance plays a phone, and the exchange, too.
+//! Chance plays a phone, a provider, and the exchange, too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 use types::{OfferId, Rejection, Side};
 
-use super::*;
+use super::{
+    lines::{PROVIDER, call_out, changes, help, line, mobile, urgent},
+    *,
+};
 
 /// Calls in every state, and every message that a phone has said or could say next.
 struct Office {
@@ -24,6 +27,7 @@ struct Office {
     made: u64,
     /// The number of the last new request of a phone in a call.
     number: u32,
+    has_line: bool,
 }
 
 /// What has to happen in a round.
@@ -37,7 +41,7 @@ enum Next {
 
 impl Office {
     fn new() -> Self {
-        let mut world = World::new();
+        let mut world = World::with(lines::with(vec![line()]));
         let mut ben = Phone::ben();
         let bens_contact = ben.register(&mut world);
         let mut anna = Phone::anna();
@@ -54,6 +58,7 @@ impl Office {
             rounds: BTreeMap::new(),
             made: 0,
             number: 1000,
+            has_line: true,
         }
     }
 
@@ -68,6 +73,25 @@ impl Office {
         let leg = leg(self.made);
         self.open.insert(leg);
         call(&mut self.world, leg, self.bens_contact);
+        self.look();
+    }
+
+    fn a_line_is_called(&mut self, is_for_help: bool) {
+        self.made += 1;
+        let (leg, number) = match is_for_help {
+            true => (urgent(self.made), help("000")),
+            false => (leg(self.made), mobile()),
+        };
+        self.open.insert(leg);
+        call_out(&mut self.world, leg, 1, number);
+        self.look();
+    }
+
+    /// The line goes from the site, or comes back.
+    fn the_site_changes(&mut self) {
+        self.has_line = !self.has_line;
+        let lines = self.has_line.then(line).into_iter().collect();
+        changes(&mut self.world, lines);
         self.look();
     }
 
@@ -115,7 +139,7 @@ impl Office {
         for (to, got) in std::mem::take(&mut self.world.packets) {
             got.body();
             // Damage to `Via` can make it another port of the same phone.
-            let mut phones = [ANNA_AT, BEN_AT].into_iter();
+            let mut phones = [ANNA_AT, BEN_AT, PROVIDER].into_iter();
             let at = phones.find(|at| path(at).sender() == to.sender());
             let at = at.unwrap_or_else(|| panic!("sent to a stranger: {}", got.text));
             assert!(got.all("Evil").is_empty());
@@ -178,13 +202,14 @@ impl Office {
     /// A new offer, or the wish for one, in the call that `got` belongs to.
     fn say_something_new(&mut self, at: &'static str, got: &Got, from: &str, to: &str) {
         let call = got.header("Call-ID");
+        let via = at.rsplit('/').next().unwrap();
         for body in [OFFER, ""] {
             self.number += 1;
             let (number, rest) = (self.number, with_body(body));
             self.say(
                 at,
                 format!(
-                    "INVITE sip:a@b SIP/2.0\r\nVia: SIP/2.0/UDP {at};branch=z9hG4bK{number}\r\n\
+                    "INVITE sip:a@b SIP/2.0\r\nVia: SIP/2.0/UDP {via};branch=z9hG4bK{number}\r\n\
                      From: {from}\r\nTo: {to}\r\nCall-ID: {call}\r\nCSeq: {number} INVITE\r\n\
                      {rest}"
                 ),
@@ -241,7 +266,11 @@ impl Office {
             (6, Some(leg)) => self.world.order(SignalOrder::Progress { leg, early: None }),
             (7, Some(leg)) => {
                 let sdp = sdp(ANSWER);
-                self.world.order(SignalOrder::Answer { leg, sdp });
+                self.world.order(SignalOrder::Answer {
+                    leg,
+                    shown: None,
+                    sdp,
+                });
             }
             (8, Some(leg)) => {
                 self.made += 1;
@@ -260,6 +289,8 @@ impl Office {
                 // It must not say anything about its own end.
                 assert!(self.world.events.is_empty());
             }
+            (13, _) => self.a_line_is_called(which.is_multiple_of(2)),
+            (14, _) => self.the_site_changes(),
             (_, _) => self.wait([0.1, 0.5, 5.0, 33.0][which % 4]),
         }
         self.look();
@@ -387,7 +418,7 @@ proptest! {
 
     #[test]
     fn anything_in_any_order(
-        steps in proptest::collection::vec((0..13u8, any::<usize>()), 1..120),
+        steps in proptest::collection::vec((0..15u8, any::<usize>()), 1..120),
     ) {
         let mut office = Office::new();
         for (what, which) in steps {
@@ -403,6 +434,7 @@ proptest! {
         let mut office = Office::new();
         office.anna_dials();
         office.ben_is_called();
+        office.a_line_is_called(true);
         for (what, which, (place, length, instead)) in steps {
             let (from, message) = office.said[which % office.said.len()].clone();
             let mut bytes = message.into_bytes();

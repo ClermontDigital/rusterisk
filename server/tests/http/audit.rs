@@ -1,7 +1,9 @@
 //! The record of who changed what, read from the database as an admin would.
 
+use link::{Entry, Store};
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, Row, SqliteConnection, sqlite::SqliteConnectOptions};
+use types::{Caller, Dialled, RecordId, WayIn, Where};
 
 use crate::support::{TestServer, until};
 
@@ -81,4 +83,62 @@ async fn refused_sign_ins_are_recorded_but_not_every_one() {
     let expected = ["admin_sign_in", "device_sign_in", "pair"];
     assert_eq!(refused, expected.map(|what| format!("unknown {what} - -")));
     assert!(entries(&test, "change").await.is_empty());
+}
+
+/// It asks for everything or only for calls to emergency numbers, and then for older entries as
+/// long as there are more. It knows such a call by the name of the action.
+#[tokio::test]
+async fn the_page_activity_gets_what_it_asks_for() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    for _ in 0..60 {
+        let call = Entry::Emergency {
+            record: RecordId::parse(&"a".repeat(32)).unwrap(),
+            by: Caller::Stranger(WayIn::LocalNetwork),
+            address: Where::Direct([192, 0, 2, 7].into()),
+            dialled: Dialled::parse("000").unwrap(),
+            office: None,
+            tried: None,
+            connected: false,
+            more: 0,
+            more_tried: 0,
+            more_connected: 0,
+            waited: 0,
+        };
+        test.engine.writes(Store::Emergency, call);
+    }
+    test.engine
+        .writes_something_new(Store::Emergency, r#"{"New":{}}"#);
+    until(async || test.engine.unconfirmed() == 0).await;
+    test.create("102").await;
+
+    let ask = async |only: Option<&str>| {
+        let (mut entries, mut pages) = (Vec::<Value>::new(), Vec::new());
+        loop {
+            let before = entries
+                .last()
+                .map(|entry| format!("before={}", entry["id"]));
+            let query: Vec<_> = only.map(str::to_owned).into_iter().chain(before).collect();
+            let path = match query.join("&").as_str() {
+                "" => "/api/v1/audit".to_owned(),
+                query => format!("/api/v1/audit?{query}"),
+            };
+            let page = test.admin("GET", &path, Value::Null).await;
+            assert_eq!(page.status, 200, "{path}");
+            let page = page.json();
+            let found = page["entries"].as_array().unwrap();
+            pages.push(found.len());
+            entries.extend(found.iter().cloned());
+            if page["more"] == false {
+                break (entries, pages);
+            }
+        }
+    };
+    let (mut all, pages) = ask(None).await;
+    assert_eq!(pages, [50, 13]);
+    let (calls, pages) = ask(Some("only=emergencies")).await;
+    assert_eq!(pages, [50, 11]);
+    all.retain(|entry| entry["action"].as_str().unwrap().starts_with("emergency_"));
+    assert_eq!(calls, all);
+    assert_eq!(calls[0]["action"], "emergency_call_unread");
 }
