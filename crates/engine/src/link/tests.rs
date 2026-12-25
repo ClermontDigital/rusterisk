@@ -836,7 +836,7 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
         level: Level::default(),
         disk,
         journal: journal::Report {
-            lost: 0,
+            lost: Each::default(),
             is_server_wrong: false,
             leaves_some: false,
             is_in_memory: false,
@@ -906,7 +906,11 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         level: Level::Short,
         disk: &disk,
         journal: journal::Report {
-            lost: u64::MAX,
+            lost: Each {
+                calls: u64::MAX,
+                emergency: u64::MAX,
+                lines: u64::MAX,
+            },
             is_server_wrong: true,
             leaves_some: true,
             is_in_memory: true,
@@ -947,6 +951,10 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         let whole = format!("{start} {ten} and 490 more").into();
         assert!(warnings.contains(&whole), "{warnings:?}");
     }
+    let most = u64::MAX;
+    let lost =
+        format!("{JOURNAL_WAS_FULL} {most} about 000, {most} about lines, {most} about calls");
+    assert!(warnings.contains(&lost.into()), "{warnings:?}");
     for start in [SMALL_LINES, WIDE_LINES] {
         let whole = format!("{start} {line}, {line} and 18 more").into();
         assert!(warnings.contains(&whole), "{warnings:?}");
@@ -1051,7 +1059,7 @@ fn a_server_can_be_as_quick_as_it_wants() {
     drop(server);
     assert_eq!(bench.server_with(2_001, 1).entries(), []);
     let report = bench.journal.report(types::Timestamp::UNIX_EPOCH);
-    assert!(!report.is_server_wrong && report.lost == 0);
+    assert!(!report.is_server_wrong && report.lost == Each::default());
 }
 
 /// Somebody may be trying to call for help.
@@ -1112,12 +1120,25 @@ fn a_server_that_has_too_much_gets_no_entries_and_everything_else() {
 fn the_status_says_how_much_of_the_journal_is_lost() {
     let bench = bench(own_user(), Some(site()));
     let now = Clock::start().now().wall;
-    for n in 0..10_002 {
-        bench.journal.add(Store::Calls, ended(n), now);
+    let mut server = bench.server();
+    // Of the calls and of the lines, the news of the start is the first that goes. A store that has
+    // lost nothing is not named.
+    for (store, entries, expected) in [
+        (Store::Calls, 10_002, "3 about calls"),
+        (Store::Emergency, 10_002, "2 about 000, 3 about calls"),
+        (
+            Store::Lines,
+            10_000,
+            "2 about 000, 1 about lines, 3 about calls",
+        ),
+    ] {
+        for n in 0..entries {
+            bench.journal.add(store, ended(n), now);
+        }
+        let expected = format!("{JOURNAL_WAS_FULL} {expected}");
+        let warnings = bench.status(&mut server).warnings;
+        assert_eq!(*warnings, [expected.into()]);
     }
-    let expected = format!("{JOURNAL_WAS_FULL} 3");
-    let warnings = bench.status(&mut bench.server()).warnings;
-    assert_eq!(*warnings, [expected.into()]);
 }
 
 #[test]
