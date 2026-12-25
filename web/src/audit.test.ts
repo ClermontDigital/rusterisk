@@ -98,7 +98,7 @@ test("an emergency call says whether it connected", () => {
   assert.equal(
     text({ ...call, action: "emergency_call_tried" }),
     "Extension 101 called 000. A phone line was tried. If it answered, another entry says so. " +
-      "Without one, the call did not connect",
+      "Without one, the call most likely did not connect",
   );
   assert.equal(
     text({
@@ -155,14 +155,14 @@ test("calls that have no entry of their own are counted, for a phone or for all 
 });
 
 test("a call has the time when it was made, or the page says that nobody knows it", () => {
-  const LATER = "This is when it was written down. The call can have been earlier.";
+  const LATER = "The time shown is when this was written down. The call can have been earlier.";
   assert.equal(timeOf(CALL), "2026-01-31T09:30:00Z");
   assert.deepEqual(describe(CALL).notes, []);
   const unknown = { ...CALL, call: { at: null, more: 6, more_tried: 0 } };
   assert.equal(timeOf(unknown), CALL.at);
   assert.deepEqual(describe(unknown).notes, [
-    "6 more calls from this phone have no entry of their own.",
     LATER,
+    "6 more calls from this phone have no entry of their own.",
   ]);
   // The server could not read it, or it is from before the server knew more.
   const { call: _, ...older } = CALL;

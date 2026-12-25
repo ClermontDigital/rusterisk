@@ -167,7 +167,7 @@ test("the pages can show every real answer", async () => {
       "3 more calls from this phone have no entry of their own. For 1 of them a phone line",
       "An unknown phone called 000. No phone line was tried",
       "It is not known here if the call connected",
-      "This is when it was written down. The call can have been earlier.",
+      "The time shown is when this was written down. The call can have been earlier.",
     ],
   ];
   for (const [path, ...texts] of pages) {
