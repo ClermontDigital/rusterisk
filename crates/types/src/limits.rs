@@ -318,6 +318,11 @@ pub const DEVICES_PER_EXTENSION: usize = 10;
 /// How many phones the exchange knows as signed in. Twice, for those of the old site and of the new
 /// one, which may still be on its way.
 pub const PHONES_SIGNED_IN: usize = 2 * DEVICES;
+/// A desk phone's home can move after so long without a sign-in from there. Only the time counts in
+/// which we run.
+pub const HOME_MISSING: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// It moves to the first address where the phone stays for so long.
+pub const HOME_STAYS: Duration = Duration::from_secs(60 * 60);
 /// Of what a phone says about itself.
 pub const MODEL_CHARACTERS: usize = 60;
 /// Two for each office.

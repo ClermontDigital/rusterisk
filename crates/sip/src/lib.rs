@@ -11,6 +11,7 @@ mod auth;
 mod complaints;
 mod dialog;
 mod gate;
+mod home;
 mod leg;
 mod legs;
 mod message;
@@ -33,12 +34,14 @@ use types::{
     SignalOrder, limits,
 };
 
+pub use crate::home::Home;
 use crate::{
     asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
     complaints::{Complaints, Strangers, clean, short},
     dialog::tag_of_branch,
     gate::{Dropped, Gate},
+    home::Homes,
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
     message::{
@@ -140,6 +143,7 @@ pub struct Sip {
     gate: Gate,
     auth: Auth,
     registrar: Registrar,
+    homes: Homes,
     replies: Replies,
     legs: Legs,
     /// The last legs that the exchange has ended and that were not here.
@@ -162,6 +166,7 @@ impl Sip {
             gate: Gate::new(settings.local.clone()),
             auth: Auth::new(&site, &mut *random),
             registrar: Registrar::default(),
+            homes: Homes::default(),
             replies: Replies::default(),
             legs: Legs::default(),
             ended_early: VecDeque::new(),
@@ -376,7 +381,9 @@ impl Sip {
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
         let devices = self.auth.set_site(&site);
+        self.homes.set_site(false, |device| self.auth.desk_phone(device));
         for (device, path) in self.registrar.sign_out(&devices) {
+            self.homes.signed_out(&device);
             if let Path::App { connection } = path {
                 out.close.push(connection);
             }
@@ -391,6 +398,21 @@ impl Sip {
             self.step_or(None, now.since_start, leg, out, |leg, cx| leg.sign_out(cx));
         }
         self.forget_removed();
+    }
+
+    /// The same for a site that comes from the server and not from the disk. Only that one says for
+    /// sure which phones there are, and which passwords are new. So only that one can end the home of
+    /// a phone.
+    pub fn site_from_server(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
+        self.site(now, site, out);
+        self.homes.set_site(true, |device| self.auth.desk_phone(device));
+    }
+
+    /// Whether this device is at home at this address. What it may do at emergency services is
+    /// counted once for its home and once for all other addresses together. An app or a browser has
+    /// no address that stays, so everything counts together for it.
+    pub fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+        self.auth.is_app(device) || self.homes.is_at_home(device, address)
     }
 
     /// A device that is in no site any more can go on with a call for help, and has to keep to the
@@ -429,6 +451,20 @@ impl Sip {
         self.registrar.phones(now)
     }
 
+    /// Where the phones are at home, to keep for a restart.
+    pub fn homes(&self, now: Now) -> Vec<Home> {
+        self.homes.to_keep(now.since_start)
+    }
+
+    /// This comes before `restore`. A phone that has no home among these gets the place where it was
+    /// signed in, so a file from before there were homes needs only that one.
+    pub fn restore_homes(&mut self, now: Now, kept: Vec<Home>) {
+        for home in kept {
+            let digest = self.auth.desk_phone(&home.device);
+            self.homes.restore(now.since_start, home, digest);
+        }
+    }
+
     /// Everything to keep for a restart.
     pub fn registrations(&self, now: Now) -> Vec<Registration> {
         self.registrar.to_keep(now.since_start)
@@ -442,6 +478,14 @@ impl Sip {
             let (device, address) = (kept.device.clone(), kept.address.ip());
             let is_ours = self.auth.is_phone(&device) && self.gate.is_local(address);
             let (now, random) = (now.since_start, &mut *self.random);
+            if let Some(digest) = self.auth.desk_phone(&device).filter(|_| is_ours) {
+                let home = Home {
+                    device: device.clone(),
+                    address,
+                    missing: Duration::ZERO,
+                };
+                self.homes.restore(now, home, Some(digest));
+            }
             let contact = match is_ours {
                 true => self.registrar.restore(now, kept, random),
                 false => None,
@@ -501,6 +545,7 @@ impl Sip {
 
     fn expire(&mut self, now: Duration, out: &mut Out) {
         for (device, path) in self.registrar.expire(now) {
+            self.homes.signed_out(&device);
             if let Some(unsaid) = self.ran_out.add(now) {
                 let (name, address) = (short(device.as_str()), path.remote().map(display));
                 info!(unsaid, device = %name, address, "a phone did not sign in again in time");
@@ -758,11 +803,14 @@ impl Sip {
             return;
         };
         if !self.auth.may_ask(now, &device, Wish::Ordinary) {
+            // Its signature still says that it is there.
+            self.look_for_home(now, &device, remote.ip());
             self.reply(500, path, request, out);
             return;
         }
         let random = &mut *self.random;
         let change = self.registrar.register(now, &device, path, request, random);
+        self.look_for_home(now, &device, remote.ip());
         let code = change.as_ref().map_or_else(|(code, _)| *code, |_| 200);
         let contact = self.registrar.find(&device);
         let mut draft = request.echo.reply(code, &self.auth.tag(&request.echo));
@@ -797,6 +845,20 @@ impl Sip {
         }
         // Last of all. Whoever gets this reply again would not be looked at again.
         self.replies.keep(now, key, reply);
+    }
+
+    /// The device has signed a `REGISTER` at this address, whatever has come of it.
+    fn look_for_home(&mut self, now: Duration, device: &DeviceId, address: IpAddr) {
+        let Some(digest) = self.auth.desk_phone(device) else {
+            return;
+        };
+        let contact = self.registrar.find(device);
+        let remote = contact.and_then(|contact| contact.path.remote());
+        let is_here = remote.is_some_and(|it| it.ip().to_canonical() == address.to_canonical());
+        if self.homes.signed(now, device, digest, address, is_here) {
+            let device = short(device.as_str());
+            info!(%device, %address, "a phone has moved, and is at home at its new address now");
+        }
     }
 
     fn invite(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
@@ -845,6 +907,7 @@ impl Sip {
             lane,
             n: self.next(),
         };
+        let is_at_home = self.is_at_home(&device, remote.ip());
         let from = Caller::Device(device);
         let peer = from.clone();
         #[cfg(any(test, feature = "faults"))]
@@ -855,6 +918,7 @@ impl Sip {
             record,
             from,
             address: remote.ip(),
+            is_at_home,
             dialled,
             unknown: None,
             shown: None,

@@ -79,6 +79,7 @@ impl Signalling for StandIn {
                 record: record(),
                 from: Caller::Stranger,
                 address: HERE.into(),
+                is_at_home: false,
                 dialled: Dialled::parse(STALL).unwrap(),
                 unknown: None,
                 shown: None,

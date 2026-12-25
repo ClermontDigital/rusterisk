@@ -254,6 +254,7 @@ impl Exchange {
                 record,
                 from,
                 address,
+                is_at_home: _,
                 dialled,
                 unknown: _,
                 shown,
@@ -338,6 +339,7 @@ impl Exchange {
                 record,
                 from,
                 address,
+                is_at_home: _,
                 dialled,
                 count,
             } => {
