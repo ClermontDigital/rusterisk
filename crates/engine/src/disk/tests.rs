@@ -242,10 +242,10 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
     disk.want(|wanted| wanted.uses = Some((sent(numbered(2)), say)));
     disk.phones(now, Places::default());
     drop(hangs);
+    // Not a start. The third one that nobody ends would leave the phones out.
     let known = || {
-        Kept::open_somewhere(files.clone())
-            .read_phones(now.wall)
-            .homes
+        let kept = Kept::open_uncounted(files.clone(), now);
+        kept.read_phones(now.wall).homes
     };
     wait_until(|| is_idle(&disk));
     assert_eq!(known(), homes);
