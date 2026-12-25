@@ -122,6 +122,12 @@ fn codecs(office: &Office) -> [u8; 2] {
     PHONES.map(|phone| office.call(phone).unwrap().voice.as_ref().unwrap().codec)
 }
 
+/// How many milliseconds this phone hears in a packet of the other one.
+fn length(office: &Office, who: PhoneId) -> u32 {
+    let ear = &office.call(who).unwrap().ear;
+    ear.heard[&(1 - who as u16)].length
+}
+
 fn wants(office: &mut Office, who: PhoneId, change: Change) {
     office.do_with(who, |phone, now| phone.offer_again(now, 0, change));
 }
@@ -176,6 +182,7 @@ fn r5_a_message_is_lost_a_few_times() {
                 office.run(8 * SECOND);
                 assert_eq!(count.get(), copies, "{lost:?} of the change");
                 check_sound(&mut office, 0, 1, Weather::Fine);
+                assert_eq!(length(&office, 0), 40, "{lost:?}");
                 assert_eq!(office.open_now().rounds, 0);
                 close(office);
             }
@@ -306,8 +313,7 @@ fn a_change_right_after_the_answer() {
                 expected[who] = codec;
                 assert_eq!(codecs(&office), expected, "{what}");
             }
-            let heard = &office.call(who).unwrap().ear.heard[&(1 - who as u16)];
-            assert_eq!(heard.length, 20 + 20 * times, "{what}");
+            assert_eq!(length(&office, who), 20 + 20 * times, "{what}");
             close(office);
         }
     }
@@ -403,6 +409,9 @@ fn r6_hold_and_resume_a_thousand_times() {
     }
     assert_eq!(office.open_now(), before);
     check_sound(&mut office, 0, 1, Weather::Fine);
+    for who in PHONES {
+        assert_eq!(length(&office, who), office.phones[who].habits.length);
+    }
     office.hang_up(0);
     both_are_free(&mut office, SECOND);
     let nothing = Open {
