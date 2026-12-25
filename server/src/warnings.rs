@@ -182,14 +182,15 @@ impl Warnings {
             // First, so that a server which ends again and again does not mail each time.
             sleep(self.rules.look_every).await;
             // Without it no phone works, so it does not wait for the others.
-            if let Some(gone) = self.engine_is_gone(&mut signs) {
-                self.tell(gone, &mut known).await;
+            if let Some(trouble) = self.look_at_engine(&mut signs) {
+                self.tell(trouble, &mut known).await;
             }
             for warning in self.look(SystemTime::now()).await {
                 self.tell(warning, &mut known).await;
             }
             let link = self.engine.link();
-            if link.is_up && link.lasts() >= self.rules.back_after {
+            let works = link.is_up && self.engine.link_trouble().is_none();
+            if works && link.lasts() >= self.rules.back_after {
                 self.engine_is_back(link.since, &mut known).await;
             }
         }
@@ -214,12 +215,13 @@ impl Warnings {
         }
     }
 
-    fn engine_is_gone(&self, signs: &mut Signs) -> Option<Warning> {
-        let link = self.engine.link();
-        if link.is_up {
+    fn look_at_engine(&self, signs: &mut Signs) -> Option<Warning> {
+        let (link, trouble) = (self.engine.link(), self.engine.link_trouble());
+        if link.is_up && trouble.is_none() {
             return None;
         }
-        if let Some(trouble) = self.engine.link_trouble() {
+        // It can also be connected and take no site.
+        if let Some(trouble) = trouble {
             signs.add(trouble);
         }
         let gone_after = self.rules.gone_after;
@@ -762,6 +764,24 @@ mod tests {
         site.until_mails(5).await;
         running.abort();
         assert_eq!(site.mails.subjects()[4..], [NO_ENGINE]);
+    }
+
+    /// The office cannot change anything then, and a phone that was removed goes on working.
+    #[tokio::test]
+    async fn an_engine_that_is_connected_and_takes_no_site_is_not_back() {
+        let site = Site::new().await;
+        site.engine.has_trouble("other_database");
+        site.engine.has_link(true, MINUTE / 2);
+        assert_eq!(
+            site.after(site.warnings(None, QUICK), 0, &[]).await,
+            [""; 0]
+        );
+        for lasts in [MINUTE, 10 * MINUTE] {
+            site.engine.has_link(true, lasts);
+            let warnings = site.warnings(None, QUICK);
+            let subjects = site.after(warnings, 1, &["engine_apart"]).await;
+            assert_eq!(subjects, [NO_CHANGES]);
+        }
     }
 
     #[test]
