@@ -267,6 +267,9 @@ if [ "${1:-}" = breaks ]; then
   broken 'the engine is among the processes of the machine' $y "${engine}s/^    user: \"10002:10002\"\$/&${nl}    pid: host/"
   broken 'a service has every right on the machine' $y "${web}s/^    user: \"10003:10003\"\$/&${nl}    privileged: true/"
   broken 'a service gets a capability back' $y "${phones}s/^    cap_drop: \[ALL\]\$/&${nl}    cap_add: [NET_BIND_SERVICE]/"
+  broken 'a bridge has a network that phones can be on' $y 's|- subnet: 198.18.0.16/28|- subnet: 192.168.0.16/28|'
+  broken 'two bridges share a network' $y 's|- subnet: 198.18.0.16/28|- subnet: 198.18.0.0/28|'
+  broken 'a bridge takes the network that Docker gives it' $y '/^    ipam:$/,/^        - subnet: /d'
   broken 'a service that the list does not name' $y "s/^networks:\$/  other:${nl}    image: registry.example\/other${nl}${nl}&/"
   broken 'a part of the file comes from another file' $y "s/^name: rusterisk\$/&${nl}include: [more.yaml]/"
   broken 'the project has another name' $y 's/^name: rusterisk$/name: pbx/'
@@ -285,6 +288,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'what Compose prints for nothing counts as a key' $y 's/^def without_nothing: .*/def without_nothing: .;/'
   broken 'the lines of .env are not filled in for what Compose prints' $y 's/ | (if \$by == "compose" then filled else \. end) | flat) as \$ought$/ | flat) as $ought/'
   broken 'the lines of a key count before they have lost their "#"' $y 's/(if \$keys == "yes" then with_keys else \. end)/with_keys/'
+  broken 'the list names no network for a bridge' $y 's/^def bridge(\$net): .*/def bridge($net): {driver: "bridge"};/'
   broken 'the list does not say that nothing of a container can be written' $y '/^  read_only: true,$/d'
   broken 'the list gives a front twice the memory' $y 's/^def front(\$name; \$user; \$files): every + memory(128)/def front($name; $user; $files): every + memory(256)/'
   y=example.env
@@ -679,6 +683,21 @@ for s in engine phones web server; do want "it takes the image of $s from the li
 want 'each service starts again unless a person has stopped it' "$(grep -c '^    restart: unless-stopped$' "$f") $(grep -c '^ *restart:' "$f")" '4 4'
 want 'the name of the site is what .env says or nothing, for the front and for the server' "$(grep -c '^      RUSTERISK_NAME: \${RUSTERISK_NAME:-}$' "$f") $(grep -c 'RUSTERISK_NAME' "$f")" '2 2'
 want 'the one line that .env has to have is the place of the machine' "$(grep -o '\${[A-Z_]*:?[^}]*}' "$f" | tr '\n' ' ')" '${RUSTERISK_PLACE:?office or cloud} '
+# Each bridge has a fixed network that no phone is on. The ranges are read from where the engine has them, so that a new one there is seen here.
+number() { local a b c d; IFS=. read -r a b c d <<< "${1%/*}"; echo $(( (a << 24) | (b << 16) | (c << 8) | d )); }       # the address of a network as one number
+touching() {   # NETWORK/BITS ...: every two of them that share an address
+  local all=("$@") i j a b bits
+  for ((i = 0; i < $#; i++)); do for ((j = i + 1; j < $#; j++)); do
+    a=${all[i]}; b=${all[j]}; bits=${a#*/}; [ "${b#*/}" -ge "$bits" ] || bits=${b#*/}
+    [ $(( $(number "$a") >> (32 - bits) )) != $(( $(number "$b") >> (32 - bits) )) ] || echo "$a and $b"
+  done; done
+}
+nets=$(sed -n '/^networks:$/,/^volumes:$/s/^        - subnet: //p' "$f" | tr '\n' ' ')
+inside=$(sed -n 's/^    (Ipv4Addr::new(\([0-9]*\), \([0-9]*\), \([0-9]*\), \([0-9]*\)), \([0-9]*\)),$/\1.\2.\3.\4\/\5/p' "$here/../crates/engine/src/settings.rs" | tr '\n' ' ')
+want 'each bridge has a fixed network' "$nets" '198.18.0.0/28 198.18.0.16/28 198.18.0.32/28 '
+want 'the engine names the ranges that are inside an office or a machine' "$inside" '10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 '
+# shellcheck disable=SC2086
+want 'no phone is on the network of a bridge, and no two bridges share one' "$(touching $nets $inside | tr '\n' ' ')" ''
 want 'nothing in it sets a health check, a time to end, an order between services or another first process' "$(grep -cE '^ *(healthcheck|stop_grace_period|stop_signal|depends_on|init|pid):' "$f")" 0
 want 'nothing in it is a setting for tests or for development' "$(grep -cE 'RUSTERISK_(TEST_|DEV_LISTEN|SITE_FILE)' "$f")" 0
 want 'no container has the folder of the scripts, the one of the copies or the socket of Docker' "$(grep -cE '^ *source: (/|/etc|/etc/rusterisk|/run|/var/run|/var/lib/rusterisk|/var/lib/rusterisk/copies|.*docker\.sock)$' "$f")" 0
@@ -711,7 +730,7 @@ printed() {   # older|newer [JQ]: the file as that release of Compose prints it,
         | .mem_limit |= (rtrimstr("m") | tonumber * 1048576 | tostring) | .memswap_limit |= (rtrimstr("m") | tonumber * 1048576 | tostring) | .ulimits.core = {}
         | (if has("networks") then .networks |= (map({(.): null}) | add) else . end)
         | .volumes |= map(if .type == "volume" then .volume //= {} elif .bind.create_host_path == ($release == "older") then . else .bind = {} end)))
-    | .networks |= with_entries(.value += {name: "rusterisk_\(.key)", ipam: {}}) | .volumes |= with_entries(.value += {name: "rusterisk_\(.key)"})' | jq "${2:-.}"
+    | .networks |= with_entries(.key as $own | .value |= ({ipam: {}} + . + {name: "rusterisk_\($own)"})) | .volumes |= with_entries(.value += {name: "rusterisk_\(.key)"})' | jq "${2:-.}"
 }
 want 'what Compose prints for the same file is taken for the same, in the forms of its older releases and of its newer ones' "$(printed older | list compose no "${made_up[@]}")$(printed newer | list compose no "${made_up[@]}")" ''
 want 'and in it a key that the list does not name is found' "$(printed older '.services.web.privileged = true' | list compose no "${made_up[@]}")" 'services > web > privileged is true, and the list does not name it'

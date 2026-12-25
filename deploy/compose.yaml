@@ -275,16 +275,28 @@ services:
 networks:
   # A bridge of its own for each front. Docker does not hide the addresses of what leaves it behind
   # the machine's own, because a front only answers.
+  #
+  # Each bridge has a fixed network that no phone is on. All three lie in 198.18.0.0/15, which is
+  # kept for measurements and is no private range. RUSTERISK_LOCAL_NETS never names them.
   phones:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: 198.18.0.0/28
   web:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: 198.18.0.16/28
   server:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 198.18.0.32/28
 
 # All in memory, so that a disk that hangs holds up no call, and each belongs to the one that
 # writes there. The folders with data are no volumes of Docker: they lie below /var/lib/rusterisk,
