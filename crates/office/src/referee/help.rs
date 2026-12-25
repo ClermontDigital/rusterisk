@@ -1,0 +1,513 @@
+//! What holds for each call to emergency services as long as no line can take one.
+//!
+//! Whoever calls hears the sentence or gets a 503, in time. That ends only if somebody hangs up, if
+//! a new call takes the place, after two minutes, or with the engine. Each such call is in the
+//! journal, in an entry of its own or as a number in one. One that signalling has refused leads to
+//! that and to nothing else.
+//!
+//! In `crates/calls`, a test holds the exact rules for who gives way and for which entries wait.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    time::Duration,
+};
+
+use link::Entry;
+use types::{
+    Caller, Cause, Clip, Dialled, Gone, LegId, RecordId, SignalEvent, SignalOrder, SoundEvent,
+    SoundOrder, WayIn,
+    limits::{
+        CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, SENTENCE_HEARD_AFTER,
+        SENTENCE_PROTECTED, SENTENCE_PROTECTED_WITHIN, SENTENCE_READY_WITHIN, SENTENCE_TIME,
+        STRANGER_CALLS,
+    },
+};
+
+use super::{FIRST, foul};
+use crate::message::{Message, Start, tag};
+
+/// So long an `INVITE` can wait for its answer. The two messages that carry the call to the exchange
+/// and the answer back take up to 3 ms each.
+const ANSWER_WITHIN: Duration = SENTENCE_READY_WITHIN.saturating_add(Duration::from_millis(6));
+
+/// A device at its home, the same device anywhere else, or somebody at this address who has not
+/// signed in. These share places.
+type Who = (Caller, bool, Option<IpAddr>);
+
+/// A request of a phone: `Call-ID`, and the number in `CSeq`.
+type Asked = (String, u64);
+
+/// Somebody who has called for help, until that call is over.
+#[derive(Debug)]
+struct Plea {
+    who: Who,
+    address: IpAddr,
+    /// When the exchange has heard of it.
+    since: Duration,
+    /// A voice is of no use to whoever has dialled 106.
+    is_text: bool,
+    /// The phone says only after our offer where it listens.
+    wants_offer: bool,
+    has_place: bool,
+    /// Whether the same caller has heard the sentence a short time before. Then this one may have
+    /// to give way sooner.
+    is_again: bool,
+    plays: bool,
+    is_answered: bool,
+    is_confirmed: bool,
+    /// When the sentence could begin.
+    ready: Option<Duration>,
+    /// Something has to happen by then. `None`: the sentence is heard, or it is the phone's turn.
+    goes_on_by: Option<Duration>,
+    /// Sound cannot use what the phone says, or the phone does not want what sound says.
+    has_failed: bool,
+}
+
+impl Plea {
+    fn is_of_device(&self) -> bool {
+        is_device(&self.who.0)
+    }
+
+    /// Whether somebody else can have the place.
+    fn can_give_way(&self, now: Duration) -> bool {
+        let is_heard = match self.ready {
+            Some(since) => since + SENTENCE_HEARD_AFTER <= now,
+            None => self.since + SENTENCE_PROTECTED <= now,
+        };
+        is_heard || self.is_again
+    }
+}
+
+#[derive(Default)]
+pub struct Help {
+    pleas: BTreeMap<LegId, Plea>,
+    /// Who has just called.
+    newest: Option<Who>,
+    /// Which calls can end for that one.
+    can_go: BTreeSet<LegId>,
+    /// When somebody has called for the last time.
+    last: BTreeMap<Who, Duration>,
+    has_stopped: bool,
+
+    /// What the engine has got from phones and not answered yet, and since when.
+    waits: BTreeMap<Asked, Duration>,
+    answered: BTreeSet<Asked>,
+    /// Each call that got a 200 or a 503.
+    told: BTreeSet<String>,
+
+    /// Calls that have no entry yet.
+    unwritten: BTreeMap<RecordId, (Caller, IpAddr, Dialled)>,
+    in_vain: BTreeSet<RecordId>,
+    /// Devices that have an entry, at home or elsewhere.
+    known: BTreeSet<(Caller, bool)>,
+    /// The first call of a device has to be written at once.
+    first: Option<RecordId>,
+    heard: u32,
+    written: u32,
+
+    fouls: Vec<String>,
+}
+
+impl Help {
+    /// The engine has started again, and still knows who has called before.
+    pub fn begin_anew(&mut self) {
+        *self = Self {
+            known: std::mem::take(&mut self.known),
+            fouls: std::mem::take(&mut self.fouls),
+            ..Self::default()
+        };
+    }
+
+    fn need(&mut self, is_kept: bool, who: &str, what: &str, message: &str) {
+        self.fouls.extend(foul(is_kept, who, what, message));
+    }
+
+    // --- What a phone sees ---
+
+    pub fn engine_gets(&mut self, now: Duration, message: &Message) {
+        let Start::Request { method, uri } = &message.start else {
+            return;
+        };
+        let is_new_call = method == "INVITE" && tag(message.need("To")).is_none();
+        if let Some(asked) = asked(message)
+            && is_new_call
+            && is_for_help(uri)
+            && !self.answered.contains(&asked)
+        {
+            self.waits.entry(asked).or_insert(now);
+        }
+    }
+
+    pub fn engine_sends(&mut self, message: &Message) {
+        let Start::Reply { code, .. } = message.start else {
+            return;
+        };
+        let Some(asked) = asked(message).filter(|_| code >= 200) else {
+            return;
+        };
+        if self.waits.remove(&asked).is_none() {
+            return;
+        }
+        // 401: it has to sign in first. 487: it has hung up.
+        let is_right = [200, 401, 487, 503].contains(&code);
+        let text = message.summary();
+        self.need(is_right, "sip", "no answer for a call for help", &text);
+        if [200, 503].contains(&code) {
+            self.told.insert(asked.0.clone());
+        }
+        self.answered.insert(asked);
+    }
+
+    // --- What the exchange hears ---
+
+    pub fn stops(&mut self) {
+        self.has_stopped = true;
+    }
+
+    pub fn calls_hear(&mut self, now: Duration, event: &SignalEvent) {
+        match event {
+            SignalEvent::Called {
+                leg,
+                record,
+                from,
+                address,
+                is_at_home,
+                dialled,
+                sdp,
+                ..
+            } => {
+                let Some(number) = dialled.emergency() else {
+                    return;
+                };
+                if matches!(from, Caller::Trunk(_)) {
+                    return;
+                }
+                self.asks((record, from, address, dialled), *is_at_home, 1);
+                let plea = Plea {
+                    who: who(from, *address, *is_at_home),
+                    address: *address,
+                    since: now,
+                    is_text: number.to_send() == "106",
+                    wants_offer: sdp.is_none(),
+                    has_place: true,
+                    is_again: false,
+                    plays: false,
+                    is_answered: false,
+                    is_confirmed: false,
+                    ready: None,
+                    goes_on_by: Some(now + SENTENCE_READY_WITHIN),
+                    has_failed: false,
+                };
+                self.comes(now, *leg, plea);
+            }
+            SignalEvent::InVain {
+                record,
+                from,
+                address,
+                is_at_home,
+                dialled,
+                count,
+            } => {
+                self.asks((record, from, address, dialled), *is_at_home, *count);
+                self.in_vain.insert(*record);
+            }
+            SignalEvent::Accepted { leg, id: FIRST, .. } => {
+                if let Some(plea) = self.pleas.get_mut(leg)
+                    && plea.ready.is_none()
+                {
+                    plea.goes_on_by = Some(now + SENTENCE_READY_WITHIN);
+                }
+            }
+            SignalEvent::Rejected { leg, id: FIRST, .. } => {
+                if let Some(plea) = self.pleas.get_mut(leg) {
+                    plea.has_failed = true;
+                }
+            }
+            SignalEvent::Confirmed { leg } => {
+                if let Some(plea) = self.pleas.get_mut(leg) {
+                    plea.is_confirmed = true;
+                }
+            }
+            SignalEvent::Gone { leg, why } => {
+                let Some(plea) = self.pleas.remove(leg) else {
+                    return;
+                };
+                let is_right = match why {
+                    Gone::HungUp | Gone::Cancelled => true,
+                    // It has never said that it got our answer.
+                    Gone::Lost => !plea.is_confirmed,
+                    Gone::Broken => false,
+                };
+                let text = format!("{event:?}");
+                self.need(is_right, "sip", "nobody has hung up", &text);
+            }
+            _ => {}
+        }
+    }
+
+    /// So many calls for help. All that is known of them is about the first one.
+    fn asks(
+        &mut self,
+        (record, from, address, dialled): (&RecordId, &Caller, &IpAddr, &Dialled),
+        is_at_home: bool,
+        count: u32,
+    ) {
+        self.heard += count;
+        let call = (from.clone(), *address, dialled.clone());
+        let is_new = self.unwritten.insert(*record, call).is_none();
+        let text = format!("{record:?}");
+        self.need(is_new, "sip", "two calls for help with one name", &text);
+        // Those who have not signed in are all counted together.
+        if is_device(from) && self.known.insert((from.clone(), is_at_home)) {
+            self.first = Some(*record);
+        }
+    }
+
+    fn comes(&mut self, now: Duration, leg: LegId, mut plea: Plea) {
+        let with_place = || self.pleas.iter().filter(|(_, it)| it.has_place);
+        let own: Vec<_> = with_place()
+            .filter(|(_, it)| it.who == plea.who)
+            .map(|(leg, it)| (it.since, *leg, it.address))
+            .collect();
+        let of_strangers = with_place().filter(|(_, it)| !it.is_of_device());
+        let is_full = with_place().count() >= EMERGENCY_CALLS
+            || !plea.is_of_device() && of_strangers.count() >= STRANGER_CALLS;
+        self.can_go = if own.len() >= most(&plea.who) {
+            // Whoever dials again has given up the call before. Elsewhere there can be several
+            // phones, and each of them has one call before one has two.
+            let from_here = own.iter().filter(|(.., at)| *at == plea.address);
+            let is_second = |(_, leg, at): &&(Duration, LegId, IpAddr)| {
+                own.iter().any(|(_, other, its)| other != leg && its == at)
+            };
+            let oldest = from_here
+                .min()
+                .or_else(|| own.iter().filter(is_second).min());
+            plea.has_place = oldest.is_some();
+            oldest.map(|(_, leg, _)| *leg).into_iter().collect()
+        } else if is_full {
+            with_place()
+                .filter(|(_, it)| plea.is_of_device() || !it.is_of_device())
+                .filter(|(_, it)| it.can_give_way(now))
+                .map(|(leg, _)| *leg)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let before = self.last.insert(plea.who.clone(), now);
+        plea.is_again = before.is_some_and(|at| at + SENTENCE_PROTECTED_WITHIN > now);
+        self.newest = Some(plea.who.clone());
+        self.pleas.insert(leg, plea);
+    }
+
+    pub fn calls_hear_sound(&mut self, now: Duration, event: &SoundEvent) {
+        match event {
+            SoundEvent::Ready { leg } => {
+                if let Some(plea) = self.pleas.get_mut(leg) {
+                    plea.ready.get_or_insert(now);
+                    if plea.is_answered {
+                        plea.goes_on_by = None;
+                    }
+                }
+            }
+            SoundEvent::Failed { leg } | SoundEvent::Unusable { leg, .. } => {
+                if let Some(plea) = self.pleas.get_mut(leg) {
+                    plea.has_failed |= plea.ready.is_none();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // --- What the exchange says ---
+
+    pub fn calls_order(&mut self, now: Duration, order: &SignalOrder) {
+        match order {
+            SignalOrder::Call { record, .. } => {
+                let is_right = !self.in_vain.contains(record);
+                let text = format!("{order:?}");
+                self.need(is_right, "calls", "nobody waits for this call", &text);
+            }
+            SignalOrder::Answer { leg, .. } => {
+                let Some(plea) = self.pleas.get_mut(leg) else {
+                    return;
+                };
+                plea.is_answered = true;
+                plea.goes_on_by = None;
+                let is_right = plea.wants_offer || plea.ready.is_some();
+                let text = format!("{leg:?}");
+                self.need(is_right, "calls", "an answer without the sentence", &text);
+            }
+            SignalOrder::End { leg, why } => {
+                let Some(plea) = self.pleas.remove(leg) else {
+                    return;
+                };
+                let is_right = self.can_end(now, *leg, &plea, *why);
+                let text = format!("{order:?}");
+                self.need(is_right, "calls", "no reason to end this call", &text);
+            }
+            _ => {}
+        }
+    }
+
+    fn can_end(&mut self, now: Duration, leg: LegId, plea: &Plea, why: Cause) -> bool {
+        match why {
+            Cause::NoTrunk => {
+                let is_over = now >= plea.since + SENTENCE_TIME;
+                let is_of_no_use = plea.is_text && !plea.plays;
+                self.has_stopped || is_over || is_of_no_use || plea.has_failed
+            }
+            Cause::Full => {
+                let others = self.pleas.values().filter(|it| it.has_place);
+                let others = others.filter(|it| plea.is_of_device() || !it.is_of_device());
+                let all = match plea.is_of_device() {
+                    true => EMERGENCY_CALLS,
+                    false => STRANGER_CALLS,
+                };
+                !plea.plays && others.count() >= all
+            }
+            // One at most ends for each new call.
+            Cause::MadeRoom => {
+                let is_right = self.can_go.contains(&leg);
+                self.can_go.clear();
+                is_right
+            }
+            _ => false,
+        }
+    }
+
+    pub fn calls_order_sound(&mut self, order: &SoundOrder) {
+        match order {
+            SoundOrder::Play { leg, clips, repeat } => {
+                let Some(plea) = self.pleas.get_mut(leg) else {
+                    return;
+                };
+                plea.plays = true;
+                let is_right = *repeat && *clips == [Clip::NoEmergency];
+                let text = format!("{order:?}");
+                self.need(is_right, "calls", "this is not the sentence", &text);
+            }
+            SoundOrder::Silence { leg } | SoundOrder::Close { leg } => {
+                if let Some(plea) = self.pleas.get_mut(leg) {
+                    plea.plays = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn written(&mut self, entry: &Entry) {
+        let Entry::Emergency {
+            record,
+            by,
+            address,
+            dialled,
+            tried,
+            connected,
+            more,
+            ..
+        } = entry
+        else {
+            return;
+        };
+        self.written += 1 + more;
+        self.first.take_if(|first| first == record);
+        let call = self.unwritten.remove(record);
+        let is_right = call.is_some_and(|call| call == (by.clone(), *address, dialled.clone()));
+        let text = format!("{entry:?}");
+        self.need(
+            is_right,
+            "calls",
+            "nobody has called for help like this",
+            &text,
+        );
+        let has_line = tried.is_some() || *connected;
+        self.need(!has_line, "calls", "there is no line", &text);
+    }
+
+    // --- After each step ---
+
+    pub fn look(&mut self, now: Duration) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for (leg, plea) in &self.pleas {
+            if !plea.plays {
+                wrong.push((*leg, "neither the sentence nor a 503"));
+            } else if plea.goes_on_by.is_some_and(|by| by < now) {
+                wrong.push((*leg, "the sentence has not begun in time"));
+            } else if plea.since + SENTENCE_TIME < now {
+                wrong.push((*leg, "the sentence goes on for more than two minutes"));
+            }
+        }
+        for (leg, what) in wrong {
+            self.need(false, "calls", what, &format!("{leg:?}"));
+            // Once is enough.
+            self.pleas.remove(&leg);
+        }
+
+        self.can_go.clear();
+        if let Some(who) = self.newest.take() {
+            let with_place = || self.pleas.values().filter(|it| it.has_place);
+            let own = with_place().filter(|it| it.who == who).count();
+            let is_right = own <= most(&who) && with_place().count() <= EMERGENCY_CALLS;
+            let text = format!("{who:?}");
+            self.need(is_right, "calls", "nobody has given way", &text);
+        }
+
+        let is_late = |since: Duration| since + ANSWER_WITHIN < now;
+        let late = self.waits.iter().find(|(_, since)| is_late(**since));
+        if let Some(asked) = late.map(|(asked, _)| asked.clone()) {
+            self.waits.remove(&asked);
+            let text = format!("{asked:?}");
+            self.need(false, "sip", "a call for help without an answer", &text);
+            self.answered.insert(asked);
+        }
+
+        if let Some(record) = self.first.take() {
+            let text = format!("{record:?}");
+            self.need(false, "calls", "the first call has no entry", &text);
+        }
+        std::mem::take(&mut self.fouls)
+    }
+
+    /// When everything is over.
+    pub fn left(&self) -> impl Iterator<Item = String> {
+        let (heard, written, told) = (self.heard, self.written, self.told.len());
+        let uncounted = (heard != written)
+            .then(|| format!("{heard} calls for help, and {written} of them are in the journal"));
+        let is_known = usize::try_from(heard).is_ok_and(|heard| told <= heard);
+        let unknown = (!is_known)
+            .then(|| format!("{told} calls for help were answered, and calls know of {heard}"));
+        uncounted.into_iter().chain(unknown)
+    }
+}
+
+fn is_device(caller: &Caller) -> bool {
+    matches!(caller, Caller::Device(_))
+}
+
+fn who(from: &Caller, address: IpAddr, is_at_home: bool) -> Who {
+    let is_alone = matches!(from, Caller::Stranger(WayIn::LocalNetwork));
+    (from.clone(), is_at_home, is_alone.then_some(address))
+}
+
+fn most(who: &Who) -> usize {
+    match is_device(&who.0) {
+        true => EMERGENCY_CALLS_PER_DEVICE,
+        false => CALLS_PER_STRANGER,
+    }
+}
+
+/// `None` if it is about anything but an `INVITE`.
+fn asked(message: &Message) -> Option<Asked> {
+    let (number, method) = message.cseq()?;
+    (method == "INVITE").then(|| (message.need("Call-ID").into(), number))
+}
+
+fn is_for_help(uri: &str) -> bool {
+    let user = uri.strip_prefix("sip:").and_then(|it| it.split('@').next());
+    let dialled = user.and_then(Dialled::parse);
+    uri == "urn:service:sos" || dialled.is_some_and(|it| it.emergency().is_some())
+}
+
+#[cfg(test)]
+mod tests;

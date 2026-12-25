@@ -16,6 +16,9 @@ use types::{
 };
 
 use crate::message::{Message, Start, tag};
+use help::Help;
+
+mod help;
 
 /// So long sip may take in a round. It repeats an `INVITE` for 32 seconds. If that had to wait for
 /// another one until then, it still has 4 more.
@@ -79,6 +82,7 @@ pub struct Referee {
     answered: BTreeMap<String, Option<Duration>>,
     began: BTreeSet<RecordId>,
     ended: BTreeSet<RecordId>,
+    help: Help,
     pub fouls: Vec<String>,
 }
 
@@ -86,8 +90,10 @@ impl Referee {
     /// The engine has started again. Whatever it had before is over, and its legs can have the names
     /// of older ones.
     pub fn begin_anew(&mut self) {
+        self.help.begin_anew();
         *self = Self {
             now: self.now,
+            help: std::mem::take(&mut self.help),
             fouls: std::mem::take(&mut self.fouls),
             ..Self::default()
         };
@@ -103,6 +109,7 @@ impl Referee {
     /// has waited for that long enough. The phone cannot see that, because its `ACK` may be on its
     /// way.
     pub fn engine_sends(&mut self, message: &Message) {
+        self.help.engine_sends(message);
         let (now, call) = (self.now, message.need("Call-ID"));
         let is_invite = message.cseq().is_some_and(|(_, method)| method == "INVITE");
         match &message.start {
@@ -124,6 +131,7 @@ impl Referee {
 
     /// Whoever offers something in the call has the 200 as well, also if its `ACK` got lost.
     pub fn engine_gets(&mut self, message: &Message) {
+        self.help.engine_gets(self.now, message);
         let is_in_call = message.method() == "INVITE" && tag(message.need("To")).is_some();
         if (is_in_call || message.method() == "ACK")
             && let Some(since) = self.answered.get_mut(message.need("Call-ID"))
@@ -230,7 +238,21 @@ impl Referee {
         }
     }
 
+    /// After each step.
+    pub fn look(&mut self) {
+        self.fouls.append(&mut self.help.look(self.now));
+    }
+
+    pub fn calls_stop(&mut self) {
+        self.help.stops();
+    }
+
+    pub fn calls_hear_sound(&mut self, event: &SoundEvent) {
+        self.help.calls_hear_sound(self.now, event);
+    }
+
     pub fn calls_hear(&mut self, event: &SignalEvent) {
+        self.help.calls_hear(self.now, event);
         if let SignalEvent::Gone { leg, .. } | SignalEvent::Refused { leg, .. } = event
             && let Some(it) = self.legs.get_mut(leg)
         {
@@ -244,6 +266,7 @@ impl Referee {
     }
 
     pub fn calls_order(&mut self, order: &SignalOrder) {
+        self.help.calls_order(self.now, order);
         let text = format!("{order:?}");
         match order {
             SignalOrder::Offer { leg, id, .. } => {
@@ -383,6 +406,7 @@ impl Referee {
     }
 
     pub fn calls_order_sound(&mut self, order: &SoundOrder) {
+        self.help.calls_order_sound(order);
         let text = format!("{order:?}");
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "calls", what, &text));
         let legs = match order {
@@ -466,6 +490,7 @@ impl Referee {
     }
 
     pub fn written(&mut self, entry: &Entry) {
+        self.help.written(entry);
         let text = format!("{entry:?}");
         match entry {
             Entry::Began { record, .. } => {
@@ -521,7 +546,12 @@ impl Referee {
         let asked = asked.map(|(leg, it)| format!("sound never made {:?} of {leg:?}", it.asked));
         let calls = self.began.difference(&self.ended);
         let calls = calls.map(|n| format!("the journal has no end for call {n}"));
-        legs.chain(sound).chain(asked).chain(calls).collect()
+        let help = self.help.left();
+        legs.chain(sound)
+            .chain(asked)
+            .chain(calls)
+            .chain(help)
+            .collect()
     }
 }
 
