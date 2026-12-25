@@ -17,11 +17,11 @@ if [ "${1:-}" = breaks ]; then
   broken() {   # WHAT SCRIPT SED
     if [ -n "$whose" ]; then case " $whose " in *" $2 "*) ;; *) return ;; esac; fi
     met=$((met+1)); if [ $(((met - 1) % ${share#*/})) != $((${share%/*} - 1)) ]; then return; fi
-    n=$((n+1)); c=$top/b$n; mkdir -p "$c/real" "$c/machine"; cp "$here/update-server" "$here/back-server" "$here/replace" "$here/compose.yaml" "$here/compose.jq" "$here/example.env" "$c"; cp "$here/real/run.sh" "$c/real"; cp "$here"/machine/* "$c/machine"
+    n=$((n+1)); c=$top/b$n; mkdir -p "$c/real" "$c/machine"; cp "$here/update-server" "$here/back-server" "$here/replace" "$here/compose.yaml" "$here/compose.jq" "$here/example.env" "$c"; cp "$here/real/run.sh" "$c/real"; cp "$here"/machine/* "$c/machine"; cp "$here/GUIDE.md" "$c"
     sed -e "$3" "$here/$2" > "$c/$2"
     if cmp -s "$here/$2" "$c/$2"; then echo "WRONG  nothing was broken: $1"; bad=1; return; fi
     case $2 in   # what is left has to be a script, a YAML file or a list still: a break that is found only because nothing can read the file shows nothing
-      *.yaml) ruby -ryaml -e 'YAML.safe_load(STDIN.read, aliases: true)' < "$c/$2" > /dev/null 2>&1 ;; *.jq) jq -n --arg by file -f "$c/$2" > /dev/null 2>&1 ;; *.json) jq . "$c/$2" > /dev/null 2>&1 ;; *.env|*.conf|*.service) ;; *) "$BASH" -n "$c/$2" ;;
+      *.yaml) ruby -ryaml -e 'YAML.safe_load(STDIN.read, aliases: true)' < "$c/$2" > /dev/null 2>&1 ;; *.jq) jq -n --arg by file -f "$c/$2" > /dev/null 2>&1 ;; *.json) jq . "$c/$2" > /dev/null 2>&1 ;; *.env|*.conf|*.service|*.md) ;; *) "$BASH" -n "$c/$2" ;;
     esac || { echo "WRONG  does not run: $1"; bad=1; return; }
     if first=$(FROM=$c QUICK=1 ONLY=$2 "$BASH" "$here/try.sh"); then echo "WRONG  not noticed: $2: $1"; bad=1
     else echo "noticed  $2: $1   <- $(echo "$first" | sed -n 's/^WRONG *//p' | head -1 | cut -c1-90)"; fi
@@ -225,6 +225,12 @@ if [ "${1:-}" = breaks ]; then
   broken 'a key belongs to root' machine/rusterisk.conf 's/^\(f \/etc\/rusterisk\/smtp-password  *0400\) 10001 10001/\1 root  root /'
   broken 'the folder of the engine belongs to the server' machine/rusterisk.conf 's/^\(d \/var\/lib\/rusterisk\/engine  *0700\) 10002 10002/\1 10001 10001/'
   broken 'Docker ends all containers when it starts again itself' machine/daemon.json 's/true/false/'
+  broken 'the guide does not say that it is not for use yet' GUIDE.md 's/^\*\*NOT FOR USE YET\.\*\* //'
+  broken 'the guide shows another mode for a folder' GUIDE.md 's/^    700 10001 10001 server$/    755 10001 10001 server/'
+  broken 'the guide leaves a folder out of what it shows' GUIDE.md '/^    2750 10005 10004 tls\/phones$/d'
+  broken 'the guide installs a file that is not there' GUIDE.md 's/deploy\/machine\/rusterisk\.conf \/etc/deploy\/machine\/tmpfiles.conf \/etc/'
+  broken 'the guide names a line that .env does not have' GUIDE.md 's/`RUSTERISK_TIMEZONE`/`RUSTERISK_ZONE`/'
+  broken 'the guide counts other lines of .env than it fills' GUIDE.md 's/^It counts the lines that have a value: 15 /It counts the lines that have a value: 14 /'
   # The compose file of an installation: each rule of the list, once.
   y=compose.yaml; engine='/^  engine:$/,/^  phones:$/'; phones='/^  phones:$/,/^  web:$/'; web='/^  web:$/,/^  server:$/'; server='/^  server:$/,/^networks:$/'
   broken 'the compose file does not say that it is not for use yet' $y '1d'
@@ -557,6 +563,14 @@ want 'every folder and every key that the compose file takes from the machine is
 user_of() { sed -n "/^  $1:\$/,/^    user: /s/^    user: \"\\(.*\\):\\(.*\\)\"\$/\\1 \\2/p" "$from/compose.yaml"; }
 want 'the folder of the server, the folder of the engine and the keys belong to the users that the compose file gives these two' "$(conf | awk '$2 == "/var/lib/rusterisk/server" || $2 == "/var/lib/rusterisk/engine" || $1 == "f" { print $4, $5 }' | tr '\n' '|')" "$(user_of server)|$(user_of engine)|$(user_of server)|$(user_of server)|$(user_of server)|$(user_of server)|"
 want 'Docker keeps the containers while it starts again itself' "$(jq -c . "$m/daemon.json" 2>&1)" '{"live-restore":true}'
+# The guide, by its text: what it shows, installs and names is what the files beside it have.
+g=$from/GUIDE.md
+want 'the guide says in its first lines that it is not for use yet' "$(sed -n 3p "$g" | cut -c1-20)" '**NOT FOR USE YET.**'
+want 'the folders and keys that it shows have the owners and modes of the file for tmpfiles' "$(grep -E '^    [0-9]{3,4} [0-9]+ [0-9]+ ' "$g" | sed 's/^    //' | sort | tr '\n' '|')" "$(conf | awk '{ sub(/^0/, "", $3); gsub(/root/, "0"); p = $2; if (p == "/var/lib/rusterisk") p = "."; sub(/^\/var\/lib\/rusterisk\//, "", p); print $3, $4, $5, p }' | sort | tr '\n' '|')"
+want 'every file that it installs is beside it' "$(grep -o 'deploy/[a-z][a-z./-]*' "$g" | sed 's/[.]$//' | sort -u | while read -r it; do [ -e "$from/${it#deploy/}" ] || echo "$it"; done)" ''
+want 'every line of .env that it names is in the example' "$(grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE|COMPOSE_FILE)`' "$g" | tr -d '`' | sort -u | while read -r it; do grep -q "^$it=" "$from/example.env" || echo "$it"; done)" ''
+want 'the lines of .env that have a value after it are as many as it says' "$(( $(sed -n '/^### 5.2 /,/^### 5.3 /p' "$g" | grep -E '^\| `' | grep -vE '\| (Nothing\.|Leave it as it is)' | grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE)`' | sort -u | grep -c .) + $(grep -c '^[A-Z_]*=.' "$from/example.env") ))" "$(sed -n 's/^It counts the lines that have a value: \([0-9]*\) .*/\1/p' "$g")"
+want 'it starts no service together with another, and takes the lock of the scripts for each start' "$(grep -c 'docker compose up' "$g") $(grep 'docker compose up' "$g" | grep -vcE 'flock /etc/rusterisk docker compose up -d --no-deps [a-z]+')" "$(grep -c 'docker compose up' "$g") 0"
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then
