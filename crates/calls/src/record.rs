@@ -1,9 +1,9 @@
 //! What the journal is told about a call.
 
-use std::{net::IpAddr, time::Duration};
+use std::time::Duration;
 
 use link::{Entry, Party, Tried};
-use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, Timestamp, TrunkId};
+use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, Timestamp, TrunkId, Where};
 
 pub use crowd::{Crowd, Whose};
 
@@ -104,7 +104,7 @@ pub struct Attempt {
     pub heard: Duration,
     pub record: RecordId,
     pub by: Caller,
-    pub address: IpAddr,
+    pub address: Where,
     pub dialled: Dialled,
     pub office: Option<OfficeId>,
     pub tried: Option<Tried>,
@@ -120,7 +120,7 @@ impl Attempt {
         now: Duration,
         record: RecordId,
         by: Caller,
-        address: IpAddr,
+        address: Where,
         dialled: Dialled,
     ) -> Self {
         Self {

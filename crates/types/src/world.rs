@@ -131,6 +131,83 @@ impl<'de> Deserialize<'de> for Net {
     }
 }
 
+/// From where somebody talks to us, and by which way. An address is only as good as that way: on a
+/// local network it says in which office somebody is. Whoever comes through the front can be
+/// anywhere, so there it says nothing, also if it looks like one of an office. It is for showing
+/// and for counting then, and `Site::office_at` finds no office for it.
+///
+/// So nothing makes one of these from an address alone:
+///
+/// ```
+/// fn whence(address: std::net::IpAddr) -> types::Where {
+///     types::Where::Front(address)
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn whence(address: std::net::IpAddr) -> types::Where {
+///     address.into()
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
+pub enum Where {
+    /// Over UDP, to a socket of the engine.
+    Direct(IpAddr),
+    /// Over TLS, through the front, which says the address.
+    Front(IpAddr),
+}
+
+impl Where {
+    /// For showing and counting. Whoever looks for an office needs all of it.
+    pub fn ip(self) -> IpAddr {
+        match self {
+            Self::Direct(address) | Self::Front(address) => address,
+        }
+    }
+
+    /// Whether what goes this way is encrypted.
+    pub fn is_encrypted(self) -> bool {
+        matches!(self, Self::Front(_))
+    }
+
+    /// An IPv4 address as what it is, also when it is written as an IPv6 one.
+    pub fn to_canonical(self) -> Self {
+        match self {
+            Self::Direct(address) => Self::Direct(address.to_canonical()),
+            Self::Front(address) => Self::Front(address.to_canonical()),
+        }
+    }
+}
+
+/// A `Where` as it stands in messages, in the journal and on the disk, with `serde(flatten)` in
+/// whatever has it. At first there was only the address.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "Where")]
+struct Written {
+    address: IpAddr,
+    #[serde(default)]
+    encrypted: bool,
+}
+
+impl From<Written> for Where {
+    fn from(written: Written) -> Self {
+        match written.encrypted {
+            true => Self::Front(written.address),
+            false => Self::Direct(written.address),
+        }
+    }
+}
+
+impl From<Where> for Written {
+    fn from(place: Where) -> Self {
+        Self {
+            address: place.ip(),
+            encrypted: place.is_encrypted(),
+        }
+    }
+}
+
 /// What a phone says about its sound. Nobody but `crates/sound` looks into it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Sdp(Box<str>);
@@ -164,6 +241,56 @@ mod tests {
 
     fn contains(network: &str, address: &str) -> bool {
         net(network).contains(address.parse().unwrap())
+    }
+
+    #[test]
+    fn where_somebody_is_stands_beside_other_things_and_the_older_form_is_direct() {
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Around {
+            before: u8,
+            #[serde(flatten)]
+            address: Where,
+            after: u8,
+        }
+        let around = |address| Around {
+            before: 1,
+            address,
+            after: 2,
+        };
+        let address = "192.168.1.20".parse().unwrap();
+        let read = |json: &str| serde_json::from_str::<Around>(json);
+        for (place, encrypted) in [
+            (Where::Direct(address), "false"),
+            (Where::Front(address), "true"),
+        ] {
+            let json = format!(
+                r#"{{"before":1,"address":"192.168.1.20","encrypted":{encrypted},"after":2}}"#
+            );
+            assert_eq!(serde_json::to_string(&around(place)).unwrap(), json);
+            assert_eq!(read(&json).unwrap(), around(place));
+        }
+        let older = r#"{"before":1,"address":"192.168.1.20","after":2,"later":[1]}"#;
+        assert_eq!(read(older).unwrap(), around(Where::Direct(address)));
+        for wrong in [
+            r#"{"before":1,"encrypted":true,"after":2}"#,
+            r#"{"before":1,"address":"192.168.1.20","encrypted":null,"after":2}"#,
+            r#"{"before":1,"address":"192.168.1.20","encrypted":1,"after":2}"#,
+            r#"{"before":1,"address":"office","encrypted":false,"after":2}"#,
+        ] {
+            assert!(read(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_same_address_by_two_ways_is_not_the_same_place() {
+        let [address, mapped] =
+            ["192.168.1.20", "::ffff:192.168.1.20"].map(|it| it.parse().unwrap());
+        let (direct, front) = (Where::Direct(address), Where::Front(address));
+        assert_ne!(direct, front);
+        assert_eq!(direct.ip(), front.ip());
+        assert!(front.is_encrypted() && !direct.is_encrypted());
+        assert_eq!(Where::Direct(mapped).to_canonical(), direct);
+        assert_eq!(Where::Front(mapped).to_canonical(), front);
     }
 
     #[test]
