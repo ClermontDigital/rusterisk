@@ -35,7 +35,7 @@ npm run dev      # http://localhost:5173, with the server at http://localhost:80
 
 ## In a real browser
 
-The job "Pages in a real browser" in `.github/workflows/test.yml` opens the built pages in Chrome, with the real server and the real call engine. `browser/pages.mjs` sets up an account, signs out and in, adds phones, copies a password, pairs a mobile phone, stops the engine and the server, shuts the pages as an update on trial does, opens a link from an email, and looks at every page 360 wide, in light and in dark. It also fails when the browser complains about anything, such as something that the policy blocks, and when a page puts anything into the browser's storage. Pictures of the pages are kept with each run, for somebody to look at.
+The job "Pages in a real browser" in `.github/workflows/test.yml` opens the built pages in Chrome, with the real server and the real call engine. `browser/pages.mjs` sets up an account, signs out and in, adds phones, copies a password, pairs a mobile phone, stops the engine and the server, shuts the pages as an update on trial does, opens a link from an email, and looks at every page 360 wide, in light and in dark. At the end it signs out while a password is shown. It also fails when the browser complains about anything, such as something that the policy blocks, and when a page puts anything into the browser's storage. Pictures of the pages are kept with each run, for somebody to look at.
 
 Playwright drives the browser. It is in `browser/` with a lock of its own, so that the pages do not depend on it, and it downloads no browser.
 
