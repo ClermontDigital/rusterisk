@@ -91,7 +91,8 @@ pub struct Way {
     since: Duration,
     came: u8,
     /// Where they came from until the phone named another port. It goes on sending from there until
-    /// it has our answer, so these packets are heard but do not say where it is.
+    /// it has our answer, so these packets are heard but do not say where it is. The same if the
+    /// address that a line names does not count.
     left: Option<SocketAddr>,
 }
 
@@ -101,7 +102,8 @@ impl Way {
     pub fn begin(&mut self, named: Option<SocketAddr>) {
         let port = |place: SocketAddr| place.port();
         let has_moved = self.named.is_some() && self.named.map(port) != named.map(port);
-        let left = self.found.or(self.named).filter(|_| has_moved);
+        let left = self.found().or(self.named);
+        let left = left.filter(|_| has_moved || named.is_none());
         *self = Self {
             named,
             left,
@@ -109,9 +111,11 @@ impl Way {
         };
     }
 
-    /// `None` as long as nothing has come in this round.
+    /// `None` as long as nothing has come in this round. But if nobody knows where a line is now,
+    /// this is where it was before.
     pub fn found(&self) -> Option<SocketAddr> {
-        self.found
+        let before = || self.left.filter(|_| self.named.is_none());
+        self.found.or_else(before)
     }
 
     /// Whether a packet from there is one of the phone.

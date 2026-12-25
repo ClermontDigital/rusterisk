@@ -1,6 +1,6 @@
 //! The sound of a call to a line.
 
-use types::limits::SILENCE_BEFORE_SENTENCE;
+use types::limits::{QUIET_BEFORE_ASKING, SILENCE_BEFORE_SENTENCE};
 
 use super::{clips::in_a_row, *};
 use crate::clip::{bytes, recording, silence};
@@ -18,6 +18,28 @@ const LINE_AT: &str = "203.0.113.5:9000";
 /// Not in it.
 const ELSEWHERE_IP: &str = "192.0.2.7";
 const ELSEWHERE_AT: &str = "192.0.2.7:9000";
+/// Where we never send anything only because a line says so: this machine, the office, and what is
+/// not on the internet.
+const NEVER: [&str; 18] = [
+    OFFICE,
+    PUBLIC,
+    B_IP,
+    "10.1.2.3",
+    "172.16.1.2",
+    "127.0.0.1",
+    "169.254.169.254",
+    "100.64.0.1",
+    "192.0.0.1",
+    "198.18.0.1",
+    "224.0.0.1",
+    "255.255.255.255",
+    "::1",
+    "fe80::1",
+    "fd00::1",
+    "2001::1",
+    "2002:cb00:7105::1",
+    "::ffff:10.1.2.3",
+];
 
 /// A phone that calls a line.
 struct Outside {
@@ -52,6 +74,30 @@ impl Outside {
         let (leg, id) = (B, OURS);
         let events = self.bench.order(take_answer(leg, id, sdp));
         assert_eq!(events, [SoundEvent::Agreed { leg, id }]);
+    }
+
+    /// What it answers cannot.
+    fn answers_in_vain(&mut self, sdp: &str, why: Unusable) {
+        let events = self.bench.order(take_answer(B, OURS, sdp));
+        assert_eq!(events, unusable(B, OURS, why), "{sdp}");
+    }
+
+    /// The line changes something in the middle of the call, in its offer with this number.
+    fn changes(&mut self, n: u32, sdp: &str) {
+        assert_eq!(self.bench.order(take_offer(B, their(n), sdp)), []);
+        self.bench.ours(B, their(n), Some(A));
+    }
+
+    /// Where something for the line goes by itself in this time, also reports.
+    fn by_itself(&mut self, time: Duration) -> Vec<String> {
+        self.bench.now += time;
+        let now = self.bench.now();
+        self.bench.sound.due(now, &mut self.bench.out);
+        // Meanwhile it also says who is quiet.
+        self.bench.out.events.clear();
+        let mut packets = std::mem::take(&mut self.bench.out.packets);
+        packets.retain(|(port, ..)| [10002, 10003].contains(port));
+        packets.iter().map(|(_, to, _)| to.to_string()).collect()
     }
 
     /// The line answers, and wants its sound at port 9000 of this address.
@@ -132,18 +178,27 @@ fn a_line_is_heard_from_its_networks_and_nowhere_else() {
     }
 }
 
-/// The list of an ordinary line has to be right. Until sound comes from there, nobody knows where
-/// it should go.
+/// The list of an ordinary line has to be right.
 #[test]
 fn an_address_outside_of_its_networks_gets_no_sound() {
-    let mut call = Outside::new(false, ELSEWHERE_IP);
-    assert_eq!(call.to(), None);
-    assert_eq!(call.bench.listen(SECOND), []);
+    let (mut call, _) = Outside::begun(false, false, Some(PUBLIC));
+    call.answers_in_vain(&sdp(ELSEWHERE_IP, 9000, "8"), Unusable::Malformed);
     assert!(!call.is_heard(ELSEWHERE_AT));
-    assert!(call.is_heard(LINE_AT));
+    call.answers(&sdp(LINE_IP, 9000, "8"));
+    call.bench.make_answer(A, B);
+
+    // If it moves there later, the sound goes to where it was, until some comes from another place
+    // that counts.
+    call.changes(0, &sdp(ELSEWHERE_IP, 9000, "8"));
     let heard = call.bench.listen(SECOND);
     assert!(!heard.is_empty() && heard.iter().all(|it| it.to == LINE_AT));
     assert_eq!(call.to().unwrap(), LINE_AT);
+    assert!(!call.is_heard(ELSEWHERE_AT));
+    assert!(call.is_heard(LINE_AT));
+    assert_eq!(call.to().unwrap(), LINE_AT);
+    let other = "203.0.113.6:9002";
+    assert!(call.is_heard(other));
+    assert_eq!(call.to().unwrap(), other);
 }
 
 #[test]
@@ -161,36 +216,41 @@ fn in_a_call_for_help_the_address_that_a_line_names_counts_as_well() {
 }
 
 /// Whoever answers a call must not be able to aim our sound at somebody else in the office, or at
-/// this machine.
+/// this machine. And a line that hears nobody is no help, so the call goes on to the next one.
 #[test]
-fn some_addresses_get_no_sound_whoever_names_them() {
-    for address in [
-        OFFICE,
-        PUBLIC,
-        B_IP,
-        "10.1.2.3",
-        "172.16.1.2",
-        "127.0.0.1",
-        "169.254.169.254",
-        "100.64.0.1",
-        "224.0.0.1",
-        "255.255.255.255",
-        "::1",
-        "fe80::1",
-        "fd00::1",
-        "::ffff:10.1.2.3",
-    ] {
-        let mut call = Outside::new(true, address);
-        assert_eq!(call.to(), None, "{address}");
+fn an_answer_that_names_no_place_for_sound_is_of_no_use() {
+    for is_emergency in [false, true] {
+        for address in NEVER.into_iter().chain(["0.0.0.0", "sound.example"]) {
+            let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
+            call.answers_in_vain(&sdp(address, 9000, "8"), Unusable::Malformed);
+            assert_eq!(call.to(), None, "{address}");
+            if let Ok(address) = address.parse() {
+                let there = SocketAddr::new(address, 9000).to_string();
+                assert!(!call.is_heard(&there), "{address}");
+            }
+            assert_eq!(call.by_itself(SECOND * 20), [""; 0], "{address}");
+        }
+        let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
+        let nowhere = sdp(LINE_IP, 9000, "8").replace("c=IN IP4 203.0.113.5\r\n", "");
+        call.answers_in_vain(&nowhere, Unusable::Malformed);
+        call.answers_in_vain(&sdp(LINE_IP, 0, "8"), Unusable::NoCommonCodec);
+        assert_eq!(call.to(), None);
+    }
+}
+
+/// It could also name one of these later. Then its sound stays where it is.
+#[test]
+fn a_line_that_moves_to_such_an_address_gets_no_sound_there() {
+    let mut call = Outside::new(true, LINE_IP);
+    for (n, address) in (0..).zip(NEVER) {
+        call.changes(n, &sdp(address, 9000, "8"));
+        assert_eq!(call.to().as_deref(), Some(LINE_AT), "{address}");
         let there = SocketAddr::new(ip(address), 9000).to_string();
         assert!(!call.is_heard(&there), "{address}");
-        // No report goes there either.
-        call.bench.now += Duration::from_secs(10);
-        let now = call.bench.now();
-        call.bench.sound.due(now, &mut call.bench.out);
-        let reports = std::mem::take(&mut call.bench.out.packets);
-        assert!(reports.iter().all(|(port, ..)| *port == 10001), "{address}");
-        // The call is not lost.
+        let mut by_itself = call.by_itself(SECOND * 20);
+        by_itself.sort();
+        by_itself.dedup();
+        assert_eq!(by_itself, [LINE_AT, "203.0.113.5:9001"], "{address}");
         assert!(call.is_heard(LINE_AT), "{address}");
         assert_eq!(call.to().as_deref(), Some(LINE_AT), "{address}");
     }
@@ -225,23 +285,56 @@ fn each_answer_of_a_line_can_be_used_or_not() {
             (useless.as_str(), Unusable::NoCommonCodec),
             ("hello", Unusable::Malformed),
         ] {
-            let events = call.bench.order(take_answer(B, OURS, answer));
-            assert_eq!(events, unusable(B, OURS, why));
+            call.answers_in_vain(answer, why);
             assert_eq!(call.to().unwrap(), "203.0.113.6:9002");
         }
         // It can still say it better.
         call.answers(&sdp(LINE_IP, 9000, "8"));
         assert_eq!(call.to().unwrap(), LINE_AT);
-
-        // Without anything before it, the round is over.
-        let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
-        let events = call.bench.order(take_answer(B, OURS, &useless));
-        assert_eq!(events, unusable(B, OURS, Unusable::NoCommonCodec));
-        let events = call
-            .bench
-            .order(take_answer(B, OURS, &sdp(LINE_IP, 9000, "8")));
-        assert_eq!(events, [SoundEvent::Failed { leg: B }]);
     }
+}
+
+/// Whoever has answered must not lose the call because of what the line said before that.
+#[test]
+fn our_offer_to_a_line_stays_open_until_an_answer_can_be_used() {
+    let (codec, malformed) = (Unusable::NoCommonCodec, Unusable::Malformed);
+    let useless = [
+        (sdp(LINE_IP, 9000, "18"), codec),
+        (sdp(LINE_IP, 0, "8"), codec),
+        (sdp("10.1.2.3", 9000, "8"), malformed),
+        ("hello".to_owned(), malformed),
+    ];
+    for is_emergency in [false, true] {
+        for (first, why) in &useless {
+            let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
+            for (again, why_again) in [(first, why), (&useless[0].0, &codec)] {
+                call.answers_in_vain(again, *why_again);
+                // Nobody is connected with that, but a tone of the line can be heard.
+                assert_eq!(call.to(), None);
+                assert_eq!(call.bench.listen(SECOND), []);
+                assert!(call.is_heard(LINE_AT));
+            }
+            call.answers(&sdp("203.0.113.6", 9002, "8"));
+            assert_eq!(call.to().unwrap(), "203.0.113.6:9002");
+        }
+        // Later nothing waits for a better answer. What was agreed holds, and the next round can
+        // begin at once.
+        let mut call = Outside::new(is_emergency, LINE_IP);
+        for n in 1..4 {
+            let (leg, id) = (B, our(n));
+            call.bench.ours(leg, id, None);
+            let (useless, why) = &useless[n as usize];
+            let events = call.bench.order(take_answer(leg, id, useless));
+            assert_eq!(events, unusable(leg, id, *why));
+            assert_eq!(call.to().unwrap(), LINE_AT);
+        }
+    }
+    // The exchange can also take the offer back.
+    let (mut call, _) = Outside::begun(true, false, Some(PUBLIC));
+    call.answers_in_vain(&useless[0].0, codec);
+    let (leg, id) = (B, OURS);
+    assert_eq!(call.bench.order(SoundOrder::Withdraw { leg, id }), []);
+    call.bench.ours(leg, our(1), Some(A));
 }
 
 /// Later both sides can change something as well.
@@ -327,16 +420,11 @@ fn a_line_gets_reports_before_the_phone_has_said_anything() {
 
 /// Whoever answers a call to 000 must not think that nobody is there any more.
 #[test]
-fn in_a_call_for_help_a_line_never_hears_nothing() {
+fn in_a_call_for_help_a_line_never_hears_nothing_for_long() {
     let mut call = Outside::new(true, LINE_IP);
-    // No phone sends fewer packets than this.
     let mut last = call.says();
-    for _ in 0..20 {
-        assert_eq!(call.bench.listen(GAP / 2), []);
-        last = call.says();
-    }
     // It says nothing for a while, such as with silence left out.
-    for time in [SECOND, SECOND * 3, GAP + PACKET] {
+    for time in [SECOND, SECOND * 2, GAP + PACKET] {
         assert_eq!(call.bench.listen(GAP), []);
         let heard = call.bench.listen(time);
         assert_eq!(heard.len() as u128, time.as_millis() / PACKET.as_millis());
@@ -353,17 +441,30 @@ fn in_a_call_for_help_a_line_never_hears_nothing() {
     call.bench.ours(A, their(1), Some(B));
     assert_eq!(call.bench.listen(GAP), []);
     after_a_pause(&call.bench.listen(SECOND), &last, GAP);
+    // That is no sign of life of the phone.
+    call.bench.listen(QUIET_BEFORE_ASKING);
+    let mut events = call.bench.out.events.iter();
+    assert!(events.any(|event| matches!(event, SoundEvent::Quiet { leg, .. } if *leg == A)));
 }
 
 #[test]
 fn a_line_that_holds_a_call_for_help_hears_nothing() {
     let mut call = Outside::new(true, LINE_IP);
     for (n, more, hears) in [(0, "a=sendonly\r\n", false), (1, "", true)] {
-        let offer = sdp(LINE_IP, 9000, "8") + more;
-        assert_eq!(call.bench.order(take_offer(B, their(n), &offer)), []);
-        call.bench.ours(B, their(n), Some(A));
-        let heard = call.bench.listen(SECOND);
+        call.changes(n, &(sdp(LINE_IP, 9000, "8") + more));
+        let heard = call.bench.listen(SECOND * 2);
         assert_eq!(!heard.is_empty(), hears, "{more}");
+    }
+    // The old way to say it, in its answer to us.
+    for (n, address, hears) in [(1, "0.0.0.0", false), (2, LINE_IP, true)] {
+        let (leg, id) = (B, our(n));
+        call.bench.ours(leg, id, None);
+        let events = call
+            .bench
+            .order(take_answer(leg, id, &sdp(address, 9000, "8")));
+        let agreed = SoundEvent::Agreed { leg, id };
+        assert_eq!(events, [agreed, direction(leg, true, hears)]);
+        assert_eq!(!call.bench.listen(SECOND * 2).is_empty(), hears);
     }
 }
 
@@ -385,7 +486,7 @@ fn a_clip_comes_before_silence() {
     assert!(ringing.starts_with(heard));
 
     assert_eq!(call.bench.order(SoundOrder::Silence { leg }), []);
-    let heard = in_a_row(&call.bench.listen(SECOND));
-    assert!(heard.len() >= bytes(SECOND - GAP));
+    let heard = in_a_row(&call.bench.listen(GAP + SECOND));
+    assert!(heard.len() >= bytes(SECOND));
     assert!(heard.iter().all(|byte| *byte == 0xd5));
 }
