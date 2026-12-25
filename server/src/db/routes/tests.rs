@@ -396,14 +396,12 @@ async fn what_changes_the_way_of_such_a_call_is_told() {
     let order = |lines: &[TrunkId]| Change::OrderLines(lines.to_vec());
     let changed = make(&db, &order(&[other, line])).await.unwrap();
     assert_eq!(touched(&changed), (vec![], vec![]));
-    let changed = make(
-        &db,
-        &Change::SetRoute {
-            line: other,
-            callback: number("101"),
-        },
-    );
-    assert_eq!(touched(&changed.await.unwrap()), (vec!["Other"], vec![]));
+    let route = Change::SetRoute {
+        line: other,
+        callback: number("101"),
+    };
+    let changed = make(&db, &route).await.unwrap();
+    assert_eq!(touched(&changed), (vec!["Other"], vec![]));
     let changed = make(&db, &order(&[line, other])).await.unwrap();
     let both = vec!["Reception", "Other"];
     assert_eq!(touched(&changed), (both, vec![]));
