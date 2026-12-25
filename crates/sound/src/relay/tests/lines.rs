@@ -355,6 +355,29 @@ fn an_answer_of_a_line_is_agreed_in_each_round_and_one_of_a_phone_in_none() {
     assert_eq!(call.bench.order(take_answer(A, our(0), &phone)), []);
 }
 
+/// Then the phone sends its tones as sound, and the line hears them like that. It is asked for this
+/// once, and not as long as the line only holds the call.
+#[test]
+fn a_phone_gives_up_its_keys_when_the_line_goes_on_without_them() {
+    let mut call = Outside::new(true, LINE_IP);
+    let hold = "a=sendonly\r\n";
+    for (n, more, is_asked) in [(0, hold, false), (1, "", true), (2, "", false)] {
+        let offer = sdp(LINE_IP, 9000, "8") + more;
+        assert_eq!(call.bench.order(take_offer(B, their(n), &offer)), []);
+        let (leg, id) = (A, our(n));
+        if is_asked {
+            let offer = call.bench.ours(leg, id, Some(B));
+            assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 8 0");
+            let answer = take_answer(leg, id, &sdp(A_IP, 5004, "8 101"));
+            assert_eq!(call.bench.order(answer), []);
+        } else {
+            let events = call.bench.order(make(leg, id, Some(B)));
+            assert_eq!(events, [SoundEvent::NoNews { leg, id }]);
+        }
+        call.bench.ours(B, their(n), Some(A));
+    }
+}
+
 /// Of what is sent to the line. The first one comes after a pause of this length.
 fn after_a_pause(heard: &[Heard], last: &Heard, pause: Duration) {
     let first = &heard[0];

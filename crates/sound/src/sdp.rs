@@ -116,15 +116,15 @@ impl Formats {
         self.0.retain(|(_, codec)| other.has(*codec));
     }
 
-    /// Whether `other` can hear all sound in these. Keys do not count: a phone that takes none has
-    /// said so, and then they go to nobody.
+    /// Whether `other` can hear all sound in these, in any order and with any numbers. Keys do not
+    /// count here.
     pub fn are_heard_by(&self, other: &Self) -> bool {
         self.sounds().all(|(_, codec)| other.hears(codec))
     }
 
-    /// Whether `other` can hear all of them, also keys, in any order and with any numbers.
-    pub fn is_in(&self, other: &Self) -> bool {
-        self.codecs().all(|codec| other.hears(codec))
+    pub fn without_keys(mut self) -> Self {
+        self.0.retain(|(_, codec)| codec.is_sound());
+        self
     }
 
     pub fn has_sound(&self) -> bool {
@@ -138,8 +138,8 @@ impl Formats {
     /// Both kinds of G.711, first the one that `like` begins with, because nobody has to exchange
     /// that. Everything else only if `like` can do it as well.
     ///
-    /// A phone keeps the keys that it has `agreed` on, also while `like` leaves them out. Some phones
-    /// do that only as long as they hold the call.
+    /// A phone keeps the keys that it has `agreed` on, also if `like` leaves them out. Some phones do
+    /// that only as long as they hold the call. When it is over, `agreed` is `None`.
     pub fn to_offer(like: Option<&Self>, agreed: Option<&Self>) -> Self {
         let keeps = |codec: Codec| !codec.is_sound() && agreed.is_some_and(|it| it.has(codec));
         let sounds = like.into_iter().flat_map(Self::sounds);
@@ -161,7 +161,8 @@ impl Formats {
     ///
     /// Phones send the first one. `like` decides about the order, because that phone has probably
     /// begun with its own first one. `before` is what this phone has agreed on already. Its sound
-    /// stays first if it can, and its keys stay as in `to_offer`.
+    /// stays first if it can, and its keys stay as in `to_offer`. If they should not, `before` has
+    /// none.
     pub fn to_answer(offered: &Self, like: Option<&Self>, before: Option<&Self>) -> Option<Self> {
         let like = like.unwrap_or(offered);
         let sounds = before.into_iter().chain([like]).flat_map(Self::sounds);
