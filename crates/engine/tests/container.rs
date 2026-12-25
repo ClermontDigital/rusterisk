@@ -410,7 +410,8 @@ fn engine_in(network: &Network, name: String, site: &Site, settings: &[&str]) ->
 /// Linux looks for an address that nobody has for about three seconds, and what is for it waits as
 /// long. All that waits may take only half of the room, however many such addresses there are, and
 /// also if phones were signed in there. Whoever is really there calls for help, and hears something
-/// at once: first one that is not signed in and has a challenge from before, then a phone that is.
+/// at once: first two that are not signed in and have a challenge from before, then a phone that
+/// is.
 fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
     let network = Network::new(container);
     // As many that Linux keeps more for them than the whole buffer, if nothing limits that: at most
@@ -447,15 +448,17 @@ fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
     let had_no_room = |before| assert!(looks() > before, "there was always room for everybody");
     let made_up: Vec<String> = (1..=100).map(|n: u8| there(&n.to_string())).collect();
 
-    // No phone has signed in here yet, so the engine knows the address only by an open call.
-    let mut stranger = Phone::at(gateway, "102", port);
-    let challenges = [(); 5].map(|()| stranger.challenge("000"));
+    // No phone has signed in here yet, so the engine knows the address only by an open call. The
+    // first one has no password of ours at all.
+    let mut strangers = ["999", "102"].map(|number| Phone::at(gateway, number, port));
+    let challenges = [0, 1, 0, 1, 0].map(|who: usize| (who, strangers[who].challenge("000")));
     let before = looks();
     let everybody = crowd("100", &made_up);
     // The engine repeats this answer after half a second, and only the first one counts.
     let at_once = Duration::from_millis(400);
-    stranger.waits(at_once);
-    for (n, challenge) in challenges.iter().enumerate() {
+    for (n, (who, challenge)) in challenges.iter().enumerate() {
+        let stranger = &mut strangers[*who];
+        stranger.waits(at_once);
         let start = Instant::now();
         let call = stranger.call_with("000", challenge);
         let refused = stranger.expect("SIP/2.0 503");
