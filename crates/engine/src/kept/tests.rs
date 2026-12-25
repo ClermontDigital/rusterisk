@@ -17,6 +17,7 @@ use crate::{
 
 const CURRENT: &str = "sites/1/current.json";
 const PREVIOUS: &str = "sites/1/previous.json";
+const EMERGENCY: &str = "sites/1/emergency.json";
 const DAY: u64 = 24 * 60 * 60;
 
 fn at(seconds: u64) -> Duration {
