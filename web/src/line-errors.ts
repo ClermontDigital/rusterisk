@@ -2,6 +2,7 @@
 // for lines, so that nobody else has to wait for them.
 
 import type { ApiError } from "./api.ts";
+import { apart } from "./extensions.ts";
 import { shownNumber } from "./our-numbers.ts";
 import { sentenceList } from "./sentence.ts";
 
@@ -94,6 +95,12 @@ export function explainLines({ code, details }: ApiError): string | null {
       "the first one. It can also be only its last digits."
     );
   }
+  if (details.field === "shows") {
+    return (
+      "People who are called cannot see this number. Somebody may have changed or removed it " +
+      "meanwhile. Choose another one, or load the page again."
+    );
+  }
   if (code === "number_not_found") return `${value} is not there any more. Load the page again.`;
   switch (`${code} ${details.field}`) {
     case "invalid_number numbers.number":
@@ -109,6 +116,16 @@ export function explainLines({ code, details }: ApiError): string | null {
       "for that line first."
     );
   }
+  const showing = code === "in_use" ? whoShowsIt(details.used_by) : [];
+  if (showing.length > 0) {
+    const more =
+      typeof details.more === "number" && details.more > 0 ? [`${details.more} more`] : [];
+    return (
+      `Nothing was changed. People who are called by ${sentenceList([...showing, ...more])} see a ` +
+      "number that nobody could see after this. Choose another one on the page of that extension " +
+      "first."
+    );
+  }
   if (code === "breaks_rule" && String(details.rule).startsWith("Messages can only go")) {
     return (
       "This extension takes no messages, so calls cannot go straight to its voicemail. Switch " +
@@ -116,6 +133,11 @@ export function explainLines({ code, details }: ApiError): string | null {
     );
   }
   return TEXTS[`${code} ${details.field}`] ?? TEXTS[code] ?? null;
+}
+
+function whoShowsIt(uses: unknown): string[] {
+  const all = Array.isArray(uses) ? uses.filter((use) => use?.why === "shown") : [];
+  return all.map(({ id, name }) => `${id} ${apart(String(name))}`);
 }
 
 function isMainNumber(uses: unknown): boolean {

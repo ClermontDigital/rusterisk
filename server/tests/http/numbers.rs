@@ -39,6 +39,7 @@ async fn numbers_are_added_changed_and_removed() {
         let is_main = number == "+61755501234";
         json!({
             "number": number, "name": name, "line": line, "is_main": is_main, "target": target,
+            "shown_by": [],
         })
     };
     let main = is("+61755501234", Value::Null, to("101"));
@@ -333,5 +334,146 @@ async fn whoever_looks_after_the_site_reads_of_a_number() {
         for part in parts {
             assert!(text.contains(part), "{part:?} is not in {text}");
         }
+    }
+}
+
+/// What people see whom an extension calls, and for how long it can call them.
+#[tokio::test]
+async fn an_extension_calls_outside_as_somebody_has_said() {
+    let (test, mut alice, line) = with_a_line().await;
+    let path = "/api/v1/extensions/101/outside";
+    let repairs = "+61755501235";
+    let numbers = json!([
+        new("07 5550 1235", to("101")),
+        new("1300 975 707", to("101"))
+    ]);
+    let add = json!({"line": line, "numbers": numbers});
+    confirmed(&test, &mut alice, "POST", NUMBERS, &add).await;
+    let of = |shows: Value, minutes: Value| json!({"shows": shows, "minutes_a_day": minutes});
+    let now = async |alice: &mut Person| {
+        let list = alice.call(&test, "GET", "/api/v1/extensions", Value::Null);
+        let list = list.await.json();
+        let told = [0, 1].map(|n| of(list[n]["shows"].clone(), list[n]["minutes_a_day"].clone()));
+        told.to_vec()
+    };
+    let as_everybody = of(Value::Null, Value::Null);
+    let nobody_yet = vec![as_everybody.clone(); 2];
+    assert_eq!(now(&mut alice).await, nobody_yet);
+
+    let one = |code: &str, field: &str| json!({"code": code, "field": field});
+    for (body, status, expected) in [
+        (
+            of(json!("+61755501299"), Value::Null),
+            404,
+            one("number_not_found", "shows"),
+        ),
+        // Only as the list has it.
+        (
+            of(json!("07 5550 1235"), Value::Null),
+            404,
+            one("number_not_found", "shows"),
+        ),
+        (
+            of(json!("+611300975707"), Value::Null),
+            400,
+            one("invalid_number", "shows"),
+        ),
+        (
+            of(Value::Null, json!(-1)),
+            400,
+            one("invalid_minutes", "minutes_a_day"),
+        ),
+        (
+            of(Value::Null, json!(2001)),
+            409,
+            json!({"code": "too_many_minutes", "field": "minutes_a_day", "most": 2000}),
+        ),
+        (json!({"shows": null}), 400, json!({"code": "invalid_body"})),
+        (
+            json!({"minutes_a_day": 5}),
+            400,
+            json!({"code": "invalid_body"}),
+        ),
+    ] {
+        let refused = alice.call(&test, "PUT", path, body.clone()).await;
+        assert_eq!(refused.refusal(), (status, expected), "{body}");
+    }
+    for unknown in ["999", "x"] {
+        let path = format!("/api/v1/extensions/{unknown}/outside");
+        let refused = alice.call(&test, "PUT", &path, as_everybody.clone()).await;
+        assert_eq!(refused.refusal(), (404, json!({"code": "not_found"})));
+    }
+
+    let shows = of(json!(repairs), json!(0));
+    let asked = alice.call(&test, "PUT", path, shows.clone()).await;
+    assert_eq!(asked.refusal(), (403, json!({"code": "confirm_needed"})));
+    assert_eq!(now(&mut alice).await, nobody_yet);
+    let done = confirmed(&test, &mut alice, "PUT", path, &shows).await;
+    assert_eq!((done.status, done.json()), (200, changed()));
+    assert_eq!(now(&mut alice).await, [shows, as_everybody.clone()]);
+    let shown_by: Vec<_> = list(&test, &mut alice).await.as_array().unwrap()[..2]
+        .iter()
+        .map(|it| it["shown_by"].clone())
+        .collect();
+    assert_eq!(shown_by, [json!([]), json!(["101"])]);
+
+    let body = json!({"numbers": [repairs]});
+    let refused = alice.call(&test, "DELETE", NUMBERS, body).await;
+    let used = json!({"kind": "extension", "id": "101", "name": "Reception", "why": "shown"});
+    let in_use = json!({"code": "in_use", "used_by": [used], "more": 0});
+    assert_eq!(refused.refusal(), (409, in_use));
+
+    // Until now it could call nobody, so its phones are news.
+    for (minutes, news) in [(json!(150), true), (json!(151), false), (json!(3), false)] {
+        let body = of(Value::Null, minutes);
+        let asked = alice.call(&test, "PUT", path, body.clone()).await;
+        let mut expected = json!({"code": "confirm_needed"});
+        if news {
+            expected["can_call_outside"] = json!({"extensions": 1, "phones": 1});
+        }
+        assert_eq!(asked.refusal(), (403, expected));
+        confirmed(&test, &mut alice, "PUT", path, &body).await;
+    }
+
+    let record = alice.call(&test, "GET", "/api/v1/audit", Value::Null).await;
+    let entry = &record.json()["entries"][2];
+    let entry = ["action", "extension", "changes", "line"].map(|name| entry[name].clone());
+    let minutes = json!({"what": "own_minutes_a_day", "from": "0", "to": "150"});
+    let shown = json!({"what": "shows", "from": repairs, "to": null});
+    assert_eq!(
+        entry,
+        [
+            json!("change_outside"),
+            json!("101"),
+            json!([shown, minutes]),
+            Value::Null,
+        ]
+    );
+
+    let sql = "SELECT subject, text FROM mail_notices WHERE about_lines = 1 ORDER BY id";
+    let mut database = database(&test).await;
+    let mails: Vec<(String, String)> = sqlx::query_as(sql).fetch_all(&mut database).await.unwrap();
+    let subjects: Vec<_> = mails[2..].iter().map(|(subject, _)| &**subject).collect();
+    assert_eq!(
+        subjects,
+        [
+            "Calls of an extension to the outside were changed: 101 Reception",
+            "An extension can call outside now: 101 Reception",
+            "An extension can call outside for longer: 101 Reception",
+            "Calls of an extension to the outside were changed: 101 Reception",
+        ]
+    );
+    for part in [
+        "alice has changed how the extension 101 Reception calls outside on ",
+        "- Number that people see who are called: the main number of the line. \
+         Before: +61755501235\n\
+         - Minutes a day for calls to the outside: 150. Before: 0\n",
+        "Until now, it could call nobody outside but emergency services. It has so many phones: 1.",
+    ] {
+        assert!(
+            mails[3].1.contains(part),
+            "{part:?} is not in {}",
+            mails[3].1
+        );
     }
 }

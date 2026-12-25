@@ -129,6 +129,8 @@ pub enum Action {
     OrderLines,
     /// What can be called, and for how long.
     ChangeLimits,
+    /// The same for one extension, and the number that it shows.
+    ChangeOutside,
     /// Numbers of the public network.
     AddNumbers,
     ChangeNumbers,
@@ -180,6 +182,7 @@ impl Action {
             Self::RemoveEmergencyRoute => "remove_emergency_route",
             Self::OrderLines => "order_lines",
             Self::ChangeLimits => "change_limits",
+            Self::ChangeOutside => "change_outside",
             Self::AddNumbers => "add_numbers",
             Self::ChangeNumbers => "change_numbers",
             Self::RenameNumber => "rename_number",
@@ -205,6 +208,7 @@ impl Action {
             | Self::RemoveEmergencyRoute
             | Self::OrderLines
             | Self::ChangeLimits
+            | Self::ChangeOutside
             | Self::AddNumbers
             | Self::ChangeNumbers
             | Self::RemoveNumbers => LINE,
@@ -554,6 +558,7 @@ impl Db {
             action: changed.action.as_str(),
             who: by.who.kind_and_name(),
             address: Some(by.address),
+            extension: changed.extension.as_ref().map(|(number, _)| &**number),
             line: changed.line.as_ref().map(|line| (line.id, &*line.name)),
             office: changed.office.as_ref().map(|(id, name)| (*id, &**name)),
             changed: Some(changed),

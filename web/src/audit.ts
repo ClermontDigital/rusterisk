@@ -112,11 +112,22 @@ export function describe(entry: AuditEntry): Line {
   return { kind: "change", text: change(entry), notes };
 }
 
+/** Where it means something that there is nothing. */
+const NOTHING: Record<string, string> = {
+  shows: "the main number of the line",
+  own_minutes_a_day: "as many as everybody",
+};
+
 /** Each part of a change that somebody has confirmed, such as "Calls at once: 4, now 10." */
 function whatChanged({ changes, numbers }: AuditEntry): string[] {
   const names = numbers ? { ...FIELDS, target: "Where calls to them go" } : FIELDS;
   return (changes ?? []).map(({ what, from, to }) => {
     const name = names[what] ?? what.replaceAll("_", " ");
+    const nothing = NOTHING[what];
+    if (nothing !== undefined) {
+      const said = (value: string | null) => (value === null ? nothing : recorded(what, value));
+      return `${name}: ${said(from)}, now ${said(to)}.`;
+    }
     // The server says only that it is another one, such as with a password.
     if (from === null && to === null) return `${name}: a new one, which is not shown.`;
     if (from === null) return `${name}: ${recorded(what, to)}.`;
@@ -195,6 +206,8 @@ function change(entry: AuditEntry): string {
       return `${by} confirmed the email address for the voicemail of ${extension}`;
     case "change_unanswered":
       return `${by} changed what happens when nobody answers ${extension}`;
+    case "change_outside":
+      return `${by} changed how ${extension} calls the outside`;
     case "add_group":
       return `${by} added the group ${group}`;
     case "change_group":

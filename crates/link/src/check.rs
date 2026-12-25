@@ -33,9 +33,9 @@ use crate::{
 /// `extension 4f1d7c0a92be4e35a8d6b3097c21e5f8`, `device d3f9c2a81b7e4d605`, `trunk 1`,
 /// `number +61733334444`, `group 1`, `schedule 1`. For the route to emergency services it is
 /// `emergency route 1`, counted from 1. `then of extension ...` and `then of group 1` are only the
-/// `then` of that row: without it, the phones stay. When two rows have the same thing that only one
-/// can have, this is the later one. So a site without the named rows follows the rules, unless
-/// another row needs one of them.
+/// `then` of that row, and `shown by extension ...` is only the number that it shows: without it,
+/// the phones stay. When two rows have the same thing that only one can have, this is the later
+/// one. So a site without the named rows follows the rules, unless another row needs one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Broken {
     pub row: Box<str>,
@@ -369,7 +369,11 @@ impl Check<'_> {
                 format_args!("An extension rings for {least} to {most} seconds."),
             );
             if let Some(number) = &extension.shows {
-                self.shows(site, number, row);
+                self.shows(
+                    site,
+                    number,
+                    format_args!("shown by extension {}", extension.id),
+                );
             }
             let mut has_browser = false;
             for device in &extension.devices {
