@@ -539,6 +539,11 @@ async fn why_the_two_do_not_work_together_is_known_without_a_change() {
     restart(&|| setup.fake.has(Some(theirs.clone()))).await;
     setup.until_trouble(Some("other_database")).await;
     assert!(setup.engine.is_connected());
+    // That is still so while the server cannot read its own database.
+    setup.sql("ALTER TABLE site RENAME TO away").await;
+    setup.until_reason("database could not be read").await;
+    assert_eq!(setup.engine.link_trouble().unwrap().kind, "other_database");
+    setup.sql("ALTER TABLE away RENAME TO site").await;
     // What the engine does not like about a change is something else.
     restart(&|| {
         setup.fake.has(None);

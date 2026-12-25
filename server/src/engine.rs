@@ -1218,7 +1218,10 @@ impl Worker {
             reason: trouble.reason(),
         });
         self.progress.send_modify(|progress| {
-            progress.link_trouble = link_trouble;
+            // Whether the database can be read says nothing about the engine.
+            if !matches!(trouble, Trouble::Db(_)) {
+                progress.link_trouble = link_trouble;
+            }
             is_waiting = progress.applied < progress.wanted;
             if is_waiting {
                 progress.tried = progress.tried.max(target);
