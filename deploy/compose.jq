@@ -67,9 +67,16 @@ def list: {
       oom_score_adj: -900,
       environment: ({RUSTERISK_PLACE: "${RUSTERISK_PLACE:?office or cloud}"} + settings([
         "RUSTERISK_LOCAL_NETS", "RUSTERISK_ADDRESS", "RUSTERISK_LISTEN", "RUSTERISK_EXTERNAL_ADDRESS",
-        "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN", "RUSTERISK_PHONES_NAME", "RUSTERISK_LOG"
+        "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN", "RUSTERISK_MOST_MINUTES_A_DAY",
+        "RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY", "RUSTERISK_MACHINE", "RUSTERISK_PHONES_NAME",
+        "RUSTERISK_LOG"
       ])),
-      volumes: (folder("engine"; "/var/lib/engine") + own("run"; "/run/engine") + own("phones"; "/run/phones"))
+      volumes: (
+        folder("engine"; "/var/lib/engine")
+        + (folder("/run/rusterisk"; "/run/rusterisk"; true) | only_read)
+        + own("run"; "/run/engine")
+        + own("phones"; "/run/phones")
+      )
     }),
     phones: (front("phones"; 10004; "5") + {
       oom_score_adj: -900,

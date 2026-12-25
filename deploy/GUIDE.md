@@ -377,6 +377,8 @@ write, in the order of the file:
 | `RUSTERISK_PLACE` | `cloud` |
 | `RUSTERISK_LOCAL_NETS` | Nothing. Only if desk phones reach this machine through a VPN that ends on it: the network of that VPN, such as `10.8.0.0/24`, and what [part 13](#13-to-look-things-up) says about it. Never a network inside `198.18.0.0/15` |
 | `RUSTERISK_EXTERNAL_ADDRESS` | Nothing. **Planned:** once a release has lines to a provider, the address of 3.2, which the console shows as `Static` |
+| `RUSTERISK_MOST_MINUTES_A_DAY` | Nothing. **Planned:** once a release has lines, the most minutes of calls to the outside in 24 hours, such as `3000`. Nobody can raise it on the pages, and without it only calls to emergency services go outside |
+| `RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY` | Nothing. **Planned:** how many of those minutes can go overseas, if anybody calls there |
 | `RUSTERISK_NAME` | The name of the pages: `pbx.example.com` |
 | `RUSTERISK_URL` | `https://pbx.example.com` |
 | `RUSTERISK_WS_URL` | `wss://pbx.example.com/ws` |
@@ -657,8 +659,11 @@ whatever that part could read. **Planned:** how a certificate is made new.
 ## 10. Data that comes back
 
 An older copy of the data brings back what was removed since: phones, accounts, passwords. So the
-pages stay shut until a person on the machine has said which of them are gone. Desk phones, lines
-and 000 work at once.
+pages stay shut until a person on the machine has said which of them are gone. Desk phones work at
+once. **Planned:** once a release has lines, calls to the outside and to 000 work at once as well,
+but no line signs in on the new machine, because two with the same line take each other's calls.
+Once the old one is off for good, write what `/run/rusterisk/machine` says on the new one behind
+`RUSTERISK_MACHINE=` in `.env`, and make the engine anew while nobody talks.
 
 1. **Always a new machine from the snapshot,** made with the whole table of 3.1: its network, its
    tag, no service account. Stop the old one first, and move the reserved address. Never put the
@@ -754,7 +759,7 @@ Nothing in this part is done today. **Planned:** marks where the parts above com
 | Not built yet | Named in |
 |---|---|
 | A release job that publishes the images, and whose page names their digests and their commit | 4.4, 5.2, 6, 8.1, 8.5 |
-| Lines to a provider, calls in apps and browsers, voicemail | 2, 5.2, 9, 11 |
+| Lines to a provider, calls in apps and browsers, voicemail | 2, 5.2, 9, 10, 11 |
 | The lines for 443 and 5061 in the compose file. Until then nothing answers on these two | 3.3, 7, 11 |
 | The front for desk phones on 5061, with its name | 3.3, 5.2, 6, 8.4, 9, 11 |
 | Certificates, from a program of ours or by hand | 3.4, 6, 9 |
