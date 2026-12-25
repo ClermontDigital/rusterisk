@@ -363,7 +363,7 @@ struct Town {
     for_help: u32,
     written: BTreeSet<RecordId>,
     more: u32,
-    /// Who has called for help: a phone where it is signed in or elsewhere, or a stranger.
+    /// Who has called for help: a phone at its home or elsewhere, or a stranger.
     have_called: BTreeSet<(Option<DeviceId>, bool)>,
     has_stopped: bool,
     last_leg: u64,
