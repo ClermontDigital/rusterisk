@@ -722,7 +722,7 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
          FROM extensions e LEFT JOIN devices d ON d.extension_id = e.id \
          ORDER BY length(e.number), e.number, d.kind, d.created_at, d.username",
     )
-    .fetch_all(connection)
+    .fetch_all(&mut *connection)
     .await?;
 
     let mut current: Option<(&[u8], Option<Extension>)> = None;
