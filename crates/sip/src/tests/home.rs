@@ -168,6 +168,31 @@ fn a_home_is_kept_for_a_restart() {
     is_at_home(&world, THERE);
 }
 
+/// The disk can be slow at a start.
+#[test]
+fn a_home_that_was_kept_may_come_after_the_first_sign_in() {
+    let mut world = World::new();
+    signs_in(&mut world, "192.168.1.12:5060");
+    let (homes, phones) = kept(&mut world);
+    let mut world = World::new();
+    signs_in(&mut world, "192.168.1.99:5060");
+    is_at_home(&world, THERE);
+    // Where it was signed in says nothing about its home.
+    world.act(|sip, now, out| sip.restore(now, phones, out));
+    is_at_home(&world, THERE);
+    world.act(|sip, now, _| sip.restore_homes(now, homes));
+    is_at_home(&world, HOME);
+    // It rings where it is now.
+    assert_eq!(world.phones().len(), 1);
+    assert_eq!(world.phones()[0].address, THERE.parse::<IpAddr>().unwrap());
+    signs_in(&mut world, "192.168.1.99:5060");
+    is_at_home(&world, HOME);
+    // A new password ends this one like any other.
+    let other = [PEOPLE[0], (BEN, "another")];
+    world.act(|sip, now, out| sip.site_from_server(now, site(&other), out));
+    is_at_home(&world, "nowhere");
+}
+
 /// Whoever reads that has to look for a move of long ago, and not for one of today.
 #[test]
 fn the_log_says_why_a_home_has_moved() {
