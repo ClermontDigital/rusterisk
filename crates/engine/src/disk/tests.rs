@@ -201,6 +201,33 @@ fn a_start_waits_only_for_a_while() {
     assert_eq!(found(&files), Some(1));
 }
 
+/// Whoever calls meanwhile waits for both.
+#[test]
+fn a_start_waits_for_two_answers_no_longer_than_for_one() {
+    let runtime = crate::new_runtime().unwrap();
+    let patience = Duration::from_secs(2);
+    let files = with_reserve();
+    let hangs = files.hang();
+    let (disk, opening, mut at_start) = begin(patience);
+    let on_it = files.clone();
+    let thread = thread::spawn(move || {
+        let open = || {
+            thread::sleep(patience * 3 / 4);
+            Ok(on_it)
+        };
+        opening.run(open, || RELEASE.into())
+    });
+    let start = Instant::now();
+    runtime.block_on(at_start.open()).unwrap();
+    assert!(start.elapsed() < patience, "it answers too late");
+    let found = runtime.block_on(at_start.read(Clock::start(), true));
+    let time = start.elapsed();
+    assert!(found.is_none());
+    assert!((patience..patience * 3 / 2).contains(&time), "{time:?}");
+    drop((hangs, disk));
+    thread.join().unwrap().unwrap();
+}
+
 /// The network does not know it before that, and what it says would take the place of the homes.
 #[test]
 fn what_comes_too_late_stays_until_somebody_has_it() {

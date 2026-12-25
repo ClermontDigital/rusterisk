@@ -32,7 +32,7 @@ use std::{
     env,
     io::{self, Write},
     mem,
-    net::{self, SocketAddr},
+    net::{self, IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
@@ -144,10 +144,13 @@ const PATIENCE: Patience = Patience {
     look_every: LOOK_EVERY,
     longest_end: Duration::from_secs(5),
 };
-/// How long a start waits for each answer of the disk. Some take minutes when a machine starts.
+/// How long a start waits for the disk in all. Some take minutes when a machine starts.
 const LONGEST_READ: Duration = Duration::from_secs(10);
-/// Between two attempts to get the address of the office.
+/// Between two attempts to open the ports.
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// How many more attempts there are while somebody else has a port. When two engines start in the
+/// same moment, one can get the folder and the other the ports, and that one ends at once.
+const MORE_ATTEMPTS: u32 = 3;
 /// When a thread hangs, the others get only this long to tell the phones. The engine has to be back
 /// soon.
 const END_AFTER_HANG: Duration = Duration::from_secs(2);
@@ -241,26 +244,30 @@ impl Opened {
         let socket = settings::open_port(listen, settings.phone_port)?;
         mark([&socket], Mark::Signalling);
         let ports = Ports::open(listen, settings.sound_ports.clone())?;
-        let local: Vec<String> = settings.local.iter().map(ToString::to_string).collect();
-        info!(
-            address = %office,
-            %listen,
-            place = ?settings.place,
-            ?local,
-            sound_ports = ?settings.sound_ports,
-            "everything is open"
-        );
         Ok(Self {
             office,
             socket,
             ports,
         })
     }
+
+    fn say(&self, settings: &Settings) {
+        let local: Vec<String> = settings.local.iter().map(ToString::to_string).collect();
+        info!(
+            address = %self.office,
+            listen = %settings.listen.map_or(self.office.ip(), IpAddr::from),
+            place = ?settings.place,
+            ?local,
+            sound_ports = ?settings.sound_ports,
+            "everything is open"
+        );
+    }
 }
 
-/// Tries again as long as this machine does not have its address yet.
+/// Tries again as long as this machine does not have its address yet, and a few times if somebody
+/// else has a port.
 async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Result<T, StartError> {
-    let mut is_told = false;
+    let (mut is_told, mut attempts) = (false, 0..MORE_ATTEMPTS);
     loop {
         match open() {
             Err(error) if error.may_pass() => {
@@ -268,10 +275,30 @@ async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Resu
                     warn!("waiting for the network: {error}");
                 }
             }
+            Err(error) if error.is_taken() && attempts.next().is_some() => {
+                warn!("trying again in a moment: {error}");
+            }
             opened => return opened,
         }
         time::sleep(TRY_AGAIN).await;
     }
+}
+
+/// Opens the ports, and hears meanwhile whether another engine has the folder. So whoever calls
+/// while the disk does not answer waits in an open port. If it was shut, this machine would say so,
+/// and a phone gives up at once.
+async fn open_meanwhile<T>(
+    at_start: &mut AtStart,
+    folder: &Path,
+    open: impl FnMut() -> Result<T, StartError>,
+) -> Result<T, StartError> {
+    let in_use = |InUse| StartError::InUse(folder.into());
+    let alone = async { at_start.open().await.map_err(in_use) };
+    // Another engine with the folder often has the ports as well, and the folder says more. So a
+    // port that cannot be opened waits for that answer.
+    let ports = async { Ok(once_it_can(open).await) };
+    let (opened, ()) = tokio::try_join!(ports, alone)?;
+    opened
 }
 
 /// What the engine has before it begins.
@@ -287,10 +314,9 @@ impl Prepared {
         mut at_start: AtStart,
         clock: impl FnOnce() -> Clock,
     ) -> Result<Self, StartError> {
-        // First, so that a second engine ends at once.
-        let in_use = |InUse| StartError::InUse(settings.data.clone());
-        at_start.open().await.map_err(in_use)?;
-        let opened = once_it_can(|| Opened::new(settings)).await?;
+        let open = || Opened::new(settings);
+        let opened = open_meanwhile(&mut at_start, &settings.data, open).await?;
+        opened.say(settings);
         let from_file = settings.site_file.as_deref().map(settings::read_site);
         let from_file = from_file.transpose()?;
         // Only from here on, it counts as a start.
