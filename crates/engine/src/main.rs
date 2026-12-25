@@ -30,6 +30,7 @@ mod world;
 
 use std::{
     env,
+    fs::File,
     io::{self, Write},
     mem,
     net::{self, IpAddr, SocketAddr},
@@ -43,7 +44,7 @@ use std::{
 use crate::{
     disk::{AtStart, Before, Disk, Found},
     exchange::{ExchangeThread, Rules, bell},
-    files::{Folder, InUse},
+    files::{Folder, InUse, lock_beside},
     journal::{Book, Journal},
     link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
     log::{Lines, Log},
@@ -303,6 +304,7 @@ async fn open_meanwhile<T>(
 
 /// What the engine has before it begins.
 struct Prepared {
+    alone: Option<File>,
     opened: Opened,
     clock: Clock,
     found: Found,
@@ -314,6 +316,8 @@ impl Prepared {
         mut at_start: AtStart,
         clock: impl FnOnce() -> Clock,
     ) -> Result<Self, StartError> {
+        let in_use = |InUse| StartError::InUse(settings.socket.clone());
+        let alone = lock_beside(&settings.socket).map_err(in_use)?;
         let open = || Opened::new(settings);
         let opened = open_meanwhile(&mut at_start, &settings.data, open).await?;
         opened.say(settings);
@@ -330,6 +334,7 @@ impl Prepared {
             found.site = Some(Arc::new(site));
         }
         Ok(Self {
+            alone,
             opened,
             clock,
             found,
@@ -376,6 +381,7 @@ impl Engine<Exchange, Sip, Sound> {
     ) -> Result<Self, StartError> {
         let random = || SystemRandom::new().map_err(StartError::System);
         let Prepared {
+            alone,
             opened,
             clock,
             found,
@@ -433,6 +439,7 @@ impl Engine<Exchange, Sip, Sound> {
             ports,
             link: Link {
                 path: settings.socket.clone(),
+                alone,
                 user: server,
                 site: found.site,
                 settings: settings
