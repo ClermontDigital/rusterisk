@@ -7,7 +7,7 @@ use types::{
     Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionId,
     ExtensionNumber, FullNumber, GivenName, Gone, GroupId, Lane, Maker, NumberKind, OfferId,
     OfficeId, Presence, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest,
-    SoundKind, TrunkId, Unusable, WayIn,
+    SoundKind, Timestamp, TrunkId, Unusable, WayIn,
 };
 
 use super::*;
