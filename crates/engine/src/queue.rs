@@ -2,7 +2,8 @@
 //!
 //! Each queue has two lanes: one for calls to emergency services, which is emptied first, and one
 //! for everything else. Both have a limit and keep their order. The last places are only for
-//! messages that end a leg. So whatever else gets lost, its leg can still be ended.
+//! messages that end a leg. So whatever else gets lost, its leg can still be ended. What can come
+//! again later never gets the places before those, so that it keeps out no new call.
 //!
 //! When one end is dropped, also by a panic, the other end notices. That is how the engine stops:
 //! each thread ends when a queue that it reads is over.
@@ -30,6 +31,11 @@ pub trait Message {
 
     /// Nothing comes for this leg any more after it.
     fn is_ending(&self) -> bool;
+
+    /// Whoever sends it keeps it if a lane is crowded, and sends it again.
+    fn can_wait(&self) -> bool {
+        false
+    }
 
     /// A leg stays in the lane it began in, except for an end that makes room for a call to
     /// emergency services. What belongs to no leg says itself where it goes.
@@ -79,6 +85,10 @@ impl<T: Message> Waiting<T> {
     }
 
     fn add(&mut self, message: T) -> Result<(), Full<T>> {
+        // Not by `crowd`, which is there also for want of memory, and that can last.
+        if self.is_crowded && message.can_wait() {
+            return Err(Full(message));
+        }
         let count = self.messages.len();
         if count.saturating_add(self.for_endings) >= self.most {
             if !message.is_ending() {
@@ -248,6 +258,10 @@ impl Message for Input {
         }
     }
 
+    fn can_wait(&self) -> bool {
+        matches!(self, Self::Signal(SignalEvent::InVain { .. }))
+    }
+
     fn lane(&self) -> Lane {
         match self {
             Self::Signal(event) => event.lane(),
@@ -319,10 +333,13 @@ impl Message for SoundEvent {
 
 #[cfg(test)]
 mod tests {
-    use types::{Dialled, Gone, OfferId, Side};
+    use types::{Caller, Dialled, Gone, OfferId, Side, WayIn};
 
     use super::*;
-    use crate::{network::Order, test_support::leg};
+    use crate::{
+        network::Order,
+        test_support::{HERE, leg, record},
+    };
 
     const LANES: [(Lane, usize, usize); 2] = [
         (Lane::Ordinary, QUEUE_MESSAGES, LEGS),
@@ -395,6 +412,35 @@ mod tests {
         let first = receiver.next_urgent();
         assert_eq!(first, Some(Input::Attempts(Vec::new())));
         assert_eq!(receiver.next_urgent(), Some(next));
+    }
+
+    #[test]
+    fn a_call_in_vain_waits_until_half_of_its_lane_is_empty() {
+        let crowd = Crowd::default();
+        let (sender, receiver) = queue(&crowd, || {});
+        let in_vain = || {
+            sender.send(Input::Signal(SignalEvent::InVain {
+                record: record(),
+                from: Caller::Stranger(WayIn::LocalNetwork),
+                address: HERE.into(),
+                is_at_home: false,
+                dialled: Dialled::parse("000").unwrap(),
+                count: 1,
+            }))
+        };
+        let most = EMERGENCY_QUEUE_MESSAGES;
+        let sent = (0..).take_while(|_| in_vain().is_ok()).count();
+        assert_eq!(sent, most / 4 * 3);
+        // A new call still has a place.
+        let leg = leg(Lane::Emergency, 1);
+        let call = Input::Signal(SignalEvent::Confirmed { leg });
+        sender.send(call).unwrap();
+        let still_waits = |_: &usize| in_vain().is_err() && receiver.next().is_some();
+        let taken = (0..).take_while(still_waits).count();
+        assert_eq!(taken, sent + 1 - most / 2);
+        // Memory that is short is no reason to wait: that can last until the engine starts again.
+        crowd.begin();
+        in_vain().unwrap();
     }
 
     /// One thread sends an urgent message and then an ordinary one, while another looks all the time.
