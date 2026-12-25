@@ -530,7 +530,7 @@ want 'nothing else lies beside the database' "$(ls "$d" | tr '\n' ' ')" 'machine
 echo "$L" >> "$W/local"; "$BASH" "$W/update-server" "$L" > "$W/out" 2>&1; want 'no second trial' $? 1; has 'and it names both ways' "$W/out" "Nothing was changed. A trial is on, the pages are shut. Good: rm $t && sync   Not good: ./back-server"; want 'and nothing happened' "$(state)" "${NEW}trial"
 fresh; export AWAY=1; echo "$N" >> "$W/local"; update; want 'an image that is here needs no registry' $? 0
 fresh; export SERVER_IMAGE=$L; update; want 'a variable of the shell does not count' "$(state)" "${NEW}trial"
-fresh; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; update; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(state) $(cat "$W/shell" 2> /dev/null | tr '\n' ' ')" "${NEW}trial "
+fresh; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; update; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(state) $({ tr '\n' ' ' < "$W/shell"; } 2> /dev/null)" "${NEW}trial "
 fresh; export CALLS=9; update; want 'a call to 000 does not stop it' $? 0
 fresh; export CALLS=1; update; want 'an engine without a site does' $? 1; has 'and it names the log before the way back' "$W/out" 'is in its log, which going back throws away: docker compose logs server   Then: ./back-server'
 fresh; export CALLS=10; update; want 'the same during a call to 000' $? 1; has 'and it says' "$W/out" ./back-server
@@ -595,7 +595,7 @@ fresh; update; rm "${t:?}"; : > "$d/rusterisk.db-journal"; export MEANWHILE_AT=q
 fresh; update; rm "${t:?}"; export MEANWHILE_AT=question MEANWHILE=busy; back restore; want 'another script is at work when restore gets its yes: restore puts nothing back' "$? $(state)" "1 $NEW"; want 'and its last line says to wait for that one' "$(tail -1 "$W/out")" "$wait_for"
 fresh; update; for x in restor -h now; do back "$x"; want "back-server $x" $? 1; want 'and nothing happened' "$(state)" "${NEW}trial"; done
 fresh; update; rm "${t:?}"; export SERVER_IMAGE=$L; back restore; want 'a variable of the shell does not count' "$(state)" "${OLD}waits"
-fresh; update; rm "${t:?}"; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; back restore; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(state) $(cat "$W/shell" 2> /dev/null | tr '\n' ' ')" "${OLD}waits "
+fresh; update; rm "${t:?}"; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; back restore; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(state) $({ tr '\n' ' ' < "$W/shell"; } 2> /dev/null)" "${OLD}waits "
 
 fi
 if only replace; then
@@ -638,7 +638,7 @@ for x in 9 10; do fresh; export SICK=1 CALLS=$x FROM_ASK=3; swap yes engine "$F"
 again; unset SICK FROM_ASK; swap yes engine "$E"; want 'and then what it says' "$? $(engine)" '0 r/e r/e'
 fresh; export FAIL='compose up'; swap yes engine "$F"; want 'nothing starts' $? 1; has 'the log is named, and then the way back' "$W/out" "The reason is in the lines above or in: docker compose logs engine   Put it right, then: ./replace engine $E"
 fresh; export ENGINE_IMAGE=$L; swap yes engine "$F"; want 'a variable of the shell does not count' "$(engine)" 'r/f r/f'
-fresh; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; swap yes engine "$F"; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(engine) $(cat "$W/shell" 2> /dev/null | tr '\n' ' ')" 'r/f r/f '
+fresh; export RUSTERISK_PLACE=office COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yaml; swap yes engine "$F"; unset RUSTERISK_PLACE COMPOSE_PROJECT_NAME COMPOSE_FILE; want 'nor does a setting of the shell, or what it says about Compose: Docker gets none of it, and the name of the one compose file' "$(engine) $({ tr '\n' ' ' < "$W/shell"; } 2> /dev/null)" 'r/f r/f '
 fresh; swap yes phones "$I"; want 'the same for phones' "$? $(phones) $(engine)" '0 r/i r/i r/e r/e'; want 'it looks once more after 12 s' "$(cat "$W/slept")" 12; has 'and it says what that closes' "$W/out" 'This closes the connection of every desk phone. They connect again by themselves.'; has 'and which phones to try' "$W/out" "Let two phones outside the office call each other. If they do not hear each other: ./replace phones $H"
 swap yes phones "$H"; want 'and back' "$? $(phones)" '0 r/h r/h'
 fresh; swap yes web "$Q"; want 'the same for web' "$? $(of web) $(engine)" '0 r/q r/q r/e r/e'; has 'and it says what that closes' "$W/out" 'This closes every page that is open. It touches no call and no desk phone.'; has 'and what to try' "$W/out" "Open the pages and an app. If one of them does not open: ./replace web $P"
