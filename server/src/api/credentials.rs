@@ -261,7 +261,8 @@ impl<F: DeserializeOwned> FromRequest<AppState> for AskedIfNeeded<F> {
     type Rejection = ApiError;
 
     async fn from_request(mut request: Request, state: &AppState) -> Result<Self, ApiError> {
-        if request.body().is_end_stream() {
+        let needs_none = F::deserialize(Value::Object(Map::new())).is_ok();
+        if needs_none && request.body().is_end_stream() {
             let json = HeaderValue::from_static("application/json");
             request.headers_mut().insert(CONTENT_TYPE, json);
             *request.body_mut() = "{}".into();
