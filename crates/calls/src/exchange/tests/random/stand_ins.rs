@@ -102,7 +102,7 @@ pub struct Sip {
     known: Lanes<BTreeSet<LegId>>,
     /// These make room for a call for help.
     leaves: BTreeSet<LegId>,
-    said: u32,
+    pub said: u32,
 }
 
 impl Sip {
@@ -527,7 +527,7 @@ impl SoundLeg {
     /// A line that speaks while it does not listen has its own music.
     fn holds(&self) -> bool {
         self.way
-            .is_some_and(|(sends, hears)| !hears && !(self.is_line && sends))
+            .is_some_and(|(sends, hears)| !(hears || self.is_line && sends))
     }
 
     /// What the phone has said last, agreed or not.
