@@ -7,17 +7,19 @@ use std::{
 
 use link::{Entry, Event, Site, Store};
 use types::{
-    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random,
-    RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, WayIn,
-    limits,
+    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, Lane, LegId, Now,
+    OfferId, Random, RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent,
+    SoundOrder, WayIn, limits,
 };
 
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     complaints::Complaints,
+    emergency::Help,
     leg::{End, Leg, Office, Place},
-    plan::{OrdinaryPlan, emergency, office, owner, plan},
-    record::{Attempt, Crowd, Earlier, Record},
+    places::{Listener, New, Room, Who},
+    plan::{OrdinaryPlan, can_hear, emergency, nobody_can_sign_in, office, owner, plan},
+    record::{Attempt, Crowd, Earlier, Record, Whose},
     round::Party,
 };
 
@@ -111,6 +113,8 @@ trait Kept: Sized {
     fn until(&self) -> Duration;
     /// Two phones talk, and there is no other one.
     fn is_joined(&self) -> bool;
+    /// For whom the time counts in which this call hears that there is no line.
+    fn listens(&self) -> Option<&Whose>;
 }
 
 impl Kept for Call {
@@ -137,10 +141,45 @@ impl Kept for Call {
     fn is_joined(&self) -> bool {
         self.is_joined()
     }
+
+    fn listens(&self) -> Option<&Whose> {
+        None
+    }
 }
 
-/// Every call is in `calls`, except while it takes a step. Then it is taken out with its timer, and
-/// put back when the step is finished. A step that breaks ends its call and no other.
+impl Kept for Help {
+    fn table(exchange: &mut Exchange) -> &mut BTreeMap<u64, Self> {
+        &mut exchange.help
+    }
+
+    fn record(&self) -> Record {
+        self.record
+    }
+
+    fn parties(&self) -> impl Iterator<Item = &Party> {
+        std::iter::once(self.caller())
+    }
+
+    fn lane(&self) -> Lane {
+        self.caller().leg.id.lane
+    }
+
+    fn until(&self) -> Duration {
+        self.until()
+    }
+
+    /// No line can take it yet.
+    fn is_joined(&self) -> bool {
+        false
+    }
+
+    fn listens(&self) -> Option<&Whose> {
+        self.whose.as_ref()
+    }
+}
+
+/// Every call is in `calls` or in `help`, except while it takes a step. Then it is taken out with
+/// its timer, and put back when the step is finished. A step that breaks ends its call and no other.
 pub struct Exchange {
     settings: Settings,
     site: Arc<Site>,
@@ -148,6 +187,8 @@ pub struct Exchange {
     /// The phones that have signed in.
     places: BTreeMap<DeviceId, Place>,
     calls: BTreeMap<u64, Call>,
+    /// Calls to emergency services. The two tables share their numbers.
+    help: BTreeMap<u64, Help>,
     /// Emergency calls that have broken while two phones talked. Those stay connected until one of
     /// them hangs up, and nothing else can be done with them.
     pairs: BTreeMap<u64, Record>,
@@ -187,6 +228,7 @@ impl Exchange {
             random,
             places: BTreeMap::new(),
             calls: BTreeMap::new(),
+            help: BTreeMap::new(),
             pairs: BTreeMap::new(),
             legs: BTreeMap::new(),
             timers: BTreeSet::new(),
@@ -255,6 +297,8 @@ impl Exchange {
         for n in due {
             if let Some(call) = self.take_out(n) {
                 self.step(now, call, out, Call::due);
+            } else if let Some(help) = self.take_out(n) {
+                self.step(now, help, out, Help::due);
             }
         }
         if self.crowd.next_due().is_some_and(|due| due <= now) {
@@ -295,6 +339,10 @@ impl Exchange {
                 self.step(now, call, out, |_: &mut Call, _| Err(Cause::HungUp));
             }
         }
+        let help: Vec<_> = self.help.keys().copied().collect();
+        for n in help {
+            self.end_help(now, n, Cause::NoTrunk, out);
+        }
         while let Some((_, record)) = self.pairs.pop_first() {
             self.end(now, &record, Cause::HungUp, out);
         }
@@ -303,6 +351,11 @@ impl Exchange {
 
     fn signal(&mut self, now: Duration, event: SignalEvent, out: &mut Vec<Output>) {
         self.note(&event);
+        let is_new = matches!(event, SignalEvent::Called { .. });
+        let leg = event.leg().filter(|_| !is_new);
+        if let Some(help) = leg.and_then(|leg| self.take_help(leg)) {
+            return self.step(now, help, out, |help, office| help.signal(event, office));
+        }
         match event {
             SignalEvent::Called {
                 leg,
@@ -427,6 +480,16 @@ impl Exchange {
     }
 
     fn sound(&mut self, now: Duration, event: SoundEvent, out: &mut Vec<Output>) {
+        let leg = event.leg();
+        if let Some(mut help) = leg.and_then(|leg| self.take_help(leg)) {
+            // If the sentence begins anew, it has not been heard whole any more. So whether the
+            // place is kept until then goes by the time that is left now.
+            let is_ready = matches!(event, SoundEvent::Ready { .. });
+            if is_ready && help.listener.heard_since.is_some() {
+                help.listener.is_protected = self.has_time(now, help.whose.as_ref(), out);
+            }
+            return self.step(now, help, out, |help, office| help.sound(event, office));
+        }
         match event {
             SoundEvent::Ours { leg, id, sdp } => {
                 self.leg(now, leg, out, |call, office| {
@@ -465,7 +528,7 @@ impl Exchange {
         }
         // First and alone, so that nothing that breaks in the rest can end a call for help.
         let ordinary = match emergency(&arrival.from, &arrival.dialled) {
-            Ok(_) => return self.emergency(now, arrival, out),
+            Ok(number) => return self.emergency(now, number, arrival, out),
             Err(ordinary) => ordinary,
         };
         #[cfg(any(test, feature = "faults"))]
@@ -538,33 +601,139 @@ impl Exchange {
         answer
     }
 
-    /// There is no trunk yet that could take it. The phone hears that at once, so that it can try
-    /// another way. This needs no phone that has signed in: that event may still be on its way,
-    /// because emergency calls overtake everything else.
-    fn emergency(&mut self, now: Duration, arrival: Arrival, out: &mut Vec<Output>) {
-        out.push(Output::Signal(SignalOrder::End {
-            leg: arrival.leg,
-            why: Cause::NoTrunk,
-        }));
+    /// No line can take it yet, so whoever calls hears that from a voice, or gets a 503 if that is
+    /// of no use to them. This needs no phone that has signed in: that event may still be on its
+    /// way, because emergency calls overtake everything else.
+    fn emergency(
+        &mut self,
+        now: Duration,
+        number: EmergencyNumber,
+        arrival: Arrival,
+        out: &mut Vec<Output>,
+    ) {
         let attempt = Attempt::new(
             now,
             arrival.record,
-            arrival.from,
+            arrival.from.clone(),
             arrival.address,
-            arrival.dialled,
+            arrival.dialled.clone(),
         );
-        self.attempt(now, attempt, arrival.is_at_home, out);
+        // The phone comes first, and what is written about it after that.
+        let mut entries = Vec::new();
+        let whose = self.attempt(now, attempt, arrival.is_at_home, &mut entries);
+        match self.find_place(now, number, &arrival, whose.as_ref(), &mut entries) {
+            Ok((listener, gives_way)) => {
+                if let Some(n) = gives_way {
+                    self.end_help(now, n, Cause::MadeRoom, out);
+                }
+                self.speak(now, arrival, listener, whose, out);
+            }
+            Err(why) => out.push(Output::Signal(SignalOrder::End {
+                leg: arrival.leg,
+                why,
+            })),
+        }
+        out.append(&mut entries);
+    }
+
+    /// Whether whoever calls for help can hear that there is no line, and which call has to end for
+    /// that. The error is why not.
+    fn find_place(
+        &mut self,
+        now: Duration,
+        number: EmergencyNumber,
+        arrival: &Arrival,
+        whose: Option<&Whose>,
+        out: &mut Vec<Output>,
+    ) -> Result<(Listener, Option<u64>), Cause> {
+        let (record, from) = (arrival.record, &arrival.from);
+        let can_hear = self.ask(now, record, "what its phone is", |exchange| {
+            can_hear(&exchange.site, from, number)
+        });
+        if self.has_stopped || !can_hear.unwrap_or(true) {
+            return Err(Cause::NoTrunk);
+        }
+        let new = New {
+            who: Who::new(from, arrival.address, arrival.is_at_home),
+            address: arrival.address,
+            has_time: self.has_time(now, whose, out),
+            now,
+        };
+        let room = self.ask(now, record, "who has a place", |exchange| {
+            let calls = exchange.help.iter().map(|(n, help)| (*n, &help.listener));
+            new.room(calls, nobody_can_sign_in(&exchange.site))
+        });
+        // Whatever breaks here, they can hear it as long as there is a leg.
+        let (has_place, gives_way) = match room.unwrap_or(Room::OnlyToListen) {
+            Room::Free => (true, None),
+            Room::InPlaceOf(n) => (true, Some(n)),
+            Room::OnlyToListen => (false, None),
+            Room::Taken => return Err(Cause::Full),
+        };
+        if gives_way.is_none() && self.room(arrival.leg.lane) == 0 {
+            return Err(Cause::Full);
+        }
+        let listener = Listener {
+            who: new.who,
+            address: new.address,
+            has_place,
+            since: now,
+            heard_since: None,
+            is_protected: new.has_time,
+            is_quiet: false,
+        };
+        Ok((listener, gives_way))
+    }
+
+    /// Lets a desk phone hear that there is no line.
+    fn speak(
+        &mut self,
+        now: Duration,
+        arrival: Arrival,
+        listener: Listener,
+        whose: Option<Whose>,
+        out: &mut Vec<Output>,
+    ) {
+        if let Some(whose) = &whose {
+            self.count(now, out, |crowd| (Vec::new(), crowd.listens(now, whose)));
+        }
+        let record = Record::of_help(self.new_call(), arrival.record, now);
+        // Who that is stands in the entry for the attempt, and nobody asks for it here.
+        let who = party(&arrival, None);
+        let end = End::of_device(who, DeviceKind::Desk, arrival.address);
+        let caller = Party::new(Leg::of_caller(arrival.leg), end, 0);
+        let help = Help::new(record, caller, listener, whose);
+        self.know(&help);
+        self.step(now, help, out, |help, office| {
+            help.begin(arrival.sdp, office)
+        });
+    }
+
+    /// Whether nobody takes a place from them as long as they hear for the first time that there is
+    /// no line.
+    fn has_time(&mut self, now: Duration, whose: Option<&Whose>, out: &mut Vec<Output>) -> bool {
+        let Some(whose) = whose else {
+            return true;
+        };
+        let has_time = self.count(now, out, |crowd| (Vec::new(), crowd.has_time(now, whose)));
+        has_time.unwrap_or(true)
+    }
+
+    fn end_help(&mut self, now: Duration, n: u64, why: Cause, out: &mut Vec<Output>) {
+        if let Some(help) = self.take_out(n) {
+            self.step(now, help, out, |_: &mut Help, _| Err(why));
+        }
     }
 
     /// Each attempt to call for help is written down or counted, also after the end of all other
-    /// calls. Nothing else happens here.
+    /// calls. Nothing else happens here. Gives back with whom it counts, if anybody knows.
     fn attempt(
         &mut self,
         now: Duration,
         mut attempt: Attempt,
         is_at_home: bool,
         out: &mut Vec<Output>,
-    ) {
+    ) -> Option<Whose> {
         #[cfg(any(test, feature = "faults"))]
         let breaks = std::mem::take(&mut self.breaks_an_office);
         // If this breaks, nobody knows the office, and the call goes on all the same.
@@ -575,17 +744,18 @@ impl Exchange {
         });
         attempt.office = office.flatten();
         let whole = attempt.clone();
-        let is_counted = self.count(now, out, |crowd| {
+        let whose = self.count(now, out, |crowd| {
             let whose = crowd.whose(now, &attempt.by, attempt.address, is_at_home);
             let record = attempt.record;
             let entry = crowd.hear(now, &whose, attempt);
             // No line can take it yet, so nothing more comes.
             crowd.over(&whose, record);
-            (entry.into_iter().collect(), ())
+            (entry.into_iter().collect(), whose)
         });
-        if is_counted.is_none() {
+        if whose.is_none() {
             write_down(vec![whole.entry(now)], out);
         }
+        whose
     }
 
     /// Works on the record of calls for help, writes down the entries that come of it, and gives
@@ -642,9 +812,8 @@ impl Exchange {
         out.push(Output::Signal(SignalOrder::End { leg, why }));
         let record = Record::new(self.new_call(), arrival.record, now);
         let began = record.began(from, arrival.dialled);
-        for entry in [began, record.ended(now, why)] {
-            out.push(Output::Journal(Store::Calls, entry));
-        }
+        let entries = std::iter::once(began).chain(record.ended(now, why));
+        out.extend(entries.map(|entry| Output::Journal(Store::Calls, entry)));
     }
 
     fn begin(
@@ -745,6 +914,12 @@ impl Exchange {
         }
     }
 
+    /// The call for help that this leg belongs to, if it does.
+    fn take_help(&mut self, leg: LegId) -> Option<Help> {
+        let n = self.legs.get(&leg)?.call;
+        self.take_out(n)
+    }
+
     fn take_out<C: Kept>(&mut self, n: u64) -> Option<C> {
         let call = C::table(self).remove(&n)?;
         self.timers.remove(&(call.until(), n));
@@ -786,7 +961,8 @@ impl Exchange {
         };
         let Ok(outcome) = catch_unwind(AssertUnwindSafe(work)) else {
             // Of the call, only its record is still good: a step hardly touches it.
-            return self.broken(now, call.record(), was_joined, out);
+            self.broken(now, call.record(), was_joined, out);
+            return self.has_listened(now, &call, out);
         };
         #[cfg(test)]
         let left = office.room;
@@ -805,8 +981,18 @@ impl Exchange {
                     party.leg.clone().end(why, out);
                 }
                 let entry = call.record().ended(now, why);
-                out.push(Output::Journal(Store::Calls, entry));
+                out.extend(entry.map(|entry| Output::Journal(Store::Calls, entry)));
+                self.has_listened(now, &call, out);
             }
+        }
+    }
+
+    /// This call is over.
+    fn has_listened(&mut self, now: Duration, call: &impl Kept, out: &mut Vec<Output>) {
+        if let Some(whose) = call.listens() {
+            self.count(now, out, |crowd| {
+                (Vec::new(), crowd.has_listened(now, whose))
+            });
         }
     }
 
@@ -820,7 +1006,7 @@ impl Exchange {
             if let Some(left_out) = self.faults.call_ends.add(now) {
                 tracing::error!(call = n, left_out, "a fault: the call ends");
             }
-            return self.end(now, &record, Cause::Broken, out);
+            return self.end(now, &record, record.broken(), out);
         }
         tracing::error!(
             call = n,
@@ -864,7 +1050,8 @@ impl Exchange {
         for (_, known) in legs {
             known.leg.end(why, out);
         }
-        out.push(Output::Journal(Store::Calls, record.ended(now, why)));
+        let entry = record.ended(now, why);
+        out.extend(entry.map(|entry| Output::Journal(Store::Calls, entry)));
     }
 }
 
