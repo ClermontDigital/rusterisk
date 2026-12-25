@@ -214,6 +214,30 @@ fn signing_in_elsewhere_changes_no_count() {
     assert_eq!(out, [(here, more, 0), (elsewhere, 1000 - WHOLE as u32, 0)]);
 }
 
+/// Those that signalling could not take count like all others.
+#[test]
+fn a_call_that_was_not_taken_counts_where_it_comes_from() {
+    let not_taken = |bench: &mut Bench, n, address: [u8; 4]| {
+        let out = bench.signal(SignalEvent::InVain {
+            record: record_of(theirs(n)),
+            from: phone("101"),
+            address: address.into(),
+            is_at_home: address != SOMEWHERE,
+            dialled: Dialled::parse("000").unwrap(),
+            count: 1,
+        });
+        entries(&out)
+    };
+    for (here, there) in [(AT_HOME, SOMEWHERE), (SOMEWHERE, AT_HOME)] {
+        let mut bench = Bench::new();
+        for n in 1..=WHOLE {
+            assert_eq!(dial(&mut bench, n, &phone("101"), here), whole(n));
+        }
+        assert_eq!(not_taken(&mut bench, 101, here), []);
+        assert_eq!(not_taken(&mut bench, 102, there), whole(102));
+    }
+}
+
 #[test]
 fn what_waits_of_a_phone_is_written_when_it_is_removed() {
     let mut bench = Bench::new();

@@ -49,7 +49,9 @@ pub enum Input {
     /// A site that has passed `link::check`.
     Site(Arc<Site>),
     ServerHere(bool),
-    /// Calls to emergency services from before a restart, so that calls back find their way.
+    /// What the disk has of calls to emergency services from before the start, so that the counts go
+    /// on and calls back find their way. It comes once and all in one, the oldest first: a call
+    /// whose entries came apart would count twice.
     Attempts(Vec<Earlier>),
     Drain(bool),
     /// The program is about to end. Every call ends now, also one to emergency services, because a
