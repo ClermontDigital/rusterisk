@@ -1190,6 +1190,33 @@ fn a_no_before_the_answer_is_a_sign_of_life_however_often_it_comes() {
     }
 }
 
+/// It may have started again. Of a phone that has signed in, more than that has to show it.
+#[test]
+fn a_no_before_the_answer_from_a_phone_that_was_away() {
+    for (password, phone) in PASSWORDS
+        .into_iter()
+        .zip([Presence::Replied, Presence::Gone])
+    {
+        let mut world = new_world();
+        let leg = waits_for_help(&mut world, password).leg;
+        for (status, phone) in [
+            ("481 Unknown", Presence::Replied),
+            ("", Presence::Gone),
+            ("481 Unknown", phone),
+            ("486 Busy Here", Presence::Replied),
+        ] {
+            if status.is_empty() {
+                assert_eq!(without_a_reply(&mut world, leg), (phone, 4.0));
+                continue;
+            }
+            world.order(SignalOrder::Ask { leg });
+            let question = world.got_one(ANNA_AT, "OPTIONS");
+            world.send(ANNA_AT, &question.reply(status, "anna", ""));
+            assert_eq!(world.event(), asked(leg, phone), "{password} {status}");
+        }
+    }
+}
+
 #[test]
 fn how_soon_a_missing_reply_counts_before_the_answer() {
     for password in PASSWORDS {
@@ -1263,34 +1290,49 @@ fn nobody_else_is_asked_before_the_answer() {
     world.no_event();
 }
 
+/// Whoever ends it: we do not wait for the reply.
 #[test]
 fn a_question_before_the_answer_ends_with_the_call() {
-    let mut world = new_world();
-    let caller = waits_for_help(&mut world, "anna's");
-    let leg = caller.leg;
-    world.order(SignalOrder::Ask { leg });
-    let question = world.got_one(ANNA_AT, "OPTIONS");
-    world.end(leg, Cause::NoTrunk);
-    let no = world.got_one(ANNA_AT, "503");
-    world.send(ANNA_AT, &caller.about_invite("ACK", no.header("To")));
-    world.send(ANNA_AT, &question.reply("200 OK", "anna", ""));
-    world.order(SignalOrder::Ask { leg });
-    assert_eq!(world.repeats(40.0, ANNA_AT), []);
-    world.no_event();
-    world.no_leg_is_left();
+    for phone_hangs_up in [false, true] {
+        let mut world = new_world();
+        let caller = waits_for_help(&mut world, "anna's");
+        let leg = caller.leg;
+        world.order(SignalOrder::Ask { leg });
+        let question = world.got_one(ANNA_AT, "OPTIONS");
+        assert_eq!(world.repeats(1.0, ANNA_AT), each(&OFTEN[..1], "OPTIONS"));
+        let no = if phone_hangs_up {
+            world.send(
+                ANNA_AT,
+                &caller.about_invite("CANCEL", "<sip:000@192.168.1.2>"),
+            );
+            assert_eq!(world.event(), gone(leg, Gone::Cancelled));
+            world.got_all(ANNA_AT, &["200", "487"]).remove(1)
+        } else {
+            world.end(leg, Cause::NoTrunk);
+            world.got_one(ANNA_AT, "503")
+        };
+        world.send(ANNA_AT, &caller.about_invite("ACK", no.header("To")));
+        world.send(ANNA_AT, &question.reply("200 OK", "anna", ""));
+        world.order(SignalOrder::Ask { leg });
+        assert_eq!(world.repeats(40.0, ANNA_AT), []);
+        world.no_event();
+        world.no_leg_is_left();
+    }
 }
 
 #[test]
-fn a_reply_that_comes_after_our_yes_still_counts() {
+fn our_yes_does_not_wait_for_the_reply_to_a_question() {
     let mut world = new_world();
     let caller = waits_for_help(&mut world, "anna's");
     let leg = caller.leg;
     world.order(SignalOrder::Ask { leg });
     let question = world.got_one(ANNA_AT, "OPTIONS");
+    assert_eq!(world.repeats(1.0, ANNA_AT), each(&OFTEN[..1], "OPTIONS"));
     answer(&mut world, leg);
     let ok = world.got_one(ANNA_AT, "200");
     world.order(SignalOrder::Ask { leg });
     world.nothing_went_out();
+    // It still counts.
     world.send(ANNA_AT, &question.reply("481 Unknown", "anna", ""));
     assert_eq!(world.event(), asked(leg, Presence::Replied));
 
