@@ -905,9 +905,21 @@ impl Call {
     }
 
     /// Sound can use what a line has said.
-    pub fn agreed(&mut self, leg: LegId, id: OfferId, office: &mut Office) {
-        if id != OURS || !self.has_looked(leg) || !self.rings_still(leg) {
-            return;
+    pub fn agreed(&mut self, leg: LegId, id: OfferId, office: &mut Office) -> Outcome {
+        if id != OURS {
+            return Ok(());
+        }
+        if !self.has_looked(leg) {
+            // This was its answer. Whoever still waits for our own hears of it with that.
+            let first = self.first.as_ref();
+            let is_first = first.is_some_and(|line| line.party.leg.id == leg);
+            return match self.is_alone() && is_first {
+                true => self.is_taken(office),
+                false => Ok(()),
+            };
+        }
+        if !self.rings_still(leg) {
+            return Ok(());
         }
         if self.has_answer {
             self.tell_that_it_rings(leg, office);
@@ -915,6 +927,7 @@ impl Call {
             self.reply = Reply::Early(leg);
             self.ask_for_reply(Some(leg), office);
         }
+        Ok(())
     }
 
     /// Sound has looked at something that this line has said before anybody has answered.
@@ -1176,15 +1189,15 @@ impl Call {
     }
 
     pub fn due(&mut self, office: &mut Office) -> Outcome {
-        if let Some(outcome) = self.machine_due(office) {
-            return outcome;
-        }
         if self.is_alone() {
             self.caller.due(office);
             self.agree(office)?;
-            if self.rings_until() > office.now {
-                return Ok(());
-            }
+        }
+        if let Some(outcome) = self.machine_due(office) {
+            return outcome;
+        }
+        if self.is_alone() && self.rings_until() > office.now {
+            return Ok(());
         }
         if let Some(phone) = &mut self.first {
             if self.ends <= office.now {

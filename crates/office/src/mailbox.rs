@@ -39,7 +39,8 @@ struct Open {
     record: RecordId,
     left: Left,
     may_begin: bool,
-    /// How many blocks the phone had said before the message began.
+    /// How many samples the phone had said before the message began, which can be in the middle of a
+    /// block.
     before: Option<i64>,
     /// Those that have arrived, by their places.
     blocks: BTreeSet<u32>,
@@ -132,16 +133,15 @@ impl Mailbox {
             return self.complain(format_args!("nobody has said {recorded:?}"));
         };
         let samples = 8 * BLOCK;
-        let (at, rest) = (recorded.at / samples, recorded.at % samples);
+        let at = recorded.at / samples;
         // What is said at a time has to stand at that time, whatever gets lost on the way.
-        let before = i64::from(passed) - i64::from(at);
-        let is_right = rest == 0
-            && *open.left.who.get_or_insert(who) == who
-            && *open.before.get_or_insert(before) == before;
+        let before = i64::from(passed) * i64::from(samples) - i64::from(recorded.at);
+        let is_theirs = *open.left.who.get_or_insert(who) == who;
+        let is_in_time = *open.before.get_or_insert(before) == before;
         open.blocks.extend(at..at + blocks);
         open.left.blocks = open.blocks.iter().map(|_| 1).sum();
         open.left.length = open.blocks.last().map_or(0, |last| last + 1);
-        if !is_right {
+        if !(is_theirs && is_in_time) {
             let at = recorded.at;
             self.complain(format_args!("block {passed} of {who} stands at {at}"));
         }
