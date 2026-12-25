@@ -177,8 +177,8 @@ fn from_outside(
 fn shown_from_outside(called: &OutsideNumber, shown: Option<&Shown>) -> Shown {
     let number = shown.and_then(|shown| shown.number.as_deref());
     let number = number.map(|number| match FullNumber::parse(number) {
-        Some(number) => number.national(),
-        None => number.to_owned(),
+        Ok(number) => number.national(),
+        Err(_) => number.to_owned(),
     });
     let name = called.name.as_ref().map(|name| match &number {
         Some(number) => format!("{} {number}", name.as_str()),
