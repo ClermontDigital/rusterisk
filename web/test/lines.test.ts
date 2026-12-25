@@ -22,7 +22,12 @@ import {
   words,
 } from "./page.ts";
 
-const KITCHEN: Extension = { ...RECEPTION, number: "102", name: "Kitchen" };
+const KITCHEN: Extension = {
+  ...RECEPTION,
+  number: "102",
+  name: "Kitchen",
+  devices: RECEPTION.devices.map((device) => ({ ...device, username: "d2222" })),
+};
 const LINE: PhoneLine = {
   id: 7,
   place: 1,
@@ -79,6 +84,7 @@ async function fillIn(page: Page): Promise<void> {
   await page.sees("Before you begin");
   page.type("Name", " Reception ");
   page.type("Server", "sip.provider.example ");
+  page.choose("How the provider knows us", "By our address");
   page.type("Addresses of the provider", "203.0.113.0/24,\n 198.51.100.20");
   page.type("Calls at once", "4");
   page.type("Main number", "07 5550 1234");
@@ -145,6 +151,134 @@ test("the first line is added with everything that the form says, after a confir
       allowed: ["landline", "mobile", "free"],
     },
   });
+});
+
+/** For phones, and nobody else has to see it. */
+const SECRET = "Not for anybody";
+const SIGNS_IN: PhoneLine = {
+  ...LINE,
+  sign_in: {
+    user: "0755501234",
+    register: true,
+    password: "set",
+    password_since: "2026-01-31T09:30:00Z",
+  },
+};
+
+test("the password of a new line is sent, and no page keeps it or shows it", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const page = open(
+    "/lines/add",
+    server({
+      "GET extensions": () => [RECEPTION, KITCHEN],
+      "POST lines": confirming(sent, () => ({ id: 7, our_port: 5062, ...DONE })),
+    }),
+  );
+  await fillIn(page);
+  assert.ok(!page.says("Password of the line"), "it needs none");
+  page.choose("How the provider knows us", "By a user name and a password");
+  await page.sees("Password of the line");
+  const field = () => page.field("Password of the line");
+  page.type("User name", " 0755501234 ");
+  page.type("Password of the line", `${SECRET} `);
+  await page.sees("This begins or ends with a space.");
+  page.type("Password of the line", SECRET);
+  assert.equal(field().type, "password");
+  assert.equal(field().autocomplete, "new-password", "a browser must not put another one here");
+  assert.ok(field().required);
+
+  // Somebody looks for the letter meanwhile.
+  await page.click("All lines");
+  await page.sees("Add the first line");
+  await page.click("Add line");
+  await page.sees("Password of the line");
+  assert.equal(page.field("User name").value, " 0755501234 ");
+  assert.equal(field().value, "");
+  page.type("Password of the line", SECRET);
+
+  await page.click("Add line");
+  await until("the second step", () => page.dialog());
+  assert.match(
+    words(page.dialog()),
+    /By the user name .?0755501234.? and the password you entered/,
+  );
+  assert.ok(!page.says(SECRET));
+  await page.confirm();
+  await page.click("Add line");
+  await page.sees("The line Reception was added.");
+  const sign_in = { user: "0755501234", register: true, password: SECRET };
+  assert.deepEqual(
+    sent.map((line) => line.sign_in),
+    [sign_in, sign_in],
+  );
+});
+
+test("another server needs the password again, and nothing else does", async () => {
+  const sent: Record<string, unknown>[] = [];
+  let answer: unknown = new Refused(400, "password_needed", null, { field: "sign_in.password" });
+  const page = open(
+    "/lines/7",
+    server({
+      "GET lines": () => list(SIGNS_IN),
+      "PATCH lines/7": (body) => {
+        sent.push(body);
+        return answer;
+      },
+    }),
+  );
+  await page.sees("By a user name and a password");
+  assert.ok(page.says("0755501234"));
+  assert.ok(page.says("No page shows it."));
+  await page.click("Change");
+  const field = () => page.field("Password of the line");
+  assert.ok(!field().required);
+  assert.ok(page.says("One is saved, and no page shows it. Leave this empty to keep it."));
+  page.tick("Tell the provider where this phone system is. Most need that for calls to you.");
+  await page.click("Change line");
+  // An old page can be wrong about that, and then the server says it.
+  await page.sees("Enter the password as well.");
+  await until("the focus is there", () => document.activeElement === field());
+  assert.deepEqual(sent.pop(), { sign_in: { user: "0755501234", register: false } });
+
+  page.tick("Tell the provider where this phone system is. Most need that for calls to you.");
+  page.type("Server", "sip.other.example");
+  await page.sees("This is another server. Enter the password that belongs to it");
+  assert.ok(field().required);
+  page.type("Password of the line", SECRET);
+  answer = new Refused(403, "confirm_needed");
+  await page.click("Change line");
+  await page.sees("the one you entered (before: the one that is saved)");
+  assert.ok(!page.says(SECRET));
+  assert.deepEqual(sent, [
+    {
+      server: "sip.other.example",
+      sign_in: { user: "0755501234", register: true, password: SECRET },
+    },
+  ]);
+});
+
+test("a password that is lost is asked for, and holds nothing else up", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const lost = SIGNS_IN.sign_in && { ...SIGNS_IN.sign_in, password: "unreadable" as const };
+  const page = open(
+    "/lines/7",
+    server({
+      "GET lines": () => list({ ...SIGNS_IN, sign_in: lost }),
+      "PATCH lines/7": confirming(sent, () => DONE),
+    }),
+  );
+  await page.sees("The server cannot read it any more. Enter it again");
+  await page.click("Change");
+  assert.ok(page.says("The server cannot read the saved one any more."));
+  page.type("Calls at once", "2");
+  await page.click("Change line");
+  await page.sees("2 (before: 4)");
+  assert.deepEqual(sent.pop(), { calls: 2 });
+  await page.click("Back");
+  page.choose("How the provider knows us", "By our address");
+  await page.click("Change line");
+  await page.sees("The password of this line is deleted here.");
+  assert.deepEqual(sent.pop(), { calls: 2, sign_in: null });
 });
 
 test("a later line brings no limits, and says the area code only if nothing else does", async () => {
@@ -550,5 +684,31 @@ test("the pages say what the server really answers about a line", async () => {
     ["confirm_needed", undefined, undefined],
     ["private_network", "networks", 1],
     ["too_many_minutes", "limits.minutes_a_day", undefined],
+    ["password_needed", "sign_in.password", undefined],
+  ]);
+});
+
+test("the pages say what the server really answers about a line that signs in", async () => {
+  let lines = REAL["GET lines, one signs in"];
+  const page = open("/lines/1", server({ "GET lines": () => lines }));
+  await page.sees("By a user name and a password");
+  assert.ok(page.says("No page shows it."));
+  page.close();
+  lines = REAL["GET lines, one with a lost password"];
+  const lost = open(
+    "/lines/1",
+    server({ "GET lines": () => lines, "GET status": () => REAL["GET status"].line_password }),
+  );
+  await lost.sees("The server cannot read it any more.");
+  await lost.sees("The password of a phone line has to be entered again");
+
+  const notes = (entry: unknown) => describe(entry as AuditEntry).notes;
+  assert.deepEqual(notes(REAL["audit entry of lines/1, which signs in now"]), [
+    "Signs in with a user name and a password: no, now yes.",
+    "Tells the provider where we are: yes.",
+  ]);
+  assert.deepEqual(notes(REAL["audit entry of lines/1, with another password"]), [
+    "User name: a new one, which is not shown.",
+    "Password: a new one, which is not shown.",
   ]);
 });

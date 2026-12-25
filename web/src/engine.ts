@@ -107,6 +107,7 @@ const isText = (value: unknown) => typeof value === "string";
 /** One that was removed. Nobody may know any more whose it was. */
 const isPhone = (one: { username: string; extension: string | null }) =>
   isText(one?.username) && (one.extension === null || isText(one.extension));
+const isNamed = (one: { name: string }) => isText(one?.name);
 const isSecondPlace = (one: SecondPlace) =>
   [one?.username, one?.extension, one?.address, one?.also_at].every(isText);
 
@@ -118,6 +119,7 @@ export function isUnderstood(status: Status): boolean {
   const { engine_trouble: trouble, engine_status: said, emergency, pending } = status;
   const { set_aside: aside, older_copy: older, removed_phones: removed } = status;
   const places = status.second_places ?? [];
+  const lines = status.line_password ?? [];
   return (
     ["connected", "unreachable"].includes(status.engine) &&
     (trouble === null || (isText(trouble?.kind) && isText(trouble.reason))) &&
@@ -142,6 +144,8 @@ export function isUnderstood(status: Status): boolean {
       : Array.isArray(removed) && removed.every(isPhone)) &&
     Array.isArray(places) &&
     places.every(isSecondPlace) &&
+    Array.isArray(lines) &&
+    lines.every(isNamed) &&
     ["ready", "failing"].includes(status.journal) &&
     [status.push?.apns, status.push?.fcm, status.mail].every((state) => SERVICE.includes(state)) &&
     ["ready", "full", "unreadable", "off"].includes(status.voicemail?.state) &&

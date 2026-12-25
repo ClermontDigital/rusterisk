@@ -140,6 +140,8 @@ export interface Status {
   voicemail: { state: "ready" | "full" | "unreadable" | "off"; bytes: number; limit: number };
   /** How much of the disk with the server's data is free. Null if nobody can say. */
   disk?: { free_percent: number | null };
+  /** Lines whose password the server cannot read any more. Null while nobody knows. */
+  line_password?: { id: number; name: string }[] | null;
   /** Settings of the server that are not valid, so that it works as if they were not there. */
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */
@@ -288,6 +290,23 @@ export type NumberForm =
 /** What people can call. The last two are 13 and 1300, and 1800. */
 export type NumberKind = "landline" | "mobile" | "shared" | "free";
 
+/** What a line signs in with. Nobody can ask the server for the password. */
+export interface LineSignIn {
+  user: string;
+  /** Whether the provider is told where this phone system is. */
+  register: boolean;
+  /** "unreadable": somebody has to enter it again. */
+  password: "set" | "unreadable";
+  password_since: string;
+}
+
+/** The same on its way to the server. Without a password, the one that is saved stays. */
+export interface SignInSettings {
+  user: string;
+  register: boolean;
+  password?: string;
+}
+
 /** What of a line can be changed with a confirmation. */
 export interface LineSettings {
   office: number;
@@ -299,6 +318,8 @@ export interface LineSettings {
   inside: boolean;
   domain: string | null;
   from_user: string | null;
+  /** Null: the provider knows us by our address. */
+  sign_in: SignInSettings | null;
   shown_in: ShownIn;
   sends: NumberForm;
   /** How many it takes at once. */
@@ -308,15 +329,14 @@ export interface LineSettings {
 }
 
 /** A line to a phone provider. */
-export interface PhoneLine extends LineSettings {
+export interface PhoneLine extends Omit<LineSettings, "sign_in"> {
   id: number;
   /** Counted from 1. */
   place: number;
   name: string;
   /** The port of this machine that is only for this line. */
   our_port: number;
-  /** No line can sign in to a provider yet. */
-  sign_in: null;
+  sign_in: LineSignIn | null;
   target: NumberTarget;
   /** Which extension is rung when emergency services call back. */
   callback: string | null;
@@ -348,7 +368,6 @@ export interface NewLine extends LineSettings {
   name: string;
   /** Only if the office has none yet, and the main number does not say it. */
   area_code?: string;
-  sign_in: null;
   target: NumberTarget;
   callback: string | null;
   /** With the first line, and with no other. */

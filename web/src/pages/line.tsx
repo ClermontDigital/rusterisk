@@ -1,16 +1,19 @@
 import { Fragment, useState } from "react";
 
-import { api, type LineList, type Office, type PhoneLine } from "../api.ts";
+import { api, type LineList, type LineSignIn, type Office, type PhoneLine } from "../api.ts";
 import { extensionName, type Places } from "../groups.ts";
 import {
   callsTo,
   FIELDS,
   inWords,
+  KNOWN,
+  KNOWS_US,
   missingForHelp,
   SOUND_PORTS,
   shownNumber,
   textForProvider,
 } from "../lines.ts";
+import { date } from "../time.ts";
 import { Button, LoadState } from "../ui/form.tsx";
 import { useLoad } from "../ui/hooks.ts";
 import { ChangeLine, RemoveLine, RenameLine } from "../ui/line-dialogs.tsx";
@@ -170,7 +173,29 @@ function Settings({ line, offices }: { line: PhoneLine; offices: Office[] }) {
           <dd>{inWords(field, line[field], offices)}</dd>
         </Fragment>
       ))}
+      <dt>{KNOWN}</dt>
+      <dd>{line.sign_in === null ? KNOWS_US.address : KNOWS_US.password}</dd>
+      {line.sign_in !== null && <SignsIn {...line.sign_in} />}
     </dl>
+  );
+}
+
+function SignsIn({ user, register, password, password_since }: LineSignIn) {
+  return (
+    <>
+      <dt>{FIELDS.user}</dt>
+      <dd>{user}</dd>
+      <dt>{FIELDS.password}</dt>
+      <dd>
+        {password === "unreadable" ? (
+          <strong>The server cannot read it any more. Enter it again with "Change".</strong>
+        ) : (
+          `Saved on ${date(password_since)}. No page shows it.`
+        )}
+      </dd>
+      <dt>{FIELDS.register}</dt>
+      <dd>{inWords("register", register, [])}</dd>
+    </>
   );
 }
 

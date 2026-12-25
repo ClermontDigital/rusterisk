@@ -400,6 +400,23 @@ test("a removed phone is watched until a later status says that it is done", () 
   assert.equal(stillWaiting(removals, unsaid, 200), removals, "nobody says whether it waits");
 });
 
+test("lines whose password is lost are named, with what that can lead to", () => {
+  const lost = (...names: string[]): Status => ({
+    ...FINE,
+    line_password: names.map((name, id) => ({ id, name })),
+  });
+  assert.deepEqual(ids(lost(), true, [], NONE), []);
+  assert.deepEqual(ids({ ...FINE, line_password: null }, true, [], NONE), []);
+  const [notice, ...others] = notices(lost("Reception", "Sales"), true, [], NONE);
+  assert.deepEqual(others, []);
+  assert.equal(notice?.title, "The password of a phone line has to be entered again");
+  assert.deepEqual(notice?.items, ["\u2068Reception\u2069", "\u2068Sales\u2069"]);
+  assert.match(notice?.text ?? "", /The call engine goes on with the password that it has/);
+  assert.match(notice?.text ?? "", /calls to emergency services may not get through\.$/);
+  const unreadable = { ...FINE, line_password: [{ id: 1 }] } as unknown as Status;
+  assert.ok(!isUnderstood(unreadable));
+});
+
 test("a setting that the server cannot use is named, with what does not work without it", () => {
   const shown = (...ignored_settings: string[]) =>
     notices({ ...FINE, ignored_settings }, true, [], NONE);

@@ -9,7 +9,7 @@ let kept: { account: string; since: number; form: LineForm } | null = null;
 /**
  * It stays for as long as this tab is open. Looking for a letter from the provider can take longer
  * than a session does, and only the same person gets it back. It is never put into the browser's
- * storage, and there is no password in it.
+ * storage. The password of a line is not in it, so that has to be entered again.
  */
 export function keepDraft(account: string, form: LineForm): void {
   kept = { account, since: Date.now(), form };

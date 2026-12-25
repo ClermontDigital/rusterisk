@@ -25,7 +25,6 @@ const NOT_FOR_PEOPLE = [
   "invalid_username",
   "invalid_id",
   "invalid_call_id",
-  "invalid_secret",
   "invalid_key_hash",
   "invalid_origin",
   "invalid_full_number",

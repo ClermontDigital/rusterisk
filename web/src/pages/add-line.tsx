@@ -10,6 +10,8 @@ import {
   EMPTY_LINE,
   errorAt,
   errorElsewhere,
+  KNOWN,
+  KNOWS_US,
   type LineForm,
   NOBODY,
   naming,
@@ -97,6 +99,8 @@ const SHOWN_AT_PLACE = [
 function AddLine({ list, offices, places }: Props) {
   const site = useSite();
   const [typed, setTyped] = useState<LineForm>(() => draftOf(site.account) ?? EMPTY_LINE);
+  // Not in the draft, so it is gone as soon as this page is left.
+  const [password, setPassword] = useState("");
   const most = list.most_minutes_a_day ?? 0;
   const suggested = suggestMinutes(places.extensions.length, most);
   // Nobody has to choose while there is only one office.
@@ -116,7 +120,7 @@ function AddLine({ list, offices, places }: Props) {
   const office = offices.find(({ id }) => String(id) === form.office);
   const asksAreaCode = needsAreaCode(form, office);
   const steps = useTwoSteps(async (confirm) => {
-    const line = newLine(form, isFirst, asksAreaCode);
+    const line = newLine(form, password, isFirst, asksAreaCode);
     const adding = naming(line.networks, api.addLine(line, confirm));
     const added = await ifUnanswered("line_unanswered", adding);
     forgetDraft();
@@ -161,7 +165,12 @@ function AddLine({ list, offices, places }: Props) {
         />
         <fieldset>
           <legend>What the provider has told you</legend>
-          <ProviderFields form={form} onChange={change} error={error} />
+          <ProviderFields
+            {...{ form, error, password }}
+            line={null}
+            onChange={change}
+            onPassword={setPassword}
+          />
         </fieldset>
         <fieldset>
           <legend>Your number</legend>
@@ -239,6 +248,12 @@ function AddLine({ list, offices, places }: Props) {
         <dl className="which">
           <dt>Server</dt>
           <dd>{form.server.trim()}</dd>
+          <dt>{KNOWN}</dt>
+          <dd>
+            {form.knows_us === "password"
+              ? `By the user name ${apart(form.user.trim())} and the password you entered`
+              : KNOWS_US.address}
+          </dd>
           <dt>Addresses of the provider</dt>
           <dd>{networksIn(form.networks).join(", ")}</dd>
           <dt>Main number</dt>
