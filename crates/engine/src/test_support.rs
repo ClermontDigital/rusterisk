@@ -2,14 +2,11 @@
 
 use std::{
     io::{self, ErrorKind, Read, Write},
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
-    ops::RangeInclusive,
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    ops::{Range, RangeInclusive},
     os::unix::net::UnixStream,
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -173,19 +170,33 @@ pub fn hear(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
     (bytes[..length].into(), from)
 }
 
-/// Ports for sound that nobody else on this machine has. The first one is even.
+/// Ports that nobody else on this machine is given, also once the test has closed them and before it
+/// opens them again. The first one is even.
+///
+/// They are below those that the system gives to whoever asks for any. Each process has blocks of
+/// its own: it listens at the first TCP port of each until it ends.
 pub fn free_ports(count: u16) -> (Ports, RangeInclusive<u16>) {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = u16::try_from(std::process::id() % 1000).unwrap() * 20;
-    for _ in 0..1000 {
-        let step = NEXT.fetch_add(count.next_multiple_of(2), Ordering::SeqCst);
-        let first = 20_000 + (start + step) % 40_000;
+    const BLOCK: u16 = 128;
+    static OURS: Mutex<(Range<u16>, Vec<TcpListener>)> = Mutex::new((0..0, Vec::new()));
+    let mut ours = OURS.lock().unwrap_or_else(PoisonError::into_inner);
+    let (left, claims) = &mut *ours;
+    let takes = count.next_multiple_of(2);
+    assert!(takes <= BLOCK);
+    loop {
+        if left.len() < usize::from(takes) {
+            let mut blocks = (20_000..32_000).step_by(BLOCK.into());
+            let claim = |first: u16| Some((first, TcpListener::bind((HERE, first)).ok()?));
+            let (first, claim) = blocks.find_map(claim).unwrap();
+            claims.push(claim);
+            *left = first..first + BLOCK;
+        }
+        let first = left.start;
+        left.start += takes;
         let ports = first..=first + (count - 1);
         if let Ok(open) = Ports::open(HERE, ports.clone()) {
             return (open, ports);
         }
     }
-    panic!("no free ports");
 }
 
 /// Whoever runs these tests, as the kernel sees it.

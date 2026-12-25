@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import type { Device, Extension, SessionState, Status } from "../src/api.ts";
+import type { AuditEntry, Device, Extension, SessionState, Status } from "../src/api.ts";
 import {
   ANNA,
   FINE,
@@ -656,6 +656,72 @@ test("only what says that a change is in use goes when a notice comes", async ()
       else assert.ok(page.says(DONE), `what ${change} says is still true`);
     }
   }
+});
+
+test("a call from before midnight is under its own day, and each day is there once", async () => {
+  /** By the clock of this computer, as the page counts the days. */
+  const at = (day: number, hour: number, minute: number) =>
+    new Date(2026, 0, day, hour, minute).toISOString();
+  const entry = (id: number, written: string, call: AuditEntry["call"] = null): AuditEntry => ({
+    id,
+    at: written,
+    refused: false,
+    action: call === null ? "delete_extension" : "emergency_call_failed",
+    who: call === null ? { kind: "account", name: "anna" } : { kind: "device", name: "d1" },
+    address: null,
+    extension: String(100 + id),
+    device: call === null ? null : "d1",
+    account: null,
+    number: call === null ? null : "000",
+    call,
+  });
+  const waited = { at: at(30, 23, 58), more: 6, more_tried: 0 };
+  // The newest one is that call, and what follows is from after midnight.
+  const first = [entry(9, at(31, 0, 5), waited), entry(8, at(31, 0, 2)), entry(7, at(31, 0, 1))];
+  const second = [entry(6, at(30, 23, 59)), entry(5, at(30, 9, 0)), entry(4, at(29, 9, 0))];
+  let asked = 0;
+  const page = open(
+    "/activity",
+    server({
+      "GET audit": () => {
+        asked += 1;
+        return asked === 1 ? { entries: first, more: true } : { entries: second, more: false };
+      },
+    }),
+  );
+  await page.sees("6 more calls from this phone have no entry of their own.");
+  /** The extensions under each day. */
+  const days = () =>
+    [...document.querySelectorAll(".day")].map((day) =>
+      [...day.querySelectorAll("li")].map((li) => /xtension (\d+)/.exec(words(li))?.[1]),
+    );
+  assert.deepEqual(days(), [["108", "107"], ["109"]]);
+  assert.equal(document.querySelectorAll(".day time")[2]?.getAttribute("datetime"), waited.at);
+  await page.click("Show older activity");
+  await page.sees("extension 104");
+  assert.deepEqual(days(), [["108", "107"], ["109", "106", "105"], ["104"]]);
+  const headings = [...document.querySelectorAll(".day h2")].map((title) => words(title));
+  assert.equal(new Set(headings).size, 3, headings.join());
+});
+
+test("the page says that a call can be missing in the record", async () => {
+  const page = open("/activity", server({}));
+  await page.sees("so a missing entry does not prove that nobody called.");
+  const more = document.querySelector("details");
+  assert.doesNotMatch(words(more), /does not prove/, "that is there before anybody opens it");
+  const text = words(more);
+  assert.match(text, /^Which calls can be missing/);
+  // The numbers are those of the call engine and of the server.
+  const source = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const limits = source("crates/types/src/limits.rs");
+  assert.match(text, /from the 21st call of a phone within ten minutes/);
+  assert.match(limits, /RECORD_WHOLE_OF_DEVICE: usize = 20;/);
+  assert.match(limits, /RECORD_WITHIN: Duration = Duration::from_secs\(10 \* 60\);/);
+  // The longest wait is this one twice.
+  assert.match(text, /some calls from the last 20 minutes can be missing/);
+  assert.match(limits, /RECORD_SELDOM: Duration = Duration::from_secs\(10 \* 60\);/);
+  assert.match(text, /The newest 1,000 entries about emergency numbers are kept/);
+  assert.match(source("server/src/db/audit.rs"), /\bemergencies: 1_000,/);
 });
 
 test("every right password with a wrong code is an entry of its own", async () => {

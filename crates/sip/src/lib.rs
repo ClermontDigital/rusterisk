@@ -257,7 +257,7 @@ impl Sip {
             Ok(message) => message,
             Err(why) => {
                 debug!(?path, ?why, "dropped a packet");
-                self.turned_away(now, path, why, bytes);
+                self.turned_away(now, path, why, bytes, out);
                 return;
             }
         };
@@ -268,22 +268,34 @@ impl Sip {
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                self.cannot_read(now, path, why, bytes);
-                let draft = echo.reply(code, &self.auth.tag(&echo));
-                reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
+                if !self.cannot_read(now, path, why, bytes, out) {
+                    let draft = echo.reply(code, &self.auth.tag(&echo));
+                    reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
+                }
             }
-            Err(why) => self.cannot_read(now, path, why.0, bytes),
+            Err(why) => {
+                self.cannot_read(now, path, why.0, bytes, out);
+            }
         }
     }
 
     // A phone that is refused shows only that it does not work. The log says why.
 
-    fn turned_away(&mut self, now: Duration, path: Path, why: Dropped, bytes: &[u8]) {
+    fn turned_away(
+        &mut self,
+        now: Duration,
+        path: Path,
+        why: Dropped,
+        bytes: &[u8],
+        out: &mut Out,
+    ) {
         match why {
             Dropped::Nothing => {}
-            Dropped::TooLong => self.cannot_read(now, path, "it is too long", bytes),
+            Dropped::TooLong => {
+                self.cannot_read(now, path, "it is too long", bytes, out);
+            }
             Dropped::TooManyHeaders => {
-                self.cannot_read(now, path, "it has too many headers", bytes);
+                self.cannot_read(now, path, "it has too many headers", bytes, out);
             }
             Dropped::Stranger => {
                 let address = path.remote().map(|remote| remote.ip().to_canonical());
@@ -301,17 +313,35 @@ impl Sip {
     }
 
     /// A call for help among these has no entry anywhere, because nobody knows who has sent it. So
-    /// it has a line of its own.
-    fn cannot_read(&mut self, now: Duration, path: Path, why: &str, bytes: &[u8]) {
+    /// it has a line of its own, and the phone gets 503 if that is possible. `false` for everything
+    /// else, which has had no reply yet.
+    fn cannot_read(
+        &mut self,
+        now: Duration,
+        path: Path,
+        why: &str,
+        bytes: &[u8],
+        out: &mut Out,
+    ) -> bool {
         if !message::seems_for_help(bytes) {
             self.unreadable(now, path, why);
-        } else if let Some(unsaid) = self.cannot_help.add(now) {
+            return false;
+        }
+        if let Some(unsaid) = self.cannot_help.add(now) {
             let address = path.remote().map(|remote| display(remote.ip()));
             error!(
                 unsaid,
                 address, "a call to emergency services cannot be read, so nobody is called: {why}"
             );
         }
+        if let Some(echo) = message::whom_to_tell(bytes, path.remote()) {
+            let reply = echo.reply(503, &self.auth.tag(&echo)).finish(None);
+            // Anyone can write the address of someone else on it.
+            if reply.len() <= bytes.len() {
+                out.packets.push((path.for_replies(&echo), reply));
+            }
+        }
+        true
     }
 
     fn unreadable(&mut self, now: Duration, path: Path, why: &str) {

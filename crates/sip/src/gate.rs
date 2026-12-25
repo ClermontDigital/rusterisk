@@ -22,7 +22,8 @@ pub struct Gate {
     strangers: BTreeMap<IpAddr, u32>,
 }
 
-/// Why a packet was turned away. The sender gets no reply.
+/// Why a packet was turned away. The sender gets no reply, except for a call for help that is too
+/// long or has too many headers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dropped {
     /// Not a message: phones send a few bytes now and then to keep their way through a router open.
