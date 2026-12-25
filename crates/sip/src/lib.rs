@@ -122,8 +122,8 @@ pub struct Settings {
     pub public: Option<IpAddr>,
     /// Where desk phones may be.
     pub local: Vec<Net>,
-    /// Whether a phone there can call for help without a sign-in. While nobody can sign in, it can
-    /// in any case.
+    /// Whether a phone there can call for help without a sign-in. Until there is a whole site, it
+    /// can in any case.
     pub emergency_without_sign_in: bool,
 }
 
@@ -179,6 +179,8 @@ pub struct Sip {
     strangers: Strangers,
     breaks: Complaints,
     refuses_ordinary: bool,
+    /// Whether the site is only what was left of one. Its revision is 0 then.
+    is_rest: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
 }
@@ -206,6 +208,7 @@ impl Sip {
             strangers: Strangers::default(),
             breaks: Complaints::default(),
             refuses_ordinary: false,
+            is_rest: site.revision == 0,
             made: 0,
             settings,
             random,
@@ -447,6 +450,7 @@ impl Sip {
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
         let devices = self.auth.set_site(&site);
+        self.is_rest = site.revision == 0;
         let trunks = site.trunks.iter().map(|trunk| &*trunk.networks);
         self.gate.set_trunks(trunks);
         self.homes
@@ -508,6 +512,12 @@ impl Sip {
         let mut open: Vec<LegId> = open.map(|leg| leg.id).collect();
         open.sort_by_key(|leg| leg.lane);
         open
+    }
+
+    /// Whether phones on local networks can call for help without a sign-in, although the settings
+    /// say that they cannot. That is so until there is a whole site.
+    pub fn strangers_may_call_anyway(&self) -> bool {
+        self.is_rest && !self.settings.emergency_without_sign_in
     }
 
     /// Who has sent the most from where no phone can be, and at least how many packets. Not more
@@ -923,7 +933,7 @@ impl Sip {
 
     /// Whether a phone on a local network can call for help without a sign-in.
     fn strangers_may_call(&self) -> bool {
-        self.settings.emergency_without_sign_in || self.auth.nobody_can_sign_in()
+        self.settings.emergency_without_sign_in || self.strangers_may_call_anyway()
     }
 
     fn register(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
