@@ -17,11 +17,11 @@ if [ "${1:-}" = breaks ]; then
   broken() {   # WHAT SCRIPT SED
     if [ -n "$whose" ]; then case " $whose " in *" $2 "*) ;; *) return ;; esac; fi
     met=$((met+1)); if [ $(((met - 1) % ${share#*/})) != $((${share%/*} - 1)) ]; then return; fi
-    n=$((n+1)); c=$top/b$n; mkdir -p "$c/real"; cp "$here/update-server" "$here/back-server" "$here/replace" "$here/compose.yaml" "$here/compose.jq" "$here/example.env" "$c"; cp "$here/real/run.sh" "$c/real"
+    n=$((n+1)); c=$top/b$n; mkdir -p "$c/real" "$c/machine"; cp "$here/update-server" "$here/back-server" "$here/replace" "$here/compose.yaml" "$here/compose.jq" "$here/example.env" "$c"; cp "$here/real/run.sh" "$c/real"; cp "$here"/machine/* "$c/machine"; cp "$here/GUIDE.md" "$c"
     sed -e "$3" "$here/$2" > "$c/$2"
     if cmp -s "$here/$2" "$c/$2"; then echo "WRONG  nothing was broken: $1"; bad=1; return; fi
     case $2 in   # what is left has to be a script, a YAML file or a list still: a break that is found only because nothing can read the file shows nothing
-      *.yaml) ruby -ryaml -e 'YAML.safe_load(STDIN.read, aliases: true)' < "$c/$2" > /dev/null 2>&1 ;; *.jq) jq -n --arg by file -f "$c/$2" > /dev/null 2>&1 ;; *.env) ;; *) "$BASH" -n "$c/$2" ;;
+      *.yaml) ruby -ryaml -e 'YAML.safe_load(STDIN.read, aliases: true)' < "$c/$2" > /dev/null 2>&1 ;; *.jq) jq -n --arg by file -f "$c/$2" > /dev/null 2>&1 ;; *.json) jq . "$c/$2" > /dev/null 2>&1 ;; *.env|*.conf|*.service|*.md) ;; *) "$BASH" -n "$c/$2" ;;
     esac || { echo "WRONG  does not run: $1"; bad=1; return; }
     if first=$(FROM=$c QUICK=1 ONLY=$2 "$BASH" "$here/try.sh"); then echo "WRONG  not noticed: $2: $1"; bad=1
     else echo "noticed  $2: $1   <- $(echo "$first" | sed -n 's/^WRONG *//p' | head -1 | cut -c1-90)"; fi
@@ -211,6 +211,37 @@ if [ "${1:-}" = breaks ]; then
   broken 'the names of its network are not its own' real/run.sh 's/rusterisk-out/out/g'
   broken 'nothing takes its network away after a stop' real/run.sh '/^  trap outside_away EXIT$/d'
   broken 'it asks about the way out without its network' real/run.sh 's/^  if \[ "\$outside_ready" = 0 \]; then$/  if true; then/'
+  broken 'nothing takes its network away at the end of the look' real/run.sh '/^  outside_away$/d'
+  broken 'nobody looks whether its network has gone' real/run.sh '/^  want .at the end of the look the network beside the machine is gone/{N;d;}'
+  broken 'a machine whose ID cannot be read counts as one without' machine/machine-id 's/^if test -e "\$from"; then /if test -f "$from"; then /'
+  broken 'whatever is read counts as an ID' machine/machine-id '/^\[\[ \$id =~ /d'
+  broken 'the ID is written under its own name at once' machine/machine-id 's/> "\$to\/machine.new"; mv "\$to\/machine.new" "\$to\/machine" /> "$to\/machine" /'
+  broken 'only root can read the ID' machine/machine-id 's/ umask 022;/ umask 077;/'
+  broken 'echo writes the ID' machine/machine-id 's/; printf .%s\\n. "\$id" > /; echo "$id" > /'
+  broken 'an ID that many machines have counts as the ID of one' machine/machine-id '/^if \[\[ \$id =~ \^\[0Ff-\]+\$ \]\]; then id=none; fi/d'
+  broken 'the unit can write wherever root can' machine/rusterisk-machine.service '/^ProtectSystem=strict$/d'
+  broken 'the unit has the network of the machine' machine/rusterisk-machine.service 's/^PrivateNetwork=yes$/PrivateNetwork=no/'
+  broken 'the unit comes after Docker' machine/rusterisk-machine.service 's/^Before=/After=/'
+  broken 'Docker does not start without the unit' machine/rusterisk-machine.service 's/^WantedBy=multi-user.target$/RequiredBy=docker.service/'
+  broken 'everybody can enter the folder of the data' machine/rusterisk.conf 's/^\(d \/var\/lib\/rusterisk  *\)0700/\10755/'
+  broken 'nothing makes the folder of the server' machine/rusterisk.conf '/^d \/var\/lib\/rusterisk\/server /d'
+  broken 'the copies stay for ever' machine/rusterisk.conf 's/ 7d$/ -/'
+  broken 'a key belongs to root' machine/rusterisk.conf 's/^\(f \/etc\/rusterisk\/smtp-password  *0400\) 10001 10001/\1 root  root /'
+  broken 'the folder of the engine belongs to the server' machine/rusterisk.conf 's/^\(d \/var\/lib\/rusterisk\/engine  *0700\) 10002 10002/\1 10001 10001/'
+  broken 'Docker ends all containers when it starts again itself' machine/daemon.json 's/true/false/'
+  broken 'the guide does not say that it is not for use yet' GUIDE.md 's/^\*\*NOT FOR USE YET\.\*\* //'
+  broken 'the guide shows another mode for a folder' GUIDE.md 's/^    700 10001 10001 server$/    755 10001 10001 server/'
+  broken 'the guide leaves a folder out of what it shows' GUIDE.md '/^    2750 10005 10004 tls\/phones$/d'
+  broken 'the guide installs a file that is not there' GUIDE.md 's/deploy\/machine\/rusterisk\.conf \/etc/deploy\/machine\/tmpfiles.conf \/etc/'
+  broken 'the guide names a line that .env does not have' GUIDE.md 's/`RUSTERISK_TIMEZONE`/`RUSTERISK_ZONE`/'
+  broken 'the guide shows other lines of .env than it fills' GUIDE.md 's/^It shows 15 lines\./It shows 14 lines./'
+  broken 'the guide starts a service together with what it needs' GUIDE.md 's/^    flock \/etc\/rusterisk docker compose up -d --no-deps engine$/    flock \/etc\/rusterisk docker compose up -d engine/'
+  broken 'the guide starts a service without the lock of the scripts' GUIDE.md 's/^    flock \/etc\/rusterisk docker compose up -d --no-deps server$/    docker compose up -d --no-deps server/'
+  broken 'the guide starts the server again without its 30 s' GUIDE.md 's/docker compose restart --no-deps -t 30 server/docker compose restart --no-deps server/'
+  broken 'a link in the guide leads nowhere' GUIDE.md 's/(#10-data-that-comes-back)/(#10-data-that-came-back)/'
+  broken 'the list in the last part of the guide leaves out what is planned' GUIDE.md '/^| A release job that publishes the images/d'
+  broken 'a step of the guide that is planned is not marked' GUIDE.md 's/^\(- \*\*An image is a name with its digest\.\*\*\) \*\*Planned:\*\* you read/\1 You read/'
+  broken 'the guide shows a sentence that no script says' GUIDE.md 's/`ON TRIAL, the pages are shut\.`/`ON TRIAL, the pages are closed.`/'
   # The compose file of an installation: each rule of the list, once.
   y=compose.yaml; engine='/^  engine:$/,/^  phones:$/'; phones='/^  phones:$/,/^  web:$/'; web='/^  web:$/,/^  server:$/'; server='/^  server:$/,/^networks:$/'
   broken 'the compose file does not say that it is not for use yet' $y '1d'
@@ -523,6 +554,41 @@ want 'when the name of its network is taken, it makes nothing more and takes not
 want 'when the name of its cable is taken, it takes away the network that it has made, and no cable' "$(beside 'link add')" "$net${cable}ends with 1|ip netns del rusterisk-outside|"
 want 'when it has made both, it gives each end its address and takes both away' "$(beside none)" "$net${cable}ip addr add 192.0.2.1/30 dev rusterisk-out0|ip link set rusterisk-out0 up|ip -n rusterisk-outside addr add 192.0.2.2/30 dev rusterisk-out1|ip -n rusterisk-outside link set rusterisk-out1 up|ends with 0|ip link del rusterisk-out0|ip netns del rusterisk-outside|"
 want 'it takes them away after a stop as well, and asks about the way out only when all of it is made' "$(grep -A3 '^  trap outside_away EXIT$' "$from/real/run.sh" | tr '\n' '|') $(grep -c '^  if \[ "\$outside_ready" = 0 \]; then$' "$from/real/run.sh")" "  trap outside_away EXIT|  trap 'exit 1' INT TERM HUP|  outside_make|  outside_ready=\$?| 1"
+want 'at the end of the look it takes them away, and looks whether the real ip has done so' "$(grep -c '^  outside_away$' "$from/real/run.sh") $(grep -A1 '^  outside_away$' "$from/real/run.sh" | grep -c "^  want 'at the end of the look the network beside the machine is gone, and its cable' ")" '1 1'
+# The files of the machine. The small script of the unit runs here, on a file and a folder of its own.
+mid() {   # WHAT: what it does when the place of the ID is that: missing, folder (there, and cannot be read), empty, or what is in it. An older file is there before
+  local w=$top/mid end; rm -rf "$w"; mkdir -p "$w/run"; echo before > "$w/run/machine"
+  case $1 in missing) ;; folder) mkdir "$w/id" ;; empty) : > "$w/id" ;; *) printf '%s\n' "$1" > "$w/id" ;; esac
+  sed -e "s|/sys/class/dmi/id/product_uuid|$w/id|" -e "s|/run/rusterisk|$w/run|" "$from/machine/machine-id" > "$w/script"
+  ( umask 077; "$BASH" "$w/script" > /dev/null 2>&1 ); end=$?
+  echo "$end [$(cat "$w/run/machine")] [$(ls "$w/run" | tr '\n' ' ')]"
+}
+m=$from/machine; conf() { grep -v '^#' "$m/rusterisk.conf" | tr -s ' '; }
+want 'the unit writes the ID of the machine where the server reads it, under another name first, and for everybody to read' "$(mid 4C4C4544-0042-3510) $(ls -l "$top/mid/run/machine" | cut -c1-10) $(grep -c "; printf '%s\\\\n' \"\\\$id\" > \"\\\$to/machine.new\"; mv \"\\\$to/machine.new\" \"\\\$to/machine\" " "$m/machine-id")" '0 [4C4C4544-0042-3510] [machine ] -rw-r--r-- 1'
+want 'an ID that echo would take for an option is written as it is' "$(mid -n) $(mid -e)" '0 [-n] [machine ] 0 [-e] [machine ]'
+want 'an ID of nothing but 0, F and hyphens is the ID of no machine, and any other one stays' "$(mid FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF) $(mid 00000000-0000-0000-0000-000000000000) $(mid ffff-0000) $(mid F0F0-0001)" '0 [none] [machine ] 0 [none] [machine ] 0 [none] [machine ] 0 [F0F0-0001] [machine ]'
+want 'it writes none only on a machine that has no such ID' "$(mid missing)" '0 [none] [machine ]'
+want 'an ID that is there and cannot be read, or that is none, changes nothing' "$(mid folder) $(mid empty) $(mid "$(printf '%0129d' 1)")" '1 [before] [machine ] 1 [before] [machine ] 1 [before] [machine ]'
+want 'the unit can write only below /run, and has no network and no way to more rights' "$(grep -cxE 'NoNewPrivileges=yes|PrivateNetwork=yes|ProtectSystem=strict|ReadWritePaths=/run' "$m/rusterisk-machine.service") $(grep -cE '^(ReadWritePaths|BindPaths|ProtectSystem|PrivateNetwork|NoNewPrivileges)=' "$m/rusterisk-machine.service")" '4 4'
+want 'systemd runs it before Docker, and Docker starts without it' "$(grep -c '^Before=docker.service$' "$m/rusterisk-machine.service") $(grep -c '^Type=oneshot$' "$m/rusterisk-machine.service") $(grep -c '^ExecStart=/etc/rusterisk/machine-id$' "$m/rusterisk-machine.service") $(grep -c '^WantedBy=multi-user.target$' "$m/rusterisk-machine.service") $(grep -cE '^(Requires|RequiredBy|Requisite|RequisiteOf|BindsTo|PartOf|OnFailure)=' "$m/rusterisk-machine.service")" '1 1 1 1 0'
+want 'the file for tmpfiles names each folder and each file of a key with its owner and mode' "$(conf | tr '\n' '|')" 'd /etc/rusterisk 0700 root root -|d /var/lib/rusterisk 0700 root root -|d /var/lib/rusterisk/trial 0755 root root -|d /var/lib/rusterisk/copies 0700 root root 7d|d /var/lib/rusterisk/server 0700 10001 10001 -|d /var/lib/rusterisk/engine 0700 10002 10002 -|d /var/lib/rusterisk/tls 0755 root root -|d /var/lib/rusterisk/tls/phones 2750 10005 10004 -|d /var/lib/rusterisk/tls/web 2750 10005 10003 -|d /var/lib/rusterisk/certificates 0700 10005 10005 -|d /var/lib/rusterisk/certificates-state 0755 10005 10005 -|f /etc/rusterisk/apns-key.p8 0400 10001 10001 -|f /etc/rusterisk/fcm-key.json 0400 10001 10001 -|f /etc/rusterisk/smtp-password 0400 10001 10001 -|f /etc/rusterisk/smtp-ca.pem 0400 10001 10001 -|'
+taken=$(sed -n -e 's/^ *source: \(\/var\/lib\/rusterisk\/.*\)$/d \1/p' -e 's/^ *file: \(\/etc\/rusterisk\/.*\)$/f \1/p' "$from/compose.yaml" | sort -u)
+want 'every folder and every key that the compose file takes from the machine is in it' "$(grep -c . <<< "$taken") $(while read -r kind place; do conf | grep -q "^$kind $place " || echo "$place"; done <<< "$taken")" '10 '
+user_of() { sed -n "/^  $1:\$/,/^    user: /s/^    user: \"\\(.*\\):\\(.*\\)\"\$/\\1 \\2/p" "$from/compose.yaml"; }
+want 'the folder of the server, the folder of the engine and the keys belong to the users that the compose file gives these two' "$(conf | awk '$2 == "/var/lib/rusterisk/server" || $2 == "/var/lib/rusterisk/engine" || $1 == "f" { print $4, $5 }' | tr '\n' '|')" "$(user_of server)|$(user_of engine)|$(user_of server)|$(user_of server)|$(user_of server)|$(user_of server)|"
+want 'Docker keeps the containers while it starts again itself' "$(jq -c . "$m/daemon.json" 2>&1)" '{"live-restore":true}'
+# The guide, by its text: what it shows, installs and names is what the files beside it have.
+g=$from/GUIDE.md
+want 'the guide says in its first lines that it is not for use yet' "$(sed -n 3p "$g" | cut -c1-20)" '**NOT FOR USE YET.**'
+want 'the folders and keys that it shows have the owners and modes of the file for tmpfiles' "$(grep -E '^    [0-9]{3,4} [0-9]+ [0-9]+ ' "$g" | sed 's/^    //' | sort | tr '\n' '|')" "$(conf | awk '{ sub(/^0/, "", $3); gsub(/root/, "0"); p = $2; if (p == "/var/lib/rusterisk") p = "."; sub(/^\/var\/lib\/rusterisk\//, "", p); print $3, $4, $5, p }' | sort | tr '\n' '|')"
+want 'every file that it installs is beside it' "$(grep -o 'deploy/[a-z][a-z./-]*' "$g" | sed 's/[.]$//' | sort -u | while read -r it; do [ -e "$from/${it#deploy/}" ] || echo "$it"; done)" ''
+want 'every line of .env that it names is in the example' "$(grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE|COMPOSE_FILE)`' "$g" | tr -d '`' | sort -u | while read -r it; do grep -q "^$it=" "$from/example.env" || echo "$it"; done)" ''
+want 'the lines of .env that have a value after it are as many as it says' "$(( $(sed -n '/^### 5.2 /,/^### 5.3 /p' "$g" | grep -E '^\| `' | grep -vE '\| (Nothing\.|Leave it as it is)' | grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE)`' | sort -u | grep -c .) + $(grep -c '^[A-Z_]*=.' "$from/example.env") ))" "$(sed -n 's/^It shows \([0-9]*\) lines\..*/\1/p' "$g")"
+want 'it starts no service together with another, and takes the lock of the scripts for each start' "$(grep -c 'docker compose up' "$g") $(grep 'docker compose up' "$g" | grep -vcE 'flock /etc/rusterisk docker compose up -d --no-deps( --force-recreate)?( -t 30)? [a-z]+')" "$(grep -c 'docker compose up' "$g") 0"
+want 'whenever it starts the server again by hand, that takes the lock of the scripts, touches nothing else and gives the server 30 s to end' "$(grep -c 'docker compose restart' "$g") $(grep 'docker compose restart' "$g" | grep -vcE 'flock /etc/rusterisk docker compose restart --no-deps -t 30 server')" "$(grep -c 'docker compose restart' "$g") 0"
+want 'every link inside it leads to a heading that it has' "$(grep -oE '\]\(#[^)]*\)' "$g" | sed -e 's/^](#//' -e 's/)$//' | sort -u | while read -r it; do grep -E '^#{1,6} ' "$g" | sed -E 's/^#+ //' | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9 _-]//g' -e 's/ /-/g' | grep -cxF -- "$it"; done | tr '\n' ' ')" '1 1 1 1 1 1 1 1 1 1 1 1 '
+want 'the list in its last part names every step that is marked as planned, and no other' "$(sed -n '/^## 14\. What comes later$/,/^### 14\.1 /p' "$g" | grep '^| ' | awk -F'|' 'NR > 1 { print $3 }' | tr ',' '\n' | tr -d ' ' | grep . | sort -u | tr '\n' ' ')" "$(awk '/^## 1\. / { on = 1 } /^## 14\. / { on = 0 } on && /^##+ [0-9]/ { id = $2; sub(/\.$/, "", id) } on && /\*\*Planned/ { print id }' "$g" | sort -u | tr '\n' ' ')"
+want 'every sentence of a script that it shows is one that a script says' "$(grep -oE '`[A-Z][A-Za-z,. ]* [A-Za-z,. ]*`' "$g" | tr -d '`' | sort -u | while IFS= read -r it; do grep -qF -- "$it" "$from/update-server" "$from/back-server" "$from/replace" && echo yes || echo "no: $it"; done | tr '\n' ' ')" 'yes yes yes yes yes '
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then
