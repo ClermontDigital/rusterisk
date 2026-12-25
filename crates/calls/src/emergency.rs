@@ -77,6 +77,7 @@ pub struct Help {
     written: BTreeSet<TrunkId>,
     has_entry: bool,
     entries: Vec<Attempt>,
+    tries: Vec<Try>,
     /// For the log, until the first time that it is clear what comes of the call.
     steps: Vec<Step>,
     is_logged: bool,
@@ -118,9 +119,18 @@ struct OnLine {
     answered: Option<Duration>,
 }
 
+/// This line is tried now.
+#[derive(Debug, Clone, Copy)]
+pub struct Try {
+    pub trunk: TrunkId,
+    /// An ordinary call there ends first.
+    pub makes_room: bool,
+}
+
 /// What the exchange has to do after a step.
 #[derive(Debug, Default)]
 pub struct Report {
+    pub tries: Vec<Try>,
     pub entries: Vec<Attempt>,
     pub steps: Vec<Step>,
     pub hears_sentence: bool,
@@ -173,6 +183,7 @@ impl Help {
             written: BTreeSet::new(),
             has_entry: false,
             entries: Vec::new(),
+            tries: Vec::new(),
             steps: Vec::new(),
             is_logged: false,
         }
@@ -220,6 +231,11 @@ impl Help {
         self.other.is_some()
     }
 
+    /// A phone of the office has made this call, and has proved that it is that one.
+    pub fn is_signed(&self) -> bool {
+        matches!(self.about.entry.by, types::Caller::Device(_))
+    }
+
     pub fn whose(&self) -> Option<&Whose> {
         self.about.whose.as_ref()
     }
@@ -250,6 +266,7 @@ impl Help {
         let is_time = is_over || self.steps.iter().any(is_clear);
         self.is_logged |= is_time;
         Report {
+            tries: std::mem::take(&mut self.tries),
             entries: std::mem::take(&mut self.entries),
             steps: if is_time {
                 std::mem::take(&mut self.steps)
@@ -559,8 +576,12 @@ impl Help {
                 self.steps.push(step);
             }
             match step {
-                Step::Try { trunk, .. } => {
-                    if !self.try_line(trunk, office) {
+                Step::Try {
+                    trunk, makes_room, ..
+                } => {
+                    if self.try_line(trunk, office) {
+                        self.tries.push(Try { trunk, makes_room });
+                    } else {
                         steps.extend(self.next(Some((trunk, News::IsUnusable)), office));
                     }
                 }
