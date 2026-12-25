@@ -5,15 +5,17 @@ use link::{
 };
 use types::{
     Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionId,
-    ExtensionNumber, FullNumber, Gone, GroupId, Lane, Maker, NumberKind, OfferId, OfficeId,
-    Presence, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind,
-    TrunkId, Unusable, WayIn,
+    ExtensionNumber, FullNumber, GivenName, Gone, GroupId, Lane, Maker, NumberKind, OfferId,
+    OfficeId, Presence, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest,
+    SoundKind, Timestamp, TrunkId, Unusable, WayIn,
 };
 
 use super::*;
 
 mod crowd;
+mod emergency;
 mod faults;
+mod places;
 mod random;
 mod rounds;
 mod ways;
@@ -127,6 +129,12 @@ fn device(extension: &str, n: u8) -> DeviceId {
     DeviceId::parse(&format!("d{extension:0>14}{n:02}")).unwrap()
 }
 
+/// Somebody who has not signed in and has given the name of this phone.
+fn over_tls(extension: &str, n: u8) -> Caller {
+    let given = GivenName::new(device(extension, n));
+    Caller::Stranger(WayIn::Tls(given))
+}
+
 /// Different for each phone, so that a test notices when two are mixed up.
 fn place(extension: &str, n: u8) -> Place {
     let number: u64 = extension.parse().unwrap();
@@ -162,6 +170,20 @@ fn party(extension: &str, n: u8) -> link::Party {
     }
 }
 
+/// Who starts the call `n` in a large office, where nobody starts more than they can.
+fn someone(n: u64) -> Caller {
+    let phones = CROWD.map(|extension| (1..=PHONES_OF_EACH).map(move |n| device(extension, n)));
+    let mut phones = phones.into_iter().flatten();
+    let n = usize::try_from(n).unwrap() / limits::CALLS_STARTED_PER_DEVICE;
+    Caller::Device(phones.nth(n).unwrap())
+}
+
+/// Nobody has told it yet that sound can say that there is no line.
+fn new_exchange() -> Exchange {
+    let random = Box::new(Repeatable::new(1));
+    Exchange::new(Settings::default(), Arc::new(site()), random)
+}
+
 struct Bench {
     exchange: Exchange,
     now: Duration,
@@ -182,9 +204,8 @@ impl Bench {
     }
 
     fn empty() -> Self {
-        let random = Box::new(Repeatable::new(1));
         let mut bench = Self {
-            exchange: Exchange::new(Settings::default(), Arc::new(site()), random),
+            exchange: new_exchange().with_sentence(true),
             now: Duration::from_secs(1000),
             answered: BTreeMap::new(),
         };
@@ -200,6 +221,16 @@ impl Bench {
                 bench.register(extension, n);
             }
         }
+        bench
+    }
+
+    /// The crowd is in the site too, so that there are enough phones for many calls.
+    fn in_a_large_office() -> Self {
+        let mut bench = Self::with_a_crowd();
+        let mut site = site();
+        let crowd = CROWD.map(|number| extension(number, PHONES_OF_EACH));
+        site.extensions.extend(crowd);
+        assert_eq!(bench.handle(Input::Site(Arc::new(site))), []);
         bench
     }
 
@@ -359,12 +390,14 @@ impl Bench {
     fn is_empty(&self) -> bool {
         let Exchange {
             calls,
+            help,
             pairs,
             legs,
             timers,
             ..
         } = &self.exchange;
-        calls.is_empty() && pairs.is_empty() && legs.is_empty() && timers.is_empty()
+        let has_calls = !calls.is_empty() || !help.is_empty() || !pairs.is_empty();
+        !has_calls && legs.is_empty() && timers.is_empty()
     }
 }
 
@@ -939,7 +972,7 @@ fn no_call_is_endless() {
 fn emergency_numbers_come_first() {
     let known = Caller::Device(device("101", 1));
     let removed = Caller::Device(device("999", 9));
-    let callers = [known, removed, STRANGER];
+    let callers = [known, removed, STRANGER, over_tls("101", 1)];
     let leg = LegId {
         lane: Lane::Emergency,
         ..A
@@ -975,18 +1008,24 @@ fn emergency_numbers_come_first() {
                     more_tried: 0,
                     waited: 0,
                 };
-                let expected = [
-                    end(leg, Cause::NoTrunk),
-                    Output::Journal(Store::Emergency, entry),
-                ];
-                assert_eq!(bench.call_from(leg, from.clone(), form), expected);
+                let entry = Output::Journal(Store::Emergency, entry);
+                let mut out = bench.call_from(leg, from.clone(), form);
+                assert_eq!(out.pop(), Some(entry));
+                // Whoever has a text phone hears nothing.
+                if form.contains("106") {
+                    assert_eq!(out, [end(leg, Cause::NoTrunk)]);
+                } else {
+                    assert_eq!(out, emergency::speaks(leg));
+                    assert_eq!(bench.gone(leg, Gone::Cancelled), [close(leg)]);
+                }
                 assert!(bench.is_empty());
             }
         }
     }
 }
 
-/// Someone calls for help, and the journal names this office.
+/// Someone calls for help from a text phone, so that the call is over at once. The journal names
+/// this office.
 fn office_of_help(bench: &mut Bench, from: Caller, address: [u8; 4]) -> Option<OfficeId> {
     let leg = LegId {
         lane: Lane::Emergency,
@@ -998,7 +1037,7 @@ fn office_of_help(bench: &mut Bench, from: Caller, address: [u8; 4]) -> Option<O
         from,
         address: address.into(),
         is_at_home: true,
-        dialled: Dialled::parse("000").unwrap(),
+        dialled: Dialled::parse("106").unwrap(),
         unknown: None,
         shown: None,
         sdp: None,
@@ -1043,6 +1082,13 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
         (phone("103"), elsewhere, 1),
         (phone("999"), elsewhere, 1),
         (STRANGER, elsewhere, 1),
+        // Over TLS the address says nothing, wherever it is. The phone of the given name does.
+        (over_tls("102", 2), [192, 168, 1, 9], 2),
+        (over_tls("102", 2), elsewhere, 2),
+        (over_tls("102", 1), [192, 168, 1, 9], 3),
+        (over_tls("101", 1), [192, 168, 2, 9], 1),
+        (over_tls("103", 1), [192, 168, 2, 9], 1),
+        (over_tls("999", 1), [192, 168, 2, 9], 1),
     ] {
         let office = office_of_help(&mut bench, from.clone(), address);
         assert_eq!(office, Some(OfficeId(expected)), "{from:?} {address:?}");
@@ -1119,13 +1165,14 @@ fn calls_for_help_that_were_not_taken_change_no_call() {
     let state = |bench: &Bench| {
         let Exchange {
             calls,
+            help,
             legs,
             timers,
             last_call,
             last_leg,
             ..
         } = &bench.exchange;
-        format!("{calls:?} {legs:?} {timers:?} {last_call} {last_leg}")
+        format!("{calls:?} {help:?} {legs:?} {timers:?} {last_call} {last_leg}")
     };
     for mut bench in [Bench::talking(), faults::emergency()] {
         let before = state(&bench);
@@ -1200,9 +1247,9 @@ fn what_cannot_be_called_yet_is_not_found() {
 
 #[test]
 fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
-    let mut bench = Bench::new();
+    let mut bench = Bench::in_a_large_office();
     for n in 1..=100 {
-        bench.call_from(theirs(n), Caller::Device(device("101", 1)), "102");
+        bench.call_from(theirs(n), someone(n), "102");
     }
     assert_eq!(bench.exchange.legs.len(), limits::LEGS);
     let leg = LegId {
@@ -1220,14 +1267,17 @@ fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
         shown: None,
         sdp: None,
     });
-    assert_eq!(out[0], end(leg, Cause::NoTrunk));
-    assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
+    assert_eq!(out[0], open(leg, place("101", 1).address));
+    assert_eq!(out[2], emergency::play(leg));
+    assert!(matches!(out[3], Output::Journal(Store::Emergency, _)));
 }
 
 #[test]
 fn only_phones_of_the_office_can_call() {
     let removed = Caller::Device(device("999", 9));
-    for from in [removed, STRANGER, Caller::Trunk(TrunkId(1))] {
+    let strangers = [STRANGER, over_tls("101", 1)];
+    let others = [removed, Caller::Trunk(TrunkId(1))];
+    for from in others.into_iter().chain(strangers) {
         let mut bench = Bench::new();
         let out = bench.call_from(A, from.clone(), "102");
         assert_eq!(orders(out), [end(A, Cause::NotAllowed)], "{from:?}");
@@ -1237,27 +1287,99 @@ fn only_phones_of_the_office_can_call() {
 
 #[test]
 fn there_is_a_largest_number_of_legs() {
-    let mut bench = Bench::new();
-    let caller = || Caller::Device(device("101", 1));
+    let mut bench = Bench::in_a_large_office();
     for n in 1..100 {
-        bench.call_from(theirs(n), caller(), "102");
+        bench.call_from(theirs(n), someone(n), "102");
     }
     assert_eq!(bench.exchange.legs.len(), limits::LEGS - 2);
     // Three phones could ring, and there is room for one.
-    bench.call_from(theirs(100), caller(), "103");
+    bench.call_from(theirs(100), someone(100), "103");
     assert_eq!(bench.exchange.legs.len(), limits::LEGS);
-    let out = orders(bench.call_from(theirs(102), caller(), "102"));
+    let out = orders(bench.call_from(theirs(102), someone(102), "102"));
     assert_eq!(out, [end(theirs(102), Cause::Full)]);
 
     // As soon as someone hangs up, there is room again.
     bench.gone(theirs(1), Gone::Cancelled);
-    bench.call_from(theirs(103), caller(), "102");
+    bench.call_from(theirs(103), someone(103), "102");
     assert_eq!(bench.exchange.legs.len(), limits::LEGS);
+}
+
+/// Those that it receives do not count for it, and neither do calls for help.
+#[test]
+fn a_phone_starts_four_calls_at_once() {
+    let phone = |extension, n| Caller::Device(device(extension, n));
+    let (one, another) = (phone("101", 1), phone("103", 1));
+    let mut bench = Bench::new();
+    let urgent = |n| LegId {
+        lane: Lane::Emergency,
+        ..theirs(n)
+    };
+    bench.call_from(urgent(1), one.clone(), "102");
+    for n in 2..6 {
+        bench.call_from(theirs(n), another.clone(), "101");
+    }
+    for n in 6..10 {
+        bench.call_from(theirs(n), one.clone(), "102");
+    }
+    assert_eq!(bench.exchange.calls.len(), 9);
+    for (n, from) in [(10, &one), (11, &another)] {
+        let out = bench.call_from(theirs(n), from.clone(), "102");
+        // The journal has its beginning and its end.
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(orders(out), [end(theirs(n), Cause::DeviceFull)]);
+    }
+
+    // Whoever has two phones can go on with the other one, and everybody can call for help.
+    bench.call_from(theirs(12), phone("103", 2), "102");
+    bench.call_from(urgent(13), one.clone(), "102");
+    assert_eq!(bench.exchange.calls.len(), 11);
+    for n in 14..20 {
+        let out = bench.call_from(urgent(n), one.clone(), "000");
+        assert!(out.contains(&emergency::play(urgent(n))), "{out:?}");
+    }
+
+    // Once a call is over, there can be another one.
+    bench.gone(theirs(6), Gone::Cancelled);
+    bench.call_from(theirs(20), one.clone(), "102");
+    assert_eq!(bench.exchange.calls.len(), 11);
+    let out = orders(bench.call_from(theirs(21), one, "102"));
+    assert_eq!(out, [end(theirs(21), Cause::DeviceFull)]);
+}
+
+/// Then the reason in the journal is the one that this phone can do something about.
+#[test]
+fn a_phone_can_have_all_its_calls_while_the_engine_is_full() {
+    let mut bench = Bench::in_a_large_office();
+    for n in 1..=100 {
+        bench.call_from(theirs(n), someone(n), "102");
+    }
+    assert_eq!(bench.exchange.legs.len(), limits::LEGS);
+    let (busy, other) = (someone(4), Caller::Device(device("911", 1)));
+    for (n, from, why) in [(101, &busy, Cause::DeviceFull), (102, &other, Cause::Full)] {
+        let out = bench.call_from(theirs(n), from.clone(), "102");
+        assert_eq!(out[0], end(theirs(n), why));
+        let Some(Output::Journal(Store::Calls, Entry::Ended { why: written, .. })) = out.last()
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*written, why);
+        // Neither of the two keeps anybody from calling for help.
+        let leg = LegId {
+            lane: Lane::Emergency,
+            ..theirs(n + 100)
+        };
+        let out = bench.call_from(leg, from.clone(), "000");
+        assert!(out.contains(&emergency::play(leg)), "{out:?}");
+        assert!(matches!(
+            out.last(),
+            Some(Output::Journal(Store::Emergency, _))
+        ));
+    }
 }
 
 #[test]
 fn each_lane_has_its_own_room() {
-    let mut bench = Bench::new();
+    let mut bench = Bench::in_a_large_office();
     let caller = || Caller::Device(device("101", 1));
     let urgent = |n| LegId {
         lane: Lane::Emergency,
@@ -1273,11 +1395,11 @@ fn each_lane_has_its_own_room() {
 
     // That takes nothing from the others.
     for n in 101..=200 {
-        bench.call_from(theirs(n), caller(), "102");
+        bench.call_from(theirs(n), someone(n - 100), "102");
     }
     let all = limits::LEGS + limits::EMERGENCY_LEGS;
     assert_eq!(bench.exchange.legs.len(), all);
-    let out = bench.call_from(theirs(201), caller(), "102");
+    let out = bench.call_from(theirs(201), someone(101), "102");
     assert!(out.contains(&end(theirs(201), Cause::Full)));
     bench.gone(urgent(1), Gone::Cancelled);
     bench.call_from(urgent(calls + 2), caller(), "102");
@@ -1683,7 +1805,8 @@ fn the_journal_says_who_has_called() {
     for (from, shown, party) in [
         (Caller::Device(device("101", 1)), None, party("101", 1)),
         (Caller::Device(removed), None, stranger.clone()),
-        (STRANGER, None, stranger),
+        (STRANGER, None, stranger.clone()),
+        (over_tls("101", 1), None, stranger),
         (
             Caller::Trunk(trunk),
             shown(Some("+61733334444")),
@@ -1775,12 +1898,35 @@ fn the_exchange_itself_says_nothing_about_calls_for_help() {
     let lines = log_of(|| {
         let mut bench = Bench::new();
         for n in 1..=1000 {
-            let out = bench.call_from(theirs(n), Caller::Device(device("101", 1)), "000");
-            assert_eq!(out[0], end(theirs(n), Cause::NoTrunk));
+            let leg = emergency::urgent(n);
+            let out = bench.call_from(leg, Caller::Device(device("101", 1)), "000");
+            assert!(out.contains(&emergency::play(leg)), "{out:?}");
             bench.wait(1);
         }
     });
     assert_eq!(lines, [""; 0]);
+}
+
+/// The record only says that no line has taken such a call. What is wrong with the phone stands here.
+#[test]
+fn an_offer_that_is_of_no_use_is_in_the_log_and_does_not_fill_it() {
+    let lines = log_of(|| {
+        let mut bench = Bench::new();
+        for n in 1..=101 {
+            let leg = emergency::urgent(n);
+            bench.call_from(leg, Caller::Device(device("101", 1)), "000");
+            let (id, why) = (T0, Unusable::NoCommonCodec);
+            bench.sound(SoundEvent::Unusable { leg, id, why });
+            assert!(bench.is_empty());
+            bench.now += Duration::from_millis(100);
+        }
+    });
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, left_out) in lines.iter().zip(["left_out=0 ", "left_out=99 "]) {
+        assert!(line.contains("why=NoCommonCodec "), "{line}");
+        assert!(line.contains(left_out), "{line}");
+        assert!(!line.contains(device("101", 1).as_str()), "{line}");
+    }
 }
 
 /// Whoever dials can cause the same fault again and again. The log says it at once, and then every
@@ -1788,9 +1934,9 @@ fn the_exchange_itself_says_nothing_about_calls_for_help() {
 #[test]
 fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
     for (number, says) in [
-        ("*994", "the site gives no answer"),
+        ("*994", "has no answer"),
         ("*990", "the call ends"),
-        ("000", "begins anew"),
+        ("106", "begins anew"),
     ] {
         let lines = log_of(|| {
             let mut bench = Bench::new();
@@ -1806,6 +1952,40 @@ fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
         for (line, left_out) in lines.iter().zip(["left_out=0 ", "left_out=99 "]) {
             assert!(line.contains(says) && line.contains(left_out), "{line}");
             assert!(!line.contains(device("101", 1).as_str()), "{line}");
+        }
+    }
+}
+
+/// Nor does a mistake of signalling, however often it comes.
+#[test]
+fn a_mistake_that_comes_again_and_again_does_not_fill_the_log() {
+    type Mistake = fn(&mut Bench, usize);
+    let same_leg: Mistake = |bench, _| {
+        bench.call("102");
+    };
+    let one_more_phone: Mistake = |bench, n| {
+        let now = bench.now;
+        let device = device(&n.to_string(), 99);
+        bench.exchange.registered(now, device, place("101", 1));
+    };
+    let places = limits::PHONES_SIGNED_IN - Bench::new().exchange.places.len();
+    for (step, are_right, says) in [
+        (same_leg, 1, "the ID of another one"),
+        (one_more_phone, places, "more phones have signed in"),
+    ] {
+        let lines = log_of(|| {
+            let mut bench = Bench::new();
+            for n in 0..are_right {
+                step(&mut bench, n);
+            }
+            for n in 0..101 {
+                step(&mut bench, are_right + n);
+                bench.now += Duration::from_millis(100);
+            }
+        });
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, left_out) in lines.iter().zip(["left_out=0 ", "left_out=99 "]) {
+            assert!(line.contains(says) && line.contains(left_out), "{line}");
         }
     }
 }

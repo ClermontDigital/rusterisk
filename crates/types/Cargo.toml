@@ -13,6 +13,9 @@ workspace = true
 [features]
 # Randomness that is the same in every run. Never for anything but tests.
 testing = []
+# Numbers that make the engine fail on purpose. The parts that have them have a feature of this name,
+# and each of those switches this one on.
+faults = []
 
 [dependencies]
 jiff.workspace = true

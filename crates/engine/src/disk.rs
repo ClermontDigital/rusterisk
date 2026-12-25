@@ -88,8 +88,9 @@ pub struct Report {
 struct State {
     wanted: Wanted,
     report: Report,
-    /// What the engine has begun without, because the disk was so slow.
-    late: Option<Before>,
+    /// What the engine has begun without, because the disk was so slow or there was no site. And
+    /// since when it waits.
+    late: Option<(Instant, Before)>,
     /// Since when the thread waits for the disk. `None`: it waits for something to do.
     busy_since: Option<Instant>,
     /// Nobody can want anything any more.
@@ -108,12 +109,10 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What the network has said until now, it has said without this. Where the phones were does not
-    /// count any more: one of them can have a new password by now, and then it must not ring.
-    fn comes_late(&self, mut before: Before) {
-        before.places.phones.clear();
+    /// What the network has said until now, it has said without this.
+    fn comes_late(&self, before: Before) {
         let mut state = self.state();
-        (state.late, state.wanted.phones) = (Some(before), None);
+        (state.late, state.wanted.phones) = (Some((Instant::now(), before)), None);
     }
 }
 
@@ -176,12 +175,14 @@ impl Disk {
         }
     }
 
-    /// What the disk has said only after the engine has begun.
+    /// What the disk has said only after the engine has begun, or before there was a site.
     pub fn late(&self) -> Option<Before> {
-        self.shared.state().late.take()
+        let (since, mut before) = self.shared.state().late.take()?;
+        before.places.go_on(since.elapsed());
+        Some(before)
     }
 
-    #[cfg(test)]
+    /// `late` gives it, to whoever asks once there is a site.
     pub fn comes_late(&self, before: Before) {
         self.shared.comes_late(before);
     }
@@ -242,18 +243,21 @@ pub struct AtStart {
     opened: oneshot::Receiver<Result<(), InUse>>,
     read: oneshot::Sender<(Clock, bool)>,
     found: oneshot::Receiver<Found>,
+    /// For all answers together, because whoever calls meanwhile waits as well.
     patience: Duration,
 }
 
 impl AtStart {
     /// Fails if another engine has the folder.
     pub async fn open(&mut self) -> Result<(), InUse> {
-        if let Ok(Ok(opened)) = time::timeout(self.patience, &mut self.opened).await {
-            return opened;
+        let start = Instant::now();
+        let opened = time::timeout(self.patience, &mut self.opened).await;
+        self.patience = self.patience.saturating_sub(start.elapsed());
+        match opened {
+            Ok(Ok(opened)) => opened,
+            // Without an answer, the engine goes on by itself.
+            _ => Ok(()),
         }
-        // The phones have waited long enough for it.
-        self.patience = Duration::ZERO;
-        Ok(())
     }
 
     /// Counts as a start, unless the site comes from elsewhere. `None`: the disk does not answer.

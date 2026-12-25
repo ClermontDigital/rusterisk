@@ -32,8 +32,8 @@ fn entries(out: &[Output]) -> Vec<Short> {
     entries.collect()
 }
 
-/// Call `n` for help. Whatever the journal has of it, the phone is told at once that there is no
-/// line.
+/// Call `n` for help, from a text phone. Whatever the journal has of it, the phone is told at once
+/// that there is no line.
 fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<Short> {
     let leg = LegId {
         lane: Lane::Emergency,
@@ -45,7 +45,7 @@ fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<Short
         from: from.clone(),
         address: address.into(),
         is_at_home: matches!(from, Caller::Device(_)) && address != SOMEWHERE,
-        dialled: Dialled::parse("000").unwrap(),
+        dialled: Dialled::parse("106").unwrap(),
         unknown: None,
         shown: None,
         sdp: None,
@@ -76,13 +76,20 @@ fn use_up(bench: &mut Bench, first: u64, from: &Caller) -> [Short; 1] {
 
 #[test]
 fn whoever_dials_again_and_again_hides_nobody() {
-    let stranger = STRANGER;
     for (floods, calls) in [
         ((phone("101"), AT_HOME), (phone("102"), [192, 168, 1, 2])),
         // Somebody else has the password of this phone.
         ((phone("101"), SOMEWHERE), (phone("101"), AT_HOME)),
-        ((stranger.clone(), AT_HOME), (phone("101"), AT_HOME)),
-        ((stranger.clone(), AT_HOME), (stranger, SOMEWHERE)),
+        ((STRANGER, AT_HOME), (phone("101"), AT_HOME)),
+        ((STRANGER, AT_HOME), (STRANGER, SOMEWHERE)),
+        // Somebody gives the name of this phone from the internet.
+        ((over_tls("101", 1), SOMEWHERE), (phone("101"), AT_HOME)),
+        (
+            (over_tls("101", 1), SOMEWHERE),
+            (over_tls("102", 1), SOMEWHERE),
+        ),
+        ((over_tls("101", 1), SOMEWHERE), (STRANGER, AT_HOME)),
+        ((STRANGER, AT_HOME), (over_tls("101", 1), SOMEWHERE)),
     ] {
         let mut bench = Bench::talking();
         let mut written = Vec::new();
@@ -120,7 +127,12 @@ fn whoever_dials_again_and_again_hides_nobody() {
 /// written at once. The entry about the last call comes later, and says when that call was.
 #[test]
 fn an_entry_that_is_written_later_says_when_the_call_was() {
-    for (from, at_once) in [(phone("101"), WHOLE), (STRANGER, 5)] {
+    let callers = [
+        (phone("101"), WHOLE),
+        (STRANGER, 5),
+        (over_tls("101", 1), 5),
+    ];
+    for (from, at_once) in callers {
         let mut bench = Bench::new();
         let mut written = Vec::new();
         let last = at_once + 2;
@@ -196,7 +208,8 @@ fn signing_in_elsewhere_changes_no_count() {
             address: address.into(),
             ..place("101", 1)
         };
-        bench.exchange.registered(device("101", 1), place);
+        let now = bench.now;
+        bench.exchange.registered(now, device("101", 1), place);
     };
     let mut bench = Bench::new();
     is_at(&mut bench, SOMEWHERE);

@@ -206,8 +206,8 @@ fn whatever_takes_a_site_refuses_such_a_line() {
             "sites/1/current.aside.json",
             "sites/1/previous.json",
             "sites/1/previous.aside.json",
-            "emergency.json",
-            "emergency.aside.json",
+            "sites/1/emergency.json",
+            "sites/1/emergency.aside.json",
         ] {
             refuses(file, because, &|| site.has_kept(file, json));
         }
@@ -431,6 +431,20 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     let said = String::from_utf8(stdout).unwrap();
     let expected = format!("another engine uses {} already", site.data().display());
     assert!(said.contains(&expected), "{said}");
+    // It has the socket as well. With the same ports, somebody has started the same thing twice.
+    let mut with_its_socket = other.command();
+    with_its_socket.env("RUSTERISK_TEST_SOCKET", site.socket());
+    let expected = format!("another engine uses {} already", site.socket().display());
+    for mut third in [with_its_socket, site.command()] {
+        let Output { status, stdout, .. } = third.output().unwrap();
+        assert_eq!(status.code(), Some(3));
+        let said = String::from_utf8(stdout).unwrap();
+        assert!(said.contains(&expected), "{said}");
+    }
+    // It has not touched a folder of its own.
+    assert!(!other.data().join("lock").exists());
+    // The first one still has the socket for its server.
+    UnixStream::connect(site.socket()).unwrap();
 
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
@@ -440,6 +454,29 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     running.end();
     let (is_well, said) = Running::start_with(second).stop(Signal::TERM);
     assert!(is_well, "{said}");
+}
+
+/// One of them can get the folder and the other one the ports.
+#[test]
+fn of_two_engines_that_start_in_the_same_moment_one_works() {
+    let site = Site::this_test_never_dials(SITE);
+    for _ in 0..10 {
+        let [mut one, mut other] = [(); 2].map(|()| Running::begin(&mut site.command()));
+        let start = Instant::now();
+        while !one.has_ended() && !other.has_ended() {
+            assert!(start.elapsed() < LONG, "both of them run");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (second, mut first) = match one.has_ended() {
+            true => (one, other),
+            false => (other, one),
+        };
+        let (is_well, said) = second.end();
+        assert!(!is_well && said.contains("another engine uses"), "{said}");
+        first.wait_until("ready for calls");
+        let (is_well, said) = first.stop(Signal::TERM);
+        assert!(is_well, "{said}");
+    }
 }
 
 /// After a power cut, the router can take longer than the engine.
@@ -469,7 +506,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     let small = serde_json::to_string(&small.for_emergency()).unwrap();
     site.has_kept_whole(SITE.as_bytes());
     site.has_kept("sites/1/previous.json", older.as_bytes());
-    site.has_kept("emergency.json", small.as_bytes());
+    site.has_kept("sites/1/emergency.json", small.as_bytes());
     let phones = r#"{"written_at":"2026-01-01T00:00:00Z","phones":[]}"#;
     site.has_kept("registrations.json", phones.as_bytes());
     let mut command = site.command();
@@ -497,7 +534,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     for file in [
         "sites/1/current.aside.json",
         "sites/1/previous.aside.json",
-        "emergency.aside.json",
+        "sites/1/emergency.aside.json",
         "devices.aside.json",
         "registrations.aside.json",
     ] {

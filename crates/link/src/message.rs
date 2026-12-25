@@ -302,6 +302,18 @@ pub struct EngineStatus {
 pub struct PhoneStatus {
     pub device: DeviceId,
     pub address: IpAddr,
+    /// For desk phones only: the other address, once the phone has come back twice within
+    /// `limits::SECOND_PLACE_WITHIN` to one that it had left, with the `Call-ID` that it had there
+    /// and with another one in between at the other address. The same `Call-ID` counts as another
+    /// one if its `CSeq` does not go up, and so does a call from an address where the phone has not
+    /// signed in. It stays until `limits::SECOND_PLACE_WITHIN` has passed without that, the phone
+    /// has a new password or the engine starts again. An engine that does not count this says
+    /// nothing.
+    ///
+    /// At most `limits::SECOND_PLACES_TOLD` phones have one, and the others have no word about it,
+    /// or the longest status would not fit into a message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also_at: Option<IpAddr>,
     /// When it came to this place. Signing in again there changes nothing.
     pub since: Timestamp,
     /// What it sends and gets on its way to us.

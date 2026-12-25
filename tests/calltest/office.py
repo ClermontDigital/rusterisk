@@ -1,11 +1,17 @@
-"""An office with the real server: phones come and go through its API, as an admin does it."""
+"""An office with the real server: phones come and go through its API, as an admin does it, and as
+all of them do it: over TLS, through the front.
+"""
 
+import functools
 import http.client
 import itertools
 import json
+import select
+import ssl
 import threading
 import time
 
+from .certificates import AUTHORITY
 from .results import Failed, check
 from .sip import SipPhone
 from .site import RING_FOR, Site, engine
@@ -17,29 +23,77 @@ TOKEN = "/data/admin-token"  # the disk of the server belongs to the same user a
 NOBODY_AFTER = 15 + RING_FOR
 
 
+@functools.cache
+def as_a_browser():
+    """Trusts the authority of these tests, and nobody else."""
+    context = ssl.create_default_context(cafile=AUTHORITY)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+class Connection(http.client.HTTPConnection):
+    """To a front, which goes by the name of the server and not by that of its container.
+
+    It stays open for the next request, as in a browser. A front takes only so many new ones in a
+    second from one address, and Changes would ask for more.
+    """
+
+    KEPT_FOR = 5  # seconds. After 10 without a request the server closes it.
+
+    def __init__(self, front, port=8443):
+        super().__init__(front, port)
+        self.used_at = 0
+
+    def connect(self):
+        super().connect()
+        self.sock = as_a_browser().wrap_socket(self.sock, server_hostname=NAME)
+
+    def ask(self, patience, method, path, body=None, headers=None):
+        """Returns the status and the text of the answer."""
+        if self.sock and (time.monotonic() - self.used_at > self.KEPT_FOR or
+                          select.select([self.sock], [], [], 0)[0]):  # the other side has closed it
+            self.close()
+        self.timeout = patience
+        if self.sock:
+            self.sock.settimeout(patience)
+        try:
+            self.request(method, path, body, {"Host": NAME} | (headers or {}))
+            answer = self.getresponse()
+            text = answer.read().decode()
+        except BaseException:
+            self.close()
+            raise
+        self.used_at = time.monotonic()
+        return answer.status, text
+
+
 class Office(Site):
     def __init__(self, front="front", token=None):
         super().__init__()
         self.front, self.token = front, token
         self.patience = 5  # seconds for an answer of the server
         self.troubles = set()  # what the server has said about the engine, while somebody waited
+        self.kept = threading.local()  # a connection for each thread
 
     # -- the API -----------------------------------------------------------
+
+    def ask(self, method, path, body=None, headers=None):
+        if not hasattr(self.kept, "connection"):
+            self.kept.connection = Connection(self.front)
+        return self.kept.connection.ask(self.patience, method, path, body, headers)
+
+    def hang_up(self):
+        if hasattr(self.kept, "connection"):
+            self.kept.connection.close()
 
     def api(self, method, path, body=None, status=200):
         if not (token := self.token):
             with open(TOKEN) as f:
                 token = f.read().strip()
-        connection = http.client.HTTPConnection(self.front, 8080, timeout=self.patience)
-        try:
-            connection.request(method, f"/api/v1{path}", body and json.dumps(body), {
-                "Host": NAME, "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json"})
-            answer = connection.getresponse()
-            text = answer.read().decode()
-        finally:
-            connection.close()
-        check(answer.status == status, f"{method} {path} gets {answer.status}, not {status}")
+        got, text = self.ask(method, f"/api/v1{path}", body and json.dumps(body), {
+            "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        check(got == status, f"{method} {path} gets {got}, not {status}")
         return json.loads(text) if text else None
 
     def status(self):
