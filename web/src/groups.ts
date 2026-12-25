@@ -78,6 +78,7 @@ export function whatNeedsIt({ details }: ApiError): string {
     if (why === "member") return `it is in ${whose}`;
     if (why === "next") return `calls that nobody takes at ${whose} go to it`;
     if (why === "target") return `calls to ${whose} go to it`;
+    if (why === "hours") return `calls to ${whose} go by them`;
     if (why === "callback") return `it is rung when emergency services call back on ${whose}`;
     if (why === "line") return `${whose} is on it`;
     if (why === "office") return `${whose} is in it`;

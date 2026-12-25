@@ -1,8 +1,15 @@
 import { useState } from "react";
 
-import { api, type OurNumber, type PhoneLine } from "../api.ts";
+import { api, type Hours, type OurNumber, type PhoneLine } from "../api.ts";
 import type { Places } from "../groups.ts";
-import { AT_ONCE, goesTo, lineName, MOST_NUMBERS, searchNumbers } from "../numbers.ts";
+import {
+  AT_ONCE,
+  goesTo,
+  goesWhenClosed,
+  lineName,
+  MOST_NUMBERS,
+  searchNumbers,
+} from "../numbers.ts";
 import { shownNumber } from "../our-numbers.ts";
 import { whoShows } from "../outside.ts";
 import { Button, Field, LoadState } from "../ui/form.tsx";
@@ -24,6 +31,7 @@ export function NumbersPage() {
   const lines = useLoad(api.lines);
   const people = useLoad(api.extensions);
   const groups = useLoad(api.groups);
+  const times = useLoad(api.hours);
   const [open, setOpen] = useState<Open | null>(null);
   const [query, setQuery] = useState("");
   /** Null: nobody chooses several. */
@@ -35,11 +43,13 @@ export function NumbersPage() {
   const all = list?.items ?? [];
   const places: Places = { extensions: people.data ?? [], groups: groups.data ?? [] };
   // Without them, a list of choices would lack what is chosen now.
-  const isKnown = list !== null && people.data !== null && groups.data !== null;
+  const isKnown =
+    list !== null && people.data !== null && groups.data !== null && times.data !== null;
+  const hours = times.data?.items ?? [];
   const missing = list?.settings_missing ?? [];
   const isFull = numbers.length >= MOST_NUMBERS;
   const canAdd = data !== null && isKnown && all.length > 0 && missing.length === 0 && !isFull;
-  const found = searchNumbers(numbers, query, places, all);
+  const found = searchNumbers(numbers, query, places, all, hours);
   // Somebody else can have removed one of them.
   const several = numbers.filter(({ number }) => chosen?.includes(number));
   const changed = () => {
@@ -56,11 +66,15 @@ export function NumbersPage() {
           </Button>
         )}
       </div>
-      <p>People outside call you at these numbers. Here you say where those calls go.</p>
+      <p>
+        People outside call you at these numbers. Here you say where those calls go. While you are
+        closed, they can go somewhere else: <Link href="/hours">Opening hours</Link>.
+      </p>
       <LoadState loaded={loaded} />
       <LoadState loaded={lines} />
       <LoadState loaded={people} />
       <LoadState loaded={groups} />
+      <LoadState loaded={times} />
       {list !== null && (
         <>
           <NotUsed list={list} what="Numbers" />
@@ -106,7 +120,7 @@ export function NumbersPage() {
               key={number.number}
               number={number}
               lines={all}
-              places={places}
+              {...{ places, hours }}
               isChosen={chosen?.includes(number.number) ?? null}
               onChoose={(isIn) =>
                 setChosen((chosen) =>
@@ -122,7 +136,7 @@ export function NumbersPage() {
       )}
 
       {open?.dialog === "add" && (
-        <AddNumbers lines={all} places={places} onChanged={reload} onClose={close} />
+        <AddNumbers lines={all} {...{ places, hours }} onChanged={reload} onClose={close} />
       )}
       {open?.dialog === "name" && (
         <NameNumber number={open.number} onChanged={reload} onClose={close} />
@@ -131,7 +145,7 @@ export function NumbersPage() {
         <ChangeNumbers
           numbers={open.numbers}
           lines={all}
-          places={places}
+          {...{ places, hours }}
           onChanged={changed}
           onClose={close}
         />
@@ -188,6 +202,7 @@ interface RowProps {
   number: OurNumber;
   lines: PhoneLine[];
   places: Places;
+  hours: Hours[];
   /** Null while nobody chooses several. */
   isChosen: boolean | null;
   onChoose: (isIn: boolean) => void;
@@ -195,10 +210,11 @@ interface RowProps {
   onOpen: ((open: Open) => void) | null;
 }
 
-function NumberRow({ number, lines, places, isChosen, onChoose, onOpen }: RowProps) {
+function NumberRow({ number, lines, places, hours, isChosen, onChoose, onOpen }: RowProps) {
   const shown = shownNumber(number.number);
   const where = lineName(number.line, lines);
   const shows = whoShows(number, places.extensions);
+  const closed = goesWhenClosed(number.when_closed, hours, places);
   const what = (
     <>
       {shown}
@@ -225,6 +241,7 @@ function NumberRow({ number, lines, places, isChosen, onChoose, onOpen }: RowPro
           </label>
         )}
         <p>Calls go {goesTo(number.target, places)}.</p>
+        {closed !== null && <p>{closed}</p>}
         {number.is_main && <p>It is the main number of {where}.</p>}
         {!number.is_main && lines.length > 1 && <p>It is on {where}.</p>}
         {shows !== null && <p>{shows}</p>}

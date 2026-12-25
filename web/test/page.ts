@@ -203,6 +203,7 @@ export function server(answers: Server = {}): Server {
     "GET lines": () => NO_LINES,
     "GET limits": () => null,
     "GET numbers": () => [],
+    "GET hours": () => ({ zone: "Australia/Brisbane", items: [] }),
     "GET offices": () => [HEAD_OFFICE],
     "GET extensions/101/voicemail": () => VOICEMAIL,
     "GET accounts": () => [ACCOUNT],

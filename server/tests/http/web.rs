@@ -21,12 +21,13 @@ async fn with_files(url: Option<&str>) -> TestServer {
     .await
 }
 
-const PAGES: [&str; 13] = [
+const PAGES: [&str; 14] = [
     "/",
     "/setup",
     "/extensions/101",
     "/groups",
     "/numbers",
+    "/hours",
     "/offices",
     "/lines",
     "/lines/add",

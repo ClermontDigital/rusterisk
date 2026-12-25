@@ -63,6 +63,11 @@ const TEXTS: Record<string, string> = {
   "number_exists main_number": "Another line has this number already. Enter a different one.",
   invalid_numbers: "Enter 1 to 100 numbers at once.",
   too_many_numbers: "This is more than 100 numbers. Enter the first 100, and then the others.",
+  invalid_hours: "These hours are not there any more. Load the page again and choose others.",
+  invalid_zone: "The server does not know these clocks. Choose others.",
+  too_many_openings: "Somebody can be there three times on one day at the most.",
+  too_many_days: "There can be 50 days that differ at the most. Remove those that are over first.",
+  day_twice: "This day is in there already. Remove it first if it has to change.",
   invalid_line: "This line is not there any more. Load the page again and choose another.",
   invalid_name: "Use up to 40 letters, digits, spaces, dots, apostrophes and hyphens.",
   line_unanswered:
@@ -110,6 +115,21 @@ export function explainLines({ code, details }: ApiError): string | null {
     );
   }
   const value = typeof details.value === "string" ? shownNumber(details.value) : "One of these";
+  if (code === "unread_times") {
+    return (
+      `"${details.value}" is not a time that this page can read. Enter it such as 8:30 am to 5 ` +
+      "pm, and say am or pm for both."
+    );
+  }
+  if (code === "ends_too_early") {
+    return (
+      `"${details.value}" ends before it begins. If it goes on after midnight, enter it as two: ` +
+      "until midnight on this day, and from midnight on the next one."
+    );
+  }
+  if (code === "open_twice") {
+    return `"${details.value}" is open at a time that is in there already. Enter each time once.`;
+  }
   if (code === "invalid_block") {
     return (
       `"${value}" is not a block of numbers. The second number has to be higher, and as long as ` +
