@@ -13,7 +13,7 @@ use rusterisk_server::{
 use serde_json::{Value, json};
 
 use crate::{
-    fake_engine::Fault,
+    fake_engine::{self, Fault},
     people::{self, Authenticator, Browser, Person, SITE, wait_for_the_next_code},
     support::{Message, Response, TestServer, until},
 };
@@ -90,6 +90,7 @@ async fn answers() -> Value {
     statuses.push(("held", about_a_held_database().await));
     statuses.extend(about_failures_of_the_engine().await);
     statuses.push(("older_copy", about_an_older_copy().await));
+    statuses.push(("second_places", about_second_places().await));
     statuses.extend(about_the_server().await);
     all.push(("GET status", Value::from_iter(statuses)));
     Value::from_iter(all)
@@ -190,10 +191,10 @@ async fn about_calls_for_help() -> Value {
         trunk: TrunkId(1),
         shown: FullNumber::parse("+61733334444").unwrap(),
     };
-    for (by, tried, connected) in [
-        (Caller::Device(phone.clone()), Some(line.clone()), false),
-        (Caller::Device(phone), Some(line), true),
-        (Caller::Stranger(WayIn::LocalNetwork), None, false),
+    for (by, tried, connected, more) in [
+        (Caller::Device(phone.clone()), Some(line.clone()), false, 3),
+        (Caller::Device(phone), Some(line), true, 0),
+        (Caller::Stranger(WayIn::LocalNetwork), None, false, 0),
     ] {
         let call = Entry::Emergency {
             record: RecordId::parse(&"a".repeat(32)).unwrap(),
@@ -203,8 +204,8 @@ async fn about_calls_for_help() -> Value {
             office: Some(OfficeId(1)),
             tried,
             connected,
-            more: 0,
-            more_tried: 0,
+            more,
+            more_tried: more / 2,
             waited: 0,
         };
         test.engine.writes(Store::Emergency, call);
@@ -378,6 +379,28 @@ async fn about_an_older_copy() -> Value {
     let now = status(&test, |now| has_trouble(now, None)).await;
     assert!(now["older_copy"].is_object());
     now
+}
+
+/// Three desk phones sign in from two places, two of them from the same two.
+async fn about_second_places() -> Value {
+    let test = TestServer::with(|config| {
+        config.timing.engine.ask_every = Duration::from_millis(50);
+    })
+    .await;
+    let mut phones = Vec::new();
+    for (number, address, also_at) in [
+        ("101", "203.0.113.9", "198.51.100.7"),
+        ("102", "198.51.100.7", "203.0.113.9"),
+        ("103", "192.0.2.20", "2001:db8::7"),
+    ] {
+        let mut phone = fake_engine::phone(&username(&test.create(number).await));
+        phone.address = address.parse().unwrap();
+        phone.also_at = also_at.parse().ok();
+        phones.push(phone);
+    }
+    test.engine.has_phones(phones);
+    let has_all = |now: &Value| has_trouble(now, None) && now["second_places"][2].is_object();
+    status(&test, has_all).await
 }
 
 async fn about_failures_of_the_engine() -> Answers {
