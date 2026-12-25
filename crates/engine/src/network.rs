@@ -36,6 +36,7 @@ use crate::{
     kept::Places,
     link::{ComesFrom, Seen},
     queue::{Crowd, Full, Message, Receiver, Sender},
+    share::Shares,
     watchdog::{self, Pulse},
     world::Clock,
 };
@@ -102,6 +103,8 @@ pub trait Signalling: Send + 'static {
     fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool;
     /// Who has sent something from where no phone can be, and how often.
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
+    /// Whether a phone at this address is signed in, or the other end of an open leg is there.
+    fn knows(&self, address: IpAddr) -> bool;
     /// How many legs there are, also those that only finish their last messages.
     fn legs(&self) -> usize;
     /// Those that have not ended, the ones for help first.
@@ -168,6 +171,10 @@ impl Signalling for Sip {
         Sip::dropped(self)
     }
 
+    fn knows(&self, address: IpAddr) -> bool {
+        Sip::knows(self, address)
+    }
+
     fn legs(&self) -> usize {
         Sip::legs(self, Lane::Emergency) + Sip::legs(self, Lane::Ordinary)
     }
@@ -189,6 +196,9 @@ pub struct NetworkThread<S> {
     pub signalling: S,
     pub clock: Clock,
     pub socket: UdpSocket,
+    /// Whether somebody that we do not know can have an answer now. `share::half_is_free`, except in
+    /// tests.
+    pub has_room: fn(&UdpSocket) -> bool,
     /// Rings when there is an order, or when the exchange has ended.
     pub rung: Arc<Notify>,
     pub orders: Receiver<Order>,
@@ -219,6 +229,7 @@ pub struct State {
     is_busy: bool,
     /// When the disk last heard of the phones, counted from the start.
     told_disk: Duration,
+    shares: Shares,
     troubles: Troubles,
 }
 
@@ -465,9 +476,27 @@ impl<S: Signalling> NetworkThread<S> {
         let lost = events.into_iter().filter_map(|event| self.tell(event));
         let lost: Vec<_> = lost.collect();
         let now = self.clock.now().since_start;
-        let State { out, troubles, .. } = &mut self.state;
+        let State {
+            out,
+            shares,
+            troubles,
+            ..
+        } = &mut self.state;
         for (path, packet) in out.packets.drain(..) {
-            // A phone or `Sip` repeats what gets lost, so nothing waits here.
+            // A phone or `Sip` repeats what gets lost, so nothing waits here. This step can have
+            // opened a leg or signed a phone in, and then we know that address already.
+            if let Path::Udp { remote, .. } = path
+                && !(self.signalling.knows(remote.ip()) && shares.takes(now, remote.ip(), &packet))
+                && !(self.has_room)(&self.socket)
+            {
+                if let Some(unsaid) = troubles.room.add(now) {
+                    warn!(
+                        unsaid,
+                        "half of the send buffer is in use, the rest is for known phones"
+                    );
+                }
+                continue;
+            }
             if let Err(error) = send(&self.socket, path, &packet)
                 && let Some(unsaid) = troubles.sending.add(now)
             {
@@ -586,6 +615,7 @@ fn receive(socket: &UdpSocket, bytes: &mut [u8]) -> io::Result<(usize, SocketAdd
 #[derive(Default)]
 struct Troubles {
     queue: Complaints,
+    room: Complaints,
     reading: Complaints,
     sending: Complaints,
 }
@@ -641,6 +671,9 @@ mod tests {
         in_vain: Vec<SignalEvent>,
         breaks_for_one_in_vain: bool,
         flood: Option<Flood>,
+        known: Vec<IpAddr>,
+        /// Whoever says `000` is known from then on.
+        knows_callers: bool,
     }
 
     /// Whoever sends a new packet for each one that was read.
@@ -672,8 +705,14 @@ mod tests {
             if let Some(flood) = &mut self.flood {
                 flood.go_on();
             }
-            let answer = bytes.len().to_string();
+            let answer = match bytes {
+                b"?" => "OPTIONS sip:phone SIP/2.0".into(),
+                _ => bytes.len().to_string(),
+            };
             out.packets.push((path, answer.into()));
+            if let (b"000", true, Path::Udp { remote, .. }) = (bytes, self.knows_callers, path) {
+                self.known.push(remote.ip());
+            }
             if bytes == b"000" {
                 let call = calls(leg(Lane::Emergency, 1), STRANGER, false);
                 out.events.push(call);
@@ -737,6 +776,10 @@ mod tests {
 
         fn dropped(&self) -> Vec<(IpAddr, u32)> {
             vec![(HERE.into(), 5)]
+        }
+
+        fn knows(&self, address: IpAddr) -> bool {
+            self.known.contains(&address)
         }
 
         fn legs(&self) -> usize {
@@ -889,9 +932,12 @@ mod tests {
                 in_vain: Vec::new(),
                 breaks_for_one_in_vain: false,
                 flood: None,
+                known: Vec::new(),
+                knows_callers: false,
             },
             clock: Clock::start(),
             socket,
+            has_room: |_| true,
             rung,
             orders,
             to_exchange,
@@ -1023,6 +1069,80 @@ mod tests {
         let run = bench.thread.run(pending(), &pulse);
         time::timeout(LONG * 2, run).await.unwrap();
         assert_eq!(answer.await.unwrap(), b"4");
+    }
+
+    /// Which of these messages of one phone have an answer, while more than half of the send buffer
+    /// is in use.
+    async fn answers_without_room(
+        change: impl FnOnce(&mut StandIn),
+        messages: &[&[u8]],
+    ) -> Vec<Vec<u8>> {
+        let (mut bench, _orders) = bench(false).await;
+        change(&mut bench.thread.signalling);
+        bench.thread.has_room = |_| false;
+        let (phone, _) = phone();
+        for message in messages {
+            phone.send_to(message, bench.address).unwrap();
+            wait_for_a_packet(&bench.thread.socket);
+            bench.thread.read(&mut [0; 9]);
+        }
+        // Everything has left before this, and comes in order.
+        bench.thread.has_room = |_| true;
+        phone.send_to(b"the end", bench.address).unwrap();
+        wait_for_a_packet(&bench.thread.socket);
+        bench.thread.read(&mut [0; 9]);
+        let answers = tokio::task::spawn_blocking(move || {
+            let answers = std::iter::from_fn(|| Some(hear(&phone).0));
+            answers.take_while(|answer| answer != b"7").collect()
+        });
+        answers.await.unwrap()
+    }
+
+    fn knows_the_phone(signalling: &mut StandIn) {
+        signalling.known.push(HERE.into());
+    }
+
+    #[tokio::test]
+    async fn without_room_only_known_phones_get_an_answer() {
+        let messages = [&b"x"[..], b"xx"];
+        let answers = answers_without_room(|_| {}, &messages).await;
+        assert!(answers.is_empty(), "{answers:?}");
+        let answers = answers_without_room(knows_the_phone, &messages).await;
+        assert_eq!(answers, [b"1", b"2"]);
+        let elsewhere = |it: &mut StandIn| it.known.push([192, 168, 1, 5].into());
+        let answers = answers_without_room(elsewhere, &messages).await;
+        assert!(answers.is_empty(), "{answers:?}");
+    }
+
+    /// Its leg is open by the time when the answer leaves.
+    #[tokio::test]
+    async fn a_stranger_who_calls_for_help_gets_an_answer_without_room() {
+        let answers = answers_without_room(|it| it.knows_callers = true, &[b"xx", b"000"]).await;
+        assert_eq!(answers, [b"3"]);
+    }
+
+    /// They go to phones that may not be there any more.
+    #[tokio::test]
+    async fn our_own_questions_wait_for_room_as_well() {
+        let answers = answers_without_room(knows_the_phone, &[b"?", b"xx"]).await;
+        assert_eq!(answers, [b"2"]);
+    }
+
+    #[tokio::test]
+    async fn a_known_phone_that_says_very_much_waits_for_room_as_well() {
+        let answers = answers_without_room(knows_the_phone, &[b"x"; 15]).await;
+        assert_eq!(answers, [b"1"; 10]);
+        // With room, there is an answer to everything.
+        let (mut bench, _orders) = bench(false).await;
+        knows_the_phone(&mut bench.thread.signalling);
+        let (phone, _) = phone();
+        for _ in 0..15 {
+            phone.send_to(b"x", bench.address).unwrap();
+            wait_for_a_packet(&bench.thread.socket);
+            bench.thread.read(&mut [0; 9]);
+        }
+        let answers = tokio::task::spawn_blocking(move || (0..15).all(|_| hear(&phone).0 == b"1"));
+        assert!(answers.await.unwrap());
     }
 
     /// The first thing that `Sip` hears, so that the first call finds its phone.
@@ -1385,6 +1505,7 @@ mod tests {
             signalling: new_sip(Arc::new(crate::test_support::site())),
             clock: old.clock,
             socket: old.socket,
+            has_room: old.has_room,
             rung: old.rung,
             orders: old.orders,
             to_exchange: old.to_exchange,
