@@ -456,3 +456,211 @@ fn the_random_sites_are_not_all_alike() {
         assert!(has(what) > 20);
     }
 }
+
+fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+/// Each opening is its day or date, and the hours from and to.
+fn schedule(
+    zone: &str,
+    week: &[(Day, &str, &str)],
+    special: &[(&str, &[(&str, &str)])],
+) -> Schedule {
+    let hours = |from: &str, to: &str| Hours {
+        from: TimeOfDay::parse(from).unwrap(),
+        to: TimeOfDay::parse(to).unwrap(),
+    };
+    let week = week.iter().map(|(day, from, to)| Open {
+        day: *day,
+        hours: hours(from, to),
+    });
+    let special = special.iter().map(|(date, open)| SpecialDay {
+        date: date.parse().unwrap(),
+        open: open.iter().map(|(from, to)| hours(from, to)).collect(),
+    });
+    Schedule {
+        zone: zone.into(),
+        week: week.collect(),
+        special: special.collect(),
+        ..small().schedules[0].clone()
+    }
+}
+
+/// Whether it is open at each of these moments, which are in UTC.
+#[track_caller]
+fn is_open_at(schedule: &Schedule, moments: &[(&str, bool)]) {
+    for (moment, is_open) in moments {
+        assert_eq!(schedule.is_open(at(moment)), *is_open, "{moment}");
+    }
+}
+
+#[test]
+fn an_office_opens_and_closes_by_the_clock_on_its_wall() {
+    let sunday = [(Day::Sunday, "08:00", "17:00")];
+    // Sydney puts its clocks back at three on 4 April 2027, and forward at two on 3 October.
+    is_open_at(
+        &schedule("Australia/Sydney", &sunday, &[]),
+        &[
+            ("2027-03-27T20:59:59Z", false),
+            ("2027-03-27T21:00:00Z", true),
+            ("2027-04-03T21:00:00Z", false),
+            ("2027-04-03T21:59:59Z", false),
+            ("2027-04-03T22:00:00Z", true),
+            ("2027-04-04T06:59:59.999Z", true),
+            ("2027-04-04T07:00:00Z", false),
+            ("2027-10-02T20:59:59Z", false),
+            ("2027-10-02T21:00:00Z", true),
+            ("2027-10-03T05:59:59Z", true),
+            ("2027-10-03T06:00:00Z", false),
+            // Monday.
+            ("2027-10-03T22:00:00Z", false),
+        ],
+    );
+    // Brisbane never does.
+    let same = |day: &str, before: &str| {
+        [
+            (format!("{before}T21:59:59Z"), false),
+            (format!("{before}T22:00:00Z"), true),
+            (format!("{day}T06:59:59Z"), true),
+            (format!("{day}T07:00:00Z"), false),
+        ]
+    };
+    let brisbane = schedule("Australia/Brisbane", &sunday, &[]);
+    for (day, before) in [("2027-04-04", "2027-04-03"), ("2027-10-03", "2027-10-02")] {
+        for (moment, is_open) in same(day, before) {
+            assert_eq!(brisbane.is_open(at(&moment)), is_open, "{moment}");
+        }
+    }
+}
+
+/// What the clock shows counts, also when it shows it twice or not at all.
+#[test]
+fn an_opening_in_the_hour_when_the_clocks_change() {
+    let early = [(Day::Sunday, "01:30", "02:30")];
+    is_open_at(
+        &schedule("Australia/Sydney", &early, &[]),
+        &[
+            ("2027-04-03T14:29:59Z", false),
+            ("2027-04-03T14:30:00Z", true),
+            ("2027-04-03T15:29:59Z", true),
+            ("2027-04-03T15:30:00Z", false),
+            // It is two o'clock again.
+            ("2027-04-03T16:00:00Z", true),
+            ("2027-04-03T16:30:00Z", false),
+            ("2027-10-02T15:30:00Z", true),
+            ("2027-10-02T15:59:59Z", true),
+            // It is three o'clock at once.
+            ("2027-10-02T16:00:00Z", false),
+        ],
+    );
+}
+
+#[test]
+fn a_special_day_counts_in_place_of_the_week() {
+    // The first is a Tuesday, the second a Sunday.
+    let special: [(&str, &[(&str, &str)]); 2] = [
+        ("2027-01-26", &[]),
+        ("2027-01-31", &[("10:00", "12:00"), ("13:00", "14:00")]),
+    ];
+    let week = [
+        (Day::Monday, "00:00", "24:00"),
+        (Day::Tuesday, "00:00", "24:00"),
+        (Day::Wednesday, "00:00", "24:00"),
+    ];
+    is_open_at(
+        &schedule("Australia/Sydney", &week, &special),
+        &[
+            // It begins and ends in Sydney, where it is eleven hours later.
+            ("2027-01-25T12:59:59Z", true),
+            ("2027-01-25T13:00:00Z", false),
+            ("2027-01-26T12:59:59Z", false),
+            ("2027-01-26T13:00:00Z", true),
+            // A week later it is a Tuesday like any other.
+            ("2027-02-01T13:00:00Z", true),
+            ("2027-01-30T22:59:59Z", false),
+            ("2027-01-30T23:00:00Z", true),
+            ("2027-01-31T01:00:00Z", false),
+            ("2027-01-31T02:00:00Z", true),
+            ("2027-01-31T03:00:00Z", false),
+        ],
+    );
+}
+
+#[test]
+fn an_opening_until_midnight_and_one_from_midnight() {
+    let until = (Day::Friday, "18:00", "24:00");
+    let from = (Day::Saturday, "00:00", "02:00");
+    // Friday, 1 January 2027, and the night after it.
+    let (evening, last, midnight, late, two) = (
+        "2027-01-01T08:00:00Z",
+        "2027-01-01T13:59:59Z",
+        "2027-01-01T14:00:00Z",
+        "2027-01-01T15:59:59Z",
+        "2027-01-01T16:00:00Z",
+    );
+    is_open_at(
+        &schedule("Australia/Brisbane", &[until, from], &[]),
+        &[
+            (evening, true),
+            (last, true),
+            (midnight, true),
+            (late, true),
+            (two, false),
+        ],
+    );
+    is_open_at(
+        &schedule("Australia/Brisbane", &[until], &[]),
+        &[
+            (evening, true),
+            (last, true),
+            (midnight, false),
+            (late, false),
+        ],
+    );
+    is_open_at(
+        &schedule("Australia/Brisbane", &[from], &[]),
+        &[
+            (evening, false),
+            (last, false),
+            (midnight, true),
+            (late, true),
+            (two, false),
+        ],
+    );
+}
+
+/// `check` refuses such a zone, but the disk can have a site of another release.
+#[test]
+fn a_week_without_an_opening_is_closed_and_a_zone_that_nobody_knows_is_open() {
+    let mut site = small();
+    let named = |n: u32, schedule: Schedule| Schedule {
+        id: ScheduleId(n),
+        ..schedule
+    };
+    let all_day: Vec<_> = [
+        Day::Monday,
+        Day::Tuesday,
+        Day::Wednesday,
+        Day::Thursday,
+        Day::Friday,
+        Day::Saturday,
+        Day::Sunday,
+    ]
+    .map(|day| (day, "00:00", "24:00"))
+    .to_vec();
+    let one_day: [(&str, &[(&str, &str)]); 1] = [("2027-01-02", &[("00:00", "24:00")])];
+    site.schedules = vec![
+        named(5, schedule("Australia/Sydney", &[], &[])),
+        named(3, schedule("Australia/Atlantis", &[], &[])),
+        named(4, schedule("Australia/Sydney", &all_day, &[])),
+        named(1, schedule("", &[], &[])),
+        named(2, schedule("Australia/Sydney", &[], &one_day)),
+    ];
+    // 2 January begins there at 13:00.
+    let ids = |ids: &[u32]| -> Vec<ScheduleId> { ids.iter().copied().map(ScheduleId).collect() };
+    assert_eq!(site.closed_at(at("2027-01-01T12:59:59Z")), ids(&[5, 2]));
+    assert_eq!(site.closed_at(at("2027-01-01T13:00:00Z")), ids(&[5]));
+    assert_eq!(site.closed_at(Timestamp::MIN), ids(&[5, 2]));
+    assert_eq!(site.closed_at(Timestamp::MAX), ids(&[5, 2]));
+}

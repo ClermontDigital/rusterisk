@@ -606,6 +606,17 @@ The call shows what the extension `shows`, or else the main number of the first 
 | A line that is out of order | Comes last, but is never left out |
 | A late answer of an earlier line | Gets `ACK` and `BYE` at once |
 
+### Hours
+
+A number, or a `then`, can lead to one of two places by the hours of a schedule (`ByHours`). A schedule has a time zone of its own, openings for the days of the week, and special days. A special day counts in place of the week. If it has no opening, it is closed all day, and so is a day of the week that has none.
+
+- An opening has begun with its first minute, and at its end it is over. One that goes on after midnight is written as two: until `24:00`, and from `00:00` on the next day.
+- **The clock on the wall counts,** in the zone of the schedule. When the clocks are put back, an opening in the hour that comes twice counts twice. When they are put forward, one in the hour that is left out does not happen.
+- `is_open` in `crates/link` decides it for the engine and for the server, so a page says the same as the calls do.
+- `crates/calls` has no clock of the world, and is told which schedules are closed. The engine looks after each new site and at each full minute, and says it when something has changed. So once somebody has put the clock of the machine right, the hours are right within a minute.
+- What nobody can work out counts as open, such as a zone that this release does not know. A phone that rings is better than a call that reaches nobody.
+- The hours count at the moment when a call gets there. One that rings or talks already stays where it is when the hour strikes.
+
 ### When no phone can be reached
 
 Each outside number can have `if_unreachable`, another number of the public network, such as a mobile. It holds when no phone on the whole way of the call can be reached, and comes before every `then` on it. A person who is `away` counts as reachable, because they have chosen not to be rung. Only a group whose members are all away, and that has no `then`, goes there as well. It does not hold for a way without any phone on it, such as one that goes straight to messages or a sentence. It is decided for each call:
