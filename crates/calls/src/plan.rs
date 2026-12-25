@@ -4,7 +4,10 @@
 use std::net::IpAddr;
 
 use link::{Device, Extension, Site, Target};
-use types::{Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, OfficeId, Shown};
+use types::{
+    Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, OfficeId, Shown,
+    WayIn,
+};
 
 /// A call that is not for help. Only `emergency` makes one, so nobody can forget to ask it first.
 #[derive(Debug, Clone, Copy)]
@@ -43,17 +46,44 @@ pub fn emergency<'a>(
     dialled: &'a Dialled,
 ) -> Result<EmergencyNumber, Ordinary<'a>> {
     let number = match from {
-        Caller::Device(_) | Caller::Stranger(_) => dialled.emergency(),
+        Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => {
+            dialled.emergency()
+        }
         Caller::Trunk(_) => None,
     };
     number.ok_or(Ordinary { from, dialled })
 }
 
+/// Whether a voice is of any use to whoever calls for help. An app hands the call over to the phone
+/// that it runs on, and whoever dials 106 has a text phone. So those hear at once that there is no
+/// line. A device that is not in the site any more counts as a desk phone.
+pub fn can_hear(site: &Site, from: &Caller, number: EmergencyNumber) -> bool {
+    let kind = match from {
+        Caller::Device(id) => owner(site, id).map(|(_, device)| device.kind),
+        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => None,
+    };
+    let is_desk = match kind {
+        Some(DeviceKind::Desk) | None => true,
+        Some(DeviceKind::App | DeviceKind::Browser) => false,
+    };
+    is_desk && number.to_send() != "106"
+}
+
+/// Whether neither the server nor the disk has said yet which phones there are, so that a whole
+/// office calls without a sign-in. A list without any phone is a list too. Signalling goes by the
+/// same rule.
+pub fn nobody_can_sign_in(site: &Site) -> bool {
+    site.revision == 0 && site.extensions.iter().all(|it| it.devices.is_empty())
+}
+
 /// The error is why nobody rings.
 pub fn plan(site: &Site, call: Ordinary<'_>) -> Result<OrdinaryPlan, Cause> {
     let Ordinary { from, dialled } = call;
-    let Caller::Device(id) = from else {
-        return Err(Cause::NotAllowed);
+    let id = match from {
+        Caller::Device(id) => id,
+        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
+            return Err(Cause::NotAllowed);
+        }
     };
     // It may have been removed since it signed in.
     let (own, device) = owner(site, id).ok_or(Cause::NotAllowed)?;
@@ -105,32 +135,51 @@ fn fault(_: &Dialled) -> Option<Step> {
     None
 }
 
-/// Where someone calls from: the office whose network it is, or else the one that the phone names,
-/// or else the one of the number that this person shows, or else the first one. `None`: the site has
-/// none.
+/// Where someone calls from: the office whose network it is, or else the one of their phone, or else
+/// the first one. `None`: the site has none.
+///
+/// Over TLS anybody can come from any address, so there only the name says it that was given.
 pub fn office(site: &Site, from: &Caller, address: IpAddr) -> Option<OfficeId> {
-    let there_is = |id: &OfficeId| site.offices.iter().any(|office| office.id == *id);
-    let of_person = || {
-        let Caller::Device(id) = from else {
-            return None;
-        };
-        let (extension, device) = owner(site, id)?;
-        let of_number = || {
-            let shows = extension.shows.as_ref()?;
-            let number = site.numbers.iter().find(|it| it.number == *shows)?;
-            let trunk = site.trunks.iter().find(|it| it.id == number.trunk)?;
-            Some(trunk.office).filter(there_is)
-        };
-        device.office.filter(there_is).or_else(of_number)
+    let here = || site.office_at(address);
+    let office = match from {
+        Caller::Device(id) => here().or_else(|| {
+            let (extension, device) = owner(site, id)?;
+            office_of(site, extension, device)
+        }),
+        Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => here(),
+        Caller::Stranger(WayIn::Tls(given)) => office_of_given(site, given),
     };
-    let office = site.office_at(address).or_else(of_person);
     office.or(site.offices.first().map(|office| office.id))
+}
+
+/// The office that this phone names, or else the one of the number that its person shows.
+fn office_of(site: &Site, extension: &Extension, device: &Device) -> Option<OfficeId> {
+    let there_is = |id: &OfficeId| site.offices.iter().any(|office| office.id == *id);
+    let of_number = || {
+        let shows = extension.shows.as_ref()?;
+        let number = site.numbers.iter().find(|it| it.number == *shows)?;
+        let trunk = site.trunks.iter().find(|it| it.id == number.trunk)?;
+        Some(trunk.office).filter(there_is)
+    };
+    device.office.filter(there_is).or_else(of_number)
+}
+
+/// The office that a phone would have whose name somebody has given. Nobody has proved that name.
+/// So it says where help may be needed and nothing else, and only this function looks for a phone
+/// by it.
+fn office_of_given(site: &Site, given: &GivenName) -> Option<OfficeId> {
+    let (extension, device) = find(site, |device| device.id.as_str() == given.as_str())?;
+    office_of(site, extension, device)
 }
 
 /// Whose phone this is. `None`: it is not in the site.
 pub fn owner<'a>(site: &'a Site, id: &DeviceId) -> Option<(&'a Extension, &'a Device)> {
+    find(site, |device| device.id == *id)
+}
+
+fn find(site: &Site, is_it: impl Fn(&Device) -> bool) -> Option<(&Extension, &Device)> {
     site.extensions.iter().find_map(|extension| {
-        let device = extension.devices.iter().find(|device| device.id == *id)?;
+        let device = extension.devices.iter().find(|device| is_it(device))?;
         Some((extension, device))
     })
 }

@@ -1,7 +1,13 @@
 //! Decides which packets are read at all. Of those that it turns away, it only remembers who sends
 //! the most.
+//!
+//! It also knows where a phone may call for help without a sign-in.
 
-use std::{cmp::Reverse, collections::BTreeMap, net::IpAddr};
+use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 use types::{Net, limits};
 
@@ -10,6 +16,8 @@ use crate::Path;
 #[derive(Debug)]
 pub struct Gate {
     local: Vec<Net>,
+    /// The networks of those trunks that do not name an office.
+    trunks: Vec<Net>,
     /// How many packets each sender outside of `local` has sent.
     strangers: BTreeMap<IpAddr, u32>,
 }
@@ -29,13 +37,33 @@ impl Gate {
     const MOST_STRANGERS: usize = 10 * limits::DROPPED_SENDERS_TOLD;
 
     pub fn new(local: Vec<Net>) -> Self {
-        let strangers = BTreeMap::new();
-        Self { local, strangers }
+        Self {
+            local,
+            trunks: Vec::new(),
+            strangers: BTreeMap::new(),
+        }
+    }
+
+    /// `trunks` are the networks of each trunk of the site.
+    pub fn set_trunks<'a>(&mut self, trunks: impl Iterator<Item = &'a [Net]>) {
+        let own = trunks.filter(|networks| !names_an_office(networks, &self.local));
+        self.trunks = own.flatten().copied().collect();
     }
 
     /// Whether a desk phone can be there.
     pub fn is_local(&self, address: IpAddr) -> bool {
         self.local.iter().any(|net| net.contains(address))
+    }
+
+    /// Whether a phone that has not signed in can be there. The address of a trunk is not one of a
+    /// phone. This is only for calls for help: whoever has a password signs in from there as from
+    /// everywhere else.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nobody can call without a sign-in yet")
+    )]
+    pub fn may_be_a_phone(&self, address: IpAddr) -> bool {
+        self.is_local(address) && !self.trunks.iter().any(|net| net.contains(address))
     }
 
     /// Gives the message without what stands in front of it.
@@ -91,6 +119,26 @@ impl Gate {
         all.truncate(limits::DROPPED_SENDERS_TOLD);
         all
     }
+}
+
+/// Whether the networks of a trunk have so many addresses here that they are most likely those of
+/// an office. Then none of them counts as the trunk's, or no phone there could call for help
+/// without a sign-in. A network counts whole if any part of it is local.
+pub fn names_an_office(networks: &[Net], local: &[Net]) -> bool {
+    let is_here = |net: &&Net| local.iter().any(|local| local.overlaps(net));
+    let sizes = networks.iter().filter(is_here).map(size);
+    sizes.fold(0, usize::saturating_add) > limits::LOCAL_ADDRESSES_PER_TRUNK
+}
+
+/// How many addresses are in it.
+fn size(net: &Net) -> usize {
+    let bits = match net.address.to_canonical() {
+        IpAddr::V4(_) => Ipv4Addr::BITS,
+        IpAddr::V6(_) => Ipv6Addr::BITS,
+    };
+    // One that is too long has none.
+    let free = bits.checked_sub(net.bits.into());
+    free.map_or(0, |free| 1_usize.checked_shl(free).unwrap_or(usize::MAX))
 }
 
 #[cfg(test)]
@@ -161,6 +209,76 @@ mod tests {
             Err(Dropped::Nothing)
         );
         assert!(gate.strangers.keys().all(|who| !gate.is_local(*who)));
+    }
+
+    fn nets(texts: &[&str]) -> Vec<Net> {
+        texts.iter().map(|text| text.parse().unwrap()).collect()
+    }
+
+    /// Whether a phone without a sign-in can be at each of these.
+    fn phones(gate: &Gate, at: &[&str]) -> Vec<bool> {
+        let may_be = |at: &&str| gate.may_be_a_phone(at.parse().unwrap());
+        at.iter().map(may_be).collect()
+    }
+
+    #[test]
+    fn a_trunk_on_a_local_network_is_not_a_phone() {
+        let mut gate = gate();
+        let at = ["192.168.1.5", "::ffff:192.168.1.5", "192.168.1.6"];
+        assert_eq!(phones(&gate, &at), [true, true, true]);
+        let trunk = nets(&["203.0.113.0/24", "192.168.1.5"]);
+        gate.set_trunks([&trunk[..]].into_iter());
+        assert_eq!(phones(&gate, &at), [false, false, true]);
+        // What comes from there is read all the same.
+        assert!(gate.is_local("192.168.1.5".parse().unwrap()));
+        assert!(gate.check(from("192.168.1.5:5060"), b"REGISTER").is_ok());
+        // Nobody outside becomes a phone by any of this.
+        assert_eq!(phones(&gate, &["203.0.113.5", "10.0.0.1"]), [false, false]);
+        // A trunk that names the whole network takes nothing from the phones there, and changes
+        // nothing for another trunk.
+        let office = nets(&["192.168.1.0/24"]);
+        gate.set_trunks([&trunk[..], &office].into_iter());
+        assert_eq!(phones(&gate, &at), [false, false, true]);
+        gate.set_trunks([&office[..]].into_iter());
+        assert_eq!(phones(&gate, &at), [true, true, true]);
+    }
+
+    #[test]
+    fn a_trunk_that_names_too_many_addresses_names_an_office() {
+        let single = |count: usize| -> Vec<Net> {
+            let each = (1..=count).map(|n| format!("192.168.1.{n}").parse().unwrap());
+            each.collect()
+        };
+        let most = limits::LOCAL_ADDRESSES_PER_TRUNK;
+        for (networks, is_office) in [
+            (single(most), false),
+            (single(most + 1), true),
+            (nets(&["192.168.1.0/30"]), false),
+            (nets(&["192.168.1.0/29"]), true),
+            (nets(&["192.168.1.0/30", "192.168.2.1"]), true),
+            (nets(&["0.0.0.0/0"]), true),
+            // What is not here does not count.
+            (
+                nets(&["203.0.113.0/24", "10.0.0.0/8", "192.168.1.5"]),
+                false,
+            ),
+            (nets(&["2001:db8::/32", "192.168.1.5"]), false),
+            (nets(&["fd00::1", "fd00::2"]), false),
+            (nets(&["fd00::/64"]), true),
+            (nets(&["::/0"]), true),
+            // It contains nothing.
+            (nets(&["::ffff:192.168.1.0/120"]), false),
+        ] {
+            let local = nets(&["192.168.0.0/16", "fd00::/8"]);
+            assert_eq!(
+                names_an_office(&networks, &local),
+                is_office,
+                "{networks:?}"
+            );
+        }
+        // The local network is smaller than the one of the trunk.
+        let office = nets(&["192.168.1.0/24"]);
+        assert!(names_an_office(&office, &nets(&["192.168.1.0/28"])));
     }
 
     #[test]

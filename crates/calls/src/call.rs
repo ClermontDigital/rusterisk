@@ -12,18 +12,13 @@ use crate::{
     leg::{End, Leg, Office},
     plan::{OrdinaryPlan, Step},
     record::Record,
-    round::{Party, ROUND_TIME},
+    round::{Party, ROUND_TIME, THEIRS},
 };
 
 /// What every step gives back. `Err`: the call is over, and why. Then the exchange ends all its
 /// legs and writes it down.
 pub type Outcome = Result<(), Cause>;
 
-/// The offer in the first message of a phone that calls us.
-const THEIRS: OfferId = OfferId {
-    by: Side::Them,
-    n: 0,
-};
 /// The offer in our first message to a phone.
 const OURS: OfferId = OfferId { by: Side::Us, n: 0 };
 
@@ -133,8 +128,8 @@ impl Call {
     pub fn until(&self) -> Duration {
         match &self.first {
             Some(phone) if self.is_joined => {
-                let caller = self.caller.next_due(&phone.party);
-                let phone = phone.party.next_due(&self.caller);
+                let caller = self.caller.next_due(Some(&phone.party));
+                let phone = phone.party.next_due(Some(&self.caller));
                 caller
                     .into_iter()
                     .chain(phone)
@@ -235,7 +230,7 @@ impl Call {
         devices.any(|device| self.is_caller(&device.id))
     }
 
-    fn is_caller(&self, device: &DeviceId) -> bool {
+    pub fn is_caller(&self, device: &DeviceId) -> bool {
         self.caller.end.device() == Some(device)
     }
 
@@ -304,7 +299,7 @@ impl Call {
     pub fn ours(&mut self, leg: LegId, id: OfferId, sdp: Sdp, office: &mut Office) -> Outcome {
         if self.is_joined {
             return self.round(leg, office, |party, other, office| {
-                party.ours(other, id, sdp, office);
+                party.ours(Some(other), id, sdp, office);
             });
         }
         if leg == self.caller.leg.id && id == THEIRS {
@@ -599,7 +594,7 @@ impl Call {
         if self.caller.is_silent() || party.is_silent() {
             return Err(Cause::NoCodec);
         }
-        while self.caller.go_on(party, office) | party.go_on(&self.caller, office) {}
+        while self.caller.go_on(Some(party), office) | party.go_on(Some(&self.caller), office) {}
         Ok(())
     }
 
@@ -654,6 +649,15 @@ fn says(why: Cause) -> u8 {
         Cause::NoCodec => 3,
         Cause::Broken | Cause::HungUp => 2,
         Cause::NoAnswer | Cause::Full => 1,
-        _ => 0,
+        Cause::NotFound
+        | Cause::Offline
+        | Cause::DeviceFull
+        | Cause::NotAllowed
+        | Cause::AnsweredElsewhere
+        | Cause::TooLong
+        | Cause::NoTrunk
+        | Cause::DeviceRemoved
+        | Cause::LimitReached
+        | Cause::MadeRoom => 0,
     }
 }

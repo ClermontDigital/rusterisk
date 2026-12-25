@@ -11,7 +11,7 @@ use std::{
 
 use types::{DeviceId, Lane, LegId, limits};
 
-use crate::{leg::Leg, transaction::Key};
+use crate::{leg::Leg, transaction::Key, whose::Whose};
 
 #[derive(Debug, Default)]
 pub struct Legs {
@@ -34,6 +34,12 @@ impl Legs {
 
     pub fn by_invite(&self, key: &Key) -> Option<LegId> {
         self.invites.get(key).copied()
+    }
+
+    /// Whether a leg whose requests no device counts may ask for something now.
+    pub fn may_ask(&mut self, now: Duration, id: LegId) -> bool {
+        let leg = self.legs.get_mut(&id);
+        leg.is_some_and(|leg| leg.asks.take(now, limits::REQUESTS_PER_SECOND))
     }
 
     pub fn has(&self, id: LegId) -> bool {
@@ -107,6 +113,33 @@ impl Legs {
     pub fn count_open(&self, lane: Lane) -> usize {
         let is_open = |leg: &&Leg| leg.is_open() && leg.id.lane == lane;
         self.iter().filter(is_open).count()
+    }
+
+    /// Whether there is room for one more call for help of this one. The calls themselves are
+    /// counted, so nobody has to be remembered for it, and it holds for any number of addresses.
+    ///
+    /// Strangers on local networks and those over TLS take no room from each other. While nobody
+    /// can sign in, a whole office are strangers on a local network, so there is more room for
+    /// those, and only for those.
+    pub fn have_room_for(&self, whose: &Whose, nobody_can_sign_in: bool) -> bool {
+        let open = || self.iter().filter(|leg| leg.is_open());
+        let all = || open().filter_map(|leg| leg.whose.as_ref());
+        let own = all().filter(|it| *it == whose).count();
+        match whose {
+            Whose::Home(_) | Whose::Elsewhere(_) => own < limits::EMERGENCY_LEGS_PER_DEVICE,
+            Whose::Local(_) => {
+                let local = all().filter(|it| matches!(it, Whose::Local(_))).count();
+                let most = match nobody_can_sign_in {
+                    true => limits::STRANGER_LEGS_WITHOUT_LIST,
+                    false => limits::STRANGER_LEGS,
+                };
+                own < limits::LEGS_PER_STRANGER && local < most
+            }
+            Whose::Tls(_) => {
+                let tls = all().filter(|it| matches!(it, Whose::Tls(_))).count();
+                own < limits::LEGS_PER_STRANGER && tls < limits::STRANGER_LEGS
+            }
+        }
     }
 
     pub fn due(&self, now: Duration) -> Vec<LegId> {

@@ -103,6 +103,13 @@ impl Db {
         Ok(())
     }
 
+    /// The next time is something new.
+    pub async fn forget_warned(&self, word: &str) -> Result<(), DbError> {
+        let gone = sqlx::query("DELETE FROM warned WHERE word = ?").bind(word);
+        gone.execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// The mails that may be sent now. Those that were tried the least come first, so that none
     /// holds up the others, and then the oldest message.
     pub async fn due_mails(

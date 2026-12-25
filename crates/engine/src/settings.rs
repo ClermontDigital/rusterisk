@@ -110,6 +110,11 @@ impl StartError {
             _ => false,
         }
     }
+
+    /// Whether somebody else has a port, perhaps only for a moment.
+    pub fn is_taken(&self) -> bool {
+        matches!(self, Self::Port { error, .. } if error.kind() == io::ErrorKind::AddrInUse)
+    }
 }
 
 fn rows(broken: &[Broken]) -> String {
@@ -251,8 +256,7 @@ impl Settings {
         Ok(settings)
     }
 
-    /// For the log and for the status. A call that ends after a minute is hard to explain
-    /// otherwise.
+    /// A call that ends after a minute is hard to explain otherwise.
     pub fn warning(&self) -> Option<Box<str>> {
         let names = self.for_tests.join(", ");
         let text = "Settings are used that are only for tests, and an office must not have them:";
@@ -263,6 +267,14 @@ impl Settings {
     /// none calls from an IPv6 one.
     pub fn is_shut(&self) -> bool {
         !self.local.iter().any(|net| net.address.is_ipv4())
+    }
+
+    /// Where a phone can be that may call for help without a sign-in.
+    pub fn without_sign_in(&self) -> Vec<Net> {
+        match self.emergency_without_sign_in {
+            true => self.local.clone(),
+            false => Vec::new(),
+        }
     }
 
     /// The same for the local networks, once the office address is known. `route` is the address of
@@ -563,6 +575,14 @@ mod tests {
             let settings = settings(&[(PLACE, place), (LOCAL_NETS, nets)]).unwrap();
             assert_eq!(settings.is_shut(), expected, "{place}: {nets}");
         }
+    }
+
+    #[test]
+    fn a_phone_that_may_call_for_help_without_a_sign_in_is_in_a_local_network() {
+        let mut settings = settings(&[(LOCAL_NETS, "10.1.0.0/16")]).unwrap();
+        assert_eq!(settings.without_sign_in(), settings.local);
+        settings.emergency_without_sign_in = false;
+        assert_eq!(settings.without_sign_in(), []);
     }
 
     #[test]

@@ -114,7 +114,7 @@ impl Engine {
         let site = &self.site;
         (
             Sip::new(self.sip.clone(), site.clone(), random()),
-            Exchange::new(calls::Settings::default(), site.clone(), random()),
+            Exchange::new(calls::Settings::default(), site.clone(), random()).with_sentence(true),
             Sound::new(self.sound.clone(), random()),
         )
     }
@@ -355,6 +355,17 @@ impl Office {
         self.do_with(phone, |phone, now| phone.dial(now, number))
     }
 
+    /// Calls emergency services with this SIP address, however a phone may write it. No line can take
+    /// that, so all that the phone hears comes from the engine.
+    pub fn call_for_help(&mut self, phone: PhoneId, uri: &str) {
+        self.say(format_args!("phone {phone} calls {uri} for help"));
+        self.do_with(phone, |phone, now| {
+            let call = phone.dial_address(now, uri.into());
+            let call = phone.calls.get_mut(call).expect("the call that it makes");
+            call.is_for_help = true;
+        });
+    }
+
     pub fn answer(&mut self, phone: PhoneId) {
         self.say(format_args!("phone {phone} answers"));
         self.do_with(phone, |phone, now| {
@@ -443,6 +454,13 @@ impl Office {
         let heard = self
             .call(listener)
             .and_then(|call| call.ear.heard.get(&who));
+        heard.map_or(0, |heard| heard.packets)
+    }
+
+    /// How many packets it has heard from the engine itself in its last call.
+    pub fn heard_recording(&self, listener: PhoneId) -> u32 {
+        let call = self.call(listener);
+        let heard = call.and_then(|call| call.ear.recording.as_ref());
         heard.map_or(0, |heard| heard.packets)
     }
 

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, knowsAllEndings, onSignedOut, type SessionState } from "./api.ts";
+import { serverNow } from "./clock.ts";
 import { loadAgainAfter } from "./errors.ts";
 import { AlreadySignedIn } from "./pages/already-signed-in.tsx";
 import { LoadingPage, NoAnswerPage, SignInOffPage } from "./pages/no-session.tsx";
@@ -73,14 +74,33 @@ export function Visitor() {
 
   // Whoever comes here next does not see at once what was shown to somebody else.
   const { cover } = useOnce();
-  const lastName = useRef<string | null>(null);
+  const lastSession = useRef<{ name: string | null; end: string }>({ name: null, end: "" });
   useEffect(() => {
     if (session === null) return;
-    const name = session.state === "signed_in" ? session.account.name : null;
-    const isOther = lastName.current !== null && lastName.current !== name;
-    if (name === null || isOther) cover();
-    lastName.current = name;
+    const before = lastSession.current;
+    const now =
+      session.state === "signed_in"
+        ? { name: session.account.name, end: session.expires_at }
+        : { name: null, end: before.end };
+    const isOther = before.name !== null && before.name !== now.name;
+    if (now.name === null || isOther) cover(before.end);
+    lastSession.current = now;
   }, [session, cover]);
+
+  // A silent server does not say that the session has ended, but the page knows when it does. That
+  // can be too early, because another tab may have kept the session going. Its real end covers it
+  // again then. What is shown after an end comes from a server that answers, so each end counts
+  // once. A timer for the end itself would stand still while a laptop sleeps.
+  const endsAt = session?.state === "signed_in" ? session.expires_at : null;
+  useEffect(() => {
+    if (endsAt === null) return;
+    const timer = setInterval(() => {
+      if (serverNow() < Date.parse(endsAt)) return;
+      clearInterval(timer);
+      cover(endsAt);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [endsAt, cover]);
 
   // Another tab or window may have signed in or out meanwhile, even as someone else.
   const wasSignedIn = session?.state === "signed_in";

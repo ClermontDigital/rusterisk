@@ -382,6 +382,7 @@ fn every_cause_has_a_reply_before_the_answer() {
         (Cause::NoAnswer, "480"),
         (Cause::Offline, "480"),
         (Cause::Full, "503"),
+        (Cause::DeviceFull, "503"),
         (Cause::NotAllowed, "403"),
         (Cause::NoCodec, "488"),
         (Cause::AnsweredElsewhere, "480"),
@@ -392,21 +393,27 @@ fn every_cause_has_a_reply_before_the_answer() {
         (Cause::LimitReached, "503"),
         (Cause::MadeRoom, "503"),
     ] {
-        let mut world = World::new();
-        let caller = Caller::calls(&mut world, "102");
-        world.end(caller.leg, why);
-        let refused = world.got_one(ANNA_AT, code);
-        assert_eq!(world.repeats(1.0, ANNA_AT), each(&[0.5], code));
-        world.send(ANNA_AT, &caller.invite);
-        assert_eq!(world.got_one(ANNA_AT, code), refused);
-        let ack = caller.about_invite("ACK", refused.header("To"));
-        world.send(ANNA_AT, &ack);
-        // A late copy. The phone knows already.
-        world.send(ANNA_AT, &caller.invite);
-        world.wait(60.0);
-        world.nothing_went_out();
-        world.no_event();
-        world.no_leg_is_left();
+        // Whoever calls for help always hears the same.
+        for (number, code) in [("102", code), ("000", "503")] {
+            let mut world = World::new();
+            let caller = Caller::calls(&mut world, number);
+            world.end(caller.leg, why);
+            let refused = world.got_one(ANNA_AT, code);
+            // A phone may hold back every call until then, also one for help.
+            let says_when = usize::from(code == "500");
+            assert_eq!(refused.all("Retry-After").len(), says_when, "{why:?}");
+            assert_eq!(world.repeats(1.0, ANNA_AT), each(&[0.5], code));
+            world.send(ANNA_AT, &caller.invite);
+            assert_eq!(world.got_one(ANNA_AT, code), refused);
+            let ack = caller.about_invite("ACK", refused.header("To"));
+            world.send(ANNA_AT, &ack);
+            // A late copy. The phone knows already.
+            world.send(ANNA_AT, &caller.invite);
+            world.wait(60.0);
+            world.nothing_went_out();
+            world.no_event();
+            world.no_leg_is_left();
+        }
     }
 }
 
@@ -1520,6 +1527,8 @@ fn emergency_calls_have_a_lane_and_room_of_their_own() {
         };
         assert_eq!(leg.lane, Lane::Emergency, "{number}");
         assert!(dialled.emergency().is_some());
+        world.end(leg, Cause::NoTrunk);
+        world.got_one(ANNA_AT, "503");
     }
 }
 
@@ -1633,8 +1642,8 @@ fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
         let SignalEvent::Called { leg, .. } = world.event() else {
             panic!("no call");
         };
-        world.end(leg, Cause::NotFound);
-        let refused = world.got_one(ANNA_AT, "404");
+        world.end(leg, Cause::NoTrunk);
+        let refused = world.got_one(ANNA_AT, "503");
         let phone = anna;
         let caller = Caller { phone, invite, leg };
         world.send(ANNA_AT, &caller.about_invite("ACK", refused.header("To")));
