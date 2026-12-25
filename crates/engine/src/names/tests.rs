@@ -75,7 +75,9 @@ fn words(question: &[u8]) -> String {
         other => panic!("{other:?}"),
     };
     let (mut parts, mut rest) = (Vec::new(), name);
-    while let [length @ 1.., more @ ..] = rest {
+    while let [length, more @ ..] = rest
+        && *length > 0
+    {
         let (part, more) = more.split_at((*length).into());
         parts.push(str::from_utf8(part).unwrap());
         rest = more;
