@@ -898,6 +898,8 @@ fn a_fault_in_a_new_site_leaves_the_last_one() {
 #[test]
 fn nothing_to_recover_from() {
     let mut world = World::new();
+    // What has begun by now is over.
+    world.sip.recover(&mut Out::default());
     let mut out = only(gone(leg(1), Gone::HungUp));
     world.sip.recover(&mut out);
     assert_eq!(out, only(gone(leg(1), Gone::HungUp)));
