@@ -6,12 +6,13 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     time::Duration,
 };
 
 use types::{DeviceId, Lane, LegId, limits};
 
-use crate::{leg::Leg, transaction::Key, whose::Whose};
+use crate::{Path, known::Known, leg::Leg, transaction::Key, whose::Whose};
 
 #[derive(Debug, Default)]
 pub struct Legs {
@@ -21,6 +22,8 @@ pub struct Legs {
     invites: BTreeMap<Key, LegId>,
     /// Those that finish by themselves, and until when.
     ended: BTreeSet<(Duration, LegId)>,
+    /// Where the other ends of those are that are open.
+    known: Known,
 }
 
 impl Legs {
@@ -50,9 +53,32 @@ impl Legs {
         self.legs.values()
     }
 
-    pub fn of_device(&mut self, device: &DeviceId) -> impl Iterator<Item = &mut Leg> {
-        let legs = self.legs.values_mut();
-        legs.filter(move |leg| leg.device() == Some(device))
+    /// The phone of this device has not replied to the usual question for a while.
+    pub fn phone_is_late(&mut self, device: &DeviceId, path: Path) {
+        for leg in self.legs.values_mut() {
+            if leg.device() == Some(device) {
+                leg.phone_is_late(path);
+            }
+        }
+    }
+
+    /// The device has signed in there.
+    pub fn phone_is_at(&mut self, device: &DeviceId, path: Path, was_at: Option<Path>, anew: bool) {
+        for leg in self.legs.values_mut() {
+            if leg.device() == Some(device) {
+                let before = leg.path;
+                leg.phone_is_at(path, was_at, anew);
+                if leg.is_open() {
+                    self.known.goes(before);
+                    self.known.comes(leg.path);
+                }
+            }
+        }
+    }
+
+    /// Whether the other end of an open leg is at this address.
+    pub fn knows(&self, address: IpAddr) -> bool {
+        self.known.has(address)
     }
 
     /// Its timer goes with it, so it cannot fire again and again.
@@ -67,6 +93,9 @@ impl Legs {
         }
         if let Some(at) = leg.forgotten_at() {
             self.ended.remove(&(at, id));
+        }
+        if leg.is_open() {
+            self.known.goes(leg.path);
         }
         Some(leg)
     }
@@ -86,6 +115,9 @@ impl Legs {
         }
         if let Some(at) = leg.forgotten_at() {
             self.ended.insert((at, id));
+        }
+        if leg.is_open() {
+            self.known.comes(leg.path);
         }
         self.legs.insert(id, leg);
         while self.ended.len() > limits::ENDED_CALLS

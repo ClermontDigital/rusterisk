@@ -13,6 +13,7 @@ mod dialog;
 mod dials;
 mod gate;
 mod home;
+mod known;
 mod leg;
 mod legs;
 mod lines;
@@ -544,6 +545,15 @@ impl Sip {
         self.gate.dropped()
     }
 
+    /// Whether there is somebody at this address whom we know: a phone that is signed in, or the
+    /// other end of an open leg.
+    ///
+    /// What asks a phone whether it is still there goes to such addresses too. Such a packet begins
+    /// with `OPTIONS `, and no other does.
+    pub fn knows(&self, address: IpAddr) -> bool {
+        self.registrar.knows(address) || self.legs.knows(address)
+    }
+
     /// The phones that are signed in, for the status.
     pub fn phones(&self, now: Now) -> Vec<PhoneStatus> {
         let mut phones = self.registrar.phones(now);
@@ -619,9 +629,7 @@ impl Sip {
         self.expire(now, out);
         self.begin(out);
         for (device, path) in self.registrar.ask(now, self.settings.office, out) {
-            for leg in self.legs.of_device(&device) {
-                leg.phone_is_late(path);
-            }
+            self.legs.phone_is_late(&device, path);
         }
         // Whoever has just stopped replying may have stayed only because it did.
         self.expire(now, out);
@@ -965,9 +973,7 @@ impl Sip {
         out.packets.push((path, reply.clone()));
         match (change, contact.map(|contact| contact.id)) {
             (Ok(Change::Here { was_at, anew }), Some(contact)) => {
-                for leg in self.legs.of_device(&device) {
-                    leg.phone_is_at(path, was_at, anew);
-                }
+                self.legs.phone_is_at(&device, path, was_at, anew);
                 let address = remote.ip();
                 out.events.push(SignalEvent::Registered {
                     device,

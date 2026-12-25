@@ -6,6 +6,7 @@ mod calls;
 mod help;
 mod home;
 mod hostile;
+mod known;
 mod lines;
 mod log;
 mod no_list;
@@ -19,8 +20,9 @@ mod unread;
 mod upkeep;
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fmt::Debug,
+    net::IpAddr,
     sync::{Arc, Mutex, Once},
     time::Duration,
 };
@@ -52,6 +54,10 @@ fn path(address: &str) -> Path {
         socket: socket.parse().unwrap(),
         remote: remote.parse().unwrap(),
     }
+}
+
+fn address(path: Path) -> Option<IpAddr> {
+    path.remote().map(|remote| remote.ip().to_canonical())
 }
 
 fn sdp(text: &str) -> Sdp {
@@ -183,6 +189,8 @@ struct World {
     /// When a phone is asked whether it is there, it says yes, and no test sees anything of that.
     /// Only those that are about it turn this off.
     phones_say_yes: bool,
+    /// Every address that a packet has come from or has gone to.
+    seen: BTreeSet<IpAddr>,
 }
 
 impl World {
@@ -205,6 +213,7 @@ impl World {
             events: VecDeque::new(),
             tried: Vec::new(),
             phones_say_yes: true,
+            seen: BTreeSet::new(),
         }
     }
 
@@ -231,6 +240,7 @@ impl World {
             let is_whole = !head.replace("\r\n", "").contains(['\r', '\n']);
             assert!(is_whole, "half an end of a line in {text:?}");
             let got = Got { text };
+            self.seen.extend(address(path));
             match self.phones_say_yes && got.is_question() {
                 true => questions.push((path, got)),
                 false => self.packets.push_back((path, got)),
@@ -243,8 +253,23 @@ impl World {
         assert!(begun.is_none_or(|begun| begun.spare.is_none()));
         let next = self.sip.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
+        self.knows_whoever_is_there();
         for (path, question) in questions {
             self.receive(path, &question.reply("200 OK", "here", ""));
+        }
+    }
+
+    /// Counts them anew. With a whole office that takes too long.
+    fn knows_whoever_is_there(&self) {
+        if self.seen.len() > 20 {
+            return;
+        }
+        let open = self.sip.legs.iter().filter(|leg| leg.is_open());
+        let mut there: BTreeSet<IpAddr> = open.filter_map(|leg| address(leg.path)).collect();
+        there.extend(self.phones().iter().map(|phone| phone.address));
+        for address in &self.seen {
+            let is_there = there.contains(address);
+            assert_eq!(self.sip.knows(*address), is_there, "{address}");
         }
     }
 
@@ -270,6 +295,7 @@ impl World {
     }
 
     fn receive(&mut self, from: Path, message: &str) {
+        self.seen.extend(address(from));
         self.act(|sip, now, out| sip.received(now, from, message.as_bytes(), out));
     }
 
