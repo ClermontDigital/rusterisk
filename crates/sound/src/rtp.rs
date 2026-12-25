@@ -8,9 +8,9 @@ use crate::{
 };
 
 /// Timestamps count this many in a second for G.711, for G.722 and for digits.
-const CLOCK: u128 = 8000;
+pub const CLOCK: u128 = 8000;
 
-const HEADER: usize = 12;
+pub const HEADER: usize = 12;
 
 /// How many packets can be missing before a stream counts as a new one, and how late a packet can
 /// be. RFC 3550 suggests both.
@@ -254,6 +254,8 @@ pub struct Outgoing {
     at: Duration,
     ticks: u32,
     speaker: Option<Speaker>,
+    /// The last packet was from a clip.
+    is_clip: bool,
     packets: u32,
     bytes: u32,
 }
@@ -277,6 +279,7 @@ impl Outgoing {
             at: now,
             ticks: 0,
             speaker: None,
+            is_clip: false,
             packets: 0,
             bytes: 0,
         }
@@ -332,8 +335,8 @@ impl Outgoing {
             self.at = now;
             self.ticks = frame.ticks();
         }
-        self.packets = self.packets.wrapping_add(1);
-        self.bytes = self.bytes.wrapping_add(frame.sound.len() as u32);
+        self.is_clip = false;
+        self.count(frame.sound.len());
         Some(Header {
             marker: header.marker || known.is_none(),
             number,
@@ -341,6 +344,32 @@ impl Outgoing {
             timestamp,
             source: self.source,
         })
+    }
+
+    /// Our header for the next packet of a clip, with so many bytes of G.711. They go by the time
+    /// when it was due, so that the phone hears it without a gap if we are a little late.
+    pub fn play(&mut self, due: Duration, number: u8, bytes: usize) -> Header {
+        let passed = ticks(due.saturating_sub(self.at)).max(self.ticks);
+        self.sequence = self.sequence.wrapping_add(1);
+        self.timestamp = self.timestamp.wrapping_add(passed);
+        self.at = self.at.max(due);
+        self.ticks = bytes as u32;
+        self.speaker = None;
+        let marker = !self.is_clip;
+        self.is_clip = true;
+        self.count(bytes);
+        Header {
+            marker,
+            number,
+            sequence: self.sequence,
+            timestamp: self.timestamp,
+            source: self.source,
+        }
+    }
+
+    fn count(&mut self, bytes: usize) {
+        self.packets = self.packets.wrapping_add(1);
+        self.bytes = self.bytes.wrapping_add(bytes as u32);
     }
 }
 

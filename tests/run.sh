@@ -7,7 +7,7 @@
 #   tests/run.sh --both      the engine with the real server, and each of them stops and comes back
 #   tests/run.sh --disks     the same, with disks that are full, slow, broken or older copies
 #   tests/run.sh --hostile   messages that nobody should send, while two phones talk
-#   tests/run.sh --faults    an engine that breaks when someone dials *990 to *993
+#   tests/run.sh --faults    an engine that breaks when someone dials *990 to *995
 #   tests/run.sh --stand-ins phones that other people have written
 #
 # Everything has the number of this run in its name, and nothing is published on this computer. So
@@ -253,10 +253,13 @@ carry_out() {
     state)
       docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
       ;;
-    # No desk phone is gone, and yes. There are no accounts here, so any name will do.
+    # No desk phone is gone, and yes. There are no accounts here, so any name will do. The server
+    # ends for this, sometimes before the command does, and then Docker calls that a failure. So
+    # whoever asks for it has to look at what has come of it.
     restored)
       printf 'none\nyes\n' |
-        docker exec --interactive "$run-server" rusterisk-server restored nobody
+        docker exec --interactive "$run-server" rusterisk-server restored nobody ||
+        echo "It ended with $?."
       ;;
     # Another container for the server, with other settings.
     server)

@@ -19,8 +19,11 @@ use libfuzzer_sys::{
 use sound::{Out, Settings, Sound};
 use types::{
     Clip, Lane, LegId, Maker, Net, Now, OfferId, Repeatable, Sdp, Side, SoundEvent, SoundKind,
-    SoundOrder, Timestamp,
-    limits::{EMERGENCY_LEGS, LEGS, SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND, SOUND_PORTS},
+    SoundOrder, Timestamp, Unusable,
+    limits::{
+        EMERGENCY_LEGS, EMERGENCY_QUIET_BEFORE_ASKING, LEGS, QUIET_BEFORE_ASKING,
+        SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND, SOUND_PORTS,
+    },
 };
 
 use crate::common::{Speaker, Stream};
@@ -50,6 +53,14 @@ const E: LegId = leg(Lane::Emergency, 1);
 const F: LegId = leg(Lane::Emergency, 2);
 /// More often those that are in the first call.
 const SOME: &[LegId] = &[A, A, B, B, E, E, F, leg(Lane::Ordinary, 3)];
+
+/// With none, it hears the other phone again.
+const CLIPS: &[&[Clip]] = &[
+    &[],
+    &[Clip::Ringing],
+    &[Clip::NoEmergency],
+    &[Clip::Ringing, Clip::NoEmergency],
+];
 
 /// Set `TRACE` to see each step of an input that was found.
 static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TRACE").is_some());
@@ -91,14 +102,17 @@ enum Verb {
 /// What a phone has said about itself in one round.
 struct Round {
     id: OfferId,
+    /// Who has made the offer in it.
+    offer_by: Side,
     addresses: BTreeSet<IpAddr>,
     numbers: BTreeSet<u8>,
 }
 
 impl Round {
-    fn new(id: OfferId) -> Self {
+    fn new(id: OfferId, offer_by: Side) -> Self {
         Self {
             id,
+            offer_by,
             addresses: BTreeSet::new(),
             numbers: BTreeSet::new(),
         }
@@ -122,8 +136,16 @@ impl Round {
     }
 }
 
+/// What a phone is to hear in place of the other one.
+struct Playing {
+    repeat: bool,
+    /// It has begun, and the exchange was told.
+    is_ready: bool,
+}
+
 /// What we know of a leg from outside.
 struct Leg {
+    is_emergency: bool,
     port: u16,
     opened: Duration,
     /// It has not failed. After that it has nothing but its port.
@@ -134,6 +156,12 @@ struct Leg {
     last_port: u16,
     sends: bool,
     hears: bool,
+    playing: Option<Playing>,
+    /// As the exchange knows it.
+    is_quiet: bool,
+    /// When it was told that, and when a packet of this phone was heard, each time the last one.
+    asked: Duration,
+    sound: Duration,
 
     /// The newest round comes last. The one before it counts until the newest one is agreed, and
     /// again if that one fails. The third one only counts if one of those is taken back.
@@ -178,16 +206,56 @@ impl Leg {
         &self.rounds[self.rounds.len().saturating_sub(2)..]
     }
 
+    /// Whether this step can come now.
+    fn fits(&self, verb: Verb, id: OfferId) -> bool {
+        let newest = self.rounds.last().filter(|round| round.id == id);
+        let offer_by = newest.map(|round| round.offer_by);
+        let is_next = id.n >= self.next[usize::from(id.by == Side::Them)];
+        let can_begin = self.open.is_none() && is_next;
+        match verb {
+            Verb::MakeOffer => can_begin,
+            Verb::TakeOffer => can_begin && id.by == Side::Them,
+            Verb::MakeAnswer => offer_by == Some(Side::Them),
+            Verb::TakeAnswer => offer_by == Some(Side::Us),
+            Verb::Withdraw => true,
+        }
+    }
+
+    /// In a call for help, what was agreed stays whatever is ordered.
+    fn is_kept(&self) -> bool {
+        self.is_emergency && self.lives && self.has_agreed()
+    }
+
     /// A phone can take back an offer when our next round has begun, so it need not be the newest.
     fn end_round(&mut self, id: OfferId) {
         let mut newest_first = self.rounds.iter().rev();
         let Some(n @ 0..=1) = newest_first.position(|round| round.id == id) else {
             return;
         };
+        let agreed = self.rounds.len() - usize::from(self.open.is_some());
+        let is_open = n == 0 && self.open.is_some();
+        if self.is_kept() && agreed == 1 && !is_open {
+            return;
+        }
         if n == 0 {
             (self.open, self.again) = (None, None);
         }
         self.rounds.remove(self.rounds.len() - 1 - n);
+    }
+
+    fn hears_a_clip(&self) -> bool {
+        self.playing.as_ref().is_some_and(|it| it.is_ready)
+    }
+
+    /// Whether it can hear a packet with this header.
+    fn check_hears(&self, packet: &[u8]) {
+        let may_hear = self.hears || !self.has_agreed();
+        assert!(self.lives && may_hear, "it does not hear");
+        let mut rounds = self.last_two().iter();
+        assert!(
+            rounds.any(|round| round.numbers.contains(&(packet[1] & 0x7f))),
+            "it cannot know what this is"
+        );
     }
 
     /// Before that, sound goes by what the phone has offered, and nobody else knows of it yet.
@@ -278,6 +346,7 @@ impl World {
                 let bytes = common::some_bytes(input, 60)?;
                 self.receive(port, place(input)?, bytes);
             }
+            22..=23 => self.play(leg, input)?,
             _ => self.talk(leg, input)?,
         }
         let next = self.sound.next_due();
@@ -315,7 +384,11 @@ impl World {
             self.due();
             return Ok(());
         }
-        let millis = *input.choose(&[20, 1, 500, 1_000, 6_000, 60_000])?;
+        let mut millis = *input.choose(&[20, 1, 500, 1_000, 6_000, 60_000])?;
+        if self.legs.values().any(Leg::hears_a_clip) {
+            // It has up to a hundred packets in a second, and one is like the other.
+            millis = millis.min(1_000);
+        }
         let end = self.now + Duration::from_millis(millis);
         while let Some(next) = self.sound.next_due().filter(|next| *next <= end) {
             self.now = self.now.max(next);
@@ -327,10 +400,32 @@ impl World {
 
     fn due(&mut self) {
         let out = self.act(|sound, now, out| sound.due(now, out));
-        assert_eq!(out.events, []);
-        self.check_reports(&out);
+        self.check_our_own(&out);
+        for event in &out.events {
+            match event {
+                SoundEvent::Played { leg } => {
+                    let played = self.living(*leg).playing.take();
+                    assert!(played.is_some_and(|it| it.is_ready && !it.repeat));
+                }
+                SoundEvent::Quiet { leg, since } => self.hears_nothing(*leg, *since),
+                other => panic!("nobody has asked for {other:?}"),
+            }
+        }
         let next = self.sound.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
+    }
+
+    /// Each time it is as long as this kind of call can wait.
+    fn hears_nothing(&mut self, leg: LegId, since: Duration) {
+        let long = match leg.lane {
+            Lane::Emergency => EMERGENCY_QUIET_BEFORE_ASKING,
+            Lane::Ordinary => QUIET_BEFORE_ASKING,
+        };
+        let now = self.now;
+        let leg = self.living(leg);
+        assert!(since >= leg.sound, "it has sent something");
+        assert!(now - since.max(leg.asked) >= long, "this is too soon");
+        (leg.is_quiet, leg.asked) = (true, now);
     }
 
     // Orders.
@@ -341,7 +436,7 @@ impl World {
             eprintln!("{:?} {order:?}", self.now);
         }
         let out = self.act(|sound, now, out| sound.order(now, order, out));
-        self.check_reports(&out);
+        self.check_our_own(&out);
         for event in &out.events {
             match event {
                 SoundEvent::Failed { leg } => self.fail(*leg),
@@ -352,6 +447,12 @@ impl World {
                 SoundEvent::Direction { leg, sends, hears } => {
                     let leg = self.living(*leg);
                     (leg.sends, leg.hears) = (*sends, *hears);
+                }
+                SoundEvent::Ready { leg } => {
+                    let playing = self.living(*leg).playing.as_mut();
+                    let playing = playing.expect("nobody has asked for a clip");
+                    assert!(!playing.is_ready, "it was told already");
+                    playing.is_ready = true;
                 }
                 other => panic!("nobody has asked for {other:?}"),
             }
@@ -365,7 +466,13 @@ impl World {
             Lane::Ordinary => LEGS,
         };
         let is_new = !self.legs.contains_key(&id);
-        let has_room = self.legs.keys().filter(|leg| leg.lane == id.lane).count() < most;
+        let count = |lane| self.legs.keys().filter(|leg| leg.lane == lane).count();
+        // With as few ports as most inputs have, none are kept.
+        let kept = match self.ports.len() > EMERGENCY_LEGS && id.lane == Lane::Ordinary {
+            true => EMERGENCY_LEGS - count(Lane::Emergency),
+            false => 0,
+        };
+        let has_room = count(id.lane) < most && self.free.len() > kept;
         let port = match is_new && has_room {
             true => self.free.pop_front(),
             false => None,
@@ -377,13 +484,16 @@ impl World {
             kind,
             wait: false,
         };
+        let is_kept = self.is_kept(id);
         let events = self.order(order);
         let Some(port) = port else {
-            assert_eq!(events, [SoundEvent::Failed { leg: id }]);
+            let failed = (!is_kept).then_some(SoundEvent::Failed { leg: id });
+            assert_eq!(events, Vec::from_iter(failed));
             return;
         };
         assert_eq!(events, [], "there is a port for {id:?}");
         let new = Leg {
+            is_emergency: id.lane == Lane::Emergency,
             port,
             opened: self.now,
             lives: true,
@@ -392,6 +502,10 @@ impl World {
             last_port: 5004,
             sends: true,
             hears: true,
+            playing: None,
+            is_quiet: true,
+            asked: self.now,
+            sound: self.now,
             rounds: Vec::new(),
             open: None,
             next: [0, 0],
@@ -437,6 +551,10 @@ impl World {
         leg.unwrap_or_else(|| panic!("{id:?} is gone"))
     }
 
+    fn is_kept(&self, id: LegId) -> bool {
+        self.legs.get(&id).is_some_and(Leg::is_kept)
+    }
+
     fn lives(&self, id: LegId) -> bool {
         self.legs.get(&id).is_some_and(|leg| leg.lives)
     }
@@ -444,7 +562,13 @@ impl World {
     fn join(&mut self, a: LegId, b: LegId) {
         assert_eq!(self.order(SoundOrder::Join { a, b }), []);
         let is_new = self.legs.get(&a).is_some_and(|leg| leg.joined != Some(b));
-        if a == b || !self.lives(a) || !self.lives(b) || !is_new {
+        if a == b || !self.lives(a) || !self.lives(b) {
+            return;
+        }
+        for leg in [a, b] {
+            self.living(leg).playing = None;
+        }
+        if !is_new {
             return;
         }
         for (one, other) in [(a, b), (b, a)] {
@@ -501,11 +625,12 @@ impl World {
         Ok(())
     }
 
-    /// Ends the leg, because all of this comes later.
+    /// Ends the leg, because all of this comes later. A call for help goes on.
     fn odd_order(&mut self, leg: LegId, input: &mut Unstructured<'_>) -> Result<()> {
         let play = SoundOrder::Play {
             leg,
-            clips: vec![Clip::Ringing],
+            // The second one does not exist yet.
+            clips: vec![Clip::Ringing, Clip::Hold],
             repeat: input.arbitrary()?,
         };
         let open = SoundOrder::Open {
@@ -513,10 +638,32 @@ impl World {
             kind: SoundKind::App { browser_at: None },
             wait: true,
         };
-        let (silence, start) = (SoundOrder::Silence { leg }, SoundOrder::Start { leg });
-        let orders = [play, SoundOrder::Apart { leg }, silence, start, open];
+        let (apart, start) = (SoundOrder::Apart { leg }, SoundOrder::Start { leg });
+        let orders = [play, apart, start, open];
+        let is_kept = self.is_kept(leg);
         self.order(input.choose(&orders)?.clone());
-        assert!(!self.lives(leg));
+        assert_eq!(self.lives(leg), is_kept);
+        Ok(())
+    }
+
+    /// A clip in place of the other phone, or the other phone again.
+    fn play(&mut self, leg: LegId, input: &mut Unstructured<'_>) -> Result<()> {
+        let clips = *input.choose(CLIPS)?;
+        let repeat = input.arbitrary()?;
+        let is_silence = clips.is_empty();
+        let mut can_begin = false;
+        if let Some(leg) = self.legs.get_mut(&leg).filter(|leg| leg.lives) {
+            let is_ready = false;
+            leg.playing = (!is_silence).then_some(Playing { repeat, is_ready });
+            can_begin = !is_silence && leg.has_agreed();
+        }
+        let clips = clips.to_vec();
+        let events = self.order(match is_silence {
+            true => SoundOrder::Silence { leg },
+            false => SoundOrder::Play { leg, clips, repeat },
+        });
+        let ready = can_begin.then_some(SoundEvent::Ready { leg });
+        assert_eq!(events, Vec::from_iter(ready));
         Ok(())
     }
 
@@ -592,7 +739,11 @@ impl World {
         like: Option<LegId>,
         input: &mut Unstructured<'_>,
     ) -> Result<()> {
-        let mut round = Round::new(id);
+        let offer_by = match verb {
+            Verb::MakeOffer | Verb::TakeAnswer => Side::Us,
+            _ => Side::Them,
+        };
+        let mut round = Round::new(id, offer_by);
         let order = match verb {
             Verb::MakeOffer => SoundOrder::MakeOffer { leg, id, like },
             Verb::MakeAnswer => SoundOrder::MakeAnswer { leg, id, like },
@@ -607,8 +758,23 @@ impl World {
             }
         };
         let is_question = matches!(verb, Verb::MakeOffer | Verb::MakeAnswer) && self.lives(leg);
+        let (is_kept, lives) = (self.is_kept(leg), self.lives(leg));
+        let fits = self.legs.get(&leg).is_none_or(|leg| leg.fits(verb, id));
         let mut events = self.order(order);
-        events.retain(|event| !matches!(event, SoundEvent::Direction { leg: l, .. } if *l == leg));
+        if lives && !fits {
+            let why = Unusable::Malformed;
+            let told = match is_kept {
+                true => SoundEvent::Unusable { leg, id, why },
+                false => SoundEvent::Failed { leg },
+            };
+            assert_eq!(events, [told], "{verb:?} {id:?} does not fit");
+            return Ok(());
+        }
+        // These two can come as well, and are looked at in `order`.
+        events.retain(|event| match event {
+            SoundEvent::Direction { leg: l, .. } | SoundEvent::Ready { leg: l } => *l != leg,
+            _ => true,
+        });
         let is_good = match events.as_slice() {
             [] => !is_question,
             [SoundEvent::Ours { leg: l, id: i, .. }] => is_question && (*l, *i) == (leg, id),
@@ -617,7 +783,6 @@ impl World {
                 can_be && like.is_some() && (*l, *i) == (leg, id)
             }
             [SoundEvent::Unusable { leg: l, id: i, .. }] => (*l, *i) == (leg, id),
-            [SoundEvent::Failed { leg: l }] => *l == leg,
             _ => false,
         };
         assert!(is_good, "{verb:?} {id:?} of {leg:?} gives {events:?}");
@@ -627,16 +792,14 @@ impl World {
         };
         match verb {
             Verb::MakeOffer | Verb::TakeOffer => {
-                let side = match verb {
-                    Verb::MakeOffer => Side::Us,
-                    _ => Side::Them,
-                };
                 leg.rounds.push(round);
                 let old = leg.rounds.len().saturating_sub(3);
                 leg.rounds.drain(..old);
-                (leg.open, leg.again) = (Some((id, side)), None);
+                (leg.open, leg.again) = (Some((id, offer_by)), None);
                 leg.next[usize::from(id.by == Side::Them)] = id.n.saturating_add(1);
             }
+            // The round ends below, or stays as it was.
+            Verb::MakeAnswer | Verb::TakeAnswer if has_failed => {}
             Verb::MakeAnswer | Verb::TakeAnswer => {
                 (leg.open, leg.again) = (None, Some((verb, id)));
                 if let Some(last) = leg.rounds.last_mut()
@@ -719,7 +882,15 @@ impl World {
         let out = self.act(|sound, now, out| sound.received(now, port, from, &mut packet, out));
         let address = from.ip().to_canonical();
         self.came.insert((port & !1, address));
-        assert_eq!(out.events, []);
+        for event in &out.events {
+            let SoundEvent::FirstSound { leg } = event else {
+                panic!("nobody has asked for {event:?}");
+            };
+            let leg = self.living(*leg);
+            assert!(leg.port == port && leg.is_at(address), "it was another");
+            assert!(leg.is_quiet, "it was told already");
+            leg.is_quiet = false;
+        }
         let Some((our_port, to, heard)) = out.packets.first() else {
             return;
         };
@@ -732,6 +903,8 @@ impl World {
         assert!(speaker.is_at(address), "a stranger talks: {from}");
         let may_talk = speaker.sends || !speaker.has_agreed();
         assert!(may_talk, "it says that it does not talk");
+        assert!(!speaker.is_quiet, "nobody was told that it talks");
+        speaker.sound = self.now;
         let second = self.now.as_secs();
         let before = if speaker.heard.0 == second {
             speaker.heard.1
@@ -743,25 +916,27 @@ impl World {
 
         let listener = speaker.joined.expect("it talks to nobody");
         let listener = self.legs.get_mut(&listener).expect("the other one is gone");
-        let may_hear = listener.hears || !listener.has_agreed();
-        assert!(listener.lives && may_hear, "it does not hear");
+        listener.check_hears(heard);
+        assert!(!listener.hears_a_clip(), "it hears two at once");
         assert_eq!(*our_port, listener.port, "it knows us by another port");
-        let mut rounds = listener.last_two().iter();
-        assert!(
-            rounds.any(|round| round.numbers.contains(&(heard[1] & 0x7f))),
-            "it cannot know what this is"
-        );
         listener.check_way(&self.came, *to);
         listener.stream.check(said, heard);
     }
 
-    fn check_reports(&mut self, out: &Out) {
-        for (port, to, report) in &out.packets {
+    /// What nobody has said: reports, and clips from the port before them.
+    fn check_our_own(&mut self, out: &Out) {
+        for (port, to, packet) in &out.packets {
             let mut legs = self.legs.values_mut();
-            let leg = legs.find(|leg| leg.lives && leg.port + 1 == *port);
+            let leg = legs.find(|leg| leg.lives && leg.port == port & !1);
             let leg = leg.expect("nobody has this port");
             leg.check_way(&self.came, *to);
-            leg.stream.check_report(report);
+            if port % 2 == 1 {
+                leg.stream.check_report(packet);
+            } else {
+                assert!(leg.hears_a_clip(), "nobody has asked for a clip");
+                leg.check_hears(packet);
+                leg.stream.check_clip(packet);
+            }
         }
     }
 
