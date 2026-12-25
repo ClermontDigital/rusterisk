@@ -16,7 +16,7 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 
 | | State |
 |---|---|
-| Calls between desk phones, groups, where a call goes that nobody takes, changes to a call, transfers, what happens when a part fails | Work. If such a call is to go to a number outside, the step behind that is next. At messages, whoever calls can leave one. At a sentence it ends, because the engine has none yet. So nobody rings without an end or hears silence |
+| Calls between desk phones, groups, where a call goes that nobody takes, changes to a call, transfers, what happens when a part fails | Work, also if the way leads to a number outside, which no page offers yet. At messages, whoever calls can leave one. At a sentence it ends, because the engine has none yet. So nobody rings without an end or hears silence |
 | The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once, and the engine keeps it on its disk. `saved` says whether that has gone well |
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
 | Which phones of a kept site count | Works. The engine uses a site from its disk whole only if it is the last one that the server has sent. Of any other, only the desk phones count that are still in `devices.json`. See "What the engine keeps on its disk" |
