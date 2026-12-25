@@ -15,9 +15,10 @@ import time
 from contextlib import closing, contextmanager
 
 from .audio import TONE_A, TONE_B
+from .fronts import every_place_is_taken, newcomers_at_once, phones_without_engine
 from .host import host, kill, start, stop
 from .link import Server
-from .office import NAME, Changes, Office, is_well
+from .office import Changes, Office, is_well
 from .results import Failed, check, run, say, wait_until
 from .served import REMOVED_WITHIN, Talkers
 from .sip import ring
@@ -59,6 +60,9 @@ def everything():
     run("b11", engine_hangs, office)
     run("b12", several_changes, office)
     run("b13", fails_with_a_change, office)
+    run("b14", every_place_is_taken, office, AGAIN)
+    run("b15", phones_without_engine)
+    run("b16", newcomers_at_once, office, AGAIN)
 
 
 def run_and_put_back(test, function, office, *others):
@@ -261,14 +265,10 @@ def put_back(path):
 
 def health(office):
     """What the server says to anybody. Nothing while it starts anew."""
-    connection = http.client.HTTPConnection(office.front, 8080, timeout=office.patience)
     try:
-        connection.request("GET", "/healthz", headers={"Host": NAME})
-        return json.loads(connection.getresponse().read())["status"]
+        return json.loads(office.ask("GET", "/healthz")[1])["status"]
     except (OSError, http.client.HTTPException):
         return None
-    finally:
-        connection.close()
 
 
 def can_sign_in(office, number):
