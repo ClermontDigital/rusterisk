@@ -961,7 +961,7 @@ fn a_phone_that_waits_for_our_offer_gets_no_tone_from_us() {
     bench.agreed(ONE);
     assert!(bench.ours(HELP, T0).contains(&joins(ONE)));
     assert_eq!(bench.refuses(ONE, 503), [close(ONE)]);
-    assert_eq!(bench.signal(rings(TWO)), []);
+    assert_eq!(bench.signal(rings(TWO)), [progress()]);
     // Whoever answers there is heard all the same.
     bench.answer(TWO);
     let out = bench.agreed(TWO);
