@@ -94,6 +94,8 @@ const SIGNS_IN: PhoneLine = {
   target: { kind: "not_in_use" },
   callback: null,
   state: "not_used_yet",
+  now: null,
+  proof: null,
   emergency_missing: [],
 };
 const LOST: PhoneLine = {

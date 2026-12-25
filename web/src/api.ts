@@ -125,7 +125,7 @@ export interface Status {
     legs: number;
     emergency_legs: number;
     /** How many are signed in. */
-    phones?: number;
+    phones: number;
     warnings: string[];
   } | null;
   /** What a call to emergency services would find, for each office. Null while nobody knows. */
@@ -185,7 +185,7 @@ export interface OfficeEmergency {
   /** One of its own lines answers, only one of another office does, none does, or none is set. */
   state: "line_answers" | "other_office" | "no_line_answers" | "no_route";
   /** Whether nothing is missing on the line that a call for help takes first. */
-  ready?: boolean;
+  ready: boolean;
 }
 
 export interface SetAside {

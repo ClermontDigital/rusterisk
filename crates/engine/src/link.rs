@@ -551,9 +551,17 @@ impl Desk {
         Ok(answer)
     }
 
-    async fn apply(&self, site: Site, allow: Allow) -> Event {
+    async fn apply(&self, mut site: Site, allow: Allow) -> Event {
         let revision = site.revision;
         let _alone = self.changing.lock().await;
+        // Before anything else, so that nobody uses a line without the password that it has.
+        if let Some(own) = self.site() {
+            site.keep_passwords(&own);
+        }
+        let is_without = site.trunks.iter().any(Trunk::lacks_password);
+        if is_without && !self.disk.report().has_read {
+            return self.refuse(revision, vec![rule(NO_PASSWORD_YET)]);
+        }
         let accidents = || {
             if self.is_too_early(&site, allow) {
                 return vec![rule(TOO_EARLY)];
@@ -929,6 +937,9 @@ const NO_OTHER_SITE: &str = "The engine has failed with its site and has no othe
 
 const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
      without phones. Send it again.";
+
+const NO_PASSWORD_YET: &str = "The engine has not read its disk yet, and the password of a line may be \
+     there. Send it again.";
 
 pub const IS_A_REST: &str = "The revision of a site has to be 1 or more. With 0, it is only what was \
      left of another one.";

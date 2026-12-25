@@ -57,6 +57,8 @@ type Statuses =
   | "second_places"
   | "line_password"
   | "callback_without_phone"
+  | "line_untried"
+  | "line_tried"
   | "older_copy"
   | "failing"
   | "unreadable"
@@ -75,7 +77,13 @@ interface Details {
   row?: string;
   rule?: string;
   offices?: (Lost & { kind: string; why: string })[];
-  emergency?: { lines: string[]; offices: Lost[]; phones: Written<Elsewhere>[] };
+  emergency?: {
+    lines: string[];
+    offices: Lost[];
+    phones: Written<Elsewhere>[];
+    proofs: string[];
+  };
+  ends_calls?: number | null;
   office?: { id: number; name: string };
 }
 
@@ -123,6 +131,12 @@ interface Answers {
   "GET lines, one with a lost password": Written<LineList>;
   "GET lines, nobody can be rung": Written<LineList>;
   "GET lines, one without a route": Written<LineList>;
+  "GET lines, one in trouble": Written<LineList>;
+  "GET lines, one that was tried": Written<LineList>;
+  "PUT lines/1/proof": Written<LinesApplied>;
+  "DELETE lines/1/proof": Written<LinesApplied>;
+  "errors about proofs": { error: { code: string; message: string } & Details }[];
+  "audit entries of proofs": Written<AuditEntry[]>;
   "GET limits": Written<Limits>;
   "PUT extensions/101/outside": Written<LinesApplied>;
   "GET extensions, one shows a number": Written<Extension[]>;

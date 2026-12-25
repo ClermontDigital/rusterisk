@@ -138,7 +138,7 @@ export function isUnderstood(status: Status): boolean {
     (trouble === null || (isText(trouble?.kind) && isText(trouble.reason))) &&
     (said === null ||
       (isText(said?.version) &&
-        [said.legs, said.emergency_legs].every(Number.isInteger) &&
+        [said.legs, said.emergency_legs, said.phones].every(Number.isInteger) &&
         Array.isArray(said.warnings) &&
         said.warnings.every(isText))) &&
     (emergency === null ||

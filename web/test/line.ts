@@ -24,6 +24,8 @@ export const LINE: PhoneLine = {
   target: { kind: "extension", extension: "101" },
   callback: "102",
   state: "not_used_yet",
+  now: null,
+  proof: null,
   emergency_missing: ["not_used_yet", "proof"],
 };
 export const SALES: PhoneLine = {
@@ -36,5 +38,31 @@ export const SALES: PhoneLine = {
   callback: null,
   emergency_missing: ["not_used_yet", "route", "proof"],
 };
+
+/** The same once the call engine uses lines, with nothing wrong and nobody who has tried it. */
+export const USED: PhoneLine = {
+  ...LINE,
+  state: "ready",
+  now: {
+    since: "2026-01-31T09:30:00Z",
+    calls: 2,
+    minutes: 31,
+    seen_at: null,
+    seen_port: null,
+    signed_in_elsewhere: false,
+    held_back: false,
+    why_failed: null,
+    unlisted: [],
+    unknown: [],
+  },
+  emergency_missing: ["proof"],
+};
+
+/** With an engine that uses them. */
+export const used = (...items: PhoneLine[]): LineList => ({
+  ...list(...items),
+  lines: "used",
+  minutes_used: 40,
+});
 
 export const list = (...items: PhoneLine[]): LineList => ({ ...NO_LINES, next_port: 5064, items });

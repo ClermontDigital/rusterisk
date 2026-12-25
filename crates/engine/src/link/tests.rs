@@ -1632,24 +1632,79 @@ fn the_server_hears_that_another_release_works_with_what_is_left() {
     assert_eq!(known(&mut server), (0, None));
 }
 
+/// A disk with a site that the engine does not know: it was too slow, or the engine has failed again
+/// and again while it was reading.
+fn not_read(files: &MadeUp, reads_nothing: bool) -> Kept<MadeUp> {
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, sent(Arc::new(site())));
+    if !reads_nothing {
+        kept.came_too_late(Duration::ZERO);
+        return kept;
+    }
+    for _ in 0..4 {
+        Kept::open_somewhere(files.clone());
+    }
+    let mut kept = Kept::open_somewhere(files.clone());
+    assert!(kept.choose().is_none() && kept.reads_nothing());
+    kept
+}
+
+/// The next site, from a server that cannot read the password of the line any more.
+fn without_password() -> Site {
+    let mut next = site();
+    next.revision += 1;
+    next.trunks[0].sign_in.as_mut().unwrap().password = TrunkPassword::Kept;
+    next
+}
+
+/// The server can have lost its key, and a phone has to be removed all the same.
+#[test]
+fn a_password_that_the_server_cannot_read_stays_in_use_and_on_the_disk() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    server.say(&apply(without_password()));
+    let used = bench.use_site(ComesFrom::Server);
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+    assert_eq!(used.trunks, site().trunks);
+    let files = bench.files.power_cut(&mut types::Repeatable::new(1));
+    let read = Kept::open_somewhere(files).choose().unwrap();
+    assert_eq!((read.revision, &read.trunks), (8, &site().trunks));
+
+    // It goes to nobody else.
+    let mut elsewhere = without_password();
+    elsewhere.revision += 1;
+    elsewhere.trunks[0].server = "sip.other.example".into();
+    server.say(&apply(elsewhere.clone()));
+    assert_eq!(*bench.use_site(ComesFrom::Server), elsewhere);
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+}
+
+/// Or the engine would forget one that it has. If it can read nothing, waiting would not help.
+#[test]
+fn a_site_without_a_password_waits_until_the_disk_was_read() {
+    for reads_nothing in [false, true] {
+        let files = MadeUp::default();
+        let kept = not_read(&files, reads_nothing);
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("engine.sock");
+        let disk = (files, kept);
+        let bench = bench_on(folder, path, own_user(), None, disk, Clock::start());
+        let mut server = bench.server();
+        let next = without_password();
+        server.say(&apply(next.clone()));
+        if reads_nothing {
+            assert_eq!(*bench.use_site(ComesFrom::Server), next);
+            assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+        } else {
+            let start = "The engine has not read its disk yet";
+            rejected(next.revision, "site", start, server.hear());
+        }
+    }
+}
+
 /// A server that has lost its phones could otherwise take away those that the disk still has.
 #[test]
 fn a_site_without_phones_waits_while_nobody_knows_what_is_on_the_disk() {
-    // The disk was too slow, or the engine has failed again and again while it was reading.
-    let begin = |files: &MadeUp, reads_nothing: bool| {
-        let mut kept = Kept::open_somewhere(files.clone());
-        kept.uses(Duration::ZERO, sent(Arc::new(site())));
-        if !reads_nothing {
-            kept.came_too_late(Duration::ZERO);
-            return kept;
-        }
-        for _ in 0..4 {
-            Kept::open_somewhere(files.clone());
-        }
-        let mut kept = Kept::open_somewhere(files.clone());
-        assert!(kept.choose().is_none() && kept.reads_nothing());
-        kept
-    };
     let mut empty = site();
     empty.database = types::DatabaseId::generate(&mut types::Repeatable::new(6));
     empty.extensions.iter_mut().for_each(|e| e.devices.clear());
@@ -1667,7 +1722,7 @@ fn a_site_without_phones_waits_while_nobody_knows_what_is_on_the_disk() {
         .flat_map(|it| goods.map(|good| (it, good)))
     {
         let files = MadeUp::default();
-        let kept = begin(&files, reads_nothing);
+        let kept = not_read(&files, reads_nothing);
         let folder = TempDir::new().unwrap();
         let path = folder.path().join("engine.sock");
         let disk = (files, kept);

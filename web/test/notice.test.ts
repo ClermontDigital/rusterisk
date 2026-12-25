@@ -7,22 +7,27 @@ import { test } from "node:test";
 
 import { FINE, held, LINKED, NO_ANSWER, open, Refused, server, until, words } from "./page.ts";
 
-const HERE =
+const UNKNOWN =
+  "This page does not know whether these phones can call emergency services. In an emergency, " +
+  "call from a mobile phone.";
+const NONE =
   "These phones cannot call emergency services. In an emergency, call from a mobile phone.";
 /** Whoever opens these pages holds a phone that can, and may be far from the office. */
 const ELSEWHERE =
-  "The office's desk phones cannot call emergency services. In an emergency, call from a mobile phone.";
+  "Do not count on the office's desk phones in an emergency. Call from a mobile phone.";
 
 /** Above everything else. Only the link for skipping to the page may be before it. */
-function beginsWithTheNotice(): boolean {
-  const isElsewhere = ["/pair", "/voicemail"].includes(location.pathname);
+function beginsWith(text: string): boolean {
   return words(document.body)
     .replace(/^Skip to the page/, "")
-    .startsWith(isElsewhere ? ELSEWHERE : HERE);
+    .startsWith(text);
 }
 
-test("every page says first that these phones cannot call emergency services", async (t) => {
+test("every page says first whether these phones can call emergency services", async (t) => {
   const never = held(() => {});
+  // Only somebody who is signed in can ask how the phone system is.
+  const inside = ["in the list", "for one extension", "in the activity", "on the account page"];
+  inside.push("on a page that is not there", "with a setup code too many");
   const states: [string, string, Parameters<typeof server>[0], string][] = [
     ["while loading", "/", { "GET session": never.answer }, "Loading"],
     ["without a server", "/", { "GET session": () => NO_ANSWER }, "server does not answer"],
@@ -63,7 +68,9 @@ test("every page says first that these phones cannot call emergency services", a
     await t.test(when, async () => {
       const page = open(path, server(answers));
       await page.sees(text);
-      assert.ok(beginsWithTheNotice(), words(document.body).slice(0, 200));
+      const isElsewhere = ["/pair", "/voicemail"].includes(location.pathname);
+      const first = isElsewhere ? ELSEWHERE : inside.includes(when) ? NONE : UNKNOWN;
+      await until(`it begins with "${first}"`, () => beginsWith(first));
       const band = document.querySelector("aside");
       assert.equal(band?.getAttribute("aria-label"), "Emergency calls");
       page.close();
@@ -114,7 +121,7 @@ test("nobody is told that calls work when the server stops answering", async () 
   await later.sees(CANNOT_TELL);
   assert.ok(later.says("What stands below was so when the server last answered, and may have"));
   assert.ok(later.says("Calls may not work"));
-  assert.ok(beginsWithTheNotice());
+  assert.ok(beginsWith(UNKNOWN));
 });
 
 test("when nobody can sign in, the page says why and what to do", async () => {
