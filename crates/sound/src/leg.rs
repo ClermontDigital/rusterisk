@@ -403,9 +403,13 @@ impl Leg {
         if id.by == Side::Us && like.is_some_and(|like| self.suits(like)) {
             return Err(Problem::NoNews);
         }
-        let keeps_keys = like.is_some_and(Self::holds);
-        let agreed = self.agreed_formats().filter(|_| keeps_keys);
-        let formats = Formats::to_offer(like.and_then(Self::can), agreed);
+        // Some phones leave keys out only as long as they hold the call, and this one keeps its own
+        // for that time. And one that asks for our offer cannot say that it wants them back.
+        let agreed = self.agreed_formats();
+        let has_them = agreed.is_some_and(|formats| formats.has(Codec::Digits));
+        let keeps_them = has_them && like.is_some_and(Self::holds);
+        let may_want_them = id.by == Side::Them && like.is_some_and(|it| !it.leaves_keys_out());
+        let formats = Formats::to_offer(like.and_then(Self::can), keeps_them || may_want_them);
         self.say(formats, like)
     }
 
@@ -675,10 +679,20 @@ impl Leg {
         self.current()?.theirs.as_ref()
     }
 
-    /// The last thing that this phone said about itself, also in a round that is not agreed yet.
-    fn wants(&self) -> Option<&Theirs> {
+    /// The newest round in which this phone has said something, also if it is not agreed yet.
+    fn last_heard(&self) -> Option<&Round> {
         let mut rounds = self.round.iter().chain(&self.before);
-        rounds.find_map(|round| round.theirs.as_ref())
+        rounds.find(|round| round.theirs.is_some())
+    }
+
+    /// The last thing that this phone said about itself.
+    fn wants(&self) -> Option<&Theirs> {
+        self.last_heard()?.theirs.as_ref()
+    }
+
+    /// Whether it has no keys because it wants none, and not because it was offered none.
+    fn leaves_keys_out(&self) -> bool {
+        self.last_heard().is_some_and(Round::leaves_keys_out)
     }
 
     /// What this phone can hear, if it has said so.
