@@ -22,6 +22,11 @@ const fn line(trunk: TrunkId, office: OfficeId) -> Line {
     }
 }
 
+/// No reply at all, another address, or something about the number or about our message.
+const NOT_ABOUT_ROOM: [u16; 18] = [
+    0, 300, 302, 399, 400, 401, 404, 407, 415, 420, 421, 482, 483, 484, 488, 505, 604, 606,
+];
+
 fn at(seconds: f64) -> Duration {
     Duration::from_secs_f64(seconds)
 }
@@ -541,7 +546,7 @@ fn a_full_line_is_tried_three_times() {
     assert_eq!(bench.until(21.2), []);
 
     // The number does not speak of room.
-    for code in [0, 302, 401, 404, 407, 488, 604] {
+    for code in NOT_ABOUT_ROOM {
         let (mut bench, _) = Bench::begin(desk(), &[full]);
         let sentence = Step::Sentence(Why::NoneLeft);
         assert_eq!(bench.hears(A, News::Refuses(code)), [sentence], "{code}");
@@ -624,7 +629,7 @@ fn a_line_that_refuses_although_it_is_free_is_tried_three_times_more() {
     assert_eq!(bench.until(19.0), []);
 
     // The number does not speak of room, or it has rung.
-    for code in [0, 302, 400, 401, 404, 407, 488, 606] {
+    for code in NOT_ABOUT_ROOM {
         let mut bench = Bench::trying(desk(), &one);
         assert_eq!(bench.hears(A, News::Refuses(code)), [sentence], "{code}");
     }
@@ -681,7 +686,7 @@ fn a_line_whose_last_call_has_just_ended_is_tried_twice_more() {
     }
 
     // The number does not speak of room, or it has rung.
-    for code in [0, 302, 404, 604] {
+    for code in NOT_ABOUT_ROOM {
         let mut bench = Bench::trying(desk(), &[has_ended(true)]);
         assert_eq!(bench.hears(A, News::Refuses(code)), [sentence], "{code}");
     }
