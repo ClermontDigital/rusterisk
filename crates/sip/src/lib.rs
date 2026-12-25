@@ -543,14 +543,14 @@ impl Sip {
                 to,
                 shown,
                 call,
-                may_be_help: _,
+                may_be_help,
                 sdp,
             } => match to {
                 _ if self.legs.has(leg) => {
                     error!(?leg, "a leg cannot be called twice");
                 }
                 Destination::Contact { device, .. } => {
-                    let call = (record, call);
+                    let call = (record, call, may_be_help);
                     self.call(now, (leg, device), &shown, call, &sdp, out);
                 }
                 Destination::Trunk { trunk, number } => {
@@ -1562,7 +1562,7 @@ impl Sip {
         now: Duration,
         (id, device): (LegId, DeviceId),
         shown: &Shown,
-        (record, call): (RecordId, Option<CallId>),
+        (record, call, may_be_help): (RecordId, Option<CallId>, bool),
         sdp: &Sdp,
         out: &mut Out,
     ) {
@@ -1572,8 +1572,8 @@ impl Sip {
             out.events.push(unavailable(id));
             return;
         };
-        // For a call back from emergency services, it is worth a try all the same.
-        if contact.is_silent() && id.lane == Lane::Ordinary {
+        // If emergency services may be calling back, it is worth a try all the same.
+        if contact.is_silent() && !may_be_help {
             out.events.push(unavailable(id));
             return;
         }

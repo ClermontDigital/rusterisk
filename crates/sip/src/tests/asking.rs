@@ -253,18 +253,16 @@ fn a_phone_in_another_place_has_not_replied_yet() {
     world.got_one(moved, "INVITE");
 }
 
-/// Emergency services call back.
+/// It is an ordinary call all the same.
 #[test]
-fn a_call_for_help_rings_a_silent_phone_all_the_same() {
+fn a_silent_phone_is_rung_if_emergency_services_may_be_calling_back() {
     let mut world = new_world();
     let (_, contact) = silent_ben(&mut world);
-    let help = LegId {
-        lane: Lane::Emergency,
-        ..leg(1)
-    };
-    call(&mut world, help, contact);
+    is_not_rung(&mut world, 1, contact);
+    call_that_may_be_help(&mut world, leg(2), contact, true);
     world.got_one(BEN_AT, "INVITE");
     world.no_event();
+    is_not_rung(&mut world, 3, contact);
 }
 
 #[test]

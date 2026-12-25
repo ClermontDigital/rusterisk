@@ -788,6 +788,10 @@ fn record() -> RecordId {
 }
 
 fn call(world: &mut World, leg: LegId, contact: ContactId) {
+    call_that_may_be_help(world, leg, contact, false);
+}
+
+fn call_that_may_be_help(world: &mut World, leg: LegId, contact: ContactId, may_be_help: bool) {
     world.order(SignalOrder::Call {
         leg,
         record: record(),
@@ -797,7 +801,7 @@ fn call(world: &mut World, leg: LegId, contact: ContactId) {
             name: Some("Anna \"A\" O'Brien".into()),
         },
         call: None,
-        may_be_help: false,
+        may_be_help,
         sdp: sdp(OFFER),
     });
 }
