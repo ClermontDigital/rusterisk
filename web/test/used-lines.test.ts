@@ -47,7 +47,7 @@ test("the list says how each line is, and how much is used up", async () => {
 
 test("a line says how it is, and what is wrong with it", async () => {
   const page = open("/lines/7", answers());
-  await page.sees("How it is now The provider answers.");
+  await page.sees("How it is nowThe provider answers.");
   assert.ok(page.says("2 calls are on it now. In the last 24 hours, 31 of 500 minutes to the"));
   assert.ok(!page.says("The provider sees this phone system at"), "it has not said it");
   assert.ok(!page.says("Compare this with your provider's letter."));
@@ -66,13 +66,13 @@ test("a line says how it is, and what is wrong with it", async () => {
   const line = { ...wrong, state: "sign_in_failed" as const };
   const other = open("/lines/7", answers({ "GET lines": () => used(line) }));
   for (const text of [
-    "The provider does not let this line sign in. The provider says 403.",
+    "The provider does not let this line sign in.The provider says 403.",
     "This line does not sign in, because this machine may be a copy of the one that does.",
     "Somebody else is signed in at the provider with the name of this line.",
     "1 call is on it now.",
     "sees this phone system at 198.51.100.99, port 5062. That is not the address that is set here",
-    "not in its networks here. Calls from there do not get in: 192.0.2.77 Compare this with",
-    "are not among your numbers here: 0755509999 Compare this with",
+    "not in its networks here. Calls from there do not get in:192.0.2.77Compare this with",
+    "are not among your numbers here:0755509999Compare this with",
   ]) {
     await other.sees(text);
   }

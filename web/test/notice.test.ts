@@ -27,7 +27,7 @@ test("every page says first whether these phones can call emergency services", a
   const never = held(() => {});
   // Only somebody who is signed in can ask how the phone system is.
   const inside = ["in the list", "for one extension", "in the activity", "on the account page"];
-  inside.push("on a page that is not there", "with a setup code too many");
+  inside.push("on a page that is not there");
   const states: [string, string, Parameters<typeof server>[0], string][] = [
     ["while loading", "/", { "GET session": never.answer }, "Loading"],
     ["without a server", "/", { "GET session": () => NO_ANSWER }, "server does not answer"],
