@@ -1,9 +1,9 @@
-//! Tells whoever looks after the site what only somebody on the machine can repair: pages that are
-//! shut, and a disk that is nearly full. These mails do not wait in the database, because its disk
-//! can be what is wrong.
+//! Tells whoever looks after the site what only somebody on the machine can repair: a call engine
+//! that is gone, pages that are shut, and a disk that is nearly full. These mails do not wait in the
+//! database, because its disk can be what is wrong.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -16,36 +16,56 @@ use tokio::{
 use tracing::{debug, warn};
 
 use crate::{
-    db::{Db, unix_seconds},
+    db::{Db, from_unix_seconds, unix_seconds},
+    engine::{Engine, LinkTrouble},
     files,
-    mail::{Caretaker, Mailer},
+    mail::{Caretaker, Letter, Mailer},
     shut::{Gate, Shut, Trial, Waits},
 };
+
+const ENGINE: &str = "engine";
+
+/// Between two tries for the same mail.
+const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone)]
 pub struct WarningRules {
     pub look_every: Duration,
-    /// After a mail that could not be sent. Every further try waits for twice as long.
+    /// After a mail that could not be sent. Every further try waits for twice as long, up to an
+    /// hour.
     pub try_again: Duration,
     /// How often somebody hears about the same thing.
     pub again: Duration,
     /// How many percent of the disk with the data have to be free.
     pub least_free: u8,
+    /// For how long the engine has to be gone before somebody hears about it. A new start of it is
+    /// over sooner.
+    pub gone_after: Duration,
+    /// For how long it has to be there before it counts as back, so that one that comes and goes
+    /// brings no mail each time.
+    pub back_after: Duration,
 }
 
 impl Default for WarningRules {
     fn default() -> Self {
         Self {
-            look_every: Duration::from_secs(60),
+            look_every: Duration::from_secs(15),
             try_again: Duration::from_secs(10 * 60),
             again: Duration::from_secs(24 * 60 * 60),
             least_free: 10,
+            gone_after: Duration::from_secs(60),
+            back_after: Duration::from_secs(10 * 60),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warning {
+    /// This server does not reach the engine since then.
+    Engine {
+        since: SystemTime,
+        trouble: Option<LinkTrouble>,
+    },
     /// An update that nobody has ended. The file has this time, and it is on trial since then.
     Trial {
         file: SystemTime,
@@ -58,8 +78,9 @@ pub enum Warning {
 }
 
 impl Warning {
-    fn word(self) -> &'static str {
+    fn word(&self) -> &'static str {
         match self {
+            Self::Engine { .. } => ENGINE,
             Self::Trial { .. } => "trial",
             Self::NoFolder => "no_folder",
             Self::Waits(Waits::NoMachine) => "no_machine",
@@ -70,15 +91,17 @@ impl Warning {
     }
 
     /// The next update is something new, also on the same day.
-    fn about(self) -> i64 {
+    fn about(&self) -> i64 {
         match self {
-            Self::Trial { file, .. } => unix_seconds(file),
+            Self::Engine { since, .. } => unix_seconds(*since),
+            Self::Trial { file, .. } => unix_seconds(*file),
             _ => 0,
         }
     }
 }
 
 pub struct Warnings {
+    pub engine: Engine,
     pub gate: Gate,
     pub db: Db,
     pub mailer: Arc<Mailer>,
@@ -92,6 +115,8 @@ pub struct Warnings {
 struct Known {
     /// What was mailed last, and when. This is in the database as well, unless its disk is full.
     said: Option<(i64, SystemTime)>,
+    /// Whether there may be something in the database.
+    is_saved: bool,
     logged: Option<(i64, Instant)>,
     /// How long the next try waits, and until when, since the last one has failed.
     failing: Option<(Duration, Instant)>,
@@ -105,13 +130,45 @@ impl Warnings {
             // First, so that a server which ends again and again does not mail each time.
             sleep(self.rules.look_every).await;
             for warning in self.look().await {
-                self.tell(warning, &mut known).await;
+                let known = self.known(warning.word(), &mut known).await;
+                self.tell(warning, known).await;
+            }
+            let link = self.engine.link();
+            if link.is_up && link.lasts() >= self.rules.back_after {
+                let known = self.known(ENGINE, &mut known).await;
+                self.engine_is_back(link.since, known).await;
+            }
+        }
+    }
+
+    async fn known<'a>(
+        &self,
+        word: &'static str,
+        known: &'a mut HashMap<&'static str, Known>,
+    ) -> &'a mut Known {
+        match known.entry(word) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => {
+                // If this cannot be read, the mail comes once more, which is better than never.
+                let said = self.db.warned(word).await;
+                new.insert(Known {
+                    is_saved: !matches!(said, Ok(None)),
+                    said: said.unwrap_or_default(),
+                    ..Known::default()
+                })
             }
         }
     }
 
     async fn look(&self) -> Vec<Warning> {
         let mut found = Vec::new();
+        let link = self.engine.link();
+        if !link.is_up && link.lasts() >= self.rules.gone_after {
+            found.push(Warning::Engine {
+                since: link.since,
+                trouble: self.engine.link_trouble(),
+            });
+        }
         let trial = self.gate.trial().await;
         if self.gate.takes_long(trial)
             && let Some(since) = self.gate.since(trial)
@@ -128,18 +185,12 @@ impl Warnings {
         found
     }
 
-    async fn tell(&self, warning: Warning, known: &mut HashMap<&'static str, Known>) {
-        let (word, about) = (warning.word(), warning.about());
-        if !known.contains_key(word) {
-            // If this cannot be read, the mail comes once more, which is better than never.
-            let said = self.db.warned(word).await.unwrap_or_default();
-            let now = Known {
-                said,
-                ..Known::default()
-            };
-            known.insert(word, now);
+    async fn tell(&self, mut warning: Warning, known: &mut Known) {
+        if let (Warning::Engine { since, .. }, Some((first, _))) = (&mut warning, known.said) {
+            // It has not been back since that mail, but for a moment, or this server was away.
+            *since = from_unix_seconds(first);
         }
-        let known = known.entry(word).or_default();
+        let (word, about) = (warning.word(), warning.about());
         let now = SystemTime::now();
         // A clock that was wrong must not keep it quiet for years.
         let is_recent = |at: SystemTime| {
@@ -157,45 +208,73 @@ impl Warnings {
             it == about && at.elapsed() < self.rules.again
         });
         if !was_logged {
-            warn!("{}", self.line(warning));
+            warn!("{}", self.line(&warning));
             known.logged = Some((about, Instant::now()));
         }
         let Some(caretaker) = &self.caretaker else {
             known.said = Some((about, now));
             return;
         };
-        if (known.failing).is_some_and(|(_, until)| until > Instant::now()) {
-            return;
-        }
-        let letter = caretaker.warning(warning);
-        if self
-            .mailer
-            .send_letter(&caretaker.address, letter)
+        if !self
+            .send(caretaker, caretaker.warning(&warning), known)
             .await
-            .is_err()
         {
-            let wait = known
-                .failing
-                .map_or(self.rules.try_again, |(wait, _)| wait * 2);
-            let wait = wait.min(self.rules.again);
-            known.failing = Some((wait, Instant::now() + wait));
             return;
         }
-        known.failing = None;
         known.said = Some((about, now));
+        known.is_saved = true;
         if let Err(error) = self.db.set_warned(word, about, now).await {
             debug!(%error, "after a new start, the same mail comes again");
         }
     }
 
-    fn line(&self, warning: Warning) -> String {
+    /// Whoever knows that the engine was gone hears that it is back. The next time is something new
+    /// then, also on the same day.
+    async fn engine_is_back(&self, since: SystemTime, known: &mut Known) {
+        if let (Some((gone, _)), Some(caretaker)) = (known.said, &self.caretaker) {
+            let letter = caretaker.engine_is_back(from_unix_seconds(gone), since);
+            if !self.send(caretaker, letter, known).await {
+                return;
+            }
+        }
+        *known = Known {
+            is_saved: known.is_saved,
+            ..Known::default()
+        };
+        if known.is_saved {
+            // If this fails, it is tried again at the next look.
+            known.is_saved = self.db.forget_warned(ENGINE).await.is_err();
+        }
+    }
+
+    /// Whether it has gone out. After one that has not, the next try waits.
+    async fn send(&self, caretaker: &Caretaker, letter: Letter, known: &mut Known) -> bool {
+        let last = known.failing;
+        if last.is_some_and(|(_, until)| until > Instant::now()) {
+            return false;
+        }
+        let sent = self.mailer.send_letter(&caretaker.address, letter).await;
+        let wait = next_wait(last.map(|(wait, _)| wait), self.rules.try_again);
+        known.failing = sent.is_err().then(|| (wait, Instant::now() + wait));
+        sent.is_ok()
+    }
+
+    fn line(&self, warning: &Warning) -> String {
         match warning {
-            Warning::Trial { file, .. } => self.gate.why(Shut::Trial(Trial::On(file))),
+            Warning::Engine { .. } => "the call engine has not been reached for longer than a \
+                                       minute, so phones may not work"
+                .into(),
+            Warning::Trial { file, .. } => self.gate.why(Shut::Trial(Trial::On(*file))),
             Warning::NoFolder => self.gate.why(Shut::Trial(Trial::NoFolder)),
-            Warning::Waits(waits) => self.gate.why(Shut::Data(waits)),
+            Warning::Waits(waits) => self.gate.why(Shut::Data(*waits)),
             Warning::Disk(free) => format!("only {free} % of the disk with the data is free"),
         }
     }
+}
+
+fn next_wait(last: Option<Duration>, first: Duration) -> Duration {
+    let wait = last.map_or(first, |last| last.saturating_mul(2));
+    wait.min(LONGEST_WAIT)
 }
 
 /// How much of the disk with this folder is free. `None` if nobody can say.
@@ -220,21 +299,27 @@ mod tests {
             fake::{FakeServer, Mood},
         },
         test_log::capture,
+        time::local_minute,
         types::MailAddress,
         voicemail::{Voicemail, VoicemailRules, office::until},
     };
+
+    const MINUTE: Duration = Duration::from_secs(60);
 
     const QUICK: WarningRules = WarningRules {
         look_every: Duration::from_millis(5),
         try_again: Duration::from_millis(5),
         again: Duration::from_secs(24 * 60 * 60),
         least_free: 0,
+        gone_after: MINUTE,
+        back_after: Duration::from_secs(10 * 60),
     };
 
     struct Site {
         dir: TempDir,
         db: Db,
         mails: FakeServer,
+        engine: Engine,
     }
 
     impl Site {
@@ -243,7 +328,14 @@ mod tests {
             let db = Db::open(&dir.path().join("test.db")).await.unwrap();
             fs::create_dir(dir.path().join("trial")).unwrap();
             let mails = FakeServer::start().await;
-            Self { dir, db, mails }
+            let engine = Engine::for_tests();
+            engine.has_link(true, Duration::ZERO);
+            Self {
+                dir,
+                db,
+                mails,
+                engine,
+            }
         }
 
         fn warnings(&self, waits: Option<Waits>, rules: WarningRules) -> Warnings {
@@ -257,6 +349,7 @@ mod tests {
                 MailTiming::default(),
             );
             Warnings {
+                engine: self.engine.clone(),
                 gate: Gate::for_tests(self.dir.path(), waits),
                 db: self.db.clone(),
                 mailer: Arc::new(mailer),
@@ -270,6 +363,10 @@ mod tests {
             }
         }
 
+        async fn until_mails(&self, count: usize) {
+            until(|| async { (self.mails.received().len() >= count).then_some(()) }).await;
+        }
+
         async fn sql(&self, statement: &str) {
             let options = SqliteConnectOptions::new().filename(self.dir.path().join("test.db"));
             let mut database = options.connect().await.unwrap();
@@ -281,7 +378,7 @@ mod tests {
         /// enough to look many times.
         async fn after(&self, warnings: Warnings, mails: usize, known: &[&str]) -> Vec<String> {
             let running = tokio::spawn(warnings.run());
-            until(|| async { (self.mails.received().len() >= mails).then_some(()) }).await;
+            self.until_mails(mails).await;
             for word in known {
                 let is_known = || async {
                     let (_, at) = self.db.warned(word).await.unwrap()?;
@@ -290,7 +387,7 @@ mod tests {
                 };
                 until(is_known).await;
             }
-            sleep(QUICK.look_every * 40).await;
+            a_while().await;
             running.abort();
             self.mails.subjects()
         }
@@ -304,12 +401,34 @@ mod tests {
     const OLDER: &str = "The server waits, because its data may be an older copy";
     const TRIAL: &str = "An update is still on trial";
     const DISK: &str = "The disk with the server's data is nearly full";
+    const GONE: &str = "Phones may not work, because the call engine is gone";
+    const BACK: &str = "The call engine is back";
+
+    /// Long enough to look many times.
+    async fn a_while() {
+        sleep(QUICK.look_every * 40).await;
+    }
 
     #[test]
     fn the_rules_of_the_contract() {
         let rules = WarningRules::default();
         assert_eq!(rules.again, Duration::from_secs(86_400));
         assert_eq!(rules.least_free, 10);
+        assert_eq!(rules.gone_after, Duration::from_secs(60));
+        assert_eq!(rules.back_after, Duration::from_secs(600));
+        // So the mail goes out well within the second minute.
+        assert!(rules.look_every <= Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_mail_server_that_is_back_is_found_within_an_hour() {
+        let mut last = None;
+        let waits = [10, 20, 40, 60, 60].map(|minutes| {
+            let wait = next_wait(last, WarningRules::default().try_again);
+            last = Some(wait);
+            (wait, minutes * MINUTE)
+        });
+        assert!(waits.iter().all(|(wait, right)| wait == right), "{waits:?}");
     }
 
     #[tokio::test]
@@ -375,6 +494,152 @@ mod tests {
         assert_eq!(site.after(warnings, 2, &[]).await, [TRIAL; 2]);
     }
 
+    /// Also over a new start of the server, and when the engine is there for a moment.
+    #[tokio::test]
+    async fn an_engine_that_is_gone_brings_one_mail_and_one_when_it_is_back() {
+        let site = Site::new().await;
+        let after = async |mails, known: &[&str]| {
+            site.after(site.warnings(None, QUICK), mails, known).await
+        };
+        site.engine.has_link(false, MINUTE / 2);
+        assert_eq!(after(0, &[]).await, [""; 0], "it may only start anew");
+        site.engine.has_link(false, MINUTE);
+        assert_eq!(after(1, &["engine"]).await, [GONE]);
+        assert_eq!(after(1, &[]).await, [GONE], "after a new start");
+        site.engine.has_link(true, 5 * MINUTE);
+        assert_eq!(after(1, &[]).await, [GONE], "it may soon be gone again");
+        site.engine.has_link(false, 2 * MINUTE);
+        assert_eq!(after(1, &[]).await, [GONE], "this is still the same");
+
+        site.engine.has_link(true, 10 * MINUTE);
+        assert_eq!(after(2, &[]).await, [GONE, BACK]);
+        assert_eq!(site.db.warned("engine").await.unwrap(), None);
+        // The next time is something new, on the same day.
+        site.engine.has_link(false, MINUTE);
+        assert_eq!(after(3, &["engine"]).await, [GONE, BACK, GONE]);
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_only_does_not_work_with_this_server_is_not_called_gone() {
+        let site = Site::new().await;
+        site.engine.has_link(false, MINUTE);
+        site.engine.has_trouble("other_version");
+        let subjects = site.after(site.warnings(None, QUICK), 1, &[]).await;
+        assert_eq!(
+            subjects,
+            ["The call engine and the server do not work together"]
+        );
+        let mail = site.mails.received().remove(0);
+        assert!(
+            mail.text
+                .starts_with("Something is wrong. That is so since")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_on_tells_each_time_as_well() {
+        let site = Site::new().await;
+        let running = tokio::spawn(site.warnings(None, QUICK).run());
+        let mut expected = Vec::new();
+        for (is_up, lasts, subject) in [
+            (false, MINUTE, GONE),
+            (true, 10 * MINUTE, BACK),
+            (false, MINUTE, GONE),
+            (true, 10 * MINUTE, BACK),
+        ] {
+            site.engine.has_link(is_up, lasts);
+            expected.push(subject);
+            site.until_mails(expected.len()).await;
+            a_while().await;
+            assert_eq!(site.mails.subjects(), expected);
+        }
+        running.abort();
+    }
+
+    #[tokio::test]
+    async fn both_mails_say_when_the_engine_was_there_last() {
+        let site = Site::new().await;
+        let text = |n: usize| site.mails.received()[n].text.replace("=\r\n", "");
+        let first = SystemTime::now() - 90 * MINUTE;
+        let known = site.db.set_warned("engine", unix_seconds(first), first);
+        known.await.unwrap();
+        site.sql("UPDATE warned SET at = at - 86401").await;
+        // This server has started a minute ago.
+        site.engine.has_link(false, MINUTE);
+        site.after(site.warnings(None, QUICK), 1, &["engine"]).await;
+        let first = local_minute(first, &TimeZone::UTC);
+        let mail = text(0);
+        assert!(mail.contains(&format!("engine since {first}.")), "{mail}");
+
+        site.engine.has_link(true, 10 * MINUTE);
+        let back = local_minute(site.engine.link().since, &TimeZone::UTC);
+        site.after(site.warnings(None, QUICK), 2, &[]).await;
+        let mail = text(1);
+        assert!(mail.contains(&format!("again since {back}.")), "{mail}");
+        assert!(mail.contains(&format!("it since {first}.")), "{mail}");
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_is_back_before_a_mail_got_through_brings_none() {
+        let site = Site::new().await;
+        site.mails.is(Mood::HangsUp);
+        site.engine.has_link(false, MINUTE);
+        let running = tokio::spawn(site.warnings(None, QUICK).run());
+        until(|| async { (site.mails.connections() >= 2).then_some(()) }).await;
+        site.engine.has_link(true, 10 * MINUTE);
+        // One can still be on its way.
+        a_while().await;
+        site.mails.is(Mood::Good);
+        a_while().await;
+        running.abort();
+        assert_eq!(site.mails.subjects(), [""; 0]);
+    }
+
+    /// Whoever knows that it was gone would otherwise go to the office for nothing.
+    #[tokio::test]
+    async fn the_mail_that_it_is_back_is_tried_again() {
+        let site = Site::new().await;
+        site.engine.has_link(false, MINUTE);
+        let running = tokio::spawn(site.warnings(None, QUICK).run());
+        site.until_mails(1).await;
+        site.mails.is(Mood::HangsUp);
+        let before = site.mails.connections();
+        site.engine.has_link(true, 10 * MINUTE);
+        until(|| async { (site.mails.connections() >= before + 2).then_some(()) }).await;
+        site.mails.is(Mood::Good);
+        site.until_mails(2).await;
+        a_while().await;
+        running.abort();
+        assert_eq!(site.mails.subjects(), [GONE, BACK]);
+    }
+
+    /// Or the next time would bring no mail after a new start of the server.
+    #[tokio::test]
+    async fn what_could_not_be_forgotten_is_forgotten_later() {
+        let site = Site::new().await;
+        site.engine.has_link(false, MINUTE);
+        let warnings = site.warnings(None, QUICK);
+        assert_eq!(site.after(warnings, 1, &["engine"]).await, [GONE]);
+        site.sql(
+            "CREATE TRIGGER full BEFORE DELETE ON warned \
+             BEGIN SELECT RAISE(ABORT, 'no room'); END",
+        )
+        .await;
+        site.engine.has_link(true, 10 * MINUTE);
+        let running = tokio::spawn(site.warnings(None, QUICK).run());
+        site.until_mails(2).await;
+        a_while().await;
+        assert!(site.db.warned("engine").await.unwrap().is_some());
+        site.sql("DROP TRIGGER full").await;
+        let forgotten = || async {
+            let known = site.db.warned("engine").await.unwrap();
+            known.is_none().then_some(())
+        };
+        until(forgotten).await;
+        running.abort();
+        assert_eq!(site.mails.subjects(), [GONE, BACK]);
+    }
+
     /// Then this mail is what somebody needs most.
     #[tokio::test]
     async fn a_full_disk_keeps_no_mail_back_and_repeats_none() {
@@ -419,13 +684,10 @@ mod tests {
             caretaker: None,
             ..site.warnings(None, low)
         };
+        site.engine.has_link(false, MINUTE);
         assert_eq!(site.after(warnings, 0, &[]).await, [""; 0]);
-        assert_eq!(
-            logged
-                .text()
-                .matches("of the disk with the data is free")
-                .count(),
-            1
-        );
+        for line in ["of the disk with the data is free", "has not been reached"] {
+            assert_eq!(logged.text().matches(line).count(), 1, "{line}");
+        }
     }
 }

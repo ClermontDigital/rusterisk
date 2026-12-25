@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use crate::{
     config::Config,
     db::{Message, Removed},
-    engine::{InUse, SetAside},
+    engine::{InUse, LinkTrouble, SetAside},
     shut::{NO_FOLDER, Waits},
     time::{local_date, local_day, local_minute},
     types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
@@ -230,8 +230,11 @@ impl Caretaker {
     }
 
     /// What only somebody on the machine can repair.
-    pub fn warning(&self, warning: Warning) -> Letter {
+    pub fn warning(&self, warning: &Warning) -> Letter {
         let (subject, mut text) = match warning {
+            Warning::Engine { since, trouble } => {
+                return self.engine_is_gone(*since, trouble.as_ref());
+            }
             Warning::Trial { since, .. } => (
                 "An update is still on trial",
                 format!(
@@ -241,8 +244,8 @@ impl Caretaker {
                      Somebody on the machine has to end it: keep the new release if it works, or \
                      go back to the one before. The way back goes on {}, because the copy of the \
                      data that it needs is deleted then.\n\n",
-                    local_minute(since, &self.zone),
-                    local_date(since + WAY_BACK, &self.zone),
+                    local_minute(*since, &self.zone),
+                    local_date(*since + WAY_BACK, &self.zone),
                 ),
             ),
             Warning::NoFolder => (
@@ -290,6 +293,58 @@ impl Caretaker {
         Letter {
             subject: subject.into(),
             text,
+            recording: None,
+        }
+    }
+
+    fn engine_is_gone(&self, since: SystemTime, trouble: Option<&LinkTrouble>) -> Letter {
+        let since = local_minute(since, &self.zone);
+        let (subject, mut text) = match trouble {
+            Some(trouble) if trouble.engine_runs() => (
+                "The call engine and the server do not work together",
+                format!(
+                    "{} That is so since {since}.\n\n\
+                     The call engine runs, so this does not stop desk phones or calls. But no \
+                     change reaches it, so a phone that was removed may still work, and no app is \
+                     woken for a call.\n\n\
+                     Somebody on the machine has to repair that.\n\n",
+                    trouble.reason
+                ),
+            ),
+            _ => (
+                "Phones may not work, because the call engine is gone",
+                format!(
+                    "The server has not reached the call engine since {since}. If that does not \
+                     run, nobody can make or take calls, also not to emergency services. In an \
+                     emergency, call from a mobile phone.\n\n\
+                     Somebody on the machine has to look whether it runs, and what its log says. \
+                     If it was just being replaced, the script has printed the command that has \
+                     to be typed after a stop.\n\n"
+                ),
+            ),
+        };
+        text += "This mail comes once a day until the server reaches the call engine, and one more \
+                 when it does.\n";
+        if let Some(url) = &self.url {
+            text += &format!("\nHow it is now: {url}\n");
+        }
+        Letter {
+            subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// For whoever got the mail that it was gone.
+    pub fn engine_is_back(&self, gone: SystemTime, back: SystemTime) -> Letter {
+        Letter {
+            subject: "The call engine is back".into(),
+            text: format!(
+                "The server reaches the call engine again since {}. It had not reached it since \
+                 {}.\n\nTo be sure, let two phones call each other.\n",
+                local_minute(back, &self.zone),
+                local_minute(gone, &self.zone),
+            ),
             recording: None,
         }
     }
@@ -487,6 +542,47 @@ mod tests {
         let letter = without_pages.phones_back(&removed);
         let phones = format!("have done so:\n- {known} of extension 102\n- {unknown}\n\n");
         assert!(letter.text.contains(&phones), "{}", letter.text);
+    }
+
+    /// Without the engine no phone works. One that runs, and only does not get on with this server,
+    /// stops nothing.
+    #[test]
+    fn an_engine_that_is_gone() {
+        let since = UNIX_EPOCH + Duration::from_secs(1_798_065_060);
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: Some("https://pbx.example".into()),
+            zone: TimeZone::get("Australia/Melbourne").unwrap(),
+        };
+        let gone = "Phones may not work, because the call engine is gone";
+        let apart = "The call engine and the server do not work together";
+        for (kind, subject) in [
+            (None, gone),
+            (Some("unreachable"), gone),
+            (Some("silent"), gone),
+            (Some("wrong_user"), apart),
+            (Some("another_server"), apart),
+            (Some("other_version"), apart),
+            (Some("unknown"), apart),
+        ] {
+            let trouble = kind.map(|kind| LinkTrouble {
+                kind,
+                reason: "Update both.".into(),
+            });
+            let letter = caretaker.warning(&Warning::Engine { since, trouble });
+            let text = &letter.text;
+            assert_eq!(letter.subject, subject, "{kind:?}");
+            assert!(text.contains(" since 24 Dec 2026, 09:31."), "{text}");
+            let is_gone = subject == gone;
+            assert_eq!(text.contains("call from a mobile phone"), is_gone, "{text}");
+            assert_eq!(text.starts_with("Update both. "), !is_gone, "{text}");
+            assert_eq!(text.contains("does not stop"), !is_gone, "{text}");
+            assert!(text.ends_with(" now: https://pbx.example\n"), "{text}");
+        }
+        let back = since + Duration::from_secs(60 * 60);
+        let text = caretaker.engine_is_back(since, back).text;
+        assert!(text.contains(" again since 24 Dec 2026, 10:31."), "{text}");
+        assert!(text.contains(" it since 24 Dec 2026, 09:31."), "{text}");
     }
 
     /// Whoever chooses a new password has to know what else may be known.
