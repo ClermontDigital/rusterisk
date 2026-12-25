@@ -167,6 +167,8 @@ mod tests {
                     "group_id",
                     "line",
                     "line_id",
+                    "hours",
+                    "hours_id",
                     "changes",
                     "numbers",
                     "number",

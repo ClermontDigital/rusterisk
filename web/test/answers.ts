@@ -12,6 +12,7 @@ import type {
   Enrolment,
   Extension,
   Group,
+  HoursList,
   Invitation,
   Limits,
   LineList,
@@ -160,6 +161,13 @@ interface Answers {
   "PUT numbers/+61755501235/name": Applied;
   "DELETE numbers": Written<LinesApplied>;
   "audit entries of numbers": Written<AuditEntry[]>;
+  "GET hours": Written<HoursList>;
+  "POST hours": NewGroup;
+  "PUT hours/1": Applied;
+  "DELETE hours/1": Applied;
+  "GET numbers, one with hours": Written<OurNumber[]>;
+  "audit entries of hours": Written<AuditEntry[]>;
+  "errors about hours": { error: { code: string; message: string } & Details }[];
   "errors about numbers": { error: { code: string; message: string } & Details }[];
   "PUT lines/1/emergency": Written<LinesApplied>;
   "DELETE lines/1/emergency": Written<LinesApplied>;
