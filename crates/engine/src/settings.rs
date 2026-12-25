@@ -468,7 +468,7 @@ pub fn default_address() -> Result<Ipv4Addr, StartError> {
 
 /// Nobody can give this a name, so it asks nobody for an address.
 #[expect(clippy::disallowed_methods, reason = "it takes only an address")]
-fn bind(at: SocketAddr) -> io::Result<UdpSocket> {
+pub fn bind(at: SocketAddr) -> io::Result<UdpSocket> {
     UdpSocket::bind(at)
 }
 
