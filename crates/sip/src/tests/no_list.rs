@@ -155,3 +155,32 @@ fn the_log_says_once_a_minute_that_there_is_no_list() {
         );
     }
 }
+
+/// Nobody else says that somebody has called for help.
+#[test]
+fn a_call_for_help_gets_503_and_has_a_line_of_its_own() {
+    let lines = Lines::default();
+    with_log(&lines, || {
+        let mut world = without_a_list();
+        for _ in 0..2 {
+            for phone in &mut phones() {
+                phone.invite(&mut world, "000");
+                let no = world.got_one(&phone.at, "503");
+                assert!(no.all("Retry-After").is_empty());
+                world.no_event();
+            }
+            world.wait(limits::EMERGENCY_LOG_EVERY.as_secs_f64());
+        }
+    });
+    let lines = lines.lock().unwrap();
+    let lines: Vec<&String> = lines.iter().filter(|it| it.contains("not taken")).collect();
+    let [first, second] = lines[..] else {
+        panic!("{lines:?}");
+    };
+    for (line, unsaid) in [(first, "unsaid=0 "), (second, "unsaid=2 ")] {
+        for part in ["ERROR ", unsaid, "address=192.168.1.11 ", "no list"] {
+            assert!(line.contains(part), "no {part:?} in {line}");
+        }
+        assert!(!line.contains("d000"), "{line}");
+    }
+}
