@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import type { AuditEntry } from "./api.ts";
-import { describe, outOfPlace, timeOf } from "./audit.ts";
+import { byDay, describe, outOfPlace, timeOf } from "./audit.ts";
 import { dateAndTime } from "./time.ts";
 
 const ENTRY: AuditEntry = {
@@ -236,9 +236,6 @@ test("a time that cannot be right is only what the clock said", () => {
     SAYS,
   ]);
   assert.deepEqual(describe({ ...CALL, clock_wrong: false }).notes, []);
-  // What was written down after it is not out of place because of that.
-  assert.deepEqual(outOfPlace([CALL, { ...CALL, ...wrong, call }]), []);
-  assert.deepEqual(outOfPlace([CALL, { ...CALL, at: time, call }]), [CALL]);
 });
 
 test("a call has the time when it was made, or the page says that nobody knows it", () => {
@@ -262,7 +259,7 @@ test("a call has the time when it was made, or the page says that nobody knows i
   assert.deepEqual(describe({ ...ENTRY, refused: true, action: "sign_in", call: null }).notes, []);
 });
 
-test("a call is out of place when its time puts it days below older entries", () => {
+test("a call is out of place when it stands below what was written down before it", () => {
   /** By the calendar of this computer, as the page counts the days. */
   const at = (day: number, hour: number) => new Date(2026, 0, day, hour).toISOString();
   const change = (id: number, day: number, hour = 12) => ({ ...ENTRY, id, at: at(day, hour) });
@@ -272,15 +269,23 @@ test("a call is out of place when its time puts it days below older entries", ()
     at: at(31, 12),
     call: { at: at(day, hour), more: 0, more_tried: 0 },
   });
-  const ids = (...entries: AuditEntry[]) => outOfPlace(entries).map(({ id }) => id);
+  const wrong = (entry: AuditEntry) => ({ ...entry, clock_wrong: true });
+  const found = (...entries: AuditEntry[]) => outOfPlace(byDay(entries));
+  const ids = (...entries: AuditEntry[]) => found(...entries).map(({ id }) => id);
   assert.deepEqual(ids(), []);
   assert.deepEqual(ids(call(3, 31), change(2, 30), call(1, 20)), []);
   assert.deepEqual(ids(call(3, 28), change(2, 31), change(1, 31)), [3]);
-  assert.deepEqual(ids(call(4, 20), change(3, 31), call(2, 21), call(1, 30)), [4, 2]);
-  // One from before midnight can be written down after it.
-  assert.deepEqual(ids(call(2, 30, 23), change(1, 31, 0)), []);
-  assert.deepEqual(ids(call(2, 30, 0), change(1, 31, 23)), []);
-  assert.deepEqual(ids(call(2, 29, 23), change(1, 31, 0)), [2]);
+  // From the top, as on the page.
+  assert.deepEqual(ids(call(4, 20), change(3, 31), call(2, 21), call(1, 30)), [2, 4]);
+  assert.deepEqual(ids(call(2, 30, 23), change(1, 31, 0)), [2]);
+  // Within a day, the time changes nothing.
+  assert.deepEqual(ids(call(2, 31, 0), change(1, 31, 23)), []);
+  // The same with a time that is wrong.
+  const under = "Time not known";
+  assert.deepEqual(ids(wrong(call(2, 31)), change(1, 31)), []);
+  assert.deepEqual(ids(change(3, 31), wrong(call(2, 31)), change(1, 30)), []);
+  assert.deepEqual(found(change(3, 31), wrong(call(2, 31)), change(1, 31)), [{ id: 2, under }]);
+  assert.deepEqual(found(change(3, 20), wrong(call(2, 31)), change(1, 31)), [{ id: 2, under }]);
   // Only calls to emergency numbers are worth a sentence.
   assert.deepEqual(ids(change(2, 20), change(1, 31)), []);
 });
