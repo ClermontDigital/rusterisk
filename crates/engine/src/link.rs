@@ -37,7 +37,7 @@ use types::{
 };
 
 use crate::{
-    complaints::{Complaints, first_names},
+    complaints::{Complaints, Discreet, first_names},
     disk::{self, Disk},
     journal::{self, Each, Journal},
     kept::{Chosen, has_phones},
@@ -359,9 +359,10 @@ impl Desk {
     }
 
     fn refuse(&self, revision: u64, broken: Vec<Broken>) -> Event {
+        // The server gets the whole names, because it leaves out the rows that are wrong.
         let first = broken
             .first()
-            .map(|Broken { row, rule }| format!("{row}: {rule}"));
+            .map(|Broken { row, rule }| Discreet(format_args!("{row}: {rule}")).to_string());
         let rules = broken.len();
         if let Some(unsaid) = self.count(&self.not_used) {
             warn!(
