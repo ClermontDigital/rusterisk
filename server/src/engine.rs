@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use ::types::{DatabaseId, JournalId, limits};
+use ::types::{DatabaseId, JournalId, Where, limits};
 use link::{Allow, Broken, EngineStatus, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
 use thiserror::Error;
 use tokio::{
@@ -35,7 +35,7 @@ use tracing::{debug, info, warn};
 use crate::{
     backoff::Backoff,
     complaints::Complaints,
-    db::{Db, DbError},
+    db::{Db, DbError, PhonesAt},
     mail::Caretaker,
     push::Reach,
     shut::{Gate, NO_FOLDER, Trial, Waits},
@@ -600,6 +600,21 @@ impl Engine {
     pub fn status(&self) -> Option<Box<EngineStatus>> {
         let progress = self.progress.borrow();
         progress.status.as_ref().map(|(status, _)| status.clone())
+    }
+
+    /// Where those are that are signed in from our own networks. Nothing while nobody knows. An
+    /// address that the front has said is not among them, because it says nothing about an office.
+    pub fn phones_at(&self) -> PhonesAt {
+        let progress = self.progress.borrow();
+        let phones = progress
+            .status
+            .iter()
+            .flat_map(|(status, _)| &status.phones);
+        let direct = phones.filter_map(|phone| match phone.address {
+            Where::Direct(address) => Some((phone.device.to_string(), address)),
+            Where::Front(_) => None,
+        });
+        direct.collect()
     }
 
     /// Those that are signed in over an encrypted connection. `None` if nobody knows.

@@ -9,7 +9,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     db::{
-        Change, NewGroup, Stored,
+        Change, NewGroup, OfficeChange, Stored,
         tests::{add, open},
     },
     site::describe_any,
@@ -130,7 +130,7 @@ pub async fn with_two() -> (TempDir, Db) {
 }
 
 /// Makes this change as if somebody had confirmed it.
-async fn make_at(db: &Db, change: &Change, now: SystemTime) -> Result<Changed, DbError> {
+pub async fn make_at(db: &Db, change: &Change, now: SystemTime) -> Result<Changed, DbError> {
     let by = Caller::admin();
     let mut site = db.begin_site_change(&by).await?;
     let changed = change.make(&mut site.tx, &db.given(&by, now)).await?;
@@ -142,9 +142,16 @@ pub async fn make(db: &Db, change: &Change) -> Result<Changed, DbError> {
     make_at(db, change, at(0)).await
 }
 
-pub async fn add_new(db: &Db, line: NewLine) -> Result<Made, DbError> {
+pub async fn add_new(db: &Db, line: NewLine) -> Result<NewPort, DbError> {
     let changed = make(db, &Change::AddLine(Box::new(line))).await?;
-    Ok(changed.made.unwrap())
+    Ok(made(&changed))
+}
+
+fn made(changed: &Changed) -> NewPort {
+    match changed.made {
+        Some(Made::Line(made)) => made,
+        other => panic!("{other:?}"),
+    }
 }
 
 async fn change_to(db: &Db, line: TrunkId, to: LineChange) -> Result<Changed, DbError> {
@@ -203,7 +210,7 @@ async fn the_first_line_brings_everything_that_it_needs() {
         .await
         .unwrap();
     let id = TrunkId(1_800_000_000);
-    assert_eq!(changed.made, Some(Made { id, our_port: 5062 }));
+    assert_eq!(made(&changed), NewPort { id, our_port: 5062 });
     // Whoever was added until now can call outside from now on.
     assert_eq!(changed.can_call_outside, Some((2, 2)));
     let line = changed.line.as_ref().unwrap();
@@ -329,7 +336,7 @@ async fn no_id_comes_twice_and_no_port_moves() {
     let add_at = async |line, seconds| {
         let change = Change::AddLine(Box::new(line));
         let changed = make_at(&db, &change, at(seconds)).await.unwrap();
-        let made = changed.made.unwrap();
+        let made = made(&changed);
         (made.id.0 - 1_800_000_000, made.our_port)
     };
     let id = |after: u32| TrunkId(1_800_000_000 + after);
@@ -557,11 +564,44 @@ async fn the_first_line_needs_limits_and_an_area_code() {
     };
     let changed = make(&db, &Change::AddLine(Box::new(mobile))).await.unwrap();
     assert_eq!(changed.can_call_outside, None);
-    let gone = Change::AreaCode {
+    let gone = Change::ChangeOffice {
         office: HOME,
-        to: None,
+        to: OfficeChange {
+            area_code: Some(None),
+            networks: None,
+        },
     };
     assert_eq!(why(make(&db, &gone).await), LineError::NoAreaCode);
+}
+
+/// Whoever is in there counts as the provider. The record names five networks.
+#[tokio::test]
+async fn no_network_of_a_provider_changes_unseen() {
+    let (_dir, db) = with_two().await;
+    let many = |last: u8| {
+        let all = [1, 2, 3, 4, 5, 6, last];
+        let all = all.map(|n| net(&format!("203.0.113.{n}")));
+        all.to_vec()
+    };
+    let mut line = first();
+    line.provider.networks = many(7);
+    let id = add_new(&db, line).await.unwrap().id;
+    let to = |networks| LineChange {
+        networks: Some(networks),
+        ..LineChange::default()
+    };
+    let changed = change_to(&db, id, to(many(8))).await.unwrap();
+    let others = "203.0.113.1/32, 203.0.113.2/32, 203.0.113.3/32, 203.0.113.4/32 and 2 more";
+    let (from, to_these) = (
+        format!("203.0.113.7/32, {others}"),
+        format!("203.0.113.8/32, {others}"),
+    );
+    assert_eq!(
+        fields(&changed),
+        [(What::Networks, Some(&*from), Some(&*to_these))]
+    );
+    let same = change_to(&db, id, to(many(8))).await.unwrap();
+    assert!(!same.is_anything());
 }
 
 #[tokio::test]
@@ -787,7 +827,7 @@ async fn a_password_stays_until_there_is_another_one() {
     assert!(noted.contains(&new(What::Register, "yes")), "{noted:?}");
     let shown = format!("{changed:?} {:?}", signs_in());
     assert!(!shown.contains("\"example\""), "{shown}");
-    let id = changed.made.unwrap().id;
+    let id = made(&changed).id;
     assert_eq!(password(&db).await, Some(secret("example")));
 
     // What else there is can change without it.

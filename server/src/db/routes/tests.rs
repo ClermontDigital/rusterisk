@@ -77,7 +77,7 @@ fn refused(result: Result<Changed, DbError>) -> (WhyNoRoute, Vec<NoRoute>) {
 
 /// The names of the lines that a change touches, and the offices without a route after it.
 fn touched(changed: &Changed) -> (Vec<&str>, Vec<NoRoute>) {
-    let Some(Emergency { lines, offices }) = &changed.emergency else {
+    let Some(Emergency { lines, offices, .. }) = &changed.emergency else {
         return (Vec::new(), Vec::new());
     };
     (lines.iter().map(String::as_str).collect(), offices.clone())

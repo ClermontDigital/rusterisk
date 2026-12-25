@@ -108,6 +108,12 @@ impl Net {
         !is_known || NOBODY.iter().any(|net| self.overlaps(net))
     }
 
+    /// Whether none of its addresses is on the internet.
+    pub fn is_private(&self) -> bool {
+        let mut nets = PRIVATE.iter().chain(&NOT_ON_THE_INTERNET);
+        nets.any(|net| self.is_inside(net))
+    }
+
     /// How many of its addresses are not on the internet, also if it is much larger than that.
     pub fn private_addresses(&self) -> u128 {
         let nets = PRIVATE.iter().chain(&NOT_ON_THE_INTERNET);

@@ -28,6 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ::types::OfficeId;
 use axum::{
     Json, Router,
     extract::{FromRequest, Request, State, rejection::JsonRejection},
@@ -318,11 +319,24 @@ fn routes() -> Routes {
         .add(Admin, Method::PATCH, "/api/v1/groups/{id}", groups::change)
         .add(Admin, Method::DELETE, "/api/v1/groups/{id}", groups::delete)
         .add(Admin, Method::GET, "/api/v1/offices", offices::list)
+        .add(Confirmed, Method::POST, "/api/v1/offices", offices::create)
         .add(
             Confirmed,
             Method::PATCH,
             "/api/v1/offices/{id}",
             offices::change,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/offices/{id}",
+            offices::delete,
+        )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/desk-phones/office",
+            offices::place_desk_phones,
         )
         .add(
             Admin,
@@ -427,6 +441,7 @@ fn routes() -> Routes {
         .add(Anyone, Method::GET, "/extensions/{number}", web::page)
         .add(Anyone, Method::GET, "/groups", web::page)
         .add(Anyone, Method::GET, "/numbers", web::page)
+        .add(Anyone, Method::GET, "/offices", web::page)
         .add(Anyone, Method::GET, "/lines", web::page)
         .add(Anyone, Method::GET, "/lines/{line}", web::page)
         .add(Anyone, Method::GET, "/emergency", web::page)
@@ -541,10 +556,12 @@ impl NewCredentials {
 }
 
 impl NewCredentials {
-    fn phone(&self) -> DeskPhone {
+    /// The office is where it stands, if somebody has said it.
+    fn phone(&self, office: Option<u32>) -> DeskPhone {
         DeskPhone {
             username: self.username.clone(),
             digest: self.digest.clone(),
+            office: office.map(OfficeId),
         }
     }
 }

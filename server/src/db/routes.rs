@@ -4,6 +4,11 @@
 //! tried as well, after the others of the same office. So an office without a route has nobody who
 //! has thought about this, and one without a line shows the number of another office.
 
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::IpAddr,
+};
+
 use ::types::{FullNumber, Net, OfficeId, TrunkId};
 use link::{NumberFormat, ShownIn};
 use sqlx::{Row, SqliteConnection};
@@ -12,6 +17,7 @@ use super::{
     Action, DbError,
     changes::{Changed, What},
     lines::{Line, LineSignIn, Provider, as_stored, callback, read_lines},
+    offices::{Office, read_offices},
 };
 use crate::{
     signin::vault::SealedPassword,
@@ -26,7 +32,13 @@ pub struct Emergency {
     pub lines: Vec<String>,
     /// These had a line with a route, and have none any more.
     pub offices: Vec<NoRoute>,
+    /// How many phones show emergency services a number of these offices from now on, and until now
+    /// that of another one. So these can go to another address.
+    pub phones: Vec<(OfficeId, String, usize)>,
 }
+
+/// Where phones on our own networks are, by their usernames, as the call engine has said it last.
+pub type PhonesAt = HashMap<String, IpAddr>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoRoute {
@@ -46,8 +58,12 @@ pub enum WhyNoRoute {
     LineMoved,
 }
 
-/// All lines, in the order in which calls try them.
-pub(super) struct Routes(Vec<OnALine>);
+pub(super) struct Routes {
+    /// All, in the order in which calls try them.
+    lines: Vec<OnALine>,
+    /// The office of each phone, by its username. Nothing as long as there is no line.
+    homes: HashMap<Vec<u8>, OfficeId>,
+}
 
 struct OnALine {
     id: TrunkId,
@@ -126,13 +142,16 @@ impl Way {
 
 impl Routes {
     /// Also of lines that are not valid, because those can be removed as well.
-    pub async fn read(connection: &mut SqliteConnection) -> Result<Self, DbError> {
+    pub async fn read(
+        connection: &mut SqliteConnection,
+        phones_at: &PhonesAt,
+    ) -> Result<Self, DbError> {
         let mut valid = read_lines(connection, &mut Vec::new()).await?;
         let rows = sqlx::query(
             "SELECT l.id, l.name, l.office, o.name AS office_name, l.callback IS NOT NULL AS \
              has_route FROM lines l JOIN offices o ON o.id = l.office ORDER BY l.place, l.id",
         )
-        .fetch_all(connection)
+        .fetch_all(&mut *connection)
         .await?;
         let mut lines = Vec::new();
         for row in &rows {
@@ -154,7 +173,12 @@ impl Routes {
                 way: place.map(|place| Way::of(valid.swap_remove(place))),
             });
         }
-        Ok(Self(lines))
+        let homes = if lines.is_empty() {
+            HashMap::new()
+        } else {
+            homes(connection, phones_at).await?
+        };
+        Ok(Self { lines, homes })
     }
 
     /// The offices that have one.
@@ -166,11 +190,11 @@ impl Routes {
     }
 
     fn with_route(&self) -> impl Iterator<Item = &OnALine> {
-        self.0.iter().filter(|line| line.has_route)
+        self.lines.iter().filter(|line| line.has_route)
     }
 
     fn line(&self, id: TrunkId) -> Option<&OnALine> {
-        self.0.iter().find(|line| line.id == id)
+        self.lines.iter().find(|line| line.id == id)
     }
 
     /// What is different afterwards. `None` if nothing is that matters for such a call.
@@ -192,8 +216,11 @@ impl Routes {
             }
             _ => line.has_route,
         };
-        let gone = self.0.iter().filter(|line| after.line(line.id).is_none());
-        let lines = after.0.iter().chain(gone).filter(is_new);
+        let gone = self
+            .lines
+            .iter()
+            .filter(|line| after.line(line.id).is_none());
+        let lines = after.lines.iter().chain(gone).filter(is_new);
         let left = after.offices();
         let offices = self.offices().into_iter().filter(|it| !left.contains(it));
         let emergency = Emergency {
@@ -205,17 +232,73 @@ impl Routes {
                     shown: after.shown_from(id),
                 })
                 .collect(),
+            phones: self.phones_until(after),
         };
-        let is_nothing = emergency.lines.is_empty() && emergency.offices.is_empty();
+        let is_nothing = emergency.lines.is_empty()
+            && emergency.offices.is_empty()
+            && emergency.phones.is_empty();
         (!is_nothing).then_some(emergency)
     }
 
     /// The office of the line that the engine tries first for a call from this one.
     fn shown_from(&self, office: OfficeId) -> Option<(OfficeId, String)> {
         let first = |line: &&OnALine| (line.office.0 != office, !line.has_route);
-        let first = self.0.iter().min_by_key(first);
+        let first = self.lines.iter().min_by_key(first);
         first.map(|line| line.office.clone())
     }
+
+    fn phones_until(&self, after: &Self) -> Vec<(OfficeId, String, usize)> {
+        let mut phones: BTreeMap<OfficeId, (String, usize)> = BTreeMap::new();
+        for (phone, home) in &self.homes {
+            let is = after
+                .homes
+                .get(phone)
+                .and_then(|home| after.shown_from(*home));
+            // One that is new is no surprise, and without a line there is another warning.
+            let (Some((was, _)), Some((is, name))) = (self.shown_from(*home), is) else {
+                continue;
+            };
+            if was != is {
+                phones.entry(is).or_insert((name, 0)).1 += 1;
+            }
+        }
+        let phones = phones.into_iter();
+        phones.map(|(id, (name, many))| (id, name, many)).collect()
+    }
+}
+
+/// In which office the call engine looks for each phone when it calls emergency services. The first of
+/// these that there is: the one whose network the phone is in, the one that a desk phone names, the
+/// one of the number that the extension shows, and the first one of the site.
+async fn homes(
+    connection: &mut SqliteConnection,
+    phones_at: &PhonesAt,
+) -> Result<HashMap<Vec<u8>, OfficeId>, DbError> {
+    let offices = read_offices(connection, &mut Vec::new()).await?;
+    let rows = sqlx::query(
+        "SELECT d.username, coalesce(d.office, l.office) AS office FROM devices d \
+         JOIN extensions e ON e.id = d.extension_id LEFT JOIN numbers n ON n.number = e.shows \
+         LEFT JOIN lines l ON l.id = n.line",
+    )
+    .fetch_all(connection)
+    .await?;
+    let mut homes = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let username: &[u8] = row.try_get("username")?;
+        let said: Option<i64> = row.try_get("office")?;
+        let address = std::str::from_utf8(username).ok();
+        let address = address.and_then(|username| phones_at.get(username));
+        let is_there = |office: &&Office| {
+            address.is_some_and(|it| office.networks.iter().any(|net| net.contains(*it)))
+        };
+        let there = offices.iter().find(is_there).map(|office| office.id);
+        let said = said.and_then(|id| u32::try_from(id).ok()).map(OfficeId);
+        let first = || offices.first().map(|office| office.id);
+        if let Some(home) = there.or(said).or_else(first) {
+            homes.insert(username.to_owned(), home);
+        }
+    }
+    Ok(homes)
 }
 
 /// Says who is rung when emergency services call back, or that nobody is.
