@@ -4,7 +4,7 @@ use link::{NumberFormat, ShownIn, Trunk, check, sample};
 use types::{CallId, Dialled, FullNumber, OfferId, Refusal, Side, ToSend, TrunkId, limits};
 
 use super::*;
-use crate::message::{ALLOW, Parsed, parse};
+use crate::message::ALLOW;
 
 const OFFICE_HOST: &str = "192.168.1.2";
 const PUBLIC: &str = "198.51.100.7";
@@ -39,6 +39,7 @@ fn adapter() -> Trunk {
     Trunk {
         id: TrunkId(2),
         server: "192.168.1.12".into(),
+        networks: vec!["192.168.1.12".parse().unwrap()],
         our_port: 5063,
         inside: true,
         ..line()
@@ -94,17 +95,6 @@ fn offered(world: &mut World, leg: LegId, line: u32, number: ToSend, offer: &str
 
 fn call_out(world: &mut World, leg: LegId, line: u32, number: ToSend) {
     offered(world, leg, line, number, OFFER);
-}
-
-/// Something comes from the other end of a line. The gate lets nothing in there yet.
-fn comes(world: &mut World, from: &str, message: &str) {
-    let from = path(from);
-    let message = parse(message.as_bytes(), from.remote());
-    world.act(|sip, now, out| match message {
-        Ok(Parsed::Request(request)) => sip.request(now.since_start, from, &request, out),
-        Ok(Parsed::Response(response)) => sip.response(now.since_start, from, &response, out),
-        other => panic!("{other:?}"),
-    });
 }
 
 #[track_caller]
@@ -310,7 +300,7 @@ fn a_call_for_help_that_is_given_up_does_not_go_out_again() {
     let invite = world.got_one(PROVIDER, "INVITE");
     world.end(leg(2), Cause::HungUp);
     assert_eq!(world.repeats(1.0, PROVIDER), each(&SELDOM[..1], "INVITE"));
-    comes(&mut world, PROVIDER, &invite.reply("180 Ringing", "p", ""));
+    world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
     world.got_one(PROVIDER, "CANCEL");
 }
 
@@ -319,12 +309,12 @@ fn a_line_that_replies_late_is_told_that_the_call_is_over() {
     for status in ["100 Trying", "180 Ringing", "183 Session Progress"] {
         let (mut world, invite) = given_up();
         world.wait(20.0);
-        comes(&mut world, PROVIDER, &invite.reply(status, "p", ""));
+        world.send(PROVIDER, &invite.reply(status, "p", ""));
         let cancel = world.got_one(PROVIDER, "CANCEL");
         assert_eq!(cancel.header("Via"), invite.header("Via"));
-        comes(&mut world, PROVIDER, &cancel.reply("200 OK", "p", ""));
+        world.send(PROVIDER, &cancel.reply("200 OK", "p", ""));
         let ended = invite.reply("487 Request Terminated", "p", "");
-        comes(&mut world, PROVIDER, &ended);
+        world.send(PROVIDER, &ended);
         world.got_one(PROVIDER, "ACK");
         world.wait(60.0);
         world.nothing_went_out();
@@ -333,11 +323,11 @@ fn a_line_that_replies_late_is_told_that_the_call_is_over() {
     }
     let (mut world, invite) = given_up();
     world.wait(20.0);
-    comes(&mut world, PROVIDER, &invite.reply("200 OK", "p", ANSWER));
+    world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
     let [_, bye] = &world.got_all(PROVIDER, &["ACK", "BYE"])[..] else {
         panic!("not two");
     };
-    comes(&mut world, PROVIDER, &bye.reply("200 OK", "p", ""));
+    world.send(PROVIDER, &bye.reply("200 OK", "p", ""));
     world.wait(60.0);
     world.nothing_went_out();
     world.no_event();
@@ -357,10 +347,10 @@ fn whole_call(world: &mut World, at: &str, leg: LegId, call: impl FnOnce(&mut Wo
     call(world);
     let invite = take(world, &["INVITE"]).remove(0);
     let ok = invite.reply("200 OK", "p", ANSWER);
-    comes(world, at, &ok);
+    world.send(at, &ok);
     let ack = take(world, &["ACK"]).remove(0);
     // It has not heard us.
-    comes(world, at, &ok);
+    world.send(at, &ok);
     take(world, &["ACK"]);
 
     // We ask for something, and hear a yes and a no.
@@ -369,12 +359,12 @@ fn whole_call(world: &mut World, at: &str, leg: LegId, call: impl FnOnce(&mut Wo
         let sdp = sdp(OFFER);
         world.order(SignalOrder::Offer { leg, id, sdp });
         let invite = take(world, &["INVITE"]).remove(0);
-        comes(world, at, &invite.reply(status, "", ANSWER));
+        world.send(at, &invite.reply(status, "", ANSWER));
         take(world, &["ACK"]);
     }
     world.order(SignalOrder::Ask { leg });
     let question = take(world, &["OPTIONS"]).remove(0);
-    comes(world, at, &question.reply("200 OK", "", ""));
+    world.send(at, &question.reply("200 OK", "", ""));
 
     // Now they do.
     let (from, to, call_id) = (ack.header("To"), ack.header("From"), ack.header("Call-ID"));
@@ -389,7 +379,7 @@ fn whole_call(world: &mut World, at: &str, leg: LegId, call: impl FnOnce(&mut Wo
         )
     };
     let id = |n| OfferId { by: Side::Them, n };
-    comes(world, at, &says(1, "INVITE", "a", OFFER));
+    world.send(at, &says(1, "INVITE", "a", OFFER));
     take(world, &["100"]);
     let answer = sdp(ANSWER);
     world.order(SignalOrder::Accept {
@@ -398,8 +388,8 @@ fn whole_call(world: &mut World, at: &str, leg: LegId, call: impl FnOnce(&mut Wo
         sdp: answer,
     });
     take(world, &["200"]);
-    comes(world, at, &says(1, "ACK", "b", ""));
-    comes(world, at, &says(2, "INVITE", "a", OFFER));
+    world.send(at, &says(1, "ACK", "b", ""));
+    world.send(at, &says(2, "INVITE", "a", OFFER));
     take(world, &["100"]);
     world.order(SignalOrder::Reject {
         leg,
@@ -407,14 +397,14 @@ fn whole_call(world: &mut World, at: &str, leg: LegId, call: impl FnOnce(&mut Wo
         why: types::Rejection::NotAcceptable,
     });
     take(world, &["488"]);
-    comes(world, at, &says(2, "ACK", "a", ""));
-    comes(world, at, &says(3, "OPTIONS", "a", ""));
+    world.send(at, &says(2, "ACK", "a", ""));
+    world.send(at, &says(3, "OPTIONS", "a", ""));
     take(world, &["200"]);
-    comes(world, at, &says(4, "INFO", "a", ""));
+    world.send(at, &says(4, "INFO", "a", ""));
     take(world, &["405"]);
     world.end(leg, Cause::HungUp);
     let bye = take(world, &["BYE"]).remove(0);
-    comes(world, at, &bye.reply("200 OK", "", ""));
+    world.send(at, &bye.reply("200 OK", "", ""));
     world.wait(60.0);
     world.no_leg_is_left();
     world.events.clear();
@@ -425,12 +415,12 @@ fn whole_call(world: &mut World, at: &str, leg: LegId, call: impl FnOnce(&mut Wo
 fn taken_back(world: &mut World, at: &str, leg: LegId, call: impl FnOnce(&mut World)) -> Vec<Got> {
     call(world);
     let mut all = world.got_all(at, &["INVITE"]);
-    comes(world, at, &all[0].reply("180 Ringing", "p", ""));
+    world.send(at, &all[0].reply("180 Ringing", "p", ""));
     world.end(leg, Cause::AnsweredElsewhere);
     all.extend(world.got_all(at, &["CANCEL"]));
-    comes(world, at, &all[1].reply("200 OK", "p", ""));
+    world.send(at, &all[1].reply("200 OK", "p", ""));
     let ended = all[0].reply("487 Request Terminated", "p", "");
-    comes(world, at, &ended);
+    world.send(at, &ended);
     all.extend(world.got_all(at, &["ACK"]));
     world.wait(60.0);
     world.no_leg_is_left();
@@ -514,7 +504,7 @@ fn a_line_hears_of_a_new_address_with_the_next_message() {
     call_out(&mut world, leg(1), 1, mobile());
     let invite = world.got_one(PROVIDER, "INVITE");
     world.sip.public(Some("198.51.100.8".parse().unwrap()));
-    comes(&mut world, PROVIDER, &invite.reply("200 OK", "p", ANSWER));
+    world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
     let ack = world.got_one(PROVIDER, "ACK");
     assert!(ack.header("Via").contains(" 198.51.100.8:5062;"));
     // The name of the call stays.
@@ -702,4 +692,270 @@ fn a_leg_on_a_line_cannot_be_called_twice() {
     call_out(&mut world, leg(1), 2, mobile());
     world.nothing_went_out();
     world.no_event();
+}
+
+// Who is heard on the port of a line.
+
+/// Another line of the same provider.
+fn second() -> Trunk {
+    Trunk {
+        id: TrunkId(3),
+        our_port: 5064,
+        ..line()
+    }
+}
+
+/// How often the one at this address was turned away.
+fn dropped(world: &World, at: &str) -> u32 {
+    let who = path(at).remote().unwrap().ip();
+    let dropped = world.sip.dropped();
+    let found = dropped.iter().find(|(address, _)| *address == who);
+    found.map_or(0, |(_, count)| *count)
+}
+
+/// What anybody can send who begins something.
+fn beginnings() -> [String; 5] {
+    let contact = format!("Contact: <sip:a@{ANNA_AT}>\r\n");
+    let call = format!("{contact}{}", with_body(OFFER));
+    let mut phone = Phone::anna();
+    let mut begins = |method: &str, number: &str, more: &str| {
+        let uri = format!("sip:{number}@192.168.1.2");
+        phone.request(method, &uri, &format!("<{uri}>"), more)
+    };
+    [
+        begins("INVITE", "000", &call),
+        begins("INVITE", "0733334444", &call),
+        begins("REGISTER", ANNA, &contact),
+        begins("OPTIONS", "a", ""),
+        begins("BYE", "a", ""),
+    ]
+}
+
+#[test]
+fn only_the_provider_of_a_line_is_heard_on_its_port() {
+    for (from, port) in [
+        // Somebody else, a phone, and an adapter in the office, on the port of the first line.
+        ("1/198.51.100.9:5060", Some(5062)),
+        ("1/192.168.1.11:5060", Some(5062)),
+        ("1/192.168.1.12:5060", Some(5062)),
+        // The provider of the first line on the port of the second, on one that no line has, and
+        // where phones are heard.
+        ("2/203.0.113.10:5060", Some(5063)),
+        ("4/203.0.113.10:5060", Some(5065)),
+        ("0/203.0.113.10:5060", None),
+    ] {
+        let mut world = world(vec![line(), adapter()]);
+        let lines = Lines::default();
+        let all = beginnings();
+        with_log(&lines, || {
+            for message in &all {
+                world.send(from, message);
+            }
+        });
+        world.nothing_went_out();
+        world.no_event();
+        world.no_leg_is_left();
+        assert_eq!(world.phones(), [], "{from}");
+        assert_eq!(dropped(&world, from), 5, "{from}");
+        let lines = lines.lock().unwrap();
+        let [said] = &lines[..] else {
+            panic!("not one: {lines:?}");
+        };
+        let words = match port {
+            None => "a network where no phone may be".to_owned(),
+            Some(port) => format!("port={port} "),
+        };
+        assert!(said.contains(&words), "no {words:?} in {said}");
+        assert_eq!(said.contains("the port of a phone line"), port.is_some());
+    }
+}
+
+/// Whoever sets up a line sees here that its networks are wrong, whatever else is going on.
+#[test]
+fn strangers_on_the_port_of_a_line_have_their_own_place_in_the_log() {
+    let mut world = world(vec![line()]);
+    let lines = Lines::default();
+    with_log(&lines, || {
+        for from in ["0/203.0.113.10:5060", "1/198.51.100.9:5060"] {
+            for _ in 0..3 {
+                world.send(from, "BYE");
+            }
+        }
+    });
+    let lines = lines.lock().unwrap();
+    let [phones, line] = &lines[..] else {
+        panic!("not two: {lines:?}");
+    };
+    assert!(phones.contains("where no phone may be"), "{phones}");
+    assert!(line.contains("port=5062 "), "{line}");
+}
+
+#[test]
+fn nobody_begins_a_call_on_a_line_and_nobody_signs_in_there() {
+    let codes = ["480", "480", "403", "200", "481"];
+    let mut world = world(vec![line(), adapter()]);
+    let mut phone = Phone::anna();
+    phone.register(&mut world);
+    for at in [PROVIDER, ADAPTER] {
+        let lines = Lines::default();
+        with_log(&lines, || {
+            for (message, code) in beginnings().iter().zip(codes) {
+                world.send(at, message);
+                let reply = world.got_one(at, code);
+                assert!(reply.all("WWW-Authenticate").is_empty(), "{}", reply.text);
+            }
+            // Not with the right password either.
+            let uri = "sip:000@192.168.1.2";
+            let more = format!("Contact: <sip:a@{ANNA_AT}>\r\n{}", with_body(OFFER));
+            let signed = phone.request("INVITE", uri, "<sip:000@a>", &more);
+            assert!(signed.contains("Authorization: "));
+            world.send(at, &signed);
+            world.got_one(at, "480");
+            // And nobody calls for help here, whatever becomes of the message.
+            for (from, to, code) in [
+                ("SIP/2.0", "SIP/3.0", "505"),
+                ("INVITE ", "INVITE  ", "400"),
+            ] {
+                world.send(at, &signed.replacen(from, to, 1));
+                world.got_one(at, code);
+            }
+            let too_long = "x".repeat(limits::SIP_BYTES_UDP);
+            world.send(at, &signed.replace("<sip:000@a>", &too_long));
+            world.nothing_went_out();
+        });
+        world.no_event();
+        world.no_leg_is_left();
+        let said = lines.lock().unwrap().join("");
+        assert!(!said.contains("emergency"), "{said}");
+    }
+    assert_eq!(world.phones().len(), 1);
+}
+
+#[test]
+fn a_reply_counts_only_from_the_provider_and_only_on_the_port_that_has_asked() {
+    let mut world = world(vec![line(), adapter(), second()]);
+    call_out(&mut world, urgent(1), 1, help("000"));
+    let invite = world.got_one(PROVIDER, "INVITE");
+    let ok = invite.reply("200 OK", "p", ANSWER);
+    for from in [
+        "0/203.0.113.10:5060",
+        "2/203.0.113.10:5060",
+        // This port lets the same provider in, but for another line.
+        "3/203.0.113.10:5060",
+        "1/198.51.100.9:5060",
+        "1/192.168.1.11:5060",
+        "2/192.168.1.12:5060",
+        "0/192.168.1.12:5060",
+    ] {
+        world.send(from, &ok);
+        world.nothing_went_out();
+        world.no_event();
+        assert_eq!(world.tried, [], "{from}");
+    }
+    // Another machine of the provider, and another port of it.
+    world.send("1/203.0.113.77:6000", &ok);
+    world.got_one(PROVIDER, "ACK");
+    let (leg, sdp) = (urgent(1), Some(sdp(ANSWER)));
+    assert_eq!(world.event(), SignalEvent::Answered { leg, sdp });
+}
+
+/// What the other end of a line says in the call that this `ACK` was for.
+fn in_call(ack: &Got, method: &str) -> String {
+    let (from, to, call_id) = (ack.header("To"), ack.header("From"), ack.header("Call-ID"));
+    format!(
+        "{method} sip:rusterisk@us SIP/2.0\r\n\
+         Via: SIP/2.0/UDP a;rport;branch=z9hG4bK{method}\r\n\
+         From: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: 1 {method}\r\n\
+         Content-Length: 0\r\n\r\n"
+    )
+}
+
+/// Calls somebody on the first line, who answers.
+fn talks(world: &mut World) -> Got {
+    call_out(world, leg(1), 1, mobile());
+    let invite = world.got_one(PROVIDER, "INVITE");
+    world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
+    world.events.clear();
+    world.got_one(PROVIDER, "ACK")
+}
+
+#[test]
+fn only_the_provider_of_a_line_can_hang_up_on_it() {
+    let mut world = world(vec![line(), adapter(), second()]);
+    let bye = in_call(&talks(&mut world), "BYE");
+    for (from, code) in [
+        ("0/192.168.1.11:5060", Some("481")),
+        ("2/192.168.1.12:5060", Some("481")),
+        ("3/203.0.113.10:5060", Some("481")),
+        ("0/203.0.113.10:5060", None),
+        ("1/198.51.100.9:5060", None),
+    ] {
+        world.send(from, &bye);
+        let got = world.got(from);
+        let codes: Vec<&str> = got.iter().map(Got::what).collect();
+        assert_eq!(codes, Vec::from_iter(code), "{from}");
+        world.no_event();
+    }
+    // Another machine of the provider.
+    let other = "1/203.0.113.77:6000";
+    world.send(other, &bye);
+    world.got_one(other, "200");
+    assert_eq!(world.event(), gone(leg(1), Gone::HungUp));
+}
+
+#[test]
+fn a_call_does_not_go_with_the_port_of_its_line() {
+    let mut world = world(vec![line()]);
+    let ack = talks(&mut world);
+    // The next line has the port now, and another provider.
+    let next = Trunk {
+        id: TrunkId(2),
+        networks: vec!["198.51.100.0/28".parse().unwrap()],
+        ..line()
+    };
+    let site = with(vec![next]);
+    world.act(|sip, now, out| sip.site(now, site, out));
+    world.nothing_went_out();
+    let at = "1/198.51.100.9:5060";
+    world.send(at, &in_call(&ack, "BYE"));
+    world.got_one(at, "481");
+    world.no_event();
+    world.send(PROVIDER, &in_call(&ack, "BYE"));
+    world.nothing_went_out();
+    assert_eq!(dropped(&world, PROVIDER), 1);
+}
+
+#[test]
+fn a_new_site_says_who_is_heard() {
+    let mut world = World::with(with(Vec::new()));
+    let question = &beginnings()[3];
+    world.send(PROVIDER, question);
+    world.nothing_went_out();
+    let site = with(vec![line()]);
+    world.act(|sip, now, out| sip.site(now, site, out));
+    world.send(PROVIDER, question);
+    world.got_one(PROVIDER, "200");
+    let site = with(vec![adapter()]);
+    world.act(|sip, now, out| sip.site(now, site, out));
+    world.send(PROVIDER, question);
+    world.nothing_went_out();
+    assert_eq!(dropped(&world, PROVIDER), 2);
+}
+
+/// Nobody knows what a provider makes of the same call again.
+#[test]
+fn after_a_100_only_a_call_for_help_goes_out_again_on_a_line() {
+    for (leg, called, times) in [(urgent(1), help("000"), 4), (leg(1), mobile(), 0)] {
+        let mut world = world(vec![line()]);
+        call_out(&mut world, leg, 1, called);
+        let invite = world.got_one(PROVIDER, "INVITE");
+        world.send(PROVIDER, &invite.reply("100 Trying", "", ""));
+        assert_eq!(world.tried, [leg]);
+        let expected = each(&TRYING[..times], "INVITE");
+        assert_eq!(world.repeats(100.0, PROVIDER), expected);
+        world.no_event();
+        world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
+        assert!(matches!(world.event(), SignalEvent::Rings { .. }));
+        assert_eq!(world.repeats(30.0, PROVIDER), []);
+    }
 }

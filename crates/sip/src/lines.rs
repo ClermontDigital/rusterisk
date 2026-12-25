@@ -35,13 +35,13 @@ impl Settings {
 }
 
 /// The socket of the line that has this port.
-fn socket(our_port: u16) -> Option<u16> {
+pub fn socket(our_port: u16) -> Option<u16> {
     let mut sockets = limits::TRUNK_PORTS.zip(1..);
     sockets.find_map(|(port, socket)| (port == our_port).then_some(socket))
 }
 
 /// `None` for the socket of desk phones.
-fn port(socket: u16) -> Option<u16> {
+pub fn port(socket: u16) -> Option<u16> {
     let mut sockets = limits::TRUNK_PORTS.zip(1..);
     sockets.find_map(|(port, other)| (other == socket).then_some(port))
 }
