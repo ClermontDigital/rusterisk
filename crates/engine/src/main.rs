@@ -279,9 +279,9 @@ async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Resu
     }
 }
 
-/// Opens the ports, and hears meanwhile whether another engine has the folder. So whoever calls while
-/// the disk does not answer waits in an open port. If it was shut, this machine would say so, and a
-/// phone gives up at once.
+/// Opens the ports, and hears meanwhile whether another engine has the folder. So whoever calls
+/// while the disk does not answer waits in an open port. If it was shut, this machine would say so,
+/// and a phone gives up at once.
 async fn open_meanwhile<T>(
     at_start: &mut AtStart,
     folder: &Path,
