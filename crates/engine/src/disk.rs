@@ -108,10 +108,8 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What the network has said until now, it has said without this. Where the phones were does not
-    /// count any more: one of them can have a new password by now, and then it must not ring.
-    fn comes_late(&self, mut before: Before) {
-        before.places.phones.clear();
+    /// What the network has said until now, it has said without this.
+    fn comes_late(&self, before: Before) {
         let mut state = self.state();
         (state.late, state.wanted.phones) = (Some(before), None);
     }
