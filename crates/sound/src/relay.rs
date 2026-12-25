@@ -145,6 +145,10 @@ impl Sound {
             });
             if let Some(stray) = stray.flatten() {
                 self.tell_of(now.since_start, leg, stray);
+                if stray.is_used {
+                    let address = stray.address;
+                    out.events.push(SoundEvent::Unlisted { leg, address });
+                }
             }
         }
     }

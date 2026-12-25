@@ -113,7 +113,7 @@ struct Named {
     reports: Option<SocketAddr>,
 }
 
-/// An address where a line wants its sound, although it is not in its networks.
+/// An address where a line wants its sound, although it does not count as one of its networks.
 #[derive(Debug, Clone, Copy)]
 pub struct Stray {
     pub address: IpAddr,
@@ -469,9 +469,9 @@ impl Leg {
         let theirs = sdp::read(sdp.as_str()).map_err(Problem::Unusable)?;
         let is_up = self.before.as_ref().is_some_and(Round::is_agreed);
         let is_found = is_up || self.sound.found().is_some();
-        if !self.peer.may_say(theirs.address, is_up, is_found) {
+        if let Err(why) = self.peer.may_say(theirs.address, is_up, is_found) {
             self.stray = theirs.address.map(Stray::unused);
-            return Err(Problem::Unusable(Unusable::Malformed));
+            return Err(Problem::Unusable(why));
         }
         if let Some(round) = &mut self.round {
             round.theirs = Some(theirs);
@@ -521,9 +521,9 @@ impl Leg {
             if !theirs.formats.has_sound() {
                 return Err(Unusable::NoCommonCodec);
             }
-            if !self.peer.may_say(theirs.address, is_up, is_found) {
+            if let Err(why) = self.peer.may_say(theirs.address, is_up, is_found) {
                 self.stray = theirs.address.map(Stray::unused);
-                return Err(Unusable::Malformed);
+                return Err(why);
             }
             Ok(theirs)
         });

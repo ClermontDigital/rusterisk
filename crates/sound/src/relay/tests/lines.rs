@@ -18,35 +18,53 @@ const LINE_AT: &str = "203.0.113.5:9000";
 /// Not in it.
 const ELSEWHERE_IP: &str = "192.0.2.7";
 const ELSEWHERE_AT: &str = "192.0.2.7:9000";
-/// Where we never send anything only because a line says so: this machine, the office, and what is
-/// not on the internet.
-const NEVER: [&str; 19] = [
-    OFFICE,
-    PUBLIC,
+/// Where we never send anything only because a line says so: the office, and other networks that are
+/// not on the internet. It is different if the line has them in its list.
+const INSIDE: [&str; 9] = [
     B_IP,
     // An office can have phones with addresses on the internet.
     "198.51.100.70",
     "10.1.2.3",
+    "::ffff:10.1.2.3",
     "172.16.1.2",
-    "127.0.0.1",
-    "169.254.169.254",
     "100.64.0.1",
     "192.0.0.1",
     "198.18.0.1",
+    "fd00::1",
+];
+/// This machine, and what is no other machine that we could mean. No list helps here.
+const NOBODY: [&str; 10] = [
+    OFFICE,
+    PUBLIC,
+    "127.0.0.1",
+    "169.254.169.254",
     "224.0.0.1",
     "255.255.255.255",
     "::1",
     "fe80::1",
-    "fd00::1",
     "2001::1",
     "2002:cb00:7105::1",
-    "::ffff:10.1.2.3",
 ];
+
+fn never() -> impl Iterator<Item = &'static str> {
+    INSIDE.into_iter().chain(NOBODY)
+}
+
+/// Why this address is of no use where it does not count.
+fn why(address: &str) -> Unusable {
+    match address == ELSEWHERE_IP || INSIDE.contains(&address) {
+        true => Unusable::Unlisted(ip(address).to_canonical()),
+        false => Unusable::Malformed,
+    }
+}
 
 /// A phone that calls a line.
 struct Outside {
     bench: Bench,
     sequence: u16,
+    /// The addresses that count although they are not in the list of the line, as the exchange has
+    /// heard it.
+    unlisted: Vec<IpAddr>,
 }
 
 impl Outside {
@@ -80,14 +98,28 @@ impl Outside {
         let offer = bench.make_offer(B, A);
         bench.join(A, B);
         let sequence = 1000;
-        (Self { bench, sequence }, offer)
+        let call = Self {
+            bench,
+            sequence,
+            unlisted: Vec::new(),
+        };
+        (call, offer)
     }
 
     /// What the line answers can be used, and the exchange hears so.
     fn answers(&mut self, sdp: &str) {
         let (leg, id) = (B, OURS);
         let events = self.bench.order(take_answer(leg, id, sdp));
-        assert_eq!(events, [SoundEvent::Agreed { leg, id }]);
+        assert_eq!(events[0], SoundEvent::Agreed { leg, id });
+        self.hears_of(&events[1..]);
+    }
+
+    fn hears_of(&mut self, unlisted: &[SoundEvent]) {
+        self.unlisted
+            .extend(unlisted.iter().map(|event| match event {
+                SoundEvent::Unlisted { leg: B, address } => *address,
+                other => panic!("{other:?}"),
+            }));
     }
 
     /// What it answers cannot.
@@ -99,7 +131,10 @@ impl Outside {
     /// The line changes something in the middle of the call, in its offer with this number.
     fn changes(&mut self, n: u32, sdp: &str) {
         assert_eq!(self.bench.order(take_offer(B, their(n), sdp)), []);
-        self.bench.ours(B, their(n), Some(A));
+        let mut events = self.bench.order(make(B, their(n), Some(A)));
+        events.retain(|event| !matches!(event, SoundEvent::Direction { .. }));
+        assert!(matches!(events[0], SoundEvent::Ours { leg: B, .. }));
+        self.hears_of(&events[1..]);
     }
 
     /// Where something for the line goes by itself in this time, also reports.
@@ -235,17 +270,17 @@ fn the_place_that_a_line_has_named_takes_over_at_any_time() {
 #[test]
 fn an_address_outside_of_its_networks_gets_no_sound() {
     let (mut call, _) = Outside::begun(false, false, Some(PUBLIC));
-    call.answers_in_vain(&sdp(ELSEWHERE_IP, 9000, "8"), Unusable::Malformed);
+    call.answers_in_vain(&sdp(ELSEWHERE_IP, 9000, "8"), why(ELSEWHERE_IP));
     assert!(!call.is_heard(ELSEWHERE_AT));
     call.answers(&sdp(LINE_IP, 9000, "8"));
     call.bench.make_answer(A, B);
 
     // It cannot move there later either. Both hear each other as before.
-    let others = NEVER.into_iter().chain([ELSEWHERE_IP, "sound.example"]);
+    let others = never().chain([ELSEWHERE_IP, "sound.example"]);
     for (n, address) in (0..).zip(others) {
         let offer = take_offer(B, their(n), &sdp(address, 9000, "8"));
         let events = call.bench.order(offer);
-        assert_eq!(events, unusable(B, their(n), Unusable::Malformed));
+        assert_eq!(events, unusable(B, their(n), why(address)));
         // The exchange can have asked for our answer before it heard so.
         let asks = make(B, their(n), Some(A));
         assert_eq!(call.bench.order(asks), [], "{address}");
@@ -328,9 +363,9 @@ fn no_list_brings_the_sound_of_a_line_to_this_machine_or_to_nobody() {
 #[test]
 fn an_answer_that_names_no_place_for_sound_is_of_no_use() {
     for is_emergency in [false, true] {
-        for address in NEVER.into_iter().chain(["0.0.0.0", "sound.example"]) {
+        for address in never().chain(["0.0.0.0", "sound.example"]) {
             let (mut call, _) = Outside::begun(is_emergency, false, Some(PUBLIC));
-            call.answers_in_vain(&sdp(address, 9000, "8"), Unusable::Malformed);
+            call.answers_in_vain(&sdp(address, 9000, "8"), why(address));
             assert_eq!(call.to(), None, "{address}");
             if let Ok(address) = address.parse() {
                 let there = SocketAddr::new(address, 9000).to_string();
@@ -355,7 +390,7 @@ fn in_a_call_for_help_a_line_that_is_heard_already_can_name_any_address() {
             assert!(call.is_heard(LINE_AT));
             let answer = sdp(address, 9002, "8");
             if !is_emergency {
-                call.answers_in_vain(&answer, Unusable::Malformed);
+                call.answers_in_vain(&answer, why(address));
                 assert_eq!(call.to(), None);
                 continue;
             }
@@ -383,7 +418,7 @@ fn in_a_call_for_help_a_line_that_is_heard_already_can_name_any_address() {
 #[test]
 fn a_line_that_moves_to_such_an_address_gets_no_sound_there() {
     let mut call = Outside::new(true, LINE_IP);
-    for (n, address) in (0..).zip(NEVER) {
+    for (n, address) in (0..).zip(never()) {
         call.changes(n, &sdp(address, 9000, "8"));
         assert_eq!(call.to().as_deref(), Some(LINE_AT), "{address}");
         let there = SocketAddr::new(ip(address), 9000).to_string();
@@ -442,7 +477,7 @@ fn the_log_names_an_address_that_is_not_in_the_networks_of_a_line() {
     };
     let lines = log_of(|| {
         let (mut call, _) = Outside::begun(false, false, Some(PUBLIC));
-        call.answers_in_vain(&sdp(ELSEWHERE_IP, 9000, "8"), Unusable::Malformed);
+        call.answers_in_vain(&sdp(ELSEWHERE_IP, 9000, "8"), why(ELSEWHERE_IP));
     });
     is_named(lines, ELSEWHERE_IP, false);
     let lines = log_of(|| {
@@ -460,6 +495,23 @@ fn the_log_names_an_address_that_is_not_in_the_networks_of_a_line() {
         call.bench.ours(A, their(1), Some(B));
     });
     assert_eq!(lines, [""; 0]);
+}
+
+/// The exchange can tell somebody as well. In every other call it hears of the address because the
+/// line is of no use with it.
+#[test]
+fn the_exchange_hears_of_an_address_that_only_a_call_for_help_can_use() {
+    let mut call = Outside::new(true, ELSEWHERE_IP);
+    assert_eq!(call.unlisted, [ip(ELSEWHERE_IP)]);
+    // The line answers again, with the same.
+    call.answers(&sdp(ELSEWHERE_IP, 9000, "8 101"));
+    assert_eq!(call.unlisted.len(), 1);
+    // Later it moves. Of these, the last one counts, and nothing is wrong with the first one.
+    let places = [LINE_IP, "10.1.2.3", "0.0.0.0", "192.0.2.8"];
+    for (n, address) in (0..).zip(places) {
+        call.changes(n, &sdp(address, 9000, "8"));
+    }
+    assert_eq!(call.unlisted, [ELSEWHERE_IP, "192.0.2.8"].map(ip));
 }
 
 /// A line can say so again and again, and that must not push out what else is in the log.
@@ -524,7 +576,7 @@ fn our_offer_to_a_line_stays_open_until_an_answer_can_be_used() {
     let useless = [
         (sdp(LINE_IP, 9000, "18"), codec),
         (sdp(LINE_IP, 0, "8"), codec),
-        (sdp("10.1.2.3", 9000, "8"), malformed),
+        (sdp("10.1.2.3", 9000, "8"), why("10.1.2.3")),
         ("hello".to_owned(), malformed),
     ];
     for is_emergency in [false, true] {
