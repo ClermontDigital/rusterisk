@@ -4,7 +4,7 @@ use ::types::OfficeId;
 use link::Broken;
 use sqlx::{Row, SqliteConnection};
 
-use super::{DbError, problem, text};
+use super::{Db, DbError, problem, text};
 use crate::types::{AreaCode, DisplayName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +13,13 @@ pub struct Office {
     pub name: DisplayName,
     /// `None` if nobody has said it yet.
     pub area_code: Option<AreaCode>,
+}
+
+impl Db {
+    /// Those that are valid, in the order in which they were added.
+    pub async fn offices(&self) -> Result<Vec<Office>, DbError> {
+        read_offices(&mut *self.pool.acquire().await?, &mut Vec::new()).await
+    }
 }
 
 /// Those that are valid. The others go to `unusable`.
