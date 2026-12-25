@@ -1215,7 +1215,7 @@ Mail also needs `RUSTERISK_URL`, for its links. `mail` in the status is `failing
 **Planned.** These rules hold for whatever installs, updates or restores:
 
 - **Data has one place.** It is one file system, with nothing mounted below it. Before an update of the server its database is copied to a folder that no container sees. Once the pages have been open, going back is a restore, see "After a restore". The engine's data never goes back.
-- **An older engine reads what a newer one wrote,** because it may have to go on where that one stopped. The one exception is `devices.json`.
+- **An older engine reads what a newer one wrote,** because it may have to go on where that one stopped. The two exceptions are `devices.json` and `emergency.json`.
 - **A stop at any moment** leaves what was there before, or what was going to be there. Tests stop each script after every step.
 - **Whatever starts a container takes the lock of the scripts first,** on the folder `/etc/rusterisk`. What starts by itself waits for it.
 - **An update of the server or of `web` touches no call and no desk phone.** One of the engine ends calls, and one of `phones` closes the connections of desk phones, so without a person nothing replaces these two. That person then calls one phone from another. If they do not hear each other, the old one comes back, but never during a call to 000.
