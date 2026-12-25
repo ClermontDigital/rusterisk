@@ -139,6 +139,13 @@ struct Patience {
     longest_end: Duration,
 }
 
+/// What an engine says that someone has built by hand with the feature `faults`.
+const IS_FOR_TESTS: Option<&str> = if cfg!(feature = "faults") {
+    Some("This engine is built for tests. Whoever dials some numbers breaks it: not for an office")
+} else {
+    None
+};
+
 /// Docker waits for 10 seconds and then kills it.
 const PATIENCE: Patience = Patience {
     look_every: LOOK_EVERY,
@@ -177,7 +184,7 @@ fn run(log: &Log) -> Result<(), EngineError> {
         .with(lines.with_writer(Lines(log.clone())))
         .with(settings.log.clone())
         .init();
-    if let Some(warning) = settings.warning() {
+    for warning in warnings(&settings) {
         warn!("{warning}");
     }
     // Before anything else, so that a signal that comes during the start is not lost. This thread
@@ -197,6 +204,12 @@ fn run(log: &Log) -> Result<(), EngineError> {
     let work = engine.start(threads, runtime, GOODBYE)?;
     info!("ready for calls");
     listener.block_on(work.watch(asked, PATIENCE))
+}
+
+/// For the log and for the status.
+fn warnings(settings: &Settings) -> impl Iterator<Item = Box<str>> {
+    let about_settings = settings.warning();
+    about_settings.into_iter().chain(IS_FOR_TESTS.map(Box::from))
 }
 
 fn new_runtime() -> Result<Runtime, StartError> {
@@ -409,9 +422,7 @@ impl Engine<Exchange, Sip, Sound> {
                 path: settings.socket.clone(),
                 user: server,
                 site: found.site,
-                settings: settings
-                    .warning()
-                    .into_iter()
+                settings: warnings(settings)
                     .chain(about_networks.map(Box::from))
                     .collect(),
                 is_shut,
