@@ -21,7 +21,7 @@ if test "$how" = restore && ! ours; then
   test -s "$copies/before.db"; test -s "$copies/image"
   if grep -qxFf "$copies/image" .env; then next='Nothing was changed. The update never started its server, so there is nothing to put back: .env names the old image, and the data is as it was. If the server is only stopped: docker compose restart --no-deps -t 30 server'; false; fi
   next='Nothing was changed.'; when=$(date -r "$copies/before.db"); flock -u 9          # not while a person is asked: a question that somebody has forgotten holds up nobody
-  began=$SECONDS; read -t 300 -rp "This puts back the data of $when, from before the last update. What people did since then is set aside. Type yes: " answer || { test $((SECONDS - began)) -lt 300 || next='Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'; false; }; test "$answer" = yes
+  began=$SECONDS; read -t 300 -rp "This puts back the data of $when, from before the last update. What people did since then is set aside. Type yes: " answer || { test ! -t 0 || echo >&2; test $((SECONDS - began)) -lt 300 || next='Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'; false; }; test "$answer" = yes
   lock; next='Nothing was changed. The trial or the copy from before the update is not as it was at the question. Begin again, so that the question says what is so now.'; ! ours || false; test -s "$copies/before.db"; test -s "$copies/image"; test "$(date -r "$copies/before.db")" = "$when"; ! grep -qxFf "$copies/image" .env || false
   next=$again
   docker compose rm -sf server

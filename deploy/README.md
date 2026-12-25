@@ -60,9 +60,10 @@ So the compose file is the same on every machine, and a new one takes its place 
     deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
     deploy/try.sh breaks replace 1/2    the same for the rules of one file, and for a share of them
 
-`try.sh` needs bash, and ruby and jq for the compose file. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and
-`sleep` in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
-written. It stops each script after every line as a power cut would, lets each command fail, stops
+`try.sh` needs bash and ruby, and jq for the compose file. Ruby reads that file, and it gives a script a terminal of
+its own, so that a question stands on a screen. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and `sleep`
+in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is written.
+It stops each script after every line as a power cut would, lets each command fail, stops
 it by hand at every `sync`, and then goes the way that the script names. A line that begins with
 `WRONG` means that this way did not lead to a good end.
 
