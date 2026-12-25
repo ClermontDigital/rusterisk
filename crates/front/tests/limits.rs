@@ -638,6 +638,9 @@ fn what_the_front_has_ended_does_not_live_on_in_the_kernel() {
             }
             drop(behind);
             if role == "web" {
+                // The answer goes on first. If the end of the browser were there before it, the
+                // front would drop the answer, and nothing of this connection would wait.
+                thread::sleep(Duration::from_millis(2));
                 tried.end();
             }
             // It stays as it is until the test is over, and nothing is ever read.
