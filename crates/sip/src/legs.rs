@@ -81,6 +81,11 @@ impl Legs {
         self.known.has(address)
     }
 
+    /// The addresses at which no open leg ends any more since this was last asked.
+    pub fn gone(&mut self) -> BTreeSet<IpAddr> {
+        self.known.gone()
+    }
+
     /// Its timer goes with it, so it cannot fire again and again.
     pub fn take(&mut self, id: LegId) -> Option<Leg> {
         let leg = self.legs.remove(&id)?;
