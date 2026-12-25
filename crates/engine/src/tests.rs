@@ -135,6 +135,10 @@ impl Signalling for StandIn {
         Vec::new()
     }
 
+    fn strangers_may_call_anyway(&self) -> bool {
+        false
+    }
+
     fn legs(&self) -> usize {
         0
     }
@@ -235,7 +239,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             settings: Vec::new(),
             is_shut: false,
             is_hidden: false,
-            without_sign_in: Vec::new(),
+            local: Vec::new(),
         },
         before: Before::default(),
         early: Vec::new(),
