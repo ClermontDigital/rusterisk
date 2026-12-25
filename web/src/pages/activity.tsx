@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
-import { type AuditEntry, type AuditPage, api } from "../api.ts";
+import { type AuditEntry, type AuditPage, api, type Only } from "../api.ts";
 import { describe, timeOf } from "../audit.ts";
 import { clockTime, dateAndTime, day, startOfDay } from "../time.ts";
 import { Button, FormError, LoadState } from "../ui/form.tsx";
@@ -8,20 +8,8 @@ import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
 import { PageTitle } from "../ui/navigation.tsx";
 
-const newest = (background: boolean, signal: AbortSignal) => api.audit(null, background, signal);
-
 export function ActivityPage() {
-  const [older, setOlder] = useState<AuditPage[]>([]);
-  // With older entries below, newer ones on top would leave a gap between the two.
-  const loaded = useLoad(newest, older.length === 0);
-  const { data } = loaded;
-
-  const entries = [data, ...older].flatMap((page) => page?.entries ?? []);
-  const hasMore = (older.at(-1) ?? data)?.more ?? false;
-  const loadOlder = useAction(async () => {
-    const page = await api.audit(entries.at(-1)?.id ?? null);
-    setOlder((older) => [...older, page]);
-  });
+  const [only, setOnly] = useState<Only>(null);
   return (
     <>
       <PageTitle title="Activity" />
@@ -47,8 +35,46 @@ export function ActivityPage() {
           the last one of each phone.
         </p>
       </details>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={only !== null}
+          onChange={(event) => setOnly(event.target.checked ? "emergencies" : null)}
+        />
+        Show only calls to emergency numbers
+      </label>
+      {/* Each begins anew, so that nothing of the other is taken for a part of it. */}
+      <Entries key={only} only={only} />
+    </>
+  );
+}
+
+function Entries({ only }: { only: Only }) {
+  const [older, setOlder] = useState<AuditPage[]>([]);
+  const newest = useCallback(
+    (background: boolean, signal: AbortSignal) => api.audit(only, null, background, signal),
+    [only],
+  );
+  // With older entries below, newer ones on top would leave a gap between the two.
+  const loaded = useLoad(newest, older.length === 0);
+  const { data } = loaded;
+
+  const entries = [data, ...older].flatMap((page) => page?.entries ?? []);
+  const hasMore = (older.at(-1) ?? data)?.more ?? false;
+  const loadOlder = useAction(async () => {
+    const page = await api.audit(only, entries.at(-1)?.id ?? null);
+    setOlder((older) => [...older, page]);
+  });
+  return (
+    <>
       <LoadState loaded={loaded} />
-      {data !== null && entries.length === 0 && <p>Nothing has happened yet.</p>}
+      {data !== null && entries.length === 0 && (
+        <p>
+          {only === null
+            ? "Nothing has happened yet."
+            : "There is no entry about a call to an emergency number."}
+        </p>
+      )}
       {byDay(entries).map(({ name, entries }) => (
         <section key={name} className="day">
           <h2>{name}</h2>

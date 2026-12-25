@@ -214,6 +214,9 @@ export interface AuditEntry {
   call?: EmergencyCall | null;
 }
 
+/** Which entries of the record: these, or all. */
+export type Only = "emergencies" | null;
+
 export interface AuditPage {
   entries: AuditEntry[];
   more: boolean;
@@ -530,11 +533,14 @@ export const api = {
   deleteMessage: (number: string, id: string) =>
     request<void>("DELETE", `voicemail/${seg(id)}`, { shownBy: voicemailOf(number) }),
 
-  audit: (before: number | null, background = false, signal?: AbortSignal) =>
-    request<AuditPage>("GET", before === null ? "audit" : `audit?before=${before}`, {
-      background,
-      signal,
-    }),
+  /** The newest entries, or the newest of those before one. */
+  audit: (only: Only, before: number | null, background = false, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (only !== null) query.set("only", only);
+    if (before !== null) query.set("before", String(before));
+    const path = String(query) === "" ? "audit" : `audit?${query}`;
+    return request<AuditPage>("GET", path, { background, signal });
+  },
 
   accounts: (background: boolean, signal?: AbortSignal) =>
     request<Account[]>("GET", "accounts", { background, signal }),

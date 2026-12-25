@@ -704,6 +704,69 @@ test("a call from before midnight is under its own day, and each day is there on
   assert.equal(new Set(headings).size, 3, headings.join());
 });
 
+test("the page Activity can show only the calls to emergency numbers", async () => {
+  const isCall = (id: number) => [5, 3, 2].includes(id);
+  const entry = (id: number): AuditEntry => ({
+    id,
+    at: "2026-01-31T09:30:00Z",
+    refused: false,
+    action: isCall(id) ? "emergency_call_failed" : "delete_extension",
+    who: isCall(id) ? { kind: "device", name: "d1" } : { kind: "account", name: "anna" },
+    address: null,
+    extension: String(100 + id),
+    device: isCall(id) ? "d1" : null,
+    account: null,
+    number: isCall(id) ? "000" : null,
+    call: null,
+  });
+  const asked: string[] = [];
+  const filtered = held(() => null);
+  const page = open(
+    "/activity",
+    server({
+      "GET audit": async (_body, _headers, query) => {
+        asked.push(String(query));
+        const isOnly = query?.get("only") === "emergencies";
+        if (isOnly) await filtered.answer({}, {});
+        const before = Number(query?.get("before") ?? 7);
+        const all = [6, 5, 4, 3, 2, 1].filter((id) => id < before && (!isOnly || isCall(id)));
+        return { entries: all.slice(0, 2).map(entry), more: all.length > 2 };
+      },
+    }),
+  );
+  /** The extensions that are named, in this order. */
+  const shown = () =>
+    [...document.querySelectorAll(".activity li")]
+      .map((li) => /xtension (\d+)/.exec(words(li))?.[1])
+      .join();
+  await until("the newest", () => shown() === "106,105");
+  await page.click("Show older activity");
+  await until("older ones", () => shown() === "106,105,104,103");
+
+  const only = page.field("Show only calls to emergency numbers");
+  only.click();
+  await until("nothing is left of what else has happened", () => shown() === "");
+  assert.ok(!page.says("There is no entry"), "that is not known yet");
+  filtered.release();
+  await until("the newest calls", () => shown() === "105,103");
+  await page.click("Show older activity");
+  await until("older calls", () => shown() === "105,103,102");
+  assert.ok(!page.has("Show older activity"));
+  only.click();
+  await until("everything again", () => shown() === "106,105");
+  const calls = ["only=emergencies", "only=emergencies&before=3"];
+  assert.deepEqual(asked, ["", "before=5", ...calls, ""]);
+});
+
+test("without an entry, the page Activity does not say that nobody called", async () => {
+  const page = open("/activity", server({}));
+  await page.sees("Nothing has happened yet.");
+  page.field("Show only calls to emergency numbers").click();
+  await page.sees("There is no entry about a call to an emergency number.");
+  assert.ok(!page.says("Nothing has happened yet."));
+  assert.ok(page.says("so a missing entry does not prove that nobody called."));
+});
+
 test("the page says that a call can be missing in the record", async () => {
   const page = open("/activity", server({}));
   await page.sees("so a missing entry does not prove that nobody called.");
