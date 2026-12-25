@@ -9,7 +9,9 @@
 #
 # The first four parts run on a compose file of their own, compose.yaml in this folder. The part
 # "compose" runs on the compose file of an installation, deploy/compose.yaml, as it is. For
-# one look it puts a small network of its own beside the machine, and takes it away again.
+# one look it puts a small network of its own beside the machine, and takes it away again. After
+# a run that was killed in the middle of that look, a person takes it away:
+#   ip link del rusterisk-out0; ip netns del rusterisk-outside
 #
 # It says WRONG if a script does not do what it says, or if the way that it names does not lead to
 # a good end. A line that begins with "Docker:" says what the real docker did at a place where the
@@ -2036,6 +2038,8 @@ if [ "$part" = compose ]; then
     want 'and the machine outside still answers the server' "$(out server)" answer
   fi
   outside_away
+  want 'at the end of the look the network beside the machine is gone, and its cable' \
+    "$(ip netns list 2>&1 | grep -c '^rusterisk-outside') $(ip link show rusterisk-out0 2>&1 | grep -c '^[0-9]*: rusterisk-out0')" '0 0'
   trap - EXIT INT TERM HUP
   section 'A folder or a file that is missing'
   docker compose rm -sf server > /dev/null 2>&1
