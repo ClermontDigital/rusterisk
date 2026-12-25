@@ -230,18 +230,24 @@ fn an_address_outside_of_its_networks_gets_no_sound() {
     call.answers(&sdp(LINE_IP, 9000, "8"));
     call.bench.make_answer(A, B);
 
-    // If it moves there later, the sound goes to where it was, until some comes from another place
-    // that counts.
-    call.changes(0, &sdp(ELSEWHERE_IP, 9000, "8"));
-    let heard = call.bench.listen(SECOND);
-    assert!(!heard.is_empty() && heard.iter().all(|it| it.to == LINE_AT));
-    assert_eq!(call.to().unwrap(), LINE_AT);
-    assert!(!call.is_heard(ELSEWHERE_AT));
-    assert!(call.is_heard(LINE_AT));
-    assert_eq!(call.to().unwrap(), LINE_AT);
-    let other = "203.0.113.6:9002";
-    assert!(call.is_heard(other));
-    assert_eq!(call.to().unwrap(), other);
+    // It cannot move there later either. Both hear each other as before.
+    let others = NEVER.into_iter().chain([ELSEWHERE_IP, "sound.example"]);
+    for (n, address) in (0..).zip(others) {
+        let offer = take_offer(B, their(n), &sdp(address, 9000, "8"));
+        let events = call.bench.order(offer);
+        assert_eq!(events, unusable(B, their(n), Unusable::Malformed));
+        // The exchange can have asked for our answer before it heard so.
+        let asks = make(B, their(n), Some(A));
+        assert_eq!(call.bench.order(asks), [], "{address}");
+        assert_eq!(call.to().unwrap(), LINE_AT, "{address}");
+        assert!(call.is_heard(LINE_AT), "{address}");
+        assert!(!call.is_heard(ELSEWHERE_AT), "{address}");
+    }
+    // This is only a hold.
+    for (n, address, expected) in [(90, "0.0.0.0", None), (91, LINE_IP, Some(LINE_AT))] {
+        call.changes(n, &sdp(address, 9000, "8"));
+        assert_eq!(call.to().as_deref(), expected);
+    }
 }
 
 #[test]
