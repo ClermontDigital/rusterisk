@@ -19,11 +19,16 @@ use axum::{
 };
 use link::Broken;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tracing::{error, warn};
 
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
-use crate::{db::DbError, mail::MailTrouble, signin::passwords::HashError, types::Invalid};
+use crate::{
+    db::{DbError, Taken, Use, User, Why},
+    mail::MailTrouble,
+    signin::passwords::HashError,
+    types::Invalid,
+};
 
 /// Every page says this first, also one that is not from `web/`, where `index.html` has it.
 pub const FIRST_WORDS: &str = "The office's desk phones cannot call emergency services. In an \
@@ -95,6 +100,32 @@ impl ApiError {
         "extension_exists",
         "There already is an extension with this number.",
     );
+    /// Colleagues dial groups and extensions in the same way.
+    pub const NUMBER_EXISTS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "number_exists",
+        "There already is a group with this number.",
+    );
+    pub const NAME_EXISTS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "name_exists",
+        "There already is a group with this name.",
+    );
+    pub const INVALID_MEMBER: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_member",
+        "Each member of a group is the number of an extension.",
+    );
+    pub const INVALID_TARGET: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_target",
+        "A call that nobody takes can go to an extension or to a group that exists, or it ends.",
+    );
+    pub const IN_USE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "in_use",
+        "Something else still needs this. Change that first.",
+    );
     pub const TOO_MANY_DEVICES: Self = Self::new(
         StatusCode::CONFLICT,
         "too_many_devices",
@@ -103,7 +134,7 @@ impl ApiError {
     pub const SITE_FULL: Self = Self::new(
         StatusCode::CONFLICT,
         "site_full",
-        "This site has as many extensions or phones as it can have. Remove one first.",
+        "This site has as many extensions, phones or groups as it can have. Remove one first.",
     );
     pub const BREAKS_RULE: Self = Self::new(
         StatusCode::CONFLICT,
@@ -375,6 +406,12 @@ impl From<DbError> for ApiError {
         match error {
             DbError::NotFound => Self::NOT_FOUND,
             DbError::TooManyDevices => Self::TOO_MANY_DEVICES,
+            DbError::Taken(Taken::Name) => Self::NAME_EXISTS,
+            DbError::Taken(Taken::ByGroup) => Self::NUMBER_EXISTS,
+            DbError::Taken(Taken::ByExtension) => Self::EXTENSION_EXISTS,
+            DbError::NoSuchMember(_) => Self::INVALID_MEMBER,
+            DbError::NoSuchTarget => Self::INVALID_TARGET,
+            DbError::InUse(_) => Self::IN_USE,
             DbError::LastAccount => Self::LAST_ACCOUNT,
             DbError::NotLetIn => Self::UNAUTHORIZED,
             DbError::InvalidLink => Self::INVALID_LINK,
@@ -445,6 +482,16 @@ impl Detailed {
         Self::from(ApiError::from(invalid)).with("field", field)
     }
 
+    /// There is no extension with the number at this place, counted from 0.
+    pub fn no_such_member(at: u32) -> Self {
+        let error = Self::from(ApiError::INVALID_MEMBER);
+        error.with("field", "members").with("at", at)
+    }
+
+    pub fn no_such_target() -> Self {
+        Self::from(ApiError::INVALID_TARGET).with("field", "then")
+    }
+
     fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
         self.details.insert(name.into(), value.into());
         self
@@ -469,9 +516,36 @@ impl From<DbError> for Detailed {
             })
             .with("row", &*row)
             .with("rule", &*rule),
+            DbError::Taken(taken) => {
+                let field = match taken {
+                    Taken::Name => "name",
+                    Taken::ByGroup | Taken::ByExtension => "number",
+                };
+                Self::from(ApiError::from(DbError::Taken(taken))).with("field", field)
+            }
+            DbError::NoSuchMember(at) => Self::no_such_member(at),
+            DbError::NoSuchTarget => Self::no_such_target(),
+            DbError::InUse(uses) => {
+                let by: Vec<_> = uses.by.iter().map(in_use_by).collect();
+                Self::from(ApiError::IN_USE)
+                    .with("used_by", by)
+                    .with("more", uses.more)
+            }
             error => ApiError::from(error).into(),
         }
     }
+}
+
+fn in_use_by(used: &Use) -> Value {
+    let (kind, id) = match &used.user {
+        User::Extension(number) => ("extension", json!(number)),
+        User::Group(id) => ("group", json!(id)),
+    };
+    let why = match used.why {
+        Why::Member => "member",
+        Why::Then => "then",
+    };
+    json!({ "kind": kind, "id": id, "name": used.name, "why": why })
 }
 
 impl IntoResponse for Detailed {

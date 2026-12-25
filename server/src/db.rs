@@ -26,7 +26,8 @@ use crate::{
     site,
     types::{
         DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionId, ExtensionNumber, KeyHash,
-        Platform, PushTarget, SecretHash, SipDigest, kind_name, kind_named, new_extension_id,
+        Platform, PushTarget, RingSeconds, SecretHash, SipDigest, kind_name, kind_named,
+        new_extension_id,
     },
 };
 
@@ -34,6 +35,7 @@ mod accounts;
 mod audit;
 mod changes;
 mod files;
+mod groups;
 mod journal;
 mod mail;
 mod offices;
@@ -50,6 +52,7 @@ pub use self::{
     audit::{AuditEntry, Caller, Counted, Only, Refusal, Who},
     changes::{Change, Changed, Field, Saved},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
+    groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
     journal::{JournalEntry, Seen},
     mail::{Claim, DueMail, DueNotice, Patience},
     offices::Office,
@@ -63,6 +66,7 @@ pub use self::{
 };
 use self::{
     audit::{Action, Keep},
+    groups::{no_group_has, nobody_uses_extension, read_groups, seconds_from, then_from},
     offices::read_offices,
 };
 
@@ -93,6 +97,17 @@ pub enum DbError {
     NotFound,
     #[error("already exists")]
     AlreadyExists,
+    /// Something else has this name or this number.
+    #[error("already taken: {0:?}")]
+    Taken(Taken),
+    /// There is no extension with the number at this place, counted from 0.
+    #[error("member {0} of the group does not exist")]
+    NoSuchMember(u32),
+    #[error("what a call goes to does not exist")]
+    NoSuchTarget,
+    /// It cannot go before something else is changed.
+    #[error("still in use: {0:?}")]
+    InUse(Uses),
     #[error("the extension has as many devices as it can have")]
     TooManyDevices,
     #[error("this is the last account that can sign in")]
@@ -187,6 +202,10 @@ pub struct Extension {
     pub takes_messages: bool,
     /// There is hardly any room left for new messages.
     pub nearly_full: bool,
+    /// How long the phones ring.
+    pub seconds: RingSeconds,
+    /// Where a call goes that nobody has taken by then. `None`: it ends.
+    pub then: Option<Then>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +228,7 @@ pub struct Device {
 pub struct Stored {
     pub offices: Vec<Office>,
     pub extensions: Vec<Extension>,
+    pub groups: Vec<Group>,
     /// Whether there are any phones at all, valid or not.
     pub has_phones: bool,
     /// What was left out or replaced.
@@ -220,17 +240,17 @@ pub struct Stored {
 /// A change to what the engine is told.
 struct SiteChange {
     tx: Transaction<'static, Sqlite>,
-    /// What was broken before. It is no reason to refuse this change, which may repair it, or
-    /// remove a stolen phone.
+    /// What was broken before, with IDs. It is no reason to refuse this change, which may repair
+    /// it, or remove a stolen phone.
     before: Vec<Broken>,
 }
 
 impl SiteChange {
     /// Whether it breaks a rule that nothing broke before.
     async fn check(&mut self) -> Result<(), DbError> {
-        let after = site::broken(read_site(&mut self.tx).await?);
+        let (after, names) = site::broken(read_site(&mut self.tx).await?);
         let new = after.into_iter().find(|row| !self.before.contains(row));
-        new.map_or(Ok(()), |new| Err(DbError::BreaksRule(new)))
+        new.map_or(Ok(()), |new| Err(DbError::BreaksRule(names.name(new))))
     }
 
     async fn commit(mut self) -> Result<(), DbError> {
@@ -399,7 +419,7 @@ impl Db {
 
     async fn begin_site_change(&self, by: &Caller) -> Result<SiteChange, DbError> {
         let mut tx = self.begin_for(by).await?;
-        let before = site::broken(read_site(&mut tx).await?);
+        let (before, _) = site::broken(read_site(&mut tx).await?);
         Ok(SiteChange { tx, before })
     }
 
@@ -414,6 +434,7 @@ impl Db {
         let id = new_extension_id().to_string();
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
+        no_group_has(tx, number, None).await?;
         sqlx::query(
             "INSERT INTO extensions (id, number, name, voicemail, created_at) \
              VALUES (?, ?, ?, 1, ?)",
@@ -467,6 +488,7 @@ impl Db {
     ) -> Result<(), DbError> {
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
+        nobody_uses_extension(tx, number).await?;
         voicemail::erase_mailbox_of(tx, number).await?;
         let result = sqlx::query("DELETE FROM extensions WHERE number = ?")
             .bind(number.as_str())
@@ -691,7 +713,8 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     let mut stored = Stored::default();
     stored.offices = read_offices(connection, &mut stored.unusable).await?;
     let rows = sqlx::query(
-        "SELECT e.id, e.number, e.name AS display_name, e.voicemail, \
+        "SELECT e.id, e.number, e.name AS display_name, e.voicemail, e.seconds, \
+                e.then_extension, e.then_group, \
                 (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
                  AND v.heard = 0 AND v.wanted IS NULL) AS new_messages, \
                 d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at, \
@@ -721,6 +744,7 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
         }
     }
     stored.extensions.extend(current.and_then(|(_, e)| e));
+    stored.groups = read_groups(connection, &mut stored.problems).await?;
     Ok(stored)
 }
 
@@ -804,8 +828,11 @@ fn extension_from(
         }
     };
     let new_messages: i64 = row.try_get("new_messages")?;
+    let whose = || format!("extension {number}");
     Ok(Some(Extension {
         id,
+        seconds: seconds_from(row, whose, problems)?,
+        then: then_from(row, whose, problems)?,
         number,
         name,
         devices: Vec::new(),
@@ -1659,6 +1686,6 @@ mod tests {
         db.delete_device(&by, &stolen.username).await.unwrap();
         // And it can be repaired.
         db.delete_device(&by, &bad).await.unwrap();
-        assert!(site::broken(db.stored().await.unwrap()).is_empty());
+        assert_eq!(site::broken(db.stored().await.unwrap()).0, []);
     }
 }

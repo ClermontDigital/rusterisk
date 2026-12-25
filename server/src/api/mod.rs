@@ -10,6 +10,7 @@ mod credentials;
 mod device;
 pub mod door;
 mod error;
+mod groups;
 pub mod limit;
 mod offices;
 mod session;
@@ -31,7 +32,7 @@ use axum::{
     http::{Method, StatusCode},
     middleware::{from_fn_with_state, map_response},
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use tokio::sync::Semaphore;
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 use tracing::{error, warn};
@@ -290,6 +291,16 @@ fn routes() -> Routes {
             device::call_state,
         )
         .add(Device, Method::DELETE, "/api/v1/device", device::sign_out)
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/extensions/{number}/unanswered",
+            groups::change_unanswered,
+        )
+        .add(Admin, Method::GET, "/api/v1/groups", groups::list)
+        .add(Admin, Method::POST, "/api/v1/groups", groups::create)
+        .add(Admin, Method::PATCH, "/api/v1/groups/{id}", groups::change)
+        .add(Admin, Method::DELETE, "/api/v1/groups/{id}", groups::delete)
         .add(Admin, Method::GET, "/api/v1/offices", offices::list)
         .add(
             Confirmed,
@@ -342,6 +353,7 @@ fn routes() -> Routes {
         .add(Anyone, Method::GET, "/", web::page)
         .add(Anyone, Method::GET, "/setup", web::page)
         .add(Anyone, Method::GET, "/extensions/{number}", web::page)
+        .add(Anyone, Method::GET, "/groups", web::page)
         .add(Anyone, Method::GET, "/activity", web::page)
         .add(Anyone, Method::GET, "/account", web::page)
         .add(Anyone, Method::GET, "/pair", web::page)
@@ -475,14 +487,19 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
                 "invalid_json",
                 "The body is not valid JSON.",
             )),
-            Err(JsonRejection::JsonDataError(_)) => Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_body",
-                "The body is missing a field, or a field has the wrong type.",
-            )),
+            Err(JsonRejection::JsonDataError(_)) => Err(ApiError::INVALID_FIELDS),
             Err(other) => Err(ApiError::from_status(other.status())),
         }
     }
+}
+
+/// For a field that can be `null`, which is something else than one that is not there.
+fn even_null<'de, D, T>(from: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(from).map(Some)
 }
 
 /// Runs a change to its end even if the caller hangs up. Otherwise the database could be changed
