@@ -1,0 +1,32 @@
+# Needs a nightly compiler and cargo-fuzz:
+# cargo +nightly fuzz run --fuzz-dir crates/front/fuzz certificates
+[package]
+name = "front-fuzz"
+description = "Looks for bytes in a file of certificates that crates/front cannot take"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a part of the workspace above it.
+[workspace]
+
+[dependencies]
+front = { path = "..", features = ["fuzz"] }
+libfuzzer-sys = "0.4"
+# Makes the files that are right, so that no key is ever kept in a file.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+
+[[bin]]
+name = "certificates"
+path = "fuzz_targets/certificates.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+overflow-checks = true
