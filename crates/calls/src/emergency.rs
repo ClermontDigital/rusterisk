@@ -688,7 +688,10 @@ impl Help {
         let is_other = |line: &Line| office.is_some_and(|office| office != line.office);
         let mut lines = self.lines.clone();
         lines.retain(|_| self.listener.has_place);
-        lines.sort_by_key(|line| (line.room != Room::Free, is_other(line), !line.has_route));
+        lines.sort_by_key(|line| {
+            let is_full = line.room != Room::Free;
+            (is_full, is_other(line), !line.has_route, line.is_silent)
+        });
         lines.into_iter().take(LINES_AT_ONCE).map(|line| line.trunk)
     }
 

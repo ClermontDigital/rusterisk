@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     mem,
+    net::IpAddr,
     time::Duration,
 };
 
@@ -47,6 +48,8 @@ pub struct OnLine {
     pub minutes: u32,
     /// The last numbers that somebody has called there and that are none of the site.
     pub unknown: Vec<Dialled>,
+    /// The last addresses where the line wants its sound and that are in none of its networks.
+    pub unlisted: Vec<IpAddr>,
 }
 
 #[derive(Debug, Default)]

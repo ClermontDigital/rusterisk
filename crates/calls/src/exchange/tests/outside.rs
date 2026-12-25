@@ -85,6 +85,58 @@ impl Bench {
     }
 }
 
+/// An answer says what the provider lacks in the site. A call that nobody has proved does not,
+/// because anybody could fill the list with that.
+#[test]
+fn addresses_that_the_site_lacks_are_named() {
+    let last = |n: u8| IpAddr::from([198, 51, 100, n]);
+    let mut bench = Bench::outside(site_to(anna()));
+    let unlisted = |bench: &mut Bench| {
+        let mut lines = bench.exchange.on_lines(bench.now).lines;
+        lines.swap_remove(0).unlisted
+    };
+    let wants = |bench: &mut Bench, leg, n| {
+        let (id, why) = (T0, Unusable::Unlisted(last(n)));
+        bench.sound(SoundEvent::Unusable { leg, id, why });
+    };
+    for n in 1..=100 {
+        bench.comes_in(theirs(n), ONE, None);
+        wants(&mut bench, theirs(n), 7);
+        bench.gone(theirs(n), Gone::Cancelled);
+    }
+    assert!(unlisted(&mut bench).is_empty());
+
+    // In a call with somebody who is there.
+    bench.comes_in(theirs(200), ONE, None);
+    let phone = bench.exchange.legs.keys().copied();
+    let phone = phone.filter(|leg| leg.maker == Maker::Exchange).max();
+    let phone = phone.unwrap();
+    bench.ours(phone, U0);
+    bench.answer(phone);
+    bench.ours(theirs(200), T0);
+    bench.signal(SignalEvent::Confirmed { leg: theirs(200) });
+    for n in [1, 2, 1, 1] {
+        let (leg, address) = (theirs(200), last(n));
+        bench.sound(SoundEvent::Unlisted { leg, address });
+    }
+    assert_eq!(unlisted(&mut bench), [last(2), last(1)]);
+    // Somebody writes one of them down.
+    let mut site = site_to(anna());
+    site.trunks[0]
+        .networks
+        .push("198.51.100.2/32".parse().unwrap());
+    bench.handle(Input::Site(Arc::new(site)));
+    assert_eq!(unlisted(&mut bench), [last(1)]);
+
+    // Emergency services have answered, wherever their sound is.
+    bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+    let leg = bench.line_of(HELP);
+    bench.ours(leg, U0);
+    let address = last(9);
+    bench.sound(SoundEvent::Unlisted { leg, address });
+    assert_eq!(unlisted(&mut bench), [last(1), last(9)]);
+}
+
 /// From the first message to the last.
 #[test]
 fn somebody_outside_talks_to_a_phone() {
@@ -253,7 +305,7 @@ fn numbers_that_nobody_knows_are_named() {
     // The line leaves and comes back.
     let line = site.trunks.remove(0);
     bench.handle(Input::Site(Arc::new(site.clone())));
-    assert!(bench.exchange.unknown.is_empty());
+    assert!(bench.exchange.on_lines(bench.now).lines.is_empty());
     site.trunks.insert(0, line);
     bench.handle(Input::Site(Arc::new(site)));
     assert!(bench.unknown(ONE).is_empty());
