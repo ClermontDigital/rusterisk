@@ -2,28 +2,37 @@
 
 import { useState } from "react";
 
-import type { NumberForm, NumberKind, Office, ShownIn } from "../api.ts";
+import type { NumberForm, NumberKind, Office, PhoneLine, ShownIn } from "../api.ts";
 import {
   callsIn,
   count,
   errorAt,
   FORMS,
   KINDS,
+  KNOWN,
+  KNOWS_US,
   type LineForm,
   MOST_CALLS,
+  needsPassword,
   SHOWN_IN,
 } from "../lines.ts";
-import { Field, FieldError, LongField, Select } from "./form.tsx";
+import { Field, FieldError, LongField, PasswordField, Select } from "./form.tsx";
 
 interface Props {
   form: LineForm;
   onChange: (change: Partial<LineForm>) => void;
   error: unknown;
+  password: string;
+  onPassword: (password: string) => void;
+  /** The line as it is saved. Null: it is a new one. */
+  line: PhoneLine | null;
 }
 
 /** The fields that `ProviderFields` shows errors for. */
 export const PROVIDER_FIELDS = [
   "server",
+  "sign_in.user",
+  "sign_in.password",
   "networks",
   "inside",
   "calls",
@@ -36,7 +45,8 @@ export const PROVIDER_FIELDS = [
 const SELDOM = ["port", "domain", "from_user", "shown_in", "sends"];
 
 /** What stands in the letter of the provider. */
-export function ProviderFields({ form, onChange, error }: Props) {
+export function ProviderFields(props: Props) {
+  const { form, onChange, error } = props;
   const [isOpen, setOpen] = useState(false);
   const isWrongInside = SELDOM.some((field) => errorAt(error, field) !== null);
   return (
@@ -50,6 +60,7 @@ export function ProviderFields({ form, onChange, error }: Props) {
         inputMode="url"
         maxLength={253}
       />
+      <SignInFields {...props} />
       <LongField
         label="Addresses of the provider"
         hint={
@@ -146,6 +157,76 @@ export function ProviderFields({ form, onChange, error }: Props) {
       </details>
     </>
   );
+}
+
+/** Comes after the server, because another server needs the password again. */
+function SignInFields({ form, onChange, error, password, onPassword, line }: Props) {
+  return (
+    <>
+      <Select
+        label={KNOWN}
+        hint="Its letter has a user name and a password for phones, or it goes by our address."
+        value={form.knows_us}
+        onChange={(knows_us) => onChange({ knows_us: knows_us as LineForm["knows_us"] })}
+        required
+      >
+        <option value="">Choose one</option>
+        {Object.entries(KNOWS_US).map(([how, name]) => (
+          <option key={how} value={how}>
+            {name}
+          </option>
+        ))}
+      </Select>
+      {form.knows_us === "password" && (
+        <>
+          <Field
+            label="User name"
+            hint="Often the phone number or an account number. Letters also call it SIP user."
+            value={form.user}
+            onChange={(user) => onChange({ user })}
+            error={errorAt(error, "sign_in.user")}
+            maxLength={128}
+          />
+          <PasswordField
+            label="Password of the line"
+            hint={aboutPassword(form, line, password)}
+            value={password}
+            onChange={onPassword}
+            error={errorAt(error, "sign_in.password")}
+            // So that no browser fills in the one for these pages.
+            autoComplete="new-password"
+            required={needsPassword(form, line)}
+            isForeign
+          />
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.register}
+              onChange={(event) => onChange({ register: event.target.checked })}
+            />
+            <span>
+              Tell the provider where this phone system is. Most need that for calls to you.
+            </span>
+          </label>
+        </>
+      )}
+    </>
+  );
+}
+
+function aboutPassword(form: LineForm, line: PhoneLine | null, password: string): string {
+  if (password !== password.trim()) {
+    return "This begins or ends with a space. Take it away, unless it is a part of the password.";
+  }
+  if (line === null || line.sign_in === null) {
+    return "The one for phones, and not the one for the provider's website. No page shows it again.";
+  }
+  if (line.sign_in.password === "unreadable") {
+    return "The server cannot read the saved one any more. Enter it again.";
+  }
+  return needsPassword(form, line)
+    ? "This is another server. Enter the password that belongs to it, because the saved one never goes to a different server."
+    : "One is saved, and no page shows it. Leave this empty to keep it.";
 }
 
 interface OfficeProps {

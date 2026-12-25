@@ -263,11 +263,14 @@ interface PasswordProps {
   autoComplete: "current-password" | "new-password";
   hint?: ReactNode;
   error?: unknown;
+  required?: boolean;
+  /** Whether somebody else has made it, who has rules of their own for how long it is. */
+  isForeign?: boolean;
 }
 
-export function PasswordField(props: PasswordProps) {
+export function PasswordField({ isForeign = false, ...props }: PasswordProps) {
   const [visible, setVisible] = useState(false);
-  const isNew = props.autoComplete === "new-password";
+  const isNew = props.autoComplete === "new-password" && !isForeign;
   return (
     <Field
       {...props}

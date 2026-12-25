@@ -115,6 +115,8 @@ export function describe(entry: AuditEntry): Line {
 function whatChanged({ changes }: AuditEntry): string[] {
   return (changes ?? []).map(({ what, from, to }) => {
     const name = FIELDS[what] ?? what.replaceAll("_", " ");
+    // The server says only that it is another one, such as with a password.
+    if (from === null && to === null) return `${name}: a new one, which is not shown.`;
     if (from === null) return `${name}: ${recorded(what, to)}.`;
     if (to === null) return `${name}: ${recorded(what, from)}, now nothing.`;
     return `${name}: ${recorded(what, from)}, now ${recorded(what, to)}.`;

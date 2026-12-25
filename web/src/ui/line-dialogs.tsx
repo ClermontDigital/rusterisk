@@ -7,11 +7,11 @@ import { apart } from "../extensions.ts";
 import {
   AREA_CODES,
   count,
+  differences,
   errorAt,
   errorElsewhere,
   FIELDS,
   formOf,
-  inWords,
   type LineForm,
   naming,
   othersOf,
@@ -115,10 +115,11 @@ interface LineProps extends Props {
 export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProps) {
   const site = useSite();
   // What it was when this was opened, so that only what is new here is sent.
-  const [before] = useState(() => settingsIn(formOf(line)));
+  const [before] = useState(() => settingsIn(formOf(line), ""));
   const [form, setForm] = useState<LineForm>(() => formOf(line));
+  const [password, setPassword] = useState("");
   const change = (change: Partial<LineForm>) => setForm((form) => ({ ...form, ...change }));
-  const changed = onlyNew(settingsIn(form), before);
+  const changed = onlyNew(settingsIn(form, password), before);
   const steps = useTwoSteps(async (confirm) => {
     if (Object.keys(changed).length === 0) return onClose();
     const answer = await naming(changed.networks ?? [], api.changeLine(line.id, changed, confirm));
@@ -134,8 +135,8 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
       <Dialog title={`Change the line ${apart(line.name)}`} onClose={onClose} busy={busy}>
         <form onSubmit={steps.first.submit}>
           <p>
-            If you go to another provider and keep the number, change its server and its addresses
-            here. The port of this phone system for the line stays the same.
+            If you go to another provider and keep the number, change here all that its letter says.
+            The port of this phone system for the line stays the same.
           </p>
           <OfficeField
             offices={offices}
@@ -143,7 +144,11 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
             onChange={(office) => change({ office })}
             error={errorAt(error, "office")}
           />
-          <ProviderFields form={form} onChange={change} error={error} />
+          <ProviderFields
+            {...{ form, error, password, line }}
+            onChange={change}
+            onPassword={setPassword}
+          />
           <MinutesOfLine
             value={form.minutes ?? ""}
             onChange={(minutes) => change({ minutes })}
@@ -166,15 +171,11 @@ export function ChangeLine({ line, list, offices, onChanged, onClose }: LineProp
         busy="Changing"
       >
         <dl className="which">
-          {Object.entries(changed).map(([field, value]) => (
-            <Changed
-              key={field}
-              name={FIELDS[field] ?? field}
-              from={inWords(field, before[field as keyof typeof before], offices)}
-              to={inWords(field, value, offices)}
-            />
+          {differences(changed, before, offices).map((one) => (
+            <Changed key={one.name} {...one} />
           ))}
         </dl>
+        {changed.sign_in === null && <p>The password of this line is deleted here.</p>}
         {list.lines === "used" && <p>This can end the calls that are on this line now.</p>}
       </ConfirmStep>
     </>

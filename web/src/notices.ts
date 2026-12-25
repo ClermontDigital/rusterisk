@@ -13,6 +13,7 @@ import {
   triesAgain,
   usesAllChanges,
 } from "./engine.ts";
+import { apart } from "./extensions.ts";
 import type { Removal } from "./removals.ts";
 import { sentenceList } from "./sentence.ts";
 import { shortTime } from "./time.ts";
@@ -115,6 +116,7 @@ export function notices(
   return [
     ...serious,
     ...problems(known),
+    ...linePasswords(known),
     ...journal(known),
     ...settings(known),
     ...waking(known, paired),
@@ -487,6 +489,25 @@ function rowName(row: string): string {
   if (hasNoNumber(row)) return "An extension whose number is not known";
   const [kind = "", ...name] = row.replace(THEN, "").split(" ");
   return [ROWS[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1), ...name].join(" ");
+}
+
+/** The engine has them, so this ends no call yet. Nobody can see from here whether it loses them. */
+function linePasswords({ line_password }: Status): Notice[] {
+  const lines = line_password ?? [];
+  if (lines.length === 0) return [];
+  return [
+    {
+      id: "line-passwords",
+      title: "The password of a phone line has to be entered again",
+      text:
+        "The server cannot read any more what these lines sign in with. Enter the password with " +
+        '"Change" on the page of each. It is in the letter of the provider. Or ask whoever runs ' +
+        "the server to put its file totp-key back from a backup. The call engine goes on with the " +
+        "password that it has, as long as it has one. If it loses that, nobody can call on these " +
+        "lines any more, and calls to emergency services may not get through.",
+      items: lines.map(({ name }) => apart(name)),
+    },
+  ];
 }
 
 function journal({ journal }: Status): Notice[] {
