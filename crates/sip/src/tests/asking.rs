@@ -839,6 +839,7 @@ fn a_silent_phone_that_answers_a_call_is_there() {
     let alive = state(contact, ContactState::Alive);
     assert_eq!(world.events.pop_back(), Some(alive));
     assert!(matches!(world.event(), SignalEvent::Answered { .. }));
+    world.wait(10.0);
     assert_eq!(without_a_reply(&mut world, help), (Presence::Mute, 4.0));
 }
 
