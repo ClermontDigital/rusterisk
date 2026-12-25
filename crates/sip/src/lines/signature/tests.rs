@@ -8,11 +8,16 @@ const URI: &str = "sip:0491570156@203.0.113.10";
 const NONCE: &str = "dcd98b7102dd2f0e8b11d0f600bfb0c093";
 
 fn signer(user: &str, password: &str) -> Signer {
-    Signer::new(&TrunkSignIn {
+    let password = TrunkPassword::This(Secret::parse(password).unwrap());
+    Signer::new(&sign_in(user, password)).unwrap()
+}
+
+fn sign_in(user: &str, password: TrunkPassword) -> TrunkSignIn {
+    TrunkSignIn {
         user: user.into(),
-        password: Secret::parse(password).unwrap(),
+        password,
         register: true,
-    })
+    }
 }
 
 fn random() -> Repeatable {
@@ -368,6 +373,11 @@ fn nobody_can_print_what_it_is_made_with() {
     let response = response.trim_matches('"');
     assert!(!printed.contains("example-secret"), "{printed}");
     assert!(!printed.contains(response), "{printed}");
+}
+
+#[test]
+fn nobody_signs_without_a_password() {
+    assert!(Signer::new(&sign_in("c", TrunkPassword::Kept)).is_none());
 }
 
 /// What can stand between quotes.
