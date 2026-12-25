@@ -460,6 +460,12 @@ impl Registrar {
     }
 }
 
+/// Whom a `REGISTER` is about. Nobody has proved it yet.
+pub fn named(request: &Request) -> Option<DeviceId> {
+    let to = Address::read(&request.echo.to).and_then(|to| Uri::read(to.uri))?;
+    DeviceId::parse(to.user.as_deref()?).ok()
+}
+
 /// The error says what is wrong.
 fn wish(request: &Request) -> Result<Wish, &'static str> {
     let contacts = request.headers.list(Name::Contact);

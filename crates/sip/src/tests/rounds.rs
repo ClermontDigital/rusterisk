@@ -1296,7 +1296,7 @@ fn a_device_can_call_for_help_twenty_times_a_second() {
     world.wait(1.0);
     for n in 0..30 {
         anna.invite(&mut world, "000");
-        if n < limits::REQUESTS_PER_SECOND {
+        if n < limits::EMERGENCY_DIALS_PER_SECOND {
             world.got_one(ANNA_AT, "100");
             let SignalEvent::Called { leg, .. } = world.event() else {
                 panic!("no call");
@@ -1305,10 +1305,15 @@ fn a_device_can_call_for_help_twenty_times_a_second() {
             world.end(leg, Cause::NoTrunk);
             world.got_one(ANNA_AT, "503");
         } else {
-            world.got_one(ANNA_AT, "500");
-            world.no_event();
+            let no = world.got_one(ANNA_AT, "503");
+            assert!(no.all("Retry-After").is_empty());
         }
     }
+    let in_vain = |world: &mut World| match world.event() {
+        SignalEvent::InVain { count, .. } => count,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(in_vain(&mut world), 1);
     // That takes no room from the call that she has, from her other calls, or from anybody else.
     let id = talker.offers(&mut world, HOLD);
     accept(&mut world, talker.leg, id, HELD);
@@ -1321,6 +1326,8 @@ fn a_device_can_call_for_help_twenty_times_a_second() {
     world.got_one(BEN_AT, "100");
     world.event();
     world.wait(1.0);
+    // The others of the thirty.
+    assert_eq!(in_vain(&mut world), 9);
     // Her phone has not said that it got those.
     world.packets.clear();
     anna.invite(&mut world, "000");
@@ -1375,7 +1382,7 @@ fn a_removed_device_keeps_its_call_for_help_and_its_limits() {
     world.no_leg_is_left();
     // Now nothing is known of it any more.
     let anna = DeviceId::parse(ANNA).unwrap();
-    for wish in [Wish::Ordinary, Wish::CallForHelp, Wish::InCallForHelp] {
+    for wish in [Wish::Ordinary, Wish::InCallForHelp] {
         assert!(!world.sip.auth.may_ask(world.now, &anna, wish));
     }
 }

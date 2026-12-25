@@ -36,6 +36,12 @@ impl Legs {
         self.invites.get(key).copied()
     }
 
+    /// Whether a leg whose requests no device counts may ask for something now.
+    pub fn may_ask(&mut self, now: Duration, id: LegId) -> bool {
+        let leg = self.legs.get_mut(&id);
+        leg.is_some_and(|leg| leg.asks.take(now, limits::REQUESTS_PER_SECOND))
+    }
+
     pub fn has(&self, id: LegId) -> bool {
         self.legs.contains_key(&id)
     }

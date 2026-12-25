@@ -7,6 +7,7 @@ mod help;
 mod home;
 mod hostile;
 mod log;
+mod no_list;
 mod odd;
 mod places;
 mod ports;
