@@ -583,6 +583,8 @@ async function run() {
       await title("Extensions");
       await sees(IPHONES);
       assert.equal((await notices()).length, 4, String(await notices()));
+      // With others, the lines break elsewhere.
+      await page.evaluate(async () => void (await document.fonts.ready));
       const [band, masthead, notice, words] = await page.evaluate(() =>
         ["aside.no-line", ".masthead", ".notice h2", "h1"].map((selector) => {
           const { top, bottom } = document.querySelector(selector).getBoundingClientRect();
@@ -606,11 +608,12 @@ async function run() {
     }
     const states = () =>
       page.locator(".notice details").evaluateAll((all) => all.map((one) => one.open));
-    assert.deepEqual(await states(), [true, false, false, false]);
+    // What the engine warns of is the first one, and cannot fold.
+    assert.deepEqual(await states(), [false, false, false]);
     await page.getByText("Email from the server may not arrive").click();
     await sees("The server tries an email again for up to 24 hours.");
     await nextLook();
-    assert.deepEqual(await states(), [true, false, false, true]);
+    assert.deepEqual(await states(), [false, false, true]);
     await page.unrouteAll({ behavior: "wait" });
   });
 

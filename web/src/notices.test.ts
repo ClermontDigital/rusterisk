@@ -351,18 +351,20 @@ test("nobody is told that calls work when the server does not answer", () => {
   assert.match(server?.text ?? "", /check that it is running and to look at its log\.$/);
   // What is known to have been wrong before is still said, because it may still be so.
   const [again, ...before] = notices(ASIDE, false, [], NONE);
-  assert.deepEqual(again, server);
+  assert.equal(
+    again?.text,
+    `${server?.text} What stands below was so when the server last answered, and may have changed.`,
+  );
   assert.deepEqual(
     before.map(({ id }) => id),
     ["set-aside"],
   );
-  assert.match(before[0]?.text ?? "", /^This was so when the server last answered, and may have/);
   assert.equal(before[0]?.canTryAgain, false, "nobody would hear it");
 });
 
 test("a waiting change says since when, and warns about removed phones", () => {
   const [pending] = notices(WAITING, true, [], NONE, "UTC");
-  assert.match(pending?.title ?? "", /since .*9:30/);
+  assert.match(pending?.title ?? "", /^Changes since .*9:30.* do not work yet$/);
   assert.match(pending?.text ?? "", /The call engine is being told now\./);
   assert.match(pending?.text ?? "", /a phone that was removed may still be able to sign in/);
 });
@@ -798,7 +800,7 @@ test("a desk phone that signs in from two places is named, with what the office 
   assert.deepEqual(others, []);
   assert.deepEqual(notice, {
     id: "second-places",
-    title: "A desk phone signs in from two places",
+    title: "A desk phone signs in from two places. Are both yours?",
     text:
       "A password in two phones lets only one of them ring at a time. If both are yours, add a " +
       "desk phone for one of them, and enter the new username and password in it. This notice " +
@@ -814,7 +816,7 @@ test("phones between the same two addresses are named together, whichever comes 
   const third = "2001:db8::5";
   const now = [inTwo("d9", "1002"), inTwo("d2", "102", third), inTwo("d1", "101")];
   const [notice] = hint(...now);
-  assert.equal(notice?.title, "3 desk phones sign in from two places");
+  assert.equal(notice?.title, "3 desk phones sign in from two places. Are they all yours?");
   assert.deepEqual(notice?.items, [
     `2 phones, all from the network addresses ${OFFICE} and ${ELSEWHERE}: d1 of extension 101 ` +
       "and d9 of extension 1002",
@@ -836,12 +838,13 @@ test("there can be more phones in two places than the engine names", () => {
     inTwo(`d${at}`, `${101 + at}`, `192.0.2.${at}`),
   );
   const [all] = hint(...phones);
-  assert.equal(all?.title, "At least 20 desk phones sign in from two places");
+  const TWO = "desk phones sign in from two places. Are they all yours?";
+  assert.equal(all?.title, `At least 20 ${TWO}`);
   assert.equal(all?.items?.length, 20, "nowhere else can anybody see the others");
-  assert.equal(hint(...phones.slice(1))[0]?.title, "19 desk phones sign in from two places");
+  assert.equal(hint(...phones.slice(1))[0]?.title, `19 ${TWO}`);
   const more = Array.from({ length: 5 }, (_, at) => inTwo(`e${at}`, "999", `192.0.2.${100 + at}`));
   const [tooMany] = hint(...more, ...phones);
-  assert.equal(tooMany?.title, "At least 25 desk phones sign in from two places");
+  assert.equal(tooMany?.title, `At least 25 ${TWO}`);
   assert.equal(tooMany?.items?.length, 21);
   assert.deepEqual(tooMany?.items?.slice(0, 20), all?.items);
   assert.equal(tooMany?.items?.at(-1), "5 more");

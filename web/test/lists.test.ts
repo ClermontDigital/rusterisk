@@ -737,7 +737,7 @@ test("only what says that a change is in use goes when a notice comes", async ()
       await page.sees(DONE);
       if (applied) status = { ...FINE, journal: "failing" };
       await page.later();
-      await page.sees(applied ? "The page Activity may miss" : "Changes are waiting");
+      await page.sees(applied ? "The page Activity may miss" : "do not work yet");
       if (applied) await until(`the message of ${change} has gone`, () => !page.says(DONE));
       else assert.ok(page.says(DONE), `what ${change} says is still true`);
     }

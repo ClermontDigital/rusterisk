@@ -35,7 +35,7 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
   not_known_yet: { ids: ["engine", "pending"], says: ["It is not known yet whether calls work"] },
   unreachable: {
     ids: ["engine", "pending"],
-    says: ["Calls may not work", "Changes are waiting since"],
+    says: ["Calls may not work", "Changes since"],
   },
   silent: { ids: ["engine", "pending"], says: ["The call engine does not answer the server."] },
   wrong_user: {
@@ -305,41 +305,61 @@ const shownNotices = () =>
     const how = details === null ? "never folds" : details.open ? "open" : "folded";
     return `${words(notice.querySelector("h2"))}: ${how}`;
   });
-const press = (title: string) => {
-  const all = [...document.querySelectorAll("summary")];
-  all.find((summary) => words(summary) === title)?.click();
-};
+const titleOf = (title: string) =>
+  [...document.querySelectorAll("summary")].find((summary) => words(summary) === title);
+const JOURNAL = "The page Activity may miss calls to emergency services";
+const MAIL = "Email from the server may not arrive";
+const OLDER = "Phones and accounts that were removed may work again";
+const HELP = "Emergency services may send help to the wrong address";
 
 test("the first notice is open, and the others until somebody closes them again", async () => {
-  const WARNS = "The call engine warns";
-  const JOURNAL = "The page Activity may miss calls to emergency services";
-  const MAIL = "Email from the server may not arrive";
-  const OLDER = "Phones and accounts that were removed may work again";
-  const { engine_status } = REAL["GET status"].busy;
-  const some: Status = { ...FINE, engine_status, journal: "failing", mail: "failing" };
+  const FULL = "Callers may not be able to leave messages";
+  const voicemail = { state: "full", bytes: 0, limit: 2_000_000_000 } as const;
+  const some: Status = { ...FINE, journal: "failing", voicemail, mail: "failing" };
   let status = some;
   const page = open("/", server({ "GET status": () => status }));
   await page.sees(MAIL);
-  assert.deepEqual(shownNotices(), [`${WARNS}: open`, `${JOURNAL}: folded`, `${MAIL}: folded`]);
-  press(MAIL);
+  assert.deepEqual(shownNotices(), [`${JOURNAL}: open`, `${FULL}: folded`, `${MAIL}: folded`]);
+  titleOf(MAIL)?.click();
   await until("it is open", () => shownNotices()[2] === `${MAIL}: open`);
   await page.later();
-  assert.deepEqual(shownNotices(), [`${WARNS}: open`, `${JOURNAL}: folded`, `${MAIL}: open`]);
+  assert.deepEqual(shownNotices(), [`${JOURNAL}: open`, `${FULL}: folded`, `${MAIL}: open`]);
 
   // Nothing folds under the eyes of somebody because a worse one comes.
   status = { ...some, older_copy: real("older_copy").older_copy };
   await page.later();
   await page.sees(OLDER);
-  const below = [`${JOURNAL}: folded`, `${MAIL}: open`];
-  assert.deepEqual(shownNotices(), [`${OLDER}: open`, `${WARNS}: open`, ...below]);
-  press(WARNS);
-  await until("it is folded", () => shownNotices()[1] === `${WARNS}: folded`);
+  const below = [`${FULL}: folded`, `${MAIL}: open`];
+  assert.deepEqual(shownNotices(), [`${OLDER}: open`, `${JOURNAL}: open`, ...below]);
+  titleOf(JOURNAL)?.click();
+  await until("it is folded", () => shownNotices()[1] === `${JOURNAL}: folded`);
   await page.later();
-  assert.deepEqual(shownNotices(), [`${OLDER}: open`, `${WARNS}: folded`, ...below]);
+  assert.deepEqual(shownNotices(), [`${OLDER}: open`, `${JOURNAL}: folded`, ...below]);
   // Now it is the worst again.
   status = some;
   await page.later();
-  await until("it opens", () => shownNotices()[0] === `${WARNS}: open`);
+  await until("it opens", () => shownNotices()[0] === `${JOURNAL}: open`);
+});
+
+test("what the call engine warns of never folds, because it can be that nobody can call 000", async () => {
+  const NO_WAY_IN =
+    "No desk phone can connect, and none can call 000: RUSTERISK_LOCAL_NETS names no IPv4 network.";
+  const status: Status = {
+    ...FINE,
+    emergency: [
+      { office: 1, state: "line_answers" },
+      { office: 2, state: "other_office" },
+    ],
+    older_copy: real("older_copy").older_copy,
+    engine_status: { version: "0.1.0", legs: 0, emergency_legs: 0, warnings: [NO_WAY_IN] },
+  };
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees(NO_WAY_IN);
+  assert.deepEqual(shownNotices(), [
+    `${HELP}: never folds`,
+    `${OLDER}: folded`,
+    "The call engine warns: never folds",
+  ]);
 });
 
 test("what is about help, a removed phone or a button never folds", async () => {
@@ -354,7 +374,6 @@ test("what is about help, a removed phone or a button never folds", async () => 
   };
   const page = open("/", server({ "GET status": () => status }));
   await page.sees("The last change does not work");
-  const HELP = "Emergency services may send help to the wrong address";
   assert.deepEqual(shownNotices().slice(0, 3), [
     `${HELP}: never folds`,
     "A phone that was removed can still make calls: never folds",

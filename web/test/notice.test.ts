@@ -112,7 +112,7 @@ test("nobody is told that calls work when the server stops answering", async () 
   await later.later();
   await later.later();
   await later.sees(CANNOT_TELL);
-  assert.ok(later.says("This was so when the server last answered, and may have changed."));
+  assert.ok(later.says("What stands below was so when the server last answered, and may have"));
   assert.ok(later.says("Calls may not work"));
   assert.ok(beginsWithTheNotice());
 });
