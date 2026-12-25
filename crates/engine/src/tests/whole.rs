@@ -73,6 +73,7 @@ pub fn settings() -> Settings {
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
+        wants_notes: false,
         for_tests: Vec::new(),
     }
 }
@@ -732,6 +733,17 @@ fn it_says_when_a_setting_for_tests_was_left_behind() {
     warns(&mut server, "Settings are used that are only for tests");
     drop(server);
     office.close();
+}
+
+#[test]
+fn only_an_engine_that_is_built_for_tests_plays_notes_in_place_of_a_sentence() {
+    assert_eq!(has_sentence(&settings()), ::sound::HAS_SENTENCE);
+    let settings = Settings {
+        wants_notes: true,
+        ..settings()
+    };
+    let expected = ::sound::HAS_SENTENCE || types::HAS_FAULTS;
+    assert_eq!(has_sentence(&settings), expected);
 }
 
 #[test]
