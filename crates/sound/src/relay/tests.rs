@@ -6,6 +6,7 @@ use types::{Clip, Lane, Maker, OfferId, Repeatable, Side, Timestamp, Unusable, l
 use super::*;
 use crate::{g711::Converter, sdp::Codec};
 
+mod apps;
 mod clips;
 mod emergency;
 mod faults;
@@ -958,8 +959,9 @@ fn orders_that_cannot_be_done_end_the_leg() {
     }
 }
 
+/// Whoever begins it has to give it a certificate.
 #[test]
-fn apps_do_not_work_yet() {
+fn an_office_without_apps() {
     let addresses = [None, Some(ip(A_IP))];
     let kinds = addresses.map(|browser_at| SoundKind::App { browser_at });
     for (kind, wait) in kinds.into_iter().zip([false, true]) {
