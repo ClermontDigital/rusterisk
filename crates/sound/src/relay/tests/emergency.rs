@@ -246,6 +246,10 @@ fn the_last_offer_of_the_phone_counts_and_until_then_what_was_agreed() {
     let next = make(CALLER, our(2), None);
     assert_eq!(bench.order(next), does_not_fit(our(2)));
     bench.hear_each_other(7200, 6000);
+    // A phone may begin without an offer. Then it wants ours, and answers that.
+    bench.late_offer(CALLER, their(4), LINE);
+    assert_eq!(bench.order(take_answer(CALLER, their(4), &at(7400))), []);
+    bench.hear_each_other(7400, 6000);
 }
 
 /// Counts the errors in the log.
