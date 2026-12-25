@@ -115,7 +115,8 @@ def first_contact(office):
     check(status["emergency"] == [{"office": 1, "state": "no_route"}], f"{status['emergency']}")
     # Every other warning would be one that somebody has to look at.
     office.until(lambda says: office.warnings(says) == [FOR_TESTS], 12,
-                 "the engine to warn of its settings for tests, and of nothing else")
+                 "the engine to warn of its settings for tests, and of nothing else. If it names "
+                 "net.core.wmem_max, that is not set as tests/README.md says")
     for _ in range(3):
         with Server() as second:  # of the same user, but not the server
             second.wait_closed(1)
