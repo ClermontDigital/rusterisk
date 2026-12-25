@@ -136,13 +136,14 @@ test("the end of the session covers it also when the server is silent", async (t
   let expires_at = inThreeMinutes();
   let asked = 0;
   let isSilent = false;
+  let isOut = false;
   const unlessSilent = (answer: () => unknown) => () => (isSilent ? NO_ANSWER : answer());
   const page = open(
     "/",
     server({
       "GET session": unlessSilent(() => {
         asked += 1;
-        return { ...ANNA, expires_at };
+        return isOut ? { state: "signed_out" } : { ...ANNA, expires_at };
       }),
       "GET status": unlessSilent(() => FINE),
       "POST extensions": () => NEW_PHONE,
@@ -173,6 +174,14 @@ test("the end of the session covers it also when the server is silent", async (t
   await page.sees("the only password");
   await someTurns();
   assert.ok(page.says("the only password"), "someone is reading it");
+
+  // The server is back, and says what the clock knew already. That is the same end.
+  isOut = true;
+  isSilent = false;
+  page.comeBack();
+  await page.sees("I cannot sign in");
+  await someTurns();
+  assert.ok(page.says("the only password"), "one end covers once");
 });
 
 test("it is covered once for each end of a session, and not while someone reads it", async () => {
