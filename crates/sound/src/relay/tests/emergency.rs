@@ -103,14 +103,41 @@ fn hears_the_sentence_on(orders: &[&SoundOrder]) {
     assert!(sentence.starts_with(&in_a_row(&heard)), "{orders:?}");
 }
 
-/// Each order, and each one after each other one, for the phone that calls and for the one that is
-/// called. After that, the phone can still go on hold and come back.
+/// The caller calls a line, and that is where the other phone is otherwise.
+fn call_a_line(bench: &mut Bench) {
+    bench.open(CALLER, A_IP);
+    bench.take_offer(CALLER, &sdp(A_IP, 5004, "8"));
+    let line = SoundOrder::Open {
+        leg: LINE,
+        kind: SoundKind::Trunk {
+            networks: vec![B_IP.parse().unwrap()],
+            emergency: true,
+            inside: true,
+        },
+        wait: false,
+    };
+    assert_eq!(bench.order(line), []);
+    bench.make_offer(LINE, CALLER);
+    let answer = take_answer(LINE, OURS, &sdp(B_IP, 6000, "8"));
+    let (leg, id) = (LINE, OURS);
+    assert_eq!(bench.order(answer), [SoundEvent::Agreed { leg, id }]);
+    bench.make_answer(CALLER, LINE);
+    bench.join(CALLER, LINE);
+}
+
+/// Each order, and each one after each other one, for the phone that calls and for the phone or the
+/// line that is called. After that, it can still go on hold and come back.
 #[test]
 fn whatever_is_ordered_an_emergency_call_keeps_its_sound() {
-    let both = |legs| [(legs, 0), (legs, 1)];
+    let both = |legs, is_line| [(legs, 0, is_line), (legs, 1, is_line)];
     let said = [(A_IP, 5004), (B_IP, 6000)];
     let mut ended = 0;
-    for (legs, which) in [both([A, B]), both([CALLER, LINE])].concat() {
+    let calls = [
+        both([A, B], false),
+        both([CALLER, LINE], false),
+        both([CALLER, LINE], true),
+    ];
+    for (legs, which, is_line) in calls.concat() {
         let leg = legs[which];
         let orders = orders(leg, legs[1 - which], said[which]);
         let pairs = orders.iter().flat_map(|first| {
@@ -119,7 +146,11 @@ fn whatever_is_ordered_an_emergency_call_keeps_its_sound() {
         });
         for (first, second) in pairs {
             let mut bench = Bench::new([10000, 10002]);
-            bench.call_between(legs, "8", "8");
+            if is_line {
+                call_a_line(&mut bench);
+            } else {
+                bench.call_between(legs, "8", "8");
+            }
             let mut events = bench.order(first.clone());
             events.extend(second.into_iter().flat_map(|it| bench.order(it.clone())));
             let has_failed = events.contains(&SoundEvent::Failed { leg });
