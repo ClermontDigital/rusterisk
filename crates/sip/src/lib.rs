@@ -55,7 +55,7 @@ use crate::{
     home::Homes,
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
-    lines::{BesideCalls, Reach},
+    lines::{BesideCalls, Places, Reach},
     message::{
         ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
     },
@@ -63,7 +63,7 @@ use crate::{
     transaction::{Key, Replies},
     whose::Whose,
 };
-pub use crate::{gate::names_an_office, home::Home};
+pub use crate::{gate::names_an_office, home::Home, lines::LineAt};
 
 /// How we call ourselves in messages.
 const NAME: &str = "Rusterisk";
@@ -147,6 +147,13 @@ pub struct Settings {
     pub emergency_without_sign_in: bool,
 }
 
+impl Settings {
+    /// Of this machine.
+    fn addresses(&self) -> impl Iterator<Item = IpAddr> {
+        [Some(self.office.ip()), self.public].into_iter().flatten()
+    }
+}
+
 /// What came of one call to `Sip`. The caller empties it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Out {
@@ -179,9 +186,12 @@ enum Sender {
 
 pub struct Sip {
     settings: Settings,
+    /// The addresses of this machine that the settings do not have.
+    machine: Vec<IpAddr>,
     site: Arc<Site>,
     random: Box<dyn Random>,
     gate: Gate,
+    places: Places,
     auth: Auth,
     registrar: Registrar,
     homes: Homes,
@@ -212,11 +222,15 @@ pub struct Sip {
 
 impl Sip {
     pub fn new(settings: Settings, site: Arc<Site>, mut random: Box<dyn Random>) -> Self {
+        let mut places = Places::new(settings.local.clone(), settings.addresses().collect());
+        places.set_lines(&site.trunks);
         let mut gate = Gate::new(settings.local.clone());
-        gate.set_lines(&site.trunks);
-        lines::tell_who_waits(&site.trunks);
+        gate.set_lines(&site.trunks, &places);
+        lines::tell_who_waits(&site.trunks, &places);
         Self {
+            machine: Vec::new(),
             gate,
+            places,
             auth: Auth::new(&site, &mut *random),
             registrar: Registrar::default(),
             homes: Homes::default(),
@@ -248,6 +262,47 @@ impl Sip {
     /// Our address outside is another one now.
     pub fn public(&mut self, address: Option<IpAddr>) {
         self.settings.public = address;
+        self.update_ours();
+    }
+
+    /// Which addresses this machine has now, such as one in a VPN. The two in the settings count in
+    /// any case. No line can be at one of ours, whatever it names.
+    pub fn machine(&mut self, addresses: impl IntoIterator<Item = IpAddr>) {
+        self.machine = addresses.into_iter().collect();
+        self.update_ours();
+    }
+
+    fn update_ours(&mut self) {
+        let all = self
+            .settings
+            .addresses()
+            .chain(self.machine.iter().copied());
+        self.places.set_ours(all.collect());
+    }
+
+    /// The name of the server of this line leads there now, in the order in which they are to be
+    /// tried. Only a good answer comes here: one that failed, or that has nothing in it, changes
+    /// nothing. What the addresses may be is looked at here.
+    pub fn line_is_at(&mut self, now: Now, line: TrunkId, addresses: &[SocketAddr]) {
+        if self.places.answered(now.since_start, line, addresses) {
+            info!(%line, "it is known now where the server of this phone line is");
+        }
+        self.gate.set_lines(&self.site.trunks, &self.places);
+    }
+
+    /// Where the servers of lines are that have a name, to keep for a restart. The same as before
+    /// until something has changed.
+    pub fn lines_at(&self) -> Vec<LineAt> {
+        self.places.to_keep()
+    }
+
+    /// What was kept, also if it comes late. It can be old or damaged, so it is checked like
+    /// something from outside.
+    pub fn restore_lines(&mut self, now: Now, kept: &[LineAt]) {
+        for kept in kept {
+            self.places.restore(now.since_start, kept);
+        }
+        self.gate.set_lines(&self.site.trunks, &self.places);
     }
 
     /// Has to be called after a panic in any of the functions that take `out`, and only then: with
@@ -546,8 +601,9 @@ impl Sip {
         self.begin(out);
         let devices = self.auth.set_site(&site);
         self.is_rest = site.revision == 0;
-        self.gate.set_lines(&site.trunks);
-        lines::tell_who_waits(&site.trunks);
+        self.places.set_lines(&site.trunks);
+        self.gate.set_lines(&site.trunks, &self.places);
+        lines::tell_who_waits(&site.trunks, &self.places);
         self.site = Arc::clone(&site);
         self.homes
             .set_site(false, |device| self.auth.desk_phone(device));
@@ -587,7 +643,7 @@ impl Sip {
 
     /// A device that is in no site any more can go on with a call for help, and has to keep to the
     /// limits like any other. That ends with its last leg. So does what a line that is gone has left
-    /// to its calls for help.
+    /// to its calls.
     fn forget_removed(&mut self) {
         let has_leg = |device: &_| self.legs.iter().any(|leg| leg.device() == Some(device));
         self.auth.forget_removed(has_leg);
@@ -899,8 +955,8 @@ impl Sip {
     /// read by everyone on the way, so it proves nothing. A provider can have several machines, and
     /// all of them are in the networks of the line, and speak to its port.
     fn is_from_other_end(&self, leg: &Leg, path: Path) -> bool {
-        if let Caller::Trunk(line) = leg.peer {
-            return self.gate.is_line(line, leg.id, path);
+        if let Caller::Trunk(_) = leg.peer {
+            return self.gate.is_other_end(leg.id, leg.path, path);
         }
         let is_here = |place: Path| place.sender() == path.sender();
         let home = leg.device().and_then(|it| self.registrar.find(it));
@@ -1442,7 +1498,7 @@ impl Sip {
             out.events.push(unavailable(id));
             return;
         };
-        let path = match lines::path(line) {
+        let path = match self.places.path(line, id.lane) {
             Ok(path) => path,
             Err(why) => {
                 // `tell_who_waits` has said it to everybody.
@@ -1482,9 +1538,7 @@ impl Sip {
             out.events.push(unavailable(id));
             return;
         }
-        if id.lane == Lane::Emergency {
-            self.gate.keep(id, line);
-        }
+        self.gate.keep(id, trunk);
         self.begin_call(now, us, call, out);
     }
 

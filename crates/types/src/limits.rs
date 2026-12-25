@@ -307,6 +307,14 @@ pub const LEAST_MINUTES: u32 = 2;
 pub const OWN_REQUEST_BYTES: usize = 1300;
 /// What is kept free in it for its signature: the name of the caller goes first.
 pub const SIGNATURE_BYTES: usize = 300;
+/// What is known of where the server of a line is. Estimated, not measured: a provider with more
+/// machines than this names a few of them at a time.
+pub const ADDRESSES_PER_LINE: usize = 8;
+/// In the networks of the line, and as many outside of them. So a wrong answer leaves room for
+/// those from before.
+pub const ADDRESSES_FROM_ONE_ANSWER: usize = 4;
+/// Of one in the networks of its line that no answer names any more and from which nothing comes.
+pub const ADDRESS_KEPT: Duration = DAY.saturating_mul(7);
 /// On the port of a line, to whatever belongs to no call there.
 pub const LINE_REPLIES_PER_SECOND: usize = 100;
 /// The longest ordinary call to the outside in a build for trials, which can call one number.

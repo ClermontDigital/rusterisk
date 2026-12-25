@@ -55,7 +55,7 @@ pub fn with(lines: Vec<Trunk>) -> Arc<Site> {
     Arc::new(site)
 }
 
-fn world(lines: Vec<Trunk>) -> World {
+pub fn world(lines: Vec<Trunk>) -> World {
     let mut world = World::with(with(lines));
     world.sip.public(Some(PUBLIC.parse().unwrap()));
     world
@@ -101,7 +101,7 @@ pub fn call_out(world: &mut World, leg: LegId, line: u32, number: ToSend) {
 }
 
 #[track_caller]
-fn is_refused_at_once(world: &mut World, leg: LegId) {
+pub fn is_refused_at_once(world: &mut World, leg: LegId) {
     let (code, why) = (0, Refusal::Unavailable);
     assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
     world.nothing_went_out();
@@ -959,7 +959,7 @@ fn a_line_that_cannot_be_called_yet_refuses_at_once() {
         let [line] = said else {
             panic!("not one: {said:?}");
         };
-        let expected = "lines=1 (its server is a name), 2 (it needs a sign-in)";
+        let expected = "lines=1 (it is not known where its server is), 2 (it needs a sign-in)";
         assert!(line.contains(expected), "{line}");
     };
     let mut world = with_log(&lines, || World::with(Arc::clone(&site)));
@@ -1053,7 +1053,7 @@ fn second() -> Trunk {
 }
 
 /// How often the one at this address was turned away.
-fn dropped(world: &World, at: &str) -> u32 {
+pub fn dropped(world: &World, at: &str) -> u32 {
     let who = path(at).remote().unwrap().ip();
     let dropped = world.sip.dropped();
     let found = dropped.iter().find(|(address, _)| *address == who);
@@ -1061,7 +1061,7 @@ fn dropped(world: &World, at: &str) -> u32 {
 }
 
 /// What anybody can send who begins something.
-fn beginnings() -> [String; 5] {
+pub fn beginnings() -> [String; 5] {
     let contact = format!("Contact: <sip:a@{ANNA_AT}>\r\n");
     let call = format!("{contact}{}", with_body(OFFER));
     let mut phone = Phone::anna();
@@ -1313,7 +1313,7 @@ fn in_call(ack: &Got, method: &str) -> String {
     says(ack, 1, method, "")
 }
 
-fn says(ack: &Got, n: u32, method: &str, body: &str) -> String {
+pub fn says(ack: &Got, n: u32, method: &str, body: &str) -> String {
     let (from, to, call_id) = (ack.header("To"), ack.header("From"), ack.header("Call-ID"));
     format!(
         "{method} sip:rusterisk@us SIP/2.0\r\n\
@@ -1331,7 +1331,7 @@ fn cancel_without_a_tag(ack: &Got, n: u32) -> String {
 }
 
 /// Calls somebody on the first line, who answers.
-fn talks(world: &mut World) -> Got {
+pub fn talks(world: &mut World) -> Got {
     call_out(world, leg(1), 1, mobile());
     let invite = world.got_one(PROVIDER, "INVITE");
     world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
@@ -1380,9 +1380,13 @@ fn a_call_does_not_go_with_the_port_of_its_line() {
     world.send(at, &in_call(&ack, "BYE"));
     world.got_one(at, "481");
     world.no_event();
-    world.send(PROVIDER, &in_call(&ack, "BYE"));
+    // Whoever has the call is still heard, and only in the call.
+    world.send(PROVIDER, &beginnings()[3]);
     world.nothing_went_out();
-    assert_eq!(dropped(&world, PROVIDER), 1);
+    world.send(PROVIDER, &in_call(&ack, "BYE"));
+    world.got_one(PROVIDER, "200");
+    assert_eq!(world.event(), gone(leg(1), Gone::HungUp));
+    assert_eq!(dropped(&world, PROVIDER), 0);
 }
 
 #[test]
@@ -1611,12 +1615,14 @@ pub fn changes(world: &mut World, lines: Vec<Trunk>) {
     world.act(|sip, now, out| sip.site(now, site, out));
 }
 
+/// The exchange ends an ordinary one then, and that takes a few messages.
 #[test]
-fn a_call_for_help_goes_on_when_its_line_is_gone() {
-    for lines in new_sites() {
+fn a_call_goes_on_when_its_line_is_gone() {
+    let help = new_sites().map(|lines| (urgent(1), help("000"), lines));
+    let others = new_sites().map(|lines| (leg(1), mobile(), lines));
+    for (leg, called, lines) in help.into_iter().chain(others) {
         let mut world = world(vec![line()]);
-        let leg = urgent(1);
-        call_out(&mut world, leg, 1, help("000"));
+        call_out(&mut world, leg, 1, called);
         let invite = world.got_one(PROVIDER, "INVITE");
         // It rings when the site changes, and the answer comes after that.
         world.send(PROVIDER, &invite.reply("180 Ringing", "p", ""));
@@ -1670,19 +1676,6 @@ fn a_call_for_help_goes_on_when_its_line_is_gone() {
         assert_eq!(dropped(&world, PROVIDER), 0);
         world.send(PROVIDER, &says(&ack, 3, "BYE", ""));
         world.nothing_went_out();
-        assert_eq!(dropped(&world, PROVIDER), 1);
-    }
-}
-
-#[test]
-fn an_ordinary_call_keeps_nothing_of_a_line_that_is_gone() {
-    for lines in new_sites() {
-        let mut world = world(vec![line()]);
-        let ack = talks(&mut world);
-        changes(&mut world, lines);
-        world.send(PROVIDER, &in_call(&ack, "BYE"));
-        world.nothing_went_out();
-        world.no_event();
         assert_eq!(dropped(&world, PROVIDER), 1);
     }
 }

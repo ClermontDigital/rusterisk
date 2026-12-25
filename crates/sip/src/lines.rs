@@ -1,21 +1,19 @@
 //! Calls to the outside, on a phone line: where one goes, and how the provider wants it to be
 //! written. `docs/ARCHITECTURE.md` has the table, see "How a line talks to its provider".
 
+mod address;
 #[cfg_attr(not(test), expect(dead_code, reason = "no call comes in yet"))]
 pub mod calls_in;
 #[cfg_attr(not(test), expect(dead_code, reason = "no line signs in yet"))]
 pub mod signature;
 
-use std::{
-    collections::BTreeMap,
-    net::{Ipv4Addr, SocketAddr},
-    time::Duration,
-};
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use link::{NumberFormat, ShownIn, Trunk};
 use tracing::info;
-use types::{FullNumber, Shown, ToSend, limits};
+use types::{FullNumber, Lane, Shown, ToSend, limits};
 
+pub use self::address::{LineAt, Places};
 use crate::{
     Path, Settings, caller, complaints::Complaints, escaped, message::SIP_PORT, pace::Pace,
 };
@@ -57,18 +55,6 @@ pub fn port(socket: u16) -> Option<u16> {
     sockets.find_map(|(port, other)| (other == socket).then_some(port))
 }
 
-/// Where calls on this line go. The error says why none can go out yet. Whoever looks up names, and
-/// whoever signs what a provider challenges, begins here.
-pub fn path(line: &Trunk) -> Result<Path, &'static str> {
-    if line.sign_in.is_some() {
-        return Err("it needs a sign-in");
-    }
-    let server: Ipv4Addr = line.server.parse().map_err(|_| "its server is a name")?;
-    let socket = socket(line.our_port).ok_or("its port is not one for lines")?;
-    let remote = (server, line.port.unwrap_or(SIP_PORT)).into();
-    Ok(Path::Udp { socket, remote })
-}
-
 pub fn reach(line: &Trunk) -> Reach {
     match line.inside {
         true => Reach::Inside,
@@ -76,14 +62,15 @@ pub fn reach(line: &Trunk) -> Reach {
     }
 }
 
-/// Says once for each site which of its lines cannot be called yet. A call to one of them is
-/// refused at once, and the next line has its turn.
-pub fn tell_who_waits(lines: &[Trunk]) {
-    let waits = |line: &Trunk| Some(format!("{} ({})", line.id, path(line).err()?));
+/// Says once for each site which of its lines cannot be called yet, or only for help. A call to one
+/// of them is refused at once, and the next line has its turn.
+pub fn tell_who_waits(lines: &[Trunk], places: &Places) {
+    let why = |line: &Trunk| places.path(line, Lane::Ordinary).err();
+    let waits = |line: &Trunk| Some(format!("{} ({})", line.id, why(line)?));
     let waits: Vec<String> = lines.iter().filter_map(waits).collect();
     if !waits.is_empty() {
         let lines = waits.join(", ");
-        info!(%lines, "no call can go out on these phone lines yet");
+        info!(%lines, "not every call can go out on these phone lines yet");
     }
 }
 
