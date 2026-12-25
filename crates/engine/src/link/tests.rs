@@ -61,22 +61,37 @@ fn bench_on(
     path: PathBuf,
     user: u32,
     site: Option<Arc<Site>>,
+    disk: (MadeUp, Kept<MadeUp>),
+    clock: Clock,
+) -> Bench {
+    bench_of(folder, link_at(path, user, site), disk, clock)
+}
+
+fn link_at(path: PathBuf, user: u32, site: Option<Arc<Site>>) -> Link {
+    Link {
+        path,
+        user,
+        site,
+        settings: Vec::new(),
+        is_shut: false,
+        is_hidden: false,
+        without_sign_in: vec!["192.168.0.0/16".parse().unwrap()],
+    }
+}
+
+fn bench_of(
+    folder: TempDir,
+    link: Link,
     (files, kept): (MadeUp, Kept<MadeUp>),
     clock: Clock,
 ) -> Bench {
+    let path = link.path.clone();
     let (to_exchange, tasks) = queue(&Crowd::default(), || {});
     let memory = Memory::default();
     let (disk, disk_thread) = disk(kept, clock);
     let journal = test_support::journal(&disk);
     let link = LinkThread {
-        link: Link {
-            path: path.clone(),
-            user,
-            site,
-            settings: Vec::new(),
-            is_shut: false,
-            without_sign_in: vec!["192.168.0.0/16".parse().unwrap()],
-        },
+        link,
         clock,
         to_exchange,
         memory: memory.clone(),
@@ -848,6 +863,7 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
         },
         settings: &[],
         is_shut: false,
+        is_hidden: false,
         without_sign_in: &[],
         now: Timestamp::UNIX_EPOCH,
     }
@@ -903,8 +919,9 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_behind: true,
         is_slow: true,
     };
-    // A list cannot hold this machine and be missing as well.
-    let settings: [Box<str>; 3] = [longest.as_str(); 3].map(Box::from);
+    // Two about tests, one about the list of networks and one about the room for what waits to
+    // leave. A list cannot hold this machine and be missing as well.
+    let settings: [Box<str>; 4] = [longest.as_str(); 4].map(Box::from);
     let with_list = Facts {
         site: Some(&site),
         phones: &phones,
@@ -922,18 +939,19 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         },
         settings: &settings,
         is_shut: false,
+        is_hidden: true,
         without_sign_in: &everywhere,
         now: Timestamp::UNIX_EPOCH,
     };
     // Everything but that there is no site.
-    assert_eq!(with_list.warnings().len(), 20);
+    assert_eq!(with_list.warnings().len(), 22);
     let without_list = Facts {
-        settings: &settings[..2],
+        settings: &settings[..3],
         is_shut: true,
         ..with_list
     };
     let warnings = without_list.warnings();
-    assert_eq!(warnings.len(), 20);
+    assert_eq!(warnings.len(), 22);
     assert!(warnings.len() <= limits::WARNINGS_TOLD);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
@@ -960,7 +978,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let lost =
         format!("{JOURNAL_WAS_FULL} {most} about 000, {most} about lines, {most} about calls");
     assert!(warnings.contains(&lost.into()), "{warnings:?}");
-    for start in [SMALL_LINES, WIDE_LINES] {
+    for start in [SMALL_LINES, WIDE_LINES, HIDDEN_FROM_LINES] {
         let whole = format!("{start} {line}, {line} and 18 more").into();
         assert!(warnings.contains(&whole), "{warnings:?}");
     }
@@ -1507,6 +1525,7 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
         site: Mutex::default(),
         settings: Vec::new(),
         is_shut,
+        is_hidden: false,
         without_sign_in: Vec::new(),
         to_exchange,
         memory: Memory::default(),
@@ -1593,6 +1612,44 @@ fn the_status_names_the_lines_with_the_addresses_of_an_office() {
         warnings.contains(&told("Line 1, Line 3")[0]),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn the_status_names_the_lines_that_are_told_an_address_of_no_use() {
+    let disk = disk::Report::default();
+    let warnings = |is_hidden, inside: [bool; 3]| {
+        let mut site = with_three_lines([100; 3], [&[]; 3]);
+        for (line, inside) in site.trunks.iter_mut().zip(inside) {
+            line.inside = inside;
+        }
+        let facts = Facts {
+            site: Some(&site),
+            is_hidden,
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    let told = |names: &str| [Box::<str>::from(format!("{HIDDEN_FROM_LINES} {names}"))];
+    assert_eq!(*warnings(false, [false; 3]), []);
+    // Their providers are reached through a network of our own.
+    assert_eq!(*warnings(true, [true; 3]), []);
+    assert_eq!(*warnings(true, [true, false, true]), told("Line 2"));
+    let all = told("Line 1, Line 2 and 1 more");
+    assert_eq!(*warnings(true, [false; 3]), all);
+
+    // The server hears of it as well.
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let site = with_three_lines([100; 3], [&[]; 3]);
+    let link = Link {
+        is_hidden: true,
+        ..link_at(path, own_user(), Some(Arc::new(site)))
+    };
+    let files = MadeUp::default();
+    let kept = Kept::open_somewhere(files.clone());
+    let bench = bench_of(folder, link, (files, kept), Clock::start());
+    let warnings = bench.status(&mut bench.server()).warnings;
+    assert!(warnings.contains(&all[0]), "{warnings:?}");
 }
 
 fn only(kind: DeviceKind) -> Site {

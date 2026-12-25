@@ -6,7 +6,7 @@
 mod phone;
 
 use std::{
-    net::UdpSocket as Socket,
+    net::{Ipv4Addr, UdpSocket as Socket},
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
@@ -65,6 +65,7 @@ pub fn settings() -> Settings {
         site_file: None,
         address: Some(HERE),
         listen: None,
+        external: None,
         place: Place::Office,
         local: vec!["127.0.0.0/8".parse().unwrap()],
         emergency_without_sign_in: true,
@@ -74,6 +75,7 @@ pub fn settings() -> Settings {
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
+        wants_notes: false,
         for_tests: Vec::new(),
     }
 }
@@ -745,6 +747,33 @@ fn it_says_when_the_system_gives_little_room_for_what_waits_to_leave() {
     let told = warnings.iter().any(|it| **it == *LITTLE_ROOM);
     assert_eq!(told, expected.is_some(), "{warnings:?}");
     office.close();
+}
+
+#[test]
+fn signalling_and_sound_know_the_address_outside() {
+    for external in [None, Some(Ipv4Addr::new(203, 0, 113, 7))] {
+        let settings = Settings {
+            external,
+            ..settings()
+        };
+        let office = (HERE, settings.phone_port).into();
+        let signalling = for_signalling(&settings, office);
+        let sound = for_sound(&settings, HERE.into());
+        let external = external.map(IpAddr::from);
+        assert_eq!([signalling.public, sound.public], [external; 2]);
+        assert_eq!((signalling.office, sound.office), (office, HERE.into()));
+    }
+}
+
+#[test]
+fn only_an_engine_that_is_built_for_tests_plays_notes_in_place_of_a_sentence() {
+    assert_eq!(has_sentence(&settings()), ::sound::HAS_SENTENCE);
+    let settings = Settings {
+        wants_notes: true,
+        ..settings()
+    };
+    let expected = ::sound::HAS_SENTENCE || types::HAS_FAULTS;
+    assert_eq!(has_sentence(&settings), expected);
 }
 
 #[test]
