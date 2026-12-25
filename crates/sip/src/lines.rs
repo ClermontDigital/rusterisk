@@ -1,6 +1,9 @@
 //! Calls to the outside, on a phone line: where one goes, and how the provider wants it to be
 //! written. `docs/ARCHITECTURE.md` has the table, see "How a line talks to its provider".
 
+#[cfg_attr(not(test), expect(dead_code, reason = "no line signs in yet"))]
+pub mod signature;
+
 use std::{
     collections::BTreeMap,
     net::{Ipv4Addr, SocketAddr},
