@@ -133,6 +133,7 @@ pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Describe
         if let Some(most) = facts.most_minutes_a_day {
             keep_to(most, &mut stored, &mut left_out);
         }
+        ring_instead(&mut stored, facts.has_voicemail, &mut left_out);
     } else {
         // Nothing comes of them yet, so phones do not have to wait for somebody to repair them.
         left_out.extend(broken_lines);
@@ -176,11 +177,16 @@ impl Described {
         for sign_in in site.trunks.iter_mut().filter_map(|it| it.sign_in.as_mut()) {
             sign_in.password = TrunkPassword::Kept;
         }
+        let mut content = serde_json::to_string(&site)?;
         let passwords = self.passwords.iter();
         let passwords: Vec<_> = passwords
             .map(|it| (it.line, it.sealed.as_bytes()))
             .collect();
-        Ok(SecretHash::of(&serde_json::to_string(&(site, passwords))?).to_hex())
+        // Without any, it is what a release said that knew of none.
+        if !passwords.is_empty() {
+            content += &serde_json::to_string(&passwords)?;
+        }
+        Ok(SecretHash::of(&content).to_hex())
     }
 
     /// Puts the passwords of the lines in. This comes just before the site is sent. Says whether all
@@ -317,6 +323,25 @@ fn keep_to(most: u32, stored: &mut Stored, left_out: &mut Vec<Broken>) {
             &mut limits.extension_minutes_a_day,
         ] {
             lower(minutes, &|| "limits".into());
+        }
+    }
+}
+
+/// Where nobody takes messages, a call that was to go straight to them rings the phones. The engine
+/// would refuse the number otherwise, and whoever calls would hear that it is not in use.
+fn ring_instead(stored: &mut Stored, has_voicemail: bool, left_out: &mut Vec<Broken>) {
+    let extensions = stored.extensions.iter();
+    let takes_them = extensions.filter(|it| has_voicemail && it.takes_messages);
+    let takes_them: HashSet<_> = takes_them.map(|it| it.id).collect();
+    for number in &mut stored.numbers {
+        if let NumberTarget::Messages(id) = number.target
+            && !takes_them.contains(&id)
+        {
+            number.target = NumberTarget::Extension(id);
+            left_out.push(Broken {
+                row: format!("number {}", number.number).into(),
+                rule: "Calls to it ring the extension, which takes no messages.".into(),
+            });
         }
     }
 }
