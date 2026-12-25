@@ -1032,13 +1032,19 @@ fn a_page_is_not_kept_for_a_restart() {
     world.act(|sip, now, _| assert_eq!(sip.registrations(now), []));
     assert_eq!(world.phones(), []);
 
-    let was_here = |id: &str| Registration {
+    let was_here = |id: &str, signed_with| Registration {
         device: DeviceId::parse(id).unwrap(),
         contact: "sip:a@192.168.1.12".into(),
         address: BEN_AT.parse().unwrap(),
         seconds_left: 200,
+        signed_with,
     };
-    let kept = vec![was_here(PAGE), was_here(BEN)];
+    let bens = signed_with(BEN, "ben's");
+    let kept = vec![
+        was_here(PAGE, None),
+        was_here(PAGE, bens),
+        was_here(BEN, bens),
+    ];
     let mut world = World::with(with_a_page());
     world.act(|sip, now, out| sip.restore(now, kept, out));
     let SignalEvent::Registered { device, .. } = world.event() else {
