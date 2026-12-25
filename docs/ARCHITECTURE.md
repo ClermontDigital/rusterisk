@@ -840,7 +840,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | A new call on a line | 1,300 bytes, and for 000 no limit |
 | Phones that ring for one call | `min(32, free, max(5, free - 40))`, where `free` is how many of the 200 legs are free. The caller gets 503 only if none is |
 | Longest call | 4 hours |
-| Call without sound | **Planned.** After 60 seconds, and in a call to 000 after 10, the engine asks the phone, and again after the same time as long as it is quiet, also while it is on hold. An ordinary call ends only if the phone is gone, and goes on if it is mute, see "Asking phones". A call to 000 that is connected ends by itself only when both ends could not be reached for 10 minutes. "Who has a place, and who gives way" says when it ends for another one |
+| Call without sound | **Planned.** After 60 seconds, and in a call to 000 after 10, the engine asks the phone, and again after the same time as long as it is quiet, also while it is on hold. A phone that sends only reports (RTCP) is not quiet. An ordinary call ends only if the phone is gone, and goes on if it is mute, see "Asking phones". A call to 000 that is connected ends by itself only when both ends could not be reached for 10 minutes. "Who has a place, and who gives way" says when it ends for another one |
 | SIP message | 8 KB over UDP, 32 KB from the app, 100 headers, 16 KB of SDP |
 | Requests of a device | 20 a second. `BYE` and `CANCEL` are not counted |
 | Offers in one call | 20 waiting |
