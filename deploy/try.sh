@@ -2,7 +2,7 @@
 # ./try.sh          Tries the three scripts beside it with stand-ins for docker, flock, sync, ln, cp and sleep, in a new empty folder.
 #                   All is right here does not mean that they may be used: they have never run with the real server and the real engine.
 # ./try.sh breaks   Takes each rule out once, in a copy, and expects that the same checks notice it.
-# shellcheck disable=SC2012,SC2016
+# shellcheck disable=SC2012,SC2016,SC2030,SC2031
 # They run in the bash that runs this. Says WRONG if the way that a script names does not lead to a good end.
 here=$(cd "$(dirname "$0")" && pwd); from=${FROM:-$here}
 exec < /dev/null; top=$(mktemp -d "${TMPDIR:-/tmp}/try.XXXXXX") || exit 1; test -n "$top" || exit 1; trap 'rm -rf "${top:?}"' EXIT; bad=0; ok=0
