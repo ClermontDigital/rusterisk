@@ -700,7 +700,7 @@ A new call that is over its own limit takes the place of an older one of the sam
 
 1. One that hears the sentence.
 2. One that no line has answered yet.
-3. One whose phone has sent neither sound nor a report for 10 seconds, and does not know the call any more or has not replied to our question within 4 seconds. A report (RTCP) is a short message about the sound. Phones send one every few seconds, often also while they are muted or on hold. For somebody without a sign-in, 481 counts as "does not know it", in this one case.
+3. One whose phone has sent neither sound nor a report for 10 seconds, and does not know the call any more or has not replied to our question within 4 seconds. A report (RTCP) is a short message about the sound. Phones send one every few seconds, often also while they are muted or on hold. If only reports come again after a silence, the phone still counts as silent for up to 10 seconds. For somebody without a sign-in, 481 counts as "does not know it", in this one case.
 
 A call with anything else is never cut. Then the new caller hears the sentence, and a line is tried for them in the next round if a place is free by then.
 
