@@ -27,10 +27,41 @@ pub enum WayIn {
     /// Over UDP. What comes that way from anywhere else is dropped unread.
     LocalNetwork,
     /// Through the front for desk phones, from anywhere on the internet, with the name of a desk
-    /// phone of the site. Nobody has proved that name. It is there to count such callers one by
-    /// one, because there are only as many names as phones. The call never counts for the phone of
-    /// that name, and whoever shows it says "gave the name of", never "called".
-    Tls(DeviceId),
+    /// phone of the site.
+    Tls(GivenName),
+}
+
+/// The name of a desk phone of the site that somebody has given and nobody has proved. It is there
+/// to count such callers one by one, because there are only as many names as phones, and to find
+/// the office of a call to 000. The call never counts for the phone of that name, and whoever shows
+/// it says "gave the name of", never "called".
+///
+/// A `DeviceId` is what a phone has that has signed in. So nothing turns this into one:
+///
+/// ```
+/// fn shown(given: &types::GivenName) -> &str {
+///     given.as_str()
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// fn phone(given: &types::GivenName) -> &types::DeviceId {
+///     given
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GivenName(DeviceId);
+
+impl GivenName {
+    /// `listed` is what stands in the list of desk phones, and not what was sent.
+    pub fn new(listed: DeviceId) -> Self {
+        Self(listed)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
 }
 
 /// A `Caller` as the journal has it. There was only one way in at first, and its entries are on
@@ -40,7 +71,7 @@ pub enum WayIn {
 enum Written {
     Device(DeviceId),
     Stranger,
-    StrangerOverTls(DeviceId),
+    StrangerOverTls(GivenName),
     Trunk(TrunkId),
 }
 
@@ -357,7 +388,9 @@ mod tests {
     #[test]
     fn who_calls_is_written_in_one_way_and_the_older_one_is_a_local_network() {
         let device = DeviceId::parse("d3f9c2a81b7e4d605").unwrap();
-        let over_tls = Caller::Stranger(WayIn::Tls(device.clone()));
+        let given = GivenName::new(device.clone());
+        assert_eq!(given.as_str(), device.as_str());
+        let over_tls = Caller::Stranger(WayIn::Tls(given));
         for (caller, json) in [
             (Caller::Device(device), r#"{"Device":"d3f9c2a81b7e4d605"}"#),
             (Caller::Stranger(WayIn::LocalNetwork), r#""Stranger""#),
