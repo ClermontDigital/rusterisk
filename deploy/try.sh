@@ -17,11 +17,11 @@ if [ "${1:-}" = breaks ]; then
   broken() {   # WHAT SCRIPT SED
     if [ -n "$whose" ]; then case " $whose " in *" $2 "*) ;; *) return ;; esac; fi
     met=$((met+1)); if [ $(((met - 1) % ${share#*/})) != $((${share%/*} - 1)) ]; then return; fi
-    n=$((n+1)); c=$top/b$n; mkdir -p "$c/real"; cp "$here/update-server" "$here/back-server" "$here/replace" "$here/compose.yaml" "$here/compose.jq" "$here/example.env" "$c"; cp "$here/real/run.sh" "$c/real"
+    n=$((n+1)); c=$top/b$n; mkdir -p "$c/real" "$c/machine"; cp "$here/update-server" "$here/back-server" "$here/replace" "$here/compose.yaml" "$here/compose.jq" "$here/example.env" "$c"; cp "$here/real/run.sh" "$c/real"; cp "$here"/machine/* "$c/machine"
     sed -e "$3" "$here/$2" > "$c/$2"
     if cmp -s "$here/$2" "$c/$2"; then echo "WRONG  nothing was broken: $1"; bad=1; return; fi
     case $2 in   # what is left has to be a script, a YAML file or a list still: a break that is found only because nothing can read the file shows nothing
-      *.yaml) ruby -ryaml -e 'YAML.safe_load(STDIN.read, aliases: true)' < "$c/$2" > /dev/null 2>&1 ;; *.jq) jq -n --arg by file -f "$c/$2" > /dev/null 2>&1 ;; *.env) ;; *) "$BASH" -n "$c/$2" ;;
+      *.yaml) ruby -ryaml -e 'YAML.safe_load(STDIN.read, aliases: true)' < "$c/$2" > /dev/null 2>&1 ;; *.jq) jq -n --arg by file -f "$c/$2" > /dev/null 2>&1 ;; *.json) jq . "$c/$2" > /dev/null 2>&1 ;; *.env|*.conf|*.service) ;; *) "$BASH" -n "$c/$2" ;;
     esac || { echo "WRONG  does not run: $1"; bad=1; return; }
     if first=$(FROM=$c QUICK=1 ONLY=$2 "$BASH" "$here/try.sh"); then echo "WRONG  not noticed: $2: $1"; bad=1
     else echo "noticed  $2: $1   <- $(echo "$first" | sed -n 's/^WRONG *//p' | head -1 | cut -c1-90)"; fi
@@ -211,6 +211,18 @@ if [ "${1:-}" = breaks ]; then
   broken 'the names of its network are not its own' real/run.sh 's/rusterisk-out/out/g'
   broken 'nothing takes its network away after a stop' real/run.sh '/^  trap outside_away EXIT$/d'
   broken 'it asks about the way out without its network' real/run.sh 's/^  if \[ "\$outside_ready" = 0 \]; then$/  if true; then/'
+  broken 'a machine whose ID cannot be read counts as one without' machine/machine-id 's/^if test -e "\$from"; then /if test -f "$from"; then /'
+  broken 'whatever is read counts as an ID' machine/machine-id '/^\[\[ \$id =~ /d'
+  broken 'the ID is written under its own name at once' machine/machine-id 's/> "\$to\/machine.new"; mv "\$to\/machine.new" "\$to\/machine" /> "$to\/machine" /'
+  broken 'only root can read the ID' machine/machine-id 's/ umask 022;/ umask 077;/'
+  broken 'the unit comes after Docker' machine/rusterisk-machine.service 's/^Before=/After=/'
+  broken 'Docker does not start without the unit' machine/rusterisk-machine.service 's/^WantedBy=multi-user.target$/RequiredBy=docker.service/'
+  broken 'everybody can enter the folder of the data' machine/rusterisk.conf 's/^\(d \/var\/lib\/rusterisk  *\)0700/\10755/'
+  broken 'nothing makes the folder of the server' machine/rusterisk.conf '/^d \/var\/lib\/rusterisk\/server /d'
+  broken 'the copies stay for ever' machine/rusterisk.conf 's/ 7d$/ -/'
+  broken 'a key belongs to root' machine/rusterisk.conf 's/^\(f \/etc\/rusterisk\/smtp-password  *0400\) 10001 10001/\1 root  root /'
+  broken 'the folder of the engine belongs to the server' machine/rusterisk.conf 's/^\(d \/var\/lib\/rusterisk\/engine  *0700\) 10002 10002/\1 10001 10001/'
+  broken 'Docker ends all containers when it starts again itself' machine/daemon.json 's/true/false/'
   # The compose file of an installation: each rule of the list, once.
   y=compose.yaml; engine='/^  engine:$/,/^  phones:$/'; phones='/^  phones:$/,/^  web:$/'; web='/^  web:$/,/^  server:$/'; server='/^  server:$/,/^networks:$/'
   broken 'the compose file does not say that it is not for use yet' $y '1d'
@@ -523,6 +535,25 @@ want 'when the name of its network is taken, it makes nothing more and takes not
 want 'when the name of its cable is taken, it takes away the network that it has made, and no cable' "$(beside 'link add')" "$net${cable}ends with 1|ip netns del rusterisk-outside|"
 want 'when it has made both, it gives each end its address and takes both away' "$(beside none)" "$net${cable}ip addr add 192.0.2.1/30 dev rusterisk-out0|ip link set rusterisk-out0 up|ip -n rusterisk-outside addr add 192.0.2.2/30 dev rusterisk-out1|ip -n rusterisk-outside link set rusterisk-out1 up|ends with 0|ip link del rusterisk-out0|ip netns del rusterisk-outside|"
 want 'it takes them away after a stop as well, and asks about the way out only when all of it is made' "$(grep -A3 '^  trap outside_away EXIT$' "$from/real/run.sh" | tr '\n' '|') $(grep -c '^  if \[ "\$outside_ready" = 0 \]; then$' "$from/real/run.sh")" "  trap outside_away EXIT|  trap 'exit 1' INT TERM HUP|  outside_make|  outside_ready=\$?| 1"
+# The files of the machine. The small script of the unit runs here, on a file and a folder of its own.
+mid() {   # WHAT: what it does when the place of the ID is that: missing, folder (there, and cannot be read), empty, or what is in it. An older file is there before
+  local w=$top/mid end; rm -rf "$w"; mkdir -p "$w/run"; echo before > "$w/run/machine"
+  case $1 in missing) ;; folder) mkdir "$w/id" ;; empty) : > "$w/id" ;; *) echo "$1" > "$w/id" ;; esac
+  sed -e "s|/sys/class/dmi/id/product_uuid|$w/id|" -e "s|/run/rusterisk|$w/run|" "$from/machine/machine-id" > "$w/script"
+  ( umask 077; "$BASH" "$w/script" > /dev/null 2>&1 ); end=$?
+  echo "$end [$(cat "$w/run/machine")] [$(ls "$w/run" | tr '\n' ' ')]"
+}
+m=$from/machine; conf() { grep -v '^#' "$m/rusterisk.conf" | tr -s ' '; }
+want 'the unit writes the ID of the machine where the server reads it, under another name first, and for everybody to read' "$(mid 4C4C4544-0042-3510) $(ls -l "$top/mid/run/machine" | cut -c1-10) $(grep -c '; echo "\$id" > "\$to/machine.new"; mv "\$to/machine.new" "\$to/machine" ' "$m/machine-id")" '0 [4C4C4544-0042-3510] [machine ] -rw-r--r-- 1'
+want 'it writes none only on a machine that has no such ID' "$(mid missing)" '0 [none] [machine ]'
+want 'an ID that is there and cannot be read, or that is none, changes nothing' "$(mid folder) $(mid empty) $(mid "$(printf '%0129d' 0)")" '1 [before] [machine ] 1 [before] [machine ] 1 [before] [machine ]'
+want 'systemd runs it before Docker, and Docker starts without it' "$(grep -c '^Before=docker.service$' "$m/rusterisk-machine.service") $(grep -c '^Type=oneshot$' "$m/rusterisk-machine.service") $(grep -c '^ExecStart=/etc/rusterisk/machine-id$' "$m/rusterisk-machine.service") $(grep -c '^WantedBy=multi-user.target$' "$m/rusterisk-machine.service") $(grep -cE '^(Requires|RequiredBy|Requisite|RequisiteOf|BindsTo|PartOf|OnFailure)=' "$m/rusterisk-machine.service")" '1 1 1 1 0'
+want 'the file for tmpfiles names each folder and each file of a key with its owner and mode' "$(conf | tr '\n' '|')" 'd /etc/rusterisk 0700 root root -|d /var/lib/rusterisk 0700 root root -|d /var/lib/rusterisk/trial 0755 root root -|d /var/lib/rusterisk/copies 0700 root root 7d|d /var/lib/rusterisk/server 0700 10001 10001 -|d /var/lib/rusterisk/engine 0700 10002 10002 -|d /var/lib/rusterisk/tls 0755 root root -|d /var/lib/rusterisk/tls/phones 2750 10005 10004 -|d /var/lib/rusterisk/tls/web 2750 10005 10003 -|d /var/lib/rusterisk/certificates 0700 10005 10005 -|d /var/lib/rusterisk/certificates-state 0755 10005 10005 -|f /etc/rusterisk/apns-key.p8 0400 10001 10001 -|f /etc/rusterisk/fcm-key.json 0400 10001 10001 -|f /etc/rusterisk/smtp-password 0400 10001 10001 -|f /etc/rusterisk/smtp-ca.pem 0400 10001 10001 -|'
+taken=$(sed -n -e 's/^ *source: \(\/var\/lib\/rusterisk\/.*\)$/d \1/p' -e 's/^ *file: \(\/etc\/rusterisk\/.*\)$/f \1/p' "$from/compose.yaml" | sort -u)
+want 'every folder and every key that the compose file takes from the machine is in it' "$(grep -c . <<< "$taken") $(while read -r kind place; do conf | grep -q "^$kind $place " || echo "$place"; done <<< "$taken")" '10 '
+user_of() { sed -n "/^  $1:\$/,/^    user: /s/^    user: \"\\(.*\\):\\(.*\\)\"\$/\\1 \\2/p" "$from/compose.yaml"; }
+want 'the folder of the server, the folder of the engine and the keys belong to the users that the compose file gives these two' "$(conf | awk '$2 == "/var/lib/rusterisk/server" || $2 == "/var/lib/rusterisk/engine" || $1 == "f" { print $4, $5 }' | tr '\n' '|')" "$(user_of server)|$(user_of engine)|$(user_of server)|$(user_of server)|$(user_of server)|$(user_of server)|"
+want 'Docker keeps the containers while it starts again itself' "$(jq -c . "$m/daemon.json" 2>&1)" '{"live-restore":true}'
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then

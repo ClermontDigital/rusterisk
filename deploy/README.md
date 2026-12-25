@@ -54,6 +54,22 @@ The four keys of the server are files in `/etc/rusterisk` from the first day, wi
 mode 0400, and empty until they are used. The server reads one only when `.env` names its place.
 So the compose file is the same on every machine, and a new one takes its place whole.
 
+## The files of the machine
+
+Four files in `deploy/machine/` set up the machine itself. They are not for use yet either: none
+of them has run on the machine of an installation.
+
+| File | Lies in | Does |
+|---|---|---|
+| `rusterisk.conf` | `/etc/tmpfiles.d` | At every start of the machine, systemd makes the folders of an installation and the files of the keys if they are missing, and puts their owners and modes right. It never changes what is in a file. What lies in `copies` goes after a week |
+| `rusterisk-machine.service` | `/etc/systemd/system` | Runs `machine-id` before Docker starts. If it fails, Docker starts all the same |
+| `machine-id` | `/etc/rusterisk` | Writes the ID that the machine has in its firmware to `/run/rusterisk/machine`, where the server reads it, or `none` on a machine that has no such ID. If the ID is there and cannot be read, it writes nothing |
+| `daemon.json` | `/etc/docker` | Containers go on while Docker itself starts again |
+
+`try.sh` holds the file for tmpfiles to the compose file: every folder and every key that the
+compose file takes from the machine is in it, with the user that the compose file gives the
+service. It runs `machine-id` on a file and a folder of its own.
+
 ## Trying them
 
     deploy/try.sh           every way through the three scripts
@@ -99,7 +115,8 @@ looks at what Docker itself does at the places where the scripts count on it, an
 for each.
 
 The part `compose` takes the compose file of an installation as it is, with the same stand-in
-images. It holds what Compose reads from that file to the list, looks at each container that Docker
+images. The folders and the files of the keys it lets systemd make from the file for
+tmpfiles, and it starts the unit that writes the ID of the machine. It holds what Compose reads from that file to the list, looks at each container that Docker
 has made from it, takes a folder and the file of a key away to see that Docker makes neither, and
 runs each of the three scripts once. It puts a small network of its own beside the machine, with a
 listener in it, and looks which container gets an answer from there: the server does, and a front
