@@ -124,6 +124,55 @@ test("what one person was shown is covered for the next, whoever that is", async
   await page.sees("first-code");
 });
 
+test("the end of the session covers it also when the server is silent", async (t) => {
+  hurry(t);
+  const inThreeMinutes = () => new Date(Date.now() + 180_000).toISOString();
+  let expires_at = inThreeMinutes();
+  let asked = 0;
+  let isSilent = false;
+  const unlessSilent = (answer: () => unknown) => () => (isSilent ? NO_ANSWER : answer());
+  const page = open(
+    "/",
+    server({
+      "GET session": unlessSilent(() => {
+        asked += 1;
+        return { ...ANNA, expires_at };
+      }),
+      "GET status": unlessSilent(() => FINE),
+      "POST extensions": () => NEW_PHONE,
+    }),
+  );
+  await addExtension(page);
+  await page.sees("the only password");
+  // Turns and not only time, so that a slow machine draws what an answer changes as well.
+  const aLittle = async () => {
+    for (let turns = 0; turns < 10; turns += 1) await new Promise((next) => setTimeout(next, 5));
+  };
+
+  // The page asks before the end, and hears that the session goes on.
+  pass(100_000);
+  expires_at = inThreeMinutes();
+  const before = asked;
+  page.comeBack();
+  await until("it asks", () => asked > before);
+  await aLittle();
+  pass(100_000);
+  await aLittle();
+  assert.ok(page.says("the only password"), "that was the end before");
+
+  isSilent = true;
+  pass(70_000);
+  await aLittle();
+  assert.ok(page.says("the only password"), "it has not ended yet");
+  pass(20_000);
+  await page.sees(COVERED);
+  assert.ok(!document.body.innerHTML.includes("the only password"));
+  await page.click("Show it again");
+  await page.sees("the only password");
+  await aLittle();
+  assert.ok(page.says("the only password"), "someone is reading it");
+});
+
 test("whoever comes next can remove what is covered without seeing it", async () => {
   let session: object = ANNA;
   const answers = { "GET session": () => session, "POST accounts": () => INVITATION };
