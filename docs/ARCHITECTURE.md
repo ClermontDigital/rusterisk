@@ -871,7 +871,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | UDP 3478 | Sound of all apps and browsers | The internet |
 | TCP 443 | Pages, apps and browsers that call, through the front | The internet |
 
-All ports for sound are opened at the start, so none can be missing for 000. The router of the office forwards two ports to the machine, TCP 443 and UDP 3478, and none at all if no app is used outside. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. On 5061 a firewall must never drop anything silently: a refusal tells a phone at once that its connection is dead, and without one it can take minutes to notice. Signalling is marked cs3 and sound ef. IPv4 only: the names of the site have no `AAAA` record.
+All ports for sound are opened at the start, so none can be missing for 000. The router of the office forwards two ports to the machine, TCP 443 and UDP 3478, and none at all if no app is used outside. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. On 5061 the router or firewall of an office must never drop anything silently: a refusal tells a phone at once that its connection is dead, and without one it can take minutes to notice. The firewall in front of a machine in a data centre can often only let through or drop. **Planned:** so there 5061 is open to every address, unless those of all phones are fixed. Otherwise a phone whose address changes hears nothing: it can take minutes to notice, and no new connection gets through. Signalling is marked cs3 and sound ef. IPv4 only: the names of the site have no `AAAA` record.
 
 If the office address does not exist yet when the engine starts, it tries again every second.
 
