@@ -6,6 +6,7 @@ mod calls;
 mod help;
 mod home;
 mod hostile;
+mod lines;
 mod log;
 mod no_list;
 mod odd;
@@ -29,7 +30,7 @@ use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
     ExtensionId, ExtensionNumber, Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret,
-    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp,
+    Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, WayIn, Where,
 };
 
 use crate::{Out, Path, Settings, Sip};
@@ -44,9 +45,19 @@ const BEN_AT: &str = "192.168.1.12:5060";
 const OFFER: &str = "v=0\r\no=anna 1 1 IN IP4 192.168.1.11\r\n";
 const ANSWER: &str = "v=0\r\no=ben 1 1 IN IP4 192.168.1.12\r\n";
 
+/// Such as `192.168.1.11:5060`, or `1/203.0.113.10:5060` for the other end of the first line.
 fn path(address: &str) -> Path {
-    let remote = address.parse().unwrap();
-    Path::Udp { socket: 0, remote }
+    let (socket, remote) = address.split_once('/').unwrap_or(("0", address));
+    Path::Udp {
+        socket: socket.parse().unwrap(),
+        remote: remote.parse().unwrap(),
+    }
+}
+
+/// Whoever is there on a local network, with a port or without.
+fn direct(address: &str) -> Where {
+    let host = address.split(':').next().unwrap();
+    Where::Direct(host.parse().unwrap())
 }
 
 fn sdp(text: &str) -> Sdp {
@@ -245,19 +256,26 @@ impl World {
 
     /// `Trying` comes once, and before what the first reply means.
     fn hears(&mut self, event: SignalEvent) {
-        match event {
+        match &event {
             SignalEvent::Trying { leg } => {
-                assert!(!self.tried.contains(&leg), "{leg:?} was heard before");
-                self.tried.push(leg);
+                assert!(!self.tried.contains(leg), "{leg:?} was heard before");
+                self.tried.push(*leg);
                 return;
             }
             SignalEvent::Rings { leg, .. }
             | SignalEvent::Answered { leg, .. }
             | SignalEvent::Refused { leg, code: 1.., .. } => {
-                assert!(
-                    self.tried.contains(&leg),
-                    "a reply before {leg:?} was heard"
-                );
+                assert!(self.tried.contains(leg), "a reply before {leg:?} was heard");
+            }
+            SignalEvent::Called { from, address, .. }
+            | SignalEvent::InVain { from, address, .. } => {
+                // Both say by which way somebody has come.
+                let is_over_tls = match from {
+                    types::Caller::Stranger(WayIn::LocalNetwork) => false,
+                    types::Caller::Stranger(WayIn::Tls(_)) => true,
+                    types::Caller::Device(_) | types::Caller::Trunk(_) => address.is_encrypted(),
+                };
+                assert_eq!(address.is_encrypted(), is_over_tls, "{from:?} {address:?}");
             }
             _ => {}
         }
@@ -521,7 +539,7 @@ impl Phone {
                 address,
             } => {
                 assert_eq!(device.as_str(), self.id);
-                assert_eq!(path(&at).remote().unwrap().ip(), address);
+                assert_eq!(direct(&at).ip(), address);
                 contact
             }
             other => panic!("{other:?}"),
@@ -628,12 +646,12 @@ fn gone(leg: LegId, why: Gone) -> SignalEvent {
 }
 
 fn answer(world: &mut World, leg: LegId) {
+    answer_with(world, leg, None);
+}
+
+fn answer_with(world: &mut World, leg: LegId, shown: Option<Shown>) {
     let sdp = sdp(ANSWER);
-    world.order(SignalOrder::Answer {
-        leg,
-        shown: None,
-        sdp,
-    });
+    world.order(SignalOrder::Answer { leg, shown, sdp });
 }
 
 /// How much memory the only leg takes up.

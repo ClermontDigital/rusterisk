@@ -1,12 +1,10 @@
 //! What happens to a call, by who calls and what they dialled. The order of the rules is here, and
 //! the site only fills it in.
 
-use std::net::IpAddr;
-
 use link::{Device, Extension, Site, Target};
 use types::{
     Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, OfficeId, Shown,
-    WayIn,
+    WayIn, Where,
 };
 
 /// A call that is not for help. Only `emergency` makes one, so nobody can forget to ask it first.
@@ -145,8 +143,9 @@ fn fault(_: &Dialled) -> Option<Step> {
 /// Where someone calls from: the office whose network it is, or else the one of their phone, or else
 /// the first one. `None`: the site has none.
 ///
-/// Over TLS anybody can come from any address, so there only the name says it that was given.
-pub fn office(site: &Site, from: &Caller, address: IpAddr) -> Option<OfficeId> {
+/// Over TLS anybody can come from any address. So there only the phone says it, or for somebody who
+/// has not signed in the name that was given.
+pub fn office(site: &Site, from: &Caller, address: Where) -> Option<OfficeId> {
     let here = || site.office_at(address);
     let office = match from {
         Caller::Device(id) => here().or_else(|| {
