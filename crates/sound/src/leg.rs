@@ -146,6 +146,8 @@ pub struct Leg {
     /// The one before that. A phone may take back an offer after the exchange has already begun the
     /// next round, and then this one counts again and not the one between them.
     earlier: Option<Round>,
+    /// The phone has begun this round, nobody can use what it offers, and no other has begun since.
+    useless: Option<OfferId>,
     named: Option<Named>,
     /// What the phone does, as far as the exchange knows.
     direction: Direction,
@@ -193,6 +195,7 @@ impl Leg {
             round: None,
             before: None,
             earlier: None,
+            useless: None,
             named: None,
             direction: Direction::BOTH,
             sound: Way::default(),
@@ -352,7 +355,17 @@ impl Leg {
     /// Can come twice for one offer: for sound before the call is answered, and for the call. The
     /// answer stays the same if the phone at the other end allows it, and so does the codec in
     /// later rounds.
-    pub fn make_answer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
+    ///
+    /// `None` if the round is over because nobody can use the offer. The exchange can have asked
+    /// before it heard so.
+    pub fn make_answer(
+        &mut self,
+        id: OfferId,
+        like: Option<&Self>,
+    ) -> Result<Option<Sdp>, Problem> {
+        if self.useless == Some(id) {
+            return Ok(None);
+        }
         let round = go_on(&mut self.round, id, Side::Them)?;
         let (_, offered) = round.formats();
         let offered = offered.ok_or(Problem::OutOfOrder)?;
@@ -360,7 +373,7 @@ impl Leg {
         let before = round.answer().or(before);
         let formats = Formats::to_answer(offered, like.and_then(Self::takes), before)
             .ok_or(Problem::Unusable(Unusable::NoCommonCodec))?;
-        self.say(formats, like)
+        self.say(formats, like).map(Some)
     }
 
     /// Can come twice for one offer as well, and the last one counts.
@@ -424,6 +437,14 @@ impl Leg {
         self.before = self.earlier.take();
     }
 
+    /// The same if a step in it has failed.
+    pub fn give_up(&mut self, id: OfferId) {
+        let round = self.round.as_ref().filter(|round| round.id == id);
+        let is_their_offer = round.is_some_and(|round| round.offer_by == Side::Them);
+        self.useless = is_their_offer.then_some(id);
+        self.withdraw(id);
+    }
+
     /// Belongs behind everything that changes a round.
     pub fn follow(&mut self) {
         let named = self.current().and_then(|round| {
@@ -471,6 +492,7 @@ impl Leg {
             return Err(Problem::OutOfOrder);
         }
         *next = id.n.saturating_add(1);
+        self.useless = None;
         if let Some(open) = open {
             self.withdraw(open);
             // Signalling refuses such an offer, so it is a mistake of ours that this one is here.
