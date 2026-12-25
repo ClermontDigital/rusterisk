@@ -1,12 +1,13 @@
 //! What happens to a call, by who calls and what they dialled. The order of the rules is here, and
 //! the site only fills it in.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use link::{Budget, Device, Extension, OutsideNumber, Site, Target, Trunk};
 use types::{
-    Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, FullNumber, GivenName, OfficeId,
-    Place, Shown, SoundKind, TrunkId, WayIn, Where,
+    Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, ExtensionId, FullNumber,
+    GivenName, GroupId, OfficeId, Place, ScheduleId, Shown, SoundKind, TrunkId, WayIn, Where,
+    limits,
 };
 
 use crate::{
@@ -27,7 +28,46 @@ pub struct OrdinaryPlan {
     pub sound: SoundKind,
     /// What the other phones show.
     pub shown: Shown,
+    /// Which of our numbers in the public network was called, if it was one.
+    pub called: Option<OurNumber>,
     pub first: Step,
+}
+
+/// See `OutsideNumber`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OurNumber {
+    pub number: FullNumber,
+    pub if_unreachable: Option<FullNumber>,
+}
+
+impl OurNumber {
+    fn new(number: &OutsideNumber) -> Self {
+        Self {
+            number: number.number.clone(),
+            if_unreachable: number.if_unreachable.clone(),
+        }
+    }
+}
+
+/// For whom the site passes a call on to a number outside. There is one such call at a time for
+/// each of them, because whoever has that number may pass it back to us.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum For {
+    /// This number of ours was called.
+    Number(FullNumber),
+    /// A colleague calls, and this extension or group has a number outside in its `then`.
+    Extension(ExtensionId),
+    Group(GroupId),
+}
+
+/// The phones that can ring for a call, wherever it goes before somebody answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnTheWay {
+    /// It never comes to a phone.
+    NoPhones,
+    /// None of them is there.
+    Nobody,
+    Somebody,
 }
 
 impl OrdinaryPlan {
@@ -163,11 +203,12 @@ pub fn plan(
     // It may have been removed since it signed in.
     let (own, device) = owner(site, id).ok_or(Cause::NotAllowed)?;
     let first = fault(dialled).or_else(|| inside(site, dialled).map(Step::To));
-    let first = match first {
-        Some(first) => first,
+    let (first, called) = match first {
+        Some(first) => (first, None),
         None => outside(site, own, office(site, from, address), dialled)?,
     };
     Ok(OrdinaryPlan {
+        called,
         sound: sound_of(device.kind, address.ip()),
         shown: Shown {
             number: Some(own.number.as_str().into()),
@@ -215,14 +256,39 @@ fn outside(
     own: &Extension,
     office: Option<OfficeId>,
     dialled: &Dialled,
-) -> Result<Step, Cause> {
+) -> Result<(Step, Option<OurNumber>), Cause> {
     let number = full_number(site, office, dialled).filter(|_| !site.trunks.is_empty());
     let number = number.ok_or(Cause::NotFound)?;
     // One of our own does not go out to come in again. That would take two places and cost money.
     if let Some(ours) = site.numbers.iter().find(|it| it.number == number) {
-        return Ok(Step::To(ours.target.clone()));
+        return Ok((Step::To(ours.target.clone()), Some(OurNumber::new(ours))));
     }
-    let mut budgets = vec![Budget::Site, Budget::Extension(own.id)];
+    let outside = as_dialled(site, own, office, number)?;
+    Ok((Step::Outside(outside), None))
+}
+
+/// As if this person dials it.
+fn as_dialled(
+    site: &Site,
+    own: &Extension,
+    office: Option<OfficeId>,
+    number: FullNumber,
+) -> Result<Outside, Cause> {
+    if own.minutes_a_day == Some(0) {
+        return Err(Cause::NotAllowed);
+    }
+    let ways = ways(site, own, office);
+    opened(site, number, Budget::Extension(own.id), ways)
+}
+
+/// If the site lets anybody call a number of this kind.
+fn opened(
+    site: &Site,
+    number: FullNumber,
+    pays: Budget,
+    ways: VecDeque<Way>,
+) -> Result<Outside, Cause> {
+    let mut budgets = vec![Budget::Site, pays];
     let is_open = match number.place() {
         Place::Home(kind) => site.allowed.contains(&kind),
         Place::Overseas(country) => {
@@ -232,24 +298,116 @@ fn outside(
         }
         Place::Closed => false,
     };
-    if !is_open || own.minutes_a_day == Some(0) {
-        return Err(Cause::NotAllowed);
-    }
-    Ok(Step::Outside(Outside {
+    let outside = Outside {
         number,
         budgets,
-        ways: ways(site, own, office),
-    }))
+        ways,
+    };
+    is_open.then_some(outside).ok_or(Cause::NotAllowed)
+}
+
+/// The site passes a call on to this number. A colleague who has called a group pays for that
+/// themselves, because a group is nobody. `None`: it may not be called.
+pub fn passed_on(
+    site: &Site,
+    number: &FullNumber,
+    whose: &For,
+    caller: Option<&DeviceId>,
+) -> Option<Outside> {
+    if site.numbers.iter().any(|ours| ours.number == *number) {
+        return None;
+    }
+    let mut extensions = site.extensions.iter();
+    let own = match whose {
+        For::Number(called) => {
+            let ours = site.numbers.iter().find(|it| it.number == *called)?;
+            let first = Way {
+                trunk: ours.trunk,
+                shown: called.clone(),
+            };
+            let ways = in_order(site, Some(first));
+            let pays = Budget::Diversion(called.clone());
+            return opened(site, number.clone(), pays, ways).ok();
+        }
+        For::Extension(id) => extensions.find(|it| it.id == *id)?,
+        For::Group(_) => owner(site, caller?)?.0,
+    };
+    let mut devices = own.devices.iter();
+    let office = devices.find_map(|device| office_of(site, own, device));
+    let office = office.or(site.offices.first().map(|office| office.id));
+    as_dialled(site, own, office, number.clone()).ok()
+}
+
+/// Whoever is `away` has chosen that, so they count as somebody who is there. In a group the others
+/// count, if there are any.
+pub fn on_the_way(
+    site: &Site,
+    closed: &BTreeSet<ScheduleId>,
+    first: &Target,
+    is_there: impl Fn(&DeviceId) -> bool,
+) -> OnTheWay {
+    let extension = |id: ExtensionId| site.extensions.iter().find(|it| it.id == id);
+    let mut has_phones = false;
+    let mut next = Some(first);
+    for _ in 0..limits::TARGET_STEPS {
+        let Some(target) = next.take() else {
+            break;
+        };
+        let (rings, then) = match target {
+            Target::Extension(id) => match extension(*id) {
+                Some(it) if it.away => return OnTheWay::Somebody,
+                Some(it) => (vec![it], it.then.as_ref()),
+                None => (Vec::new(), None),
+            },
+            Target::Group(id) => match site.groups.iter().find(|it| it.id == *id) {
+                Some(group) => {
+                    let members = group.members.iter().filter_map(|id| extension(*id));
+                    let (away, others): (Vec<_>, Vec<_>) = members.partition(|it| it.away);
+                    if !away.is_empty() && others.is_empty() {
+                        if group.then.is_some() {
+                            return OnTheWay::Somebody;
+                        }
+                        has_phones = true;
+                    }
+                    (others, group.then.as_ref())
+                }
+                None => (Vec::new(), None),
+            },
+            Target::ByHours {
+                schedule,
+                open,
+                closed: then,
+            } => {
+                let is_closed = closed.contains(schedule);
+                (Vec::new(), Some(&**if is_closed { then } else { open }))
+            }
+            Target::Outside { then, .. } => (Vec::new(), then.as_deref()),
+            Target::Messages(_) | Target::Say(_) => (Vec::new(), None),
+        };
+        let mut devices = rings.iter().flat_map(|it| &it.devices).peekable();
+        has_phones |= devices.peek().is_some();
+        if devices.any(|device| is_there(&device.id)) {
+            return OnTheWay::Somebody;
+        }
+        next = then;
+    }
+    match has_phones {
+        true => OnTheWay::Nobody,
+        false => OnTheWay::NoPhones,
+    }
+}
+
+fn with_main_number(line: &Trunk) -> Way {
+    Way {
+        trunk: line.id,
+        shown: line.main_number.clone(),
+    }
 }
 
 /// First the line of the number that this person shows, or else the first one of the office. After
 /// it come all others in the order of the site. There the call shows the main number, because a
 /// provider takes no number that is not on the line.
 fn ways(site: &Site, own: &Extension, office: Option<OfficeId>) -> VecDeque<Way> {
-    let main = |line: &Trunk| Way {
-        trunk: line.id,
-        shown: line.main_number.clone(),
-    };
     let of_number = own.shows.as_ref().and_then(|shows| {
         let number = site.numbers.iter().find(|it| it.number == *shows)?;
         let line = site.trunks.iter().find(|it| it.id == number.trunk)?;
@@ -261,14 +419,18 @@ fn ways(site: &Site, own: &Extension, office: Option<OfficeId>) -> VecDeque<Way>
     let of_office = || {
         let mut lines = site.trunks.iter();
         let line = lines.find(|line| Some(line.office) == office);
-        line.or(site.trunks.first()).map(main)
+        line.or(site.trunks.first()).map(with_main_number)
     };
-    let first = of_number.or_else(of_office);
+    in_order(site, of_number.or_else(of_office))
+}
+
+/// This line, and then all others in the order of the site, with their main numbers.
+fn in_order(site: &Site, first: Option<Way>) -> VecDeque<Way> {
     let is_first = |way: &Way| first.as_ref().is_some_and(|it| it.trunk == way.trunk);
     let others: Vec<_> = site
         .trunks
         .iter()
-        .map(main)
+        .map(with_main_number)
         .filter(|it| !is_first(it))
         .collect();
     first.into_iter().chain(others).collect()
@@ -295,6 +457,7 @@ fn from_outside(
             inside: line.inside,
         },
         shown: shown_from_outside(number, shown),
+        called: Some(OurNumber::new(number)),
         first: Step::To(number.target.clone()),
     })
 }

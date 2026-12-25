@@ -13,7 +13,7 @@ use types::{
     SignalOrder, SoundKind, SoundOrder, TrunkId,
 };
 
-use crate::{Output, Settings, minutes::Minutes};
+use crate::{Output, Settings, minutes::Minutes, plan::For};
 
 /// Where a phone has signed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub struct Office<'a> {
     pub places: &'a BTreeMap<DeviceId, Place>,
     /// The lines of the site, if the call may want one.
     pub lines: &'a BTreeMap<TrunkId, LineNow>,
+    /// For whom another call is passed on to a number outside just now.
+    pub passed_on: &'a BTreeSet<For>,
     pub minutes: &'a Minutes,
     pub random: &'a mut dyn Random,
     /// How many more legs there can be.

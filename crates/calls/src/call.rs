@@ -4,14 +4,14 @@ use std::{collections::BTreeSet, iter, mem, time::Duration};
 
 use link::{Budget, Entry, Extension, Site, Target};
 use types::{
-    CallId, Caller, Cause, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane, LegId,
-    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundKind, SoundOrder,
-    ToSend, TrunkId, Where, is_about_the_line, limits,
+    CallId, Caller, Cause, Clip, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane,
+    LegId, OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundKind,
+    SoundOrder, ToSend, TrunkId, Where, is_about_the_line, limits,
 };
 
 use crate::{
-    leg::{End, Leg, Office},
-    plan::{OrdinaryPlan, Outside, Step, Way},
+    leg::{End, Leg, Office, Place},
+    plan::{For, OnTheWay, OrdinaryPlan, OurNumber, Outside, Step, Way, on_the_way, passed_on},
     record::{Attempt, Record},
     round::{Party, ROUND_TIME, THEIRS},
 };
@@ -56,6 +56,14 @@ pub struct Call {
     is_confirmed: bool,
     /// Where it goes if nobody answers.
     next: Option<Step>,
+    /// The number of ours that was called. It has `if_unreachable` only as long as no phone has sent
+    /// any reply and nobody was called there.
+    ours: Option<OurNumber>,
+    /// Whose `then` stands in `next`.
+    then_of: Option<For>,
+    has_rung_phones: bool,
+    /// When no phone has replied for so long that it is time for `if_unreachable`.
+    unreachable_at: Option<Duration>,
     /// How many more it can take. The rules allow no longer way, but a site from the disk is used
     /// even if it does not follow them, and nobody may ring in a circle.
     steps: usize,
@@ -72,6 +80,8 @@ pub struct Call {
     unanswered: Cause,
     /// The last thing that the caller was told is that it rings.
     hears_ringing: bool,
+    /// The last line that the caller has heard before anybody answered there.
+    heard: Option<LegId>,
     /// Has answered. The others go on ringing until the caller can be told, because the sound of
     /// this one may turn out to be of no use.
     first: Option<Called>,
@@ -89,6 +99,10 @@ pub struct Call {
 struct Dialling {
     /// `ways` are those that were not tried yet.
     outside: Outside,
+    /// The site has passed the call on. `None`: whoever calls has dialled the number.
+    whose: Option<For>,
+    /// How long it rings there. `None`: as long as a line may.
+    seconds: Option<Duration>,
     /// How many more lines it can try.
     tries: usize,
     /// The one that it is tried on now has sent a reply of any kind.
@@ -100,6 +114,8 @@ struct Dialling {
 struct Called {
     party: Party,
     to: Destination,
+    /// See `Dialling`.
+    whose: Option<For>,
     /// Who is calling, as it shows there.
     shown: Shown,
     /// See `SignalOrder::Call`. A line has none.
@@ -137,6 +153,10 @@ impl Call {
             is_confirmed,
             has_offered: false,
             next: Some(plan.first),
+            ours: plan.called,
+            then_of: None,
+            has_rung_phones: false,
+            unreachable_at: None,
             steps: limits::TARGET_STEPS,
             ringing: Vec::new(),
             dialling: None,
@@ -145,6 +165,7 @@ impl Call {
             ring_until: Duration::ZERO,
             unanswered: Cause::Offline,
             hears_ringing: false,
+            heard: None,
             first: None,
             reply: Reply::NotAsked,
             asked: 0,
@@ -195,7 +216,9 @@ impl Call {
                     .fold(self.ends, Duration::min)
             }
             Some(_) => self.ends,
-            None => self.ring_until,
+            None => self
+                .unreachable_at
+                .map_or(self.ring_until, |at| at.min(self.ring_until)),
         }
     }
 
@@ -219,7 +242,14 @@ impl Call {
 
     /// Whether its next step may be to call on a line.
     pub fn may_need_a_line(&self) -> bool {
-        self.dialling.is_some() || matches!(self.next, Some(Step::Outside(_)))
+        let has_more = self.dialling.is_some() || self.next.is_some() || self.can_leave();
+        has_more && !self.is_joined
+    }
+
+    /// For whom the site has passed this call on to a number outside, as long as that goes on.
+    pub fn passed_on(&self) -> impl Iterator<Item = For> {
+        let called = self.ringing.iter().chain(&self.first);
+        called.filter_map(|it| it.whose.clone())
     }
 
     /// This leg has our answer.
@@ -233,6 +263,17 @@ impl Call {
 
     /// Takes the next step. Without one the call is over, and this says why nobody has answered.
     fn go_on(&mut self, office: &mut Office) -> Outcome {
+        let is_unreachable = |others| match others {
+            OnTheWay::Nobody => true,
+            OnTheWay::NoPhones => self.has_rung_phones,
+            OnTheWay::Somebody => false,
+        };
+        if self.can_leave()
+            && is_unreachable(self.on_the_way(|_| true, office))
+            && self.leaves_the_office(office)
+        {
+            return Ok(());
+        }
         while let Some(step) = self.next.take() {
             let Some(steps) = self.steps.checked_sub(1) else {
                 break;
@@ -241,13 +282,26 @@ impl Call {
             let rings = match step {
                 Step::To(Target::Extension(id)) => self.ring_extension(id, office),
                 Step::To(Target::Group(id)) => self.ring_group(id, office),
-                Step::To(Target::Outside { then, .. }) => {
-                    // No call can go out yet.
+                Step::To(Target::Outside {
+                    number,
+                    seconds,
+                    then,
+                }) => {
                     self.next = then.map(|then| Step::To(*then));
+                    let seconds = Some(Duration::from_secs(seconds.into()));
+                    let ours = self.ours.as_ref();
+                    let ours = ours.map(|ours| For::Number(ours.number.clone()));
+                    if let Some(whose) = ours.or(self.then_of.clone())
+                        && self.passes_on(&number, whose, seconds, office)
+                    {
+                        return Ok(());
+                    }
                     continue;
                 }
                 Step::Outside(outside) => {
-                    if self.goes_outside(outside, office) {
+                    self.goes_out = true;
+                    self.no_line(Cause::NoTrunk);
+                    if self.goes_outside(outside, None, None, office) {
                         return Ok(());
                     }
                     continue;
@@ -300,11 +354,70 @@ impl Call {
         }
     }
 
+    /// The phones that can still ring if nobody answers now. `counts` says whether one that has
+    /// signed in is there.
+    fn on_the_way(&self, counts: impl Fn(&Place) -> bool, office: &Office) -> OnTheWay {
+        let Some(Step::To(next)) = &self.next else {
+            return OnTheWay::NoPhones;
+        };
+        on_the_way(office.site, office.closed, next, |device| {
+            !self.is_caller(device) && office.places.get(device).is_some_and(&counts)
+        })
+    }
+
+    /// Whether `if_unreachable` still counts.
+    fn can_leave(&self) -> bool {
+        let ours = self.ours.as_ref();
+        ours.is_some_and(|ours| ours.if_unreachable.is_some())
+    }
+
+    /// Nobody in the office can be reached. `false`: the site has no number for that, or nobody can
+    /// be called there now.
+    fn leaves_the_office(&mut self, office: &mut Office) -> bool {
+        self.unreachable_at = None;
+        let Some(ours) = &mut self.ours else {
+            return false;
+        };
+        let whose = For::Number(ours.number.clone());
+        let Some(number) = ours.if_unreachable.take() else {
+            return false;
+        };
+        self.passes_on(&number, whose, None, office)
+    }
+
+    /// A phone in the office has replied, so the call goes its normal way.
+    fn is_reached(&mut self) {
+        self.unreachable_at = None;
+        if let Some(ours) = &mut self.ours {
+            ours.if_unreachable = None;
+        }
+    }
+
+    /// The site has this number outside for whoever cannot be reached. `false`: it cannot be called
+    /// now.
+    fn passes_on(
+        &mut self,
+        number: &FullNumber,
+        whose: For,
+        seconds: Option<Duration>,
+        office: &mut Office,
+    ) -> bool {
+        if office.passed_on.contains(&whose) {
+            return false;
+        }
+        let outside = passed_on(office.site, number, &whose, self.caller.end.device());
+        outside.is_some_and(|outside| self.goes_outside(outside, Some(whose), seconds, office))
+    }
+
     /// Calls a number of the public network. `false`: there is no line for it, or there are no
     /// minutes left.
-    fn goes_outside(&mut self, outside: Outside, office: &mut Office) -> bool {
-        self.goes_out = true;
-        self.no_line(Cause::NoTrunk);
+    fn goes_outside(
+        &mut self,
+        outside: Outside,
+        whose: Option<For>,
+        seconds: Option<Duration>,
+        office: &mut Office,
+    ) -> bool {
         let mut budgets = outside.budgets.iter();
         let used_up = budgets.find(|it| !office.minutes.has_some(office.site, office.settings, it));
         if let Some(budget) = used_up {
@@ -317,6 +430,8 @@ impl Call {
         }
         self.dialling = Some(Dialling {
             outside,
+            whose,
+            seconds,
             tries: limits::LINES_PER_CALL,
             has_reply: false,
         });
@@ -386,6 +501,7 @@ impl Call {
                 trunk: way.trunk,
                 number: ToSend::Number(number),
             },
+            whose: dialling.whose.clone(),
             // What we call our people is nobody's business outside.
             shown: Shown {
                 number: Some(way.shown.as_str().into()),
@@ -396,12 +512,12 @@ impl Call {
             looks: 0,
             answer: None,
         });
+        self.ring_for = dialling.seconds;
         self.dialling = Some(Dialling {
             tries,
             has_reply: false,
             ..dialling
         });
-        self.ring_for = None;
         self.ring_until = office.now.saturating_add(limits::GIVE_UP_LINE);
         true
     }
@@ -409,11 +525,15 @@ impl Call {
     /// The first reply to our call. A line that has sent one is not given up any more only because
     /// it does not ring.
     pub fn trying(&mut self, leg: LegId, office: &mut Office) -> Outcome {
-        let is_line = self.is_on_a_line(leg);
-        let dialling = self.dialling.as_mut();
-        if let Some(dialling) = dialling.filter(|it| is_line && !it.has_reply) {
+        if !self.is_on_a_line(leg) {
+            self.is_reached();
+        } else if let Some(dialling) = self.dialling.as_mut().filter(|it| !it.has_reply) {
             dialling.has_reply = true;
-            self.ring_until = office.now.saturating_add(limits::OUTSIDE_RINGS);
+            let time = self
+                .ring_for
+                .map(|time| limits::RINGS_WITHIN.saturating_add(time));
+            let time = time.unwrap_or(limits::OUTSIDE_RINGS);
+            self.ring_until = office.now.saturating_add(time);
         }
         Ok(())
     }
@@ -421,6 +541,7 @@ impl Call {
     fn ring_extension(&mut self, id: ExtensionId, office: &mut Office) -> Outcome {
         let extension = extension(office.site, id).ok_or(Cause::NotFound)?;
         self.next = extension.then.clone().map(Step::To);
+        self.then_of = Some(For::Extension(id));
         // Whoever dials their own number wants their other phones to ring. Whoever only comes to it
         // because nobody else has answered does not.
         let is_dialled = self.steps.saturating_add(1) == limits::TARGET_STEPS;
@@ -435,6 +556,7 @@ impl Call {
         let mut groups = site.groups.iter();
         let group = groups.find(|it| it.id == id).ok_or(Cause::NotFound)?;
         self.next = group.then.clone().map(Step::To);
+        self.then_of = Some(For::Group(id));
         // A site from the disk may have a member twice.
         let mut seen = BTreeSet::new();
         let members = group.members.iter().filter(|id| seen.insert(**id));
@@ -507,6 +629,7 @@ impl Call {
                     device: device.id.clone(),
                     contact: place.contact,
                 },
+                whose: None,
                 shown: self.shown.clone(),
                 call: Some(call),
                 early: None,
@@ -518,6 +641,10 @@ impl Call {
         self.ring_for = Some(office.settings.ring.unwrap_or(site_says));
         // Until then the caller may hear nothing at all.
         self.ring_until = office.now.saturating_add(limits::RINGS_WITHIN);
+        self.has_rung_phones = true;
+        let can_leave = self.can_leave();
+        let unreachable_at = office.now.saturating_add(limits::NO_PHONE_REPLIES);
+        self.unreachable_at = can_leave.then_some(unreachable_at);
         Ok(())
     }
 
@@ -560,8 +687,8 @@ impl Call {
     /// So the caller hears a line before anybody has answered, if both can use the sound.
     pub fn rings(&mut self, leg: LegId, early: Option<Sdp>, office: &mut Office) -> Outcome {
         let is_line = self.is_on_a_line(leg);
+        self.trying(leg, office)?;
         if is_line {
-            self.trying(leg, office)?;
             self.dialling = None;
         }
         // A caller who has made no offer gets ours with the answer. And on a line it is not sure
@@ -578,14 +705,24 @@ impl Call {
         }
         match looks_at {
             Some(sdp) => office.sound(SoundOrder::TakeAnswer { leg, id: OURS, sdp }),
-            None => self.tell_that_it_rings(office),
+            None => self.tell_that_it_rings(leg, office),
         }
         Ok(())
     }
 
-    fn tell_that_it_rings(&mut self, office: &mut Office) {
-        if !mem::replace(&mut self.hears_ringing, true) {
-            let (leg, early) = (self.caller.leg.id, None);
+    /// A phone makes the tone itself, but not any more after it has played what came from us. Only
+    /// the line that this was from can still leave it to the phone.
+    fn tell_that_it_rings(&mut self, who: LegId, office: &mut Office) {
+        if mem::replace(&mut self.hears_ringing, true) {
+            return;
+        }
+        let leg = self.caller.leg.id;
+        if self.heard.is_some_and(|heard| heard != who) {
+            let clips = vec![Clip::Ringing];
+            let repeat = true;
+            office.sound(SoundOrder::Play { leg, clips, repeat });
+        } else {
+            let early = None;
             office.signal(SignalOrder::Progress { leg, early });
         }
     }
@@ -620,14 +757,15 @@ impl Call {
             office.sound(SoundOrder::Join { a: leg, b: line });
             let early = Some(sdp);
             office.signal(SignalOrder::Progress { leg, early });
-            self.hears_ringing = false;
+            (self.heard, self.hears_ringing) = (Some(line), false);
         }
     }
 
     /// The first one wins, if its sound is of any use.
     pub fn answered(&mut self, leg: LegId, sdp: Option<Sdp>, office: &mut Office) -> Outcome {
-        if self.is_on_a_line(leg) {
-            self.dialling = None;
+        match self.is_on_a_line(leg) {
+            true => self.dialling = None,
+            false => self.is_reached(),
         }
         let Some(phone) = self.phone(leg) else {
             return Ok(());
@@ -737,6 +875,8 @@ impl Call {
         let is_line = self.is_on_a_line(leg);
         if is_line && !is_about_the_line(code) {
             self.dialling = None;
+        } else if !is_line && code != 0 {
+            self.is_reached();
         }
         let why = match why {
             Refusal::Busy | Refusal::Declined => Cause::Busy,
@@ -766,9 +906,11 @@ impl Call {
         let mut ringing = self.ringing.iter();
         let place = ringing.position(|phone| phone.party.leg.id == leg);
         let phone = place.map(|place| self.ringing.remove(place));
-        match phone.or_else(|| self.first.take()) {
+        let phone = phone.or_else(|| self.first.take());
+        let was_line = phone.as_ref().is_some_and(Called::is_line);
+        match phone {
             Some(phone) => {
-                match phone.is_line() {
+                match was_line && phone.whose.is_none() {
                     true => self.no_line(why),
                     false => self.nobody_there(why),
                 }
@@ -776,13 +918,17 @@ impl Call {
             }
             None => self.nobody_there(why),
         }
-        if self.ringing.is_empty() && self.first.is_none() {
-            return match self.next_line(office) {
-                true => Ok(()),
-                false => self.go_on(office),
-            };
-        }
         // If someone else has answered, that one has its turn when sound has made its reply.
+        let is_over = self.ringing.is_empty();
+        if self.first.is_some() || !(is_over || was_line) || self.next_line(office) {
+            return Ok(());
+        }
+        if is_over {
+            return self.go_on(office);
+        }
+        // The phones in the office have not replied so far, and still can.
+        self.ring_for = None;
+        self.ring_until = office.now.saturating_add(limits::RINGS_WITHIN);
         Ok(())
     }
 
@@ -826,9 +972,20 @@ impl Call {
             phone.party.due(office);
             return self.agree(office);
         }
+        if self.unreachable_at.is_some_and(|at| at <= office.now) {
+            self.unreachable_at = None;
+            // Phones that are further on the way get their turn, and then this comes again.
+            let others = self.on_the_way(|place| !place.seems_gone, office);
+            if others != OnTheWay::Somebody && self.leaves_the_office(office) {
+                return Ok(());
+            }
+            if self.ring_until > office.now {
+                return Ok(());
+            }
+        }
         // Of a call to the outside, only one line has it at a time.
         if self.dialling.as_ref().is_some_and(|it| !it.has_reply)
-            && let Some(line) = self.ringing.first()
+            && let Some(line) = self.ringing.iter().find(|it| it.is_line())
         {
             return self.lost(line.party.leg.id, Cause::NoTrunk, office);
         }
@@ -893,7 +1050,7 @@ impl Call {
             // It has not answered, or not with this. So it goes on, only not to be heard.
             if id == OURS && self.has_looked(leg) {
                 if self.rings_still(leg) {
-                    self.tell_that_it_rings(office);
+                    self.tell_that_it_rings(leg, office);
                 }
                 return Ok(());
             }

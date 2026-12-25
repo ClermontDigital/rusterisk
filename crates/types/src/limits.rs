@@ -315,6 +315,9 @@ pub const OUTSIDE_CALLS_PER_DEVICE: usize = 2;
 pub const GIVE_UP_LINE: Duration = Duration::from_secs(4);
 /// Never for a call to emergency services, or for one that has been transferred to them.
 pub const OUTSIDE_RINGS: Duration = Duration::from_secs(2 * 60);
+/// If no phone in the office has sent any reply for this long, a number outside is called as well,
+/// if the site has one for that.
+pub const NO_PHONE_REPLIES: Duration = Duration::from_secs(4);
 /// What an answered call counts at least, however short it is. A call to a 13 number costs the same
 /// after a second.
 pub const LEAST_MINUTES: u32 = 2;
