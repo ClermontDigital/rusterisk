@@ -22,7 +22,7 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 | Which phones of a kept site count | Works. The engine uses a site from its disk whole only if it is the last one that the server has sent. Of any other, only the desk phones count that are still in `devices.json`. See "What the engine keeps on its disk" |
 | Offices, lines, outside numbers, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
 | Emergency calls | A call from a phone that is signed in gets 503 at once, and is in an entry of its own, or in the `more` of a later one, see "The record". Room for these calls is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
-| G.722, the exchange between the two kinds of G.711, the limit for calls that a device starts, what happens to a call without sound | Not in the engine yet |
+| G.722, the exchange between the two kinds of G.711, what happens to a call without sound | Not in the engine yet |
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | Works in the engine, for `Started`, `Began`, `Rings`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
@@ -835,7 +835,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 |---|---|
 | Legs in all | 200, which is 100 calls between two people. 60 more are only for emergency calls |
 | One leg | 512 KB of memory |
-| Calls that a device starts | 4 at once. 2 of them to the outside, and two that it has joined and left count for as long as they last |
+| Calls that a device starts | 4 at once, while it is in them. **Planned:** 2 of them to the outside. Two calls to the outside that it has joined and left count among these 2 for as long as they last, and not among the 4 |
 | Ringing outside | 2 minutes, but never for 000 or a transfer to it |
 | Our own requests over UDP | 1,300 bytes |
 | Phones that ring for one call | `min(32, free, max(5, free - 40))`, where `free` is how many of the 200 legs are free. The caller gets 503 only if none is |

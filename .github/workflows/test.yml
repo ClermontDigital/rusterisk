@@ -58,6 +58,17 @@ jobs:
               exit 1
             fi
           done
+      # The guard for a release and the warning of the engine both ask `types`.
+      - name: Every feature "faults" switches on the one of types
+        run: |
+          for crate in crates/*/Cargo.toml; do
+            grep -q '^faults = ' "$crate" || continue
+            if ! cargo tree --locked --manifest-path "$crate" --features faults --edges normal \
+              --prefix none --format '{lib} {f}' | grep -E '^types (.*,)?faults\b'; then
+              echo "::error::the feature faults of $crate does not switch on types/faults"
+              exit 1
+            fi
+          done
       # Nothing in the engine builds C, and no feature that is only for tests is on. So every crate
       # that goes into it is listed, for every system, and ours with their features. A new name is
       # a decision: say in the commit what it is for, and look at how it is built.
@@ -173,9 +184,32 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       # This feature adds numbers that make the engine fail on purpose when someone dials them.
       - run: cargo test --locked --package engine --features faults --test faults
+      # Also when only one part has such numbers, the engine has to say so in its log.
+      - run: cargo test --locked --package engine --features calls/faults --test call
+        if: ${{ !cancelled() }}
       # The real container, as compose.yaml describes it. It must not know those numbers.
       - run: cargo test --locked --package engine --test container -- --ignored
         if: ${{ !cancelled() }}
+      # A build that fails for another reason proves nothing, so this looks for the reason.
+      - name: A release has neither these numbers nor the notes in place of the sentence
+        if: ${{ !cancelled() }}
+        env:
+          RUSTERISK_RELEASE: "1"
+        run: |
+          refuses() {
+            why=$1 said=$RUNNER_TEMP/said
+            shift
+            if "$@" > "$said" 2>&1 || ! grep "panicked: $why" "$said"; then
+              echo "::error::This built a release, or failed for another reason: $*"
+              cat "$said"
+              exit 1
+            fi
+          }
+          refuses "a release must not have the numbers" \
+            cargo check --locked --package engine --features faults
+          # As a release is built. Once a person has read the sentence, this has to work.
+          refuses "a release needs the sentence" docker build --progress plain \
+            --build-arg RUSTERISK_RELEASE --file crates/engine/Dockerfile .
 
   front:
     name: Front image and limits
@@ -561,7 +595,8 @@ jobs:
               fn one(a in 0..3) {
               }
 
-              #[test]
+              #[test] // not like fn four(a)
+              // nor like fn four(a)
               #[ignore]
               fn two(
               ) {}
@@ -590,8 +625,11 @@ jobs:
           refuses "a name that nobody can read" $other "$(block $'#[test] fn one() {}\n    #[test] fn Two() {}')"
           refuses "a second test" $other "$(block "#[test] fn one() {} #[test] fn two() {}")"
           refuses "a second test" $other "$(block $'#[test]\n    #[test] fn one() {}')"
-          # Its first test ends like the block.
-          refuses "further in" $other $'proptest! {\n#[test]\nfn one() {\n}\n#[test]\nfn two() {\n}\n}'
+          # Each of these has a first test that ends like the block.
+          refuses "further in than its block" $other $'proptest! {\n#[test]\nfn one() {\n}\n#[test]\nfn two() {\n}\n}'
+          for rest in "" $'\n' $'// and\n'; do
+            refuses "further in than the block" $other "$(block $'#[test]\n    fn one() {\n}\n'"$rest    fn two() {}")"
+          done
           # Whatever stands here is in no module.
           for root in src/lib.rs src/main.rs src/bin/one.rs tests/whole.rs tests/all/main.rs; do
             refuses "put this into a module" $root "$(block "#[test] fn one() {}")"
@@ -612,8 +650,7 @@ jobs:
   host:
     name: Scripts for the host
     runs-on: ubuntu-24.04
-    # It has needed 13.
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -632,21 +669,47 @@ jobs:
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
-          if [ "${right:-0}" -ne 807 ]; then
-            echo "::error::Not all of the 807 checks ran and were right, or there are more now"
+          if [ "${right:-0}" -ne 872 ]; then
+            echo "::error::Not all of the 872 checks ran and were right, or there are more now"
             exit 1
           fi
+
+  # Each rule of those scripts is taken out once, in a copy, and a check has to notice. Five jobs,
+  # so that none of them takes long: one for each file, and two that share the rules of replace.
+  rules:
+    name: Scripts for the host, each rule taken out
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      # What one of them finds says nothing about the others.
+      fail-fast: false
+      matrix:
+        include:
+          - { file: update-server, share: 1/1, breaks: 43 }
+          - { file: back-server, share: 1/1, breaks: 39 }
+          - { file: replace, share: 1/2, breaks: 35 }
+          - { file: replace, share: 2/2, breaks: 34 }
+          - { file: real/run.sh, share: 1/1, breaks: 14 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
+      # A number that changes means that somebody has taken a rule out of the list or put one in.
       - name: Each rule is taken out once, and a check notices
-        if: ${{ !cancelled() }}
         run: |
-          deploy/try.sh breaks > "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks"; exit 1; }
+          deploy/try.sh breaks "$FILE" "$SHARE" > "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks"; exit 1; }
           cat "$RUNNER_TEMP/breaks"
           breaks=$(sed -n '$s/^\([0-9]*\) breaks, bash 5\..*/\1/p' "$RUNNER_TEMP/breaks")
           noticed=$(grep -c '^noticed ' "$RUNNER_TEMP/breaks")
-          if [ "${breaks:-0}" -ne 132 ] || [ "$noticed" != "$breaks" ]; then
-            echo "::error::Not each of the 132 breaks ran and was noticed, or there are more now"
+          if [ "${breaks:-0}" -ne "$BREAKS" ] || [ "$noticed" != "$breaks" ]; then
+            echo "::error::Not each of the $BREAKS breaks ran and was noticed, or there are more now"
             exit 1
           fi
+        env:
+          FILE: ${{ matrix.file }}
+          SHARE: ${{ matrix.share }}
+          BREAKS: ${{ matrix.breaks }}
 
   # The same scripts with the real docker, on a machine of GitHub that is thrown away afterwards.
   # The images are stand-ins that the job builds. Four jobs, so that none of them takes long.
@@ -674,7 +737,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":216,"back-server":234,"replace":262,"docker":54}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
@@ -714,13 +777,13 @@ jobs:
   both:
     name: The engine and the real server
     runs-on: ubuntu-24.04
-    # Usually 11, and more than half of it is for the two images.
+    # Usually 11, and more than half of it is for the images.
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Both wait most of the time. Together they build the two images only once.
+      # Both wait most of the time. Together they build the images only once.
       - run: |
           tests/run.sh --disks > "$RUNNER_TEMP/disks" 2>&1 &
           disks=$! bad=0
