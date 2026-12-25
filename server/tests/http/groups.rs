@@ -353,7 +353,8 @@ async fn whoever_is_still_needed_stays() {
     // An extension cannot get the number of a group.
     let body = json!({"number": "200", "name": "Kitchen"});
     let refused = test.admin("POST", "/api/v1/extensions", body).await;
-    assert_eq!(refused.refusal(), (409, json!({"code": "number_exists"})));
+    let expected = json!({"code": "number_exists", "field": "number"});
+    assert_eq!(refused.refusal(), (409, expected));
 }
 
 /// It would not ring, so nobody may believe that it does.

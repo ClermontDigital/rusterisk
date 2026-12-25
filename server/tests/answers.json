@@ -1951,12 +1951,22 @@
     "name": "Reception",
     "number": "101"
   },
-  "POST extensions/101/devices": {
+  "POST extensions, one that calls outside": {
     "applied": true,
     "device": {
       "password": "secret",
       "realm": "rusterisk",
       "username": "d13"
+    },
+    "name": "Kitchen",
+    "number": "103"
+  },
+  "POST extensions/101/devices": {
+    "applied": true,
+    "device": {
+      "password": "secret",
+      "realm": "rusterisk",
+      "username": "d14"
     }
   },
   "POST extensions/101/new-person": {
@@ -2184,6 +2194,64 @@
       "line_id": 1,
       "number": null,
       "numbers": "+61755501235, +611300975707",
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entries of phones that call outside": [
+    {
+      "account": null,
+      "action": "create_extension",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "0",
+          "to": null,
+          "what": "own_minutes_a_day"
+        }
+      ],
+      "clock_wrong": false,
+      "device": "d13",
+      "extension": "103",
+      "group": null,
+      "group_id": null,
+      "id": 12,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "add_desk_phone",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": "d15",
+      "extension": "103",
+      "group": null,
+      "group_id": null,
+      "id": 13,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
       "office": null,
       "office_id": null,
       "refused": false,

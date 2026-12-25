@@ -3,7 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Extension } from "../src/api.ts";
+import type { AuditEntry, Extension } from "../src/api.ts";
+import { describe } from "../src/audit.ts";
+import { REAL } from "./answers.ts";
 import {
   FINE,
   open,
@@ -184,4 +186,16 @@ test("a new person who can call outside is confirmed, and what goes is said agai
     sent.map(({ name }) => name),
     ["Ben", "Ben"],
   );
+});
+
+test("the record says that a new extension can call outside", () => {
+  const said = (REAL["audit entries of phones that call outside"] as AuditEntry[]).map((entry) => {
+    const { text, notes } = describe(entry);
+    return [text, ...notes].join(" ");
+  });
+  assert.deepEqual(said, [
+    "anna added extension 103 with the desk phone d13 " +
+      "Minutes a day for calls to the outside: 0, now as many as everybody.",
+    "anna added the desk phone d15 to extension 103",
+  ]);
 });

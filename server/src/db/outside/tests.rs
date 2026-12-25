@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ::types::{NumberKind, TrunkId};
 
 use super::*;
 use crate::{
     db::{
-        Caller, Change, Db, Limits, LineChange, LineRules, NewNumber, NewNumbers, NumberGoesTo,
+        Change, Db, Limits, LineChange, LineRules, NewNumber, NewNumbers, Newcomer, NumberGoesTo,
         NumbersChange,
         lines::tests::{
             add_new, another, by_hand, called, dialled, fields, first, make, number, remove,
@@ -14,6 +14,7 @@ use crate::{
         tests::new_code,
     },
     site::describe_any,
+    types::SecretHash,
 };
 
 const MAIN: &str = "+61755501234";
@@ -99,9 +100,11 @@ async fn an_extension_shows_a_number_and_calls_for_so_many_minutes() {
     assert_eq!(outside_of(&told.site.extensions[1]), (None, None));
 
     // Whoever comes to this place later has the same.
-    db.new_person(&Caller::admin(), &number("101"), &called("Kitchen"))
-        .await
-        .unwrap();
+    let person = Newcomer::Person {
+        number: number("101"),
+        name: called("Kitchen"),
+    };
+    make(&db, &Change::Newcomer(person)).await.unwrap();
     assert_eq!(now(&db).await, (Some(REPAIRS.into()), Some(300)));
 
     for (minutes, before, after, is_more) in [
@@ -345,8 +348,13 @@ async fn a_pairing_code_from_before_ends_when_its_extension_can_call() {
     assert_eq!(codes().await, 1);
     make(&db, &outside(None, Some(5))).await.unwrap();
     assert_eq!(codes().await, 0);
-    // With each of these, somebody knew what it was for.
-    offer("101").await;
+    // With this one, somebody knew what it was for.
+    let known = Newcomer::PairingCode {
+        number: number("101"),
+        code: SecretHash::of("a code"),
+        expires_at: SystemTime::now() + Duration::from_secs(600),
+    };
+    make(&db, &Change::Newcomer(known)).await.unwrap();
     make(&db, &outside(None, Some(6))).await.unwrap();
     assert_eq!(codes().await, 1);
 }
