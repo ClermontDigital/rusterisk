@@ -241,6 +241,8 @@ pub struct Exchange {
     /// See `with_sentence`.
     has_sentence: bool,
     site: Arc<Site>,
+    /// The schedules that are closed now. All others are open.
+    closed: BTreeSet<ScheduleId>,
     random: Box<dyn Random>,
     /// The phones that have signed in.
     places: BTreeMap<DeviceId, Place>,
@@ -291,6 +293,7 @@ impl Exchange {
             settings,
             has_sentence: false,
             site,
+            closed: BTreeSet::new(),
             random,
             places: BTreeMap::new(),
             calls: BTreeMap::new(),
@@ -342,8 +345,9 @@ impl Exchange {
             Input::Attempts(entries) => {
                 self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
-            // For later stages. No call goes by the hours yet, so nobody asks which are closed.
-            Input::Closed(_) | Input::ServerHere(_) | Input::Drain(_) => {}
+            Input::Closed(closed) => self.closed = closed.into_iter().collect(),
+            // For later stages.
+            Input::ServerHere(_) | Input::Drain(_) => {}
         }
     }
 
@@ -1426,6 +1430,7 @@ impl Exchange {
             now,
             settings: &self.settings,
             site: &self.site,
+            closed: &self.closed,
             places: &self.places,
             random: &mut *self.random,
             room,

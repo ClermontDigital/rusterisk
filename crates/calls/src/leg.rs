@@ -1,7 +1,7 @@
 //! One end of a call, and what a call can see and do while it takes a step.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::IpAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     time::Duration,
@@ -9,8 +9,8 @@ use std::{
 
 use link::{Entry, Site, Store};
 use types::{
-    Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, SignalOrder, SoundKind,
-    SoundOrder,
+    Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, ScheduleId, SignalOrder,
+    SoundKind, SoundOrder,
 };
 
 use crate::{Output, Settings};
@@ -30,6 +30,8 @@ pub struct Office<'a> {
     pub now: Duration,
     pub settings: &'a Settings,
     pub site: &'a Site,
+    /// The schedules that are closed now.
+    pub closed: &'a BTreeSet<ScheduleId>,
     pub places: &'a BTreeMap<DeviceId, Place>,
     pub random: &'a mut dyn Random,
     /// How many more legs there can be.
