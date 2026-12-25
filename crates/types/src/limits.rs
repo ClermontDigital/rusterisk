@@ -390,6 +390,19 @@ pub const MEMORY_BYTES: usize = 512 * MB;
 pub const QUEUE_MESSAGES: usize = 2048;
 pub const EMERGENCY_QUEUE_MESSAGES: usize = 512;
 
+// Orders for certificates.
+
+/// Of `state.json`.
+pub const CERTIFICATE_STATE_BYTES: usize = 4 * KB;
+/// After the first orders that bring no certificate.
+pub const CERTIFICATE_PAUSES: [Duration; 3] = [
+    MINUTE,
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(100 * 60),
+];
+/// And after each one from then on.
+pub const CERTIFICATE_PAUSE: Duration = DAY;
+
 pub const PHONE_PORT: u16 = 5060;
 /// Each trunk has one of its own as long as it exists.
 pub const TRUNK_PORTS: RangeInclusive<u16> = 5062..=5081;
