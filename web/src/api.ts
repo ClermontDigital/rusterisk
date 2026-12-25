@@ -218,6 +218,11 @@ export interface AuditEntry {
   extension: string | null;
   device: string | null;
   account: string | null;
+  /** The name that it had then, and its ID. */
+  office?: string | null;
+  office_id?: number | null;
+  /** Null unless this is a change that somebody has confirmed with their password. */
+  changes?: { what: string; from: string | null; to: string | null }[] | null;
   number: string | null;
   /** Null for all that is not about such a call, and when the server knows no more about one. */
   call?: EmergencyCall | null;

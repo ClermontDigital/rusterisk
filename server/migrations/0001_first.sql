@@ -265,7 +265,7 @@ CREATE TABLE audit (
     -- The oldest entries are deleted when there are many. Each kind is counted on its own, so
     -- that a flood of one does not push out the others.
     kind      TEXT    NOT NULL CHECK (kind IN (
-        'change', 'refusal', 'serious-refusal', 'emergency', 'sign-in', 'voicemail')),
+        'change', 'refusal', 'serious-refusal', 'emergency', 'sign-in', 'voicemail', 'line')),
     action    TEXT    NOT NULL,
     -- A kind and a name. Otherwise an account could be called like a device.
     who_kind  TEXT    NOT NULL CHECK (who_kind IN (
@@ -278,6 +278,11 @@ CREATE TABLE audit (
     extension TEXT,
     device    TEXT,
     account   TEXT,
+    -- Its name as it was then. Names change without a confirmation, so the ID says which one it is.
+    office    TEXT,
+    office_id INTEGER,
+    -- What a confirmed change has changed, as JSON: a list of what, from and to.
+    changes   TEXT,
     -- The emergency number that was called.
     number    TEXT,
     -- When that was, because an entry can be written later. Null if nobody knows.

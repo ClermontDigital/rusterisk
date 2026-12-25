@@ -9,9 +9,10 @@ use std::{
 };
 
 use serde::Deserialize;
+use serde_json::Value;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
-use super::{Db, DbError, from_unix_seconds, mail::insert_notice, unix_seconds};
+use super::{Db, DbError, changes::Changed, from_unix_seconds, mail::insert_notice, unix_seconds};
 use crate::{
     mail::Letter,
     types::{AccountName, DeviceId, MailAddress, SecretHash},
@@ -114,6 +115,7 @@ pub(super) enum Action {
     TrySiteAgain,
     /// Whatever lets somebody in was taken out of an older copy.
     Restored,
+    ChangeOffice,
 }
 
 impl Action {
@@ -144,14 +146,17 @@ impl Action {
             Self::DeleteVoicemail => "delete_voicemail",
             Self::TrySiteAgain => "try_site_again",
             Self::Restored => "restored",
+            Self::ChangeOffice => "change_office",
         }
     }
 
     /// People sign in and listen to messages every day, and that must not push out what they
-    /// changed.
+    /// changed. Whatever needs a confirmation is counted apart too, because somebody could make many
+    /// changes without one to hide it.
     fn kind(self) -> &'static str {
         match self {
             Self::SignIn => SIGN_IN,
+            Self::ChangeOffice => LINE,
             Self::PlayVoicemail | Self::MarkVoicemail | Self::DeleteVoicemail => VOICEMAIL,
             _ => CHANGE,
         }
@@ -262,6 +267,7 @@ pub(super) struct Keep {
     pub emergencies: u32,
     pub sign_ins: u32,
     pub voicemail: u32,
+    pub lines: u32,
     /// Of the engine's journal: calls, and as many uses of lines.
     pub journal: u32,
     pub journal_emergencies: u32,
@@ -278,6 +284,7 @@ impl Default for Keep {
             emergencies: 1_000,
             sign_ins: 1_000,
             voicemail: 10_000,
+            lines: 10_000,
             journal: 500_000,
             journal_emergencies: 50_000,
             journals_seen: 1_000,
@@ -291,6 +298,8 @@ const SERIOUS_REFUSAL: &str = "serious-refusal";
 const EMERGENCY: &str = "emergency";
 const SIGN_IN: &str = "sign-in";
 const VOICEMAIL: &str = "voicemail";
+/// Confirmed changes to lines, and to all that they need.
+const LINE: &str = "line";
 
 /// Everything but who and what is only there when it applies.
 #[derive(Default)]
@@ -304,6 +313,7 @@ struct Entry<'a> {
     extension: Option<&'a str>,
     device: Option<&'a str>,
     account: Option<&'a str>,
+    changed: Option<&'a Changed>,
     number: Option<&'a str>,
     counted: Option<Counted>,
 }
@@ -339,6 +349,10 @@ pub struct AuditEntry {
     pub extension: Option<String>,
     pub device: Option<String>,
     pub account: Option<String>,
+    pub office: Option<String>,
+    pub office_id: Option<i64>,
+    /// Only for confirmed changes.
+    pub changes: Option<Value>,
     pub number: Option<String>,
     /// Only for calls to emergency services.
     pub counted: Option<Counted>,
@@ -379,6 +393,24 @@ impl Db {
             action: action.as_str(),
             who: by.who.kind_and_name(),
             address: Some(by.address),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for what somebody has confirmed.
+    pub(super) async fn record_changed(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        changed: &Changed,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: changed.action.kind(),
+            action: changed.action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            changed: Some(changed),
             ..Entry::default()
         };
         self.write(connection, &entry).await
@@ -567,6 +599,9 @@ impl Db {
                 extension: row.try_get("extension")?,
                 device: row.try_get("device")?,
                 account: row.try_get("account")?,
+                office: row.try_get("office")?,
+                office_id: row.try_get("office_id")?,
+                changes: changes(row)?,
                 number: row.try_get("number")?,
                 counted: counted(row)?,
             })
@@ -585,11 +620,13 @@ impl Db {
             entry.kind == EMERGENCY,
             entry.action.starts_with("emergency_")
         );
+        let office = entry.changed.map(|changed| &changed.office);
+        let changes = entry.changed.map(Changed::to_json);
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
-                                device, account, number, called_at, more, more_tried, \
-                                more_connected) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                device, account, office, office_id, changes, number, called_at, \
+                                more, more_tried, more_connected) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
@@ -600,6 +637,9 @@ impl Db {
         .bind(entry.extension)
         .bind(entry.device)
         .bind(entry.account)
+        .bind(office.map(|office| office.name.as_str()))
+        .bind(office.map(|office| office.id.0))
+        .bind(changes)
         .bind(entry.number)
         .bind(entry.counted.and_then(|call| call.at).map(unix_seconds))
         .bind(entry.counted.map(|call| call.more))
@@ -613,6 +653,7 @@ impl Db {
             EMERGENCY => self.keep.emergencies,
             SIGN_IN => self.keep.sign_ins,
             VOICEMAIL => self.keep.voicemail,
+            LINE => self.keep.lines,
             _ => self.keep.changes,
         };
         // Finds nothing until there are more than `keep`. Of calls to emergency services, the
@@ -634,6 +675,12 @@ impl Db {
         .await?;
         Ok(())
     }
+}
+
+/// Nothing if it makes no sense, as after a change by hand.
+fn changes(row: &SqliteRow) -> Result<Option<Value>, sqlx::Error> {
+    let changes: Option<String> = row.try_get("changes")?;
+    Ok(changes.and_then(|changes| serde_json::from_str(&changes).ok()))
 }
 
 fn counted(row: &SqliteRow) -> Result<Option<Counted>, sqlx::Error> {

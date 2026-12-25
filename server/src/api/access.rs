@@ -22,7 +22,7 @@ use super::{
     AppState, cookie,
     door::{Client, Noted},
     error::ApiError,
-    limit::Counted,
+    limit::{Counted, network},
 };
 use crate::{
     db::{Caller, Refusal, Session, Who},
@@ -46,7 +46,8 @@ pub enum Access {
     Admin,
     /// An admin, if the site lets administrators play the messages of others.
     AdminIfAllowed,
-    /// An admin who proves it again. The handler takes `Confirmed`, which checks that.
+    /// An admin who proves it again. The handler takes `Confirmed`, which checks that, or `Asked`,
+    /// whose changes cannot be saved without it.
     Confirmed,
     Device,
     /// Anyone with the key from a link in a mail, a few times a minute. The handler takes
@@ -147,7 +148,7 @@ fn is_signed(request: &Request) -> bool {
 }
 
 /// What a request takes up for as long as it takes to answer.
-type Held<'a> = (Option<Counted>, Option<SemaphorePermit<'a>>);
+type Held<'a> = (Option<Counted<IpAddr>>, Option<SemaphorePermit<'a>>);
 
 /// Lets a request in once all of it has arrived, or not.
 async fn admit(
@@ -172,7 +173,7 @@ async fn admit(
     };
     // Whoever is asking, finding that out is work for the database. The commands of this program
     // come from no address.
-    let counted = state.at_once.one_more(address);
+    let counted = state.at_once.one_more(network(address));
     if counted.is_none() && !is_own {
         return Err(ApiError::TOO_MANY_AT_ONCE);
     }
@@ -287,7 +288,7 @@ async fn receive_body(
     address: IpAddr,
     request: &mut Request,
 ) -> Result<(), ApiError> {
-    let arriving = state.arriving.one_more(address);
+    let arriving = state.arriving.one_more(network(address));
     let _arriving = arriving.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
     let body = std::mem::take(request.body_mut());
     let body = Bytes::from_request(Request::new(body), &()).await;

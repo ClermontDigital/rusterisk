@@ -356,8 +356,10 @@ impl Response {
         let json = self.json();
         let error = json["error"].as_object().expect("an error");
         assert_eq!(json.as_object().unwrap().len(), 1);
-        assert_eq!(error.len(), 2);
         assert!(error["message"].as_str().is_some_and(|m| !m.is_empty()));
+        // Besides those two, only what it is about.
+        let known = ["code", "message", "field", "row", "rule"];
+        assert!(error.keys().all(|name| known.contains(&&**name)), "{json}");
         error["code"].as_str().unwrap().to_owned()
     }
 }
