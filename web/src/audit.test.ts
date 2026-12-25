@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import type { AuditEntry } from "./api.ts";
-import { describe, timeOf } from "./audit.ts";
+import { describe, outOfPlace, timeOf } from "./audit.ts";
 
 const ENTRY: AuditEntry = {
   id: 1,
@@ -183,6 +183,29 @@ test("a call has the time when it was made, or the page says that nobody knows i
   // Whatever else is in the record was written down at once.
   assert.deepEqual(describe({ ...ENTRY, call: null }).notes, []);
   assert.deepEqual(describe({ ...ENTRY, refused: true, action: "sign_in", call: null }).notes, []);
+});
+
+test("a call is out of place when its time puts it days below older entries", () => {
+  /** By the calendar of this computer, as the page counts the days. */
+  const at = (day: number, hour: number) => new Date(2026, 0, day, hour).toISOString();
+  const change = (id: number, day: number, hour = 12) => ({ ...ENTRY, id, at: at(day, hour) });
+  const call = (id: number, day: number, hour = 12) => ({
+    ...CALL,
+    id,
+    at: at(31, 12),
+    call: { at: at(day, hour), more: 0, more_tried: 0 },
+  });
+  const ids = (...entries: AuditEntry[]) => outOfPlace(entries).map(({ id }) => id);
+  assert.deepEqual(ids(), []);
+  assert.deepEqual(ids(call(3, 31), change(2, 30), call(1, 20)), []);
+  assert.deepEqual(ids(call(3, 28), change(2, 31), change(1, 31)), [3]);
+  assert.deepEqual(ids(call(4, 20), change(3, 31), call(2, 21), call(1, 30)), [4, 2]);
+  // One from before midnight can be written down after it.
+  assert.deepEqual(ids(call(2, 30, 23), change(1, 31, 0)), []);
+  assert.deepEqual(ids(call(2, 30, 0), change(1, 31, 23)), []);
+  assert.deepEqual(ids(call(2, 29, 23), change(1, 31, 0)), [2]);
+  // Only calls to emergency numbers are worth a sentence.
+  assert.deepEqual(ids(change(2, 20), change(1, 31)), []);
 });
 
 test("nobody is said to have called who has only been named", () => {

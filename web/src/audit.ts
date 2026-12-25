@@ -1,6 +1,7 @@
 // The audit record in plain words.
 
 import type { AuditEntry, EmergencyCall } from "./api.ts";
+import { daysBetween } from "./time.ts";
 
 export type Kind = "change" | "refused" | "emergency";
 
@@ -14,6 +15,23 @@ export interface Line {
 /** When it happened, as far as anybody knows. */
 export function timeOf({ at, call }: AuditEntry): string {
   return call?.at ?? at;
+}
+
+/**
+ * The calls to emergency numbers that stand more than a day below what was written down before
+ * them. The page sorts by the time that the call engine says, and its clock can have been wrong.
+ * The newest entry is the first, as in the record.
+ */
+export function outOfPlace(entries: AuditEntry[]): AuditEntry[] {
+  const lower: AuditEntry[] = [];
+  let latest = 0;
+  for (const entry of [...entries].reverse()) {
+    const time = Date.parse(timeOf(entry));
+    const isLower = daysBetween(time, latest) > 1;
+    if (isLower && describe(entry).kind === "emergency") lower.unshift(entry);
+    latest = Math.max(latest, time);
+  }
+  return lower;
 }
 
 function who({ who }: AuditEntry): string {
@@ -169,8 +187,8 @@ function emergency(entry: AuditEntry): string {
       );
     case "emergency_call_unread":
       return (
-        "Somebody called an emergency number. The server could not read who it was, or whether the " +
-        "call connected"
+        "Somebody called an emergency number. The server could not read who it was, or whether " +
+        "the call connected"
       );
     default:
       return `${from} called ${number}. It is not known here if the call connected`;
