@@ -361,8 +361,8 @@ impl Caretaker {
 
     fn certificate(&self, front: Front, trouble: &Trouble) -> Letter {
         let name = front.name();
-        let no_pages = "nobody can open the pages or use the app. This does not stop desk phones \
-                        or calls.";
+        let no_pages = "nobody can open the pages. Nobody can make or take calls in the app or in \
+                        a browser, also not to emergency services. This does not stop desk phones.";
         let (what, without, after) = match front {
             Front::Web => ("the web pages", no_pages, no_pages),
             Front::Phones => (
@@ -723,7 +723,11 @@ mod tests {
             (later, "It ends on 2 Oct 2096, 17:06. After that, "),
         ] {
             for (front, folder, stops) in [
-                (Front::Web, "tls/web", "does not stop desk phones or calls"),
+                (
+                    Front::Web,
+                    "tls/web",
+                    "in a browser, also not to emergency services",
+                ),
                 (Front::Phones, "tls/phones", "not even emergency services"),
             ] {
                 let warning = Warning::Certificate(front, trouble.clone());
