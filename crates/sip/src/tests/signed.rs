@@ -25,7 +25,7 @@ const KINDS: [(&str, &str, &str); 2] = [
 ];
 
 /// A line with a name and a password that does not sign in to get calls.
-fn account() -> Trunk {
+pub fn account() -> Trunk {
     with_password(TrunkPassword::This(Secret::parse(PASSWORD).unwrap()))
 }
 
@@ -46,7 +46,7 @@ fn both() -> [(LegId, ToSend); 2] {
 }
 
 /// What the provider says to a request that it wants to have signed.
-fn asks(got: &Got, kind: usize, realm: &str, nonce: &str) -> String {
+pub fn asks(got: &Got, kind: usize, realm: &str, nonce: &str) -> String {
     let (status, name, _) = KINDS[kind];
     let challenge = format!("Digest realm=\"{realm}\", nonce=\"{nonce}\", qop=\"auth\"");
     let reply = got.reply(status, "edge", "");
@@ -90,7 +90,7 @@ fn signatures(got: &Got) -> Vec<(String, String, String)> {
 
 /// The one signature in this request.
 #[track_caller]
-fn signature(got: &Got) -> (String, String, String) {
+pub fn signature(got: &Got) -> (String, String, String) {
     let mut all = signatures(got);
     assert_eq!(all.len(), 1, "{}", got.text);
     all.remove(0)

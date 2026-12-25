@@ -1065,7 +1065,7 @@ fn a_line_with_another_word_or_limit_stays_signed_in() {
 // Faults of our own.
 
 /// Breaks when it is told to.
-struct Breaks(Repeatable, Arc<AtomicBool>);
+pub struct Breaks(pub Repeatable, pub Arc<AtomicBool>);
 
 impl Random for Breaks {
     fn fill(&mut self, bytes: &mut [u8]) {

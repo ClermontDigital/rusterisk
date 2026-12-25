@@ -53,9 +53,10 @@ use crate::{
     dials::{Dial, Dials, InVain},
     gate::{Dropped, For, Gate},
     home::Homes,
+    leg::Whom,
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
-    lines::{Around, BesideCalls, Places, Reach, Upkeep},
+    lines::{Around, Beside, BesideCalls, Places, Reach, Upkeep},
     message::{
         ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
     },
@@ -221,6 +222,7 @@ pub struct Sip {
     /// The same on the ports of phone lines.
     not_the_provider: Strangers,
     beside_calls: BesideCalls,
+    no_place: Complaints,
     breaks: Complaints,
     cannot_call: Complaints,
     refuses_ordinary: bool,
@@ -259,6 +261,7 @@ impl Sip {
             strangers: Strangers::default(),
             not_the_provider: Strangers::default(),
             beside_calls: BesideCalls::default(),
+            no_place: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             breaks: Complaints::default(),
             cannot_call: Complaints::default(),
             refuses_ordinary: false,
@@ -410,10 +413,18 @@ impl Sip {
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                let is_register = message.starts_with(b"REGISTER ");
+                let what = match message.starts_with(b"REGISTER ") {
+                    true => Beside::SignIn,
+                    false => Beside::Other,
+                };
+                // Which version it is does not matter to a provider, and see `code_for`.
+                let code = match code {
+                    500.. if path.is_of_a_line() => 400,
+                    code => code,
+                };
                 if !self.cannot_read(now, path, why, bytes, out)
                     && !is_only_for_calls
-                    && self.beside_calls.may_reply(now, path, is_register)
+                    && self.beside_calls.may_reply(now, path, what)
                 {
                     let draft = echo.reply(code, &self.auth.tag(&echo));
                     reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
@@ -693,7 +704,7 @@ impl Sip {
         });
     }
 
-    /// While this is on, new ordinary calls get 503 before anything is kept of them.
+    /// While this is on, new ordinary calls are refused before anything is kept of them.
     pub fn busy(&mut self, refuse_ordinary: bool) {
         self.refuses_ordinary = refuse_ordinary;
     }
@@ -1007,9 +1018,10 @@ impl Sip {
             return;
         }
         match request.method {
-            // Nobody can call us on a line yet.
+            // Whatever number it is for, so nothing that is there for phones that call for help can
+            // be had from outside.
             Method::Invite if path.is_of_a_line() && request.to_tag.is_none() => {
-                self.reply(480, path, request, out);
+                self.call_in(now, path, request, out);
             }
             Method::Ack => self.ack(now, path, request, out),
             Method::Cancel => self.cancel(now, path, request, out),
@@ -1055,8 +1067,12 @@ impl Sip {
             Method::Ack => true,
             _ => self.belongs_to_a_call(path, request),
         };
-        let is_register = request.method == Method::Register;
-        is_always_heard || self.beside_calls.may_reply(now, path, is_register)
+        let what = match request.method {
+            Method::Register => Beside::SignIn,
+            Method::Invite if request.to_tag.is_none() => Beside::Call,
+            _ => Beside::Other,
+        };
+        is_always_heard || self.beside_calls.may_reply(now, path, what)
     }
 
     /// Whether this is about a call that is here, or has just ended. A `CANCEL` can say so by its
@@ -1076,7 +1092,7 @@ impl Sip {
             self.reply(481, path, request, out);
             return;
         };
-        let (id, peer) = (leg.id, leg.peer.clone());
+        let (id, peer, not_now) = (leg.id, leg.peer.clone(), leg.not_now());
         let wish = match id.lane {
             Lane::Ordinary => Wish::Ordinary,
             Lane::Emergency => Wish::InCallForHelp,
@@ -1089,14 +1105,14 @@ impl Sip {
                 }
             };
         if !may_ask {
-            self.reply(500, path, request, out);
+            self.reply(not_now, path, request, out);
             return;
         }
         let request = &*as_wanted(request, id.lane);
         // With this answer, a phone goes on as before.
         let instead = (request.method != Method::Bye).then(|| {
             let mut instead = Out::default();
-            self.reply(500, path, request, &mut instead);
+            self.reply(not_now, path, request, &mut instead);
             instead
         });
         self.step_or(instead, now, id, out, |leg, cx| {
@@ -1327,14 +1343,19 @@ impl Sip {
                 return;
             }
         };
+        let whom = match is_emergency {
+            true => Whom::ForHelp,
+            false => Whom::Phone,
+        };
+        let no_place = leg::code_for(Cause::Full, whom);
         if self.refuses_ordinary && !is_emergency {
-            self.reply(503, path, request, out);
+            self.reply(no_place, path, request, out);
             return;
         }
         // If something breaks from here on, nothing is left of the call. The phone must not wait for
         // it.
         let mut instead = Out::default();
-        let no = leg::code_for(Cause::Broken, lane);
+        let no = leg::code_for(Cause::Broken, whom);
         self.reply(no, path, request, &mut instead);
         self.begin_with(None, instead, out);
         let Some((sender, address)) = self.sign_in(now, path, request, is_emergency, out) else {
@@ -1442,7 +1463,7 @@ impl Sip {
         };
         match called {
             None => leg.refuse(404, cx),
-            Some(_) if !has_room => leg.refuse(503, cx),
+            Some(_) if !has_room => leg.refuse(no_place, cx),
             Some(_) if matches!(request.content, Content::Other(_)) => leg.refuse(415, cx),
             Some(called) => {
                 leg.trying(cx);
