@@ -713,7 +713,7 @@ The 10 minutes and the 24 hours of this table do not slide. They begin with the 
 |---|---|
 | A call, with a line or without, answered or not, whoever ended it. **Planned:** calls on a line | The first 20 calls of a device in 10 minutes whole, and the first 5 of an address without a sign-in. Then one a minute, and after 200 entries in 24 hours one in 10 minutes. After 60 entries in 10 minutes everything only counts |
 | **Planned:** one call | One entry for each line, and one more if it answers, however many rounds there are |
-| For whom | A device at the address where it is signed in. All its other addresses together. Each address without a sign-in. All without a sign-in together: 50 in 10 minutes, then the same steps |
+| For whom | A device at its home. All its other addresses together. Each address without a sign-in. All without a sign-in together: 50 in 10 minutes, then the same steps |
 | Left out | `more` counts these calls, and `more_tried` those of them that had reached a line |
 | Always whole. This stands above every other line of this table | The first attempt on each line in 24 hours, and the first without one, at once: of a device where it is signed in, of its other addresses together, and of all without a sign-in together. The last one is written when its minute, or its 10 minutes, are over |
 | **Planned:** in the store `Lines` | `LineBegan` and `LineEnded` of a use for 000 are written when its entry is, and not otherwise |
