@@ -32,7 +32,7 @@ fn a_new_round_counts_when_both_have_agreed() {
     let answer = bench.ours(A, their(1), Some(B));
     assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 0");
     let a_at = "192.168.1.20:5006";
-    let after = [to(B_AT, 8), to(B_AT, 0), to(a_at, 0)];
+    let after = [to(B_AT, 8), to(a_at, 0), to(B_AT, 0), to(a_at, 0)];
     assert_eq!(numbers(&mut bench, a_at, B_AT), after);
 
     // The same from our side.
@@ -42,7 +42,8 @@ fn a_new_round_counts_when_both_have_agreed() {
     let answer = sdp(B_IP, 6002, "0");
     assert_eq!(bench.order(take_answer(B, our(1), &answer)), []);
     let b_at = "192.168.1.30:6002";
-    assert_eq!(numbers(&mut bench, a_at, b_at), [to(b_at, 0), to(a_at, 0)]);
+    let end = [to(b_at, 0), to(a_at, 0), to(b_at, 0), to(a_at, 0)];
+    assert_eq!(numbers(&mut bench, a_at, b_at), end);
 }
 
 #[test]
@@ -243,7 +244,7 @@ fn a_phone_that_wants_our_offer() {
     bench.hear_each_other(5004, 6000);
     bench.spoken += 1;
     let packet = rtp(0, bench.spoken, 0, 1, b"1");
-    assert_eq!(bench.packet(10002, B_AT, &packet), []);
+    assert_eq!(bench.heard(10002, B_AT, &packet).number, 8);
 
     // The same again later. Until it has answered, all goes on as before.
     assert_eq!(bench.late_offer(A, their(1), B), first);
@@ -363,9 +364,9 @@ fn a_phone_is_asked_only_if_something_changes_for_it() {
 }
 
 /// A holds the call while B offers one codec less. Until A has agreed to that it can go on sending
-/// the other one, and B hears it only as long as it has no answer.
+/// the other one, and B need not understand that any more once it has an answer.
 #[test]
-fn nobody_hears_a_codec_that_he_has_given_up() {
+fn nobody_gets_a_codec_that_he_has_given_up() {
     for has_crossed in [false, true] {
         let mut bench = Bench::new([10000, 10002]);
         bench.call("8 0", "8 0");
@@ -374,8 +375,8 @@ fn nobody_hears_a_codec_that_he_has_given_up() {
         let heard = |bench: &mut Bench| {
             [8, 0].map(|number| {
                 bench.spoken += 1;
-                let out = bench.packet(10000, A_AT, &rtp(number, bench.spoken, 0, 1, b"1"));
-                out.len() == 1
+                let packet = rtp(number, bench.spoken, 0, 1, b"1");
+                bench.heard(10000, A_AT, &packet).number
             })
         };
         assert_eq!(bench.order(take_offer(A, their(1), &hold)), []);
@@ -386,7 +387,7 @@ fn nobody_hears_a_codec_that_he_has_given_up() {
         assert_eq!(bench.order(take_offer(B, their(1), &less)), []);
         let asked = bench.ours(A, our(1), Some(B));
         assert_eq!(line(&asked, "m="), "m=audio 10000 RTP/AVP 0");
-        assert_eq!(heard(&mut bench), [true, true]);
+        assert_eq!(heard(&mut bench), [8, 0]);
 
         let agrees = sdp(A_IP, 5004, "0") + "a=sendonly\r\n";
         if has_crossed {
@@ -394,15 +395,44 @@ fn nobody_hears_a_codec_that_he_has_given_up() {
             let (leg, id) = (A, our(1));
             assert_eq!(bench.order(SoundOrder::Withdraw { leg, id }), []);
             bench.ours(B, their(1), Some(A));
-            assert_eq!(heard(&mut bench), [false, true]);
+            assert_eq!(heard(&mut bench), [0, 0]);
             bench.ours(A, our(2), Some(B));
             assert_eq!(bench.order(take_answer(A, our(2), &agrees)), []);
         } else {
             assert_eq!(bench.order(take_answer(A, our(1), &agrees)), []);
-            assert_eq!(heard(&mut bench), [true, true]);
+            assert_eq!(heard(&mut bench), [8, 0]);
             bench.ours(B, their(1), Some(A));
         }
-        assert_eq!(heard(&mut bench), [false, true]);
+        assert_eq!(heard(&mut bench), [0, 0]);
+    }
+}
+
+/// A has offered another codec alone and takes that back just when B has agreed to it. B refuses to
+/// change again, so each of them has another kind of G.711 from then on.
+#[test]
+fn two_phones_that_have_agreed_on_different_kinds_hear_each_other() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8", "8 0");
+    bench.hear_each_other(5004, 6000);
+    let offer = take_offer(A, their(1), &sdp(A_IP, 5004, "0"));
+    assert_eq!(bench.order(offer), []);
+    bench.ours(B, our(1), Some(A));
+    let agrees = take_answer(B, our(1), &sdp(B_IP, 6000, "0"));
+    assert_eq!(bench.order(agrees), []);
+    for (leg, id) in [(A, their(1)), (B, our(2))] {
+        if leg == B {
+            let asked = bench.ours(B, id, Some(A));
+            assert_eq!(line(&asked, "m="), "m=audio 10002 RTP/AVP 8");
+        }
+        assert_eq!(bench.order(SoundOrder::Withdraw { leg, id }), []);
+        // The quietest and the loudest sound, as each kind writes them.
+        bench.spoken += 1;
+        let from_a = rtp(8, bench.spoken, 0, 1, &[0xd5, 0x2a]);
+        let from_b = rtp(0, bench.spoken, 0, 1, &[0xff, 0x00]);
+        let heard = bench.heard(10000, A_AT, &from_a);
+        assert_eq!((heard.number, heard.sound), (0, vec![0xfe, 0x00]));
+        let heard = bench.heard(10002, B_AT, &from_b);
+        assert_eq!((heard.number, heard.sound), (8, vec![0xd5, 0x2a]));
     }
 }
 
@@ -425,6 +455,7 @@ fn a_second_answer_that_fails_leaves_the_first_one() {
         let events = bench.order(make(a, their(1), Some(c)));
         assert_eq!(events, unusable(a, their(1), no_codec));
         bench.hear_each_other(7000, 6000);
+        bench.ours(a, their(1), Some(b));
 
         // And the one of the phone.
         let [good, useless] = ["8", "18"].map(|formats| sdp(B_IP, 7100, formats));

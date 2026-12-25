@@ -22,12 +22,13 @@ use crate::{
         limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
         web::WebFiles,
     },
+    certificates::{self, Fronts},
     config::Config,
     db::Db,
     engine::{Engine, EngineSettings},
     files,
     http::{self, listener::Socket},
-    mail::{Caretaker, Mailer, Receivers},
+    mail::{Caretaker, MailState, Mailer, Receivers},
     push::{Network, PushSettings, Pusher},
     shut::{CannotOpen, Gate},
     signin::SignIn,
@@ -172,6 +173,14 @@ impl Server {
             move || mailer.clone().run(receivers.clone())
         };
         let mut side_parts = vec![tokio::spawn(keep_running("mail", START_AGAIN_AFTER, send))];
+        certificates::say(&config);
+        let nobody = "so nobody gets a mail when phones do not work";
+        if caretaker.is_none() {
+            warn!("RUSTERISK_WARNING_MAIL is missing or not valid, {nobody}");
+        }
+        if mailer.state() == MailState::NotConfigured {
+            warn!("RUSTERISK_SMTP_SERVER is missing, {nobody}");
+        }
         if let Some(caretaker) = caretaker.clone() {
             let (engine, mailer) = (engine.clone(), mailer.clone());
             let timing = config.timing.engine.clone();
@@ -190,11 +199,14 @@ impl Server {
             side_parts.push(tokio::spawn(warn));
         }
         let warn = {
-            let (gate, db, mailer) = (gate.clone(), db.clone(), mailer.clone());
+            let (engine, gate) = (engine.clone(), gate.clone());
+            let (db, mailer) = (db.clone(), mailer.clone());
             let (caretaker, data_dir) = (caretaker.clone(), data_dir.clone());
-            let rules = config.warnings.clone();
+            let (problem_dir, rules) = (config.problem_dir.clone(), config.warnings.clone());
             move || {
                 let warnings = Warnings {
+                    fronts: Fronts::new(problem_dir.clone()),
+                    engine: engine.clone(),
                     gate: gate.clone(),
                     db: db.clone(),
                     mailer: mailer.clone(),
@@ -365,7 +377,11 @@ async fn wait_for_stop(mut stopped: watch::Receiver<bool>) {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, time::Duration};
+    use std::{
+        fs,
+        path::Path,
+        time::{Duration, SystemTime},
+    };
 
     use link::{Entry, Store};
     use sqlx::{ConnectOptions, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -381,6 +397,7 @@ mod tests {
         test_log::capture,
         types::MailAddress,
         voicemail::{VoicemailRules, office::until},
+        warnings::WarningRules,
     };
 
     fn config(dir: &Path) -> Config {
@@ -399,6 +416,7 @@ mod tests {
             web_socket: dir.join("web.sock"),
             trial_dir: dir.join("trial"),
             machine_dir: dir.join("machine"),
+            problem_dir: dir.join("problem"),
             ..Config::default()
         }
     }
@@ -476,6 +494,102 @@ mod tests {
         sleep(every * 2).await;
         assert_eq!(mails.received().len(), count, "all is well again");
         server.shutdown().await;
+    }
+
+    /// The first time as after a power cut from which only the server has come back.
+    #[tokio::test]
+    async fn mails_say_that_the_engine_is_gone_and_that_it_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mails = FakeServer::start().await;
+        let soon = Duration::from_millis(100);
+        let config = Config {
+            warnings: WarningRules {
+                look_every: Duration::from_millis(10),
+                least_free: 0,
+                gone_after: soon,
+                back_after: soon,
+                ..WarningRules::default()
+            },
+            ..config_with_mail(dir.path(), &mails, Duration::from_secs(60))
+        };
+        let fake = FakeEngine::stopped(dir.path());
+        let server = Server::start(config).await.unwrap();
+        let mut expected = Vec::new();
+        for _ in 0..2 {
+            fake.stop();
+            expected.push("Phones may not work, because the call engine is gone");
+            until(|| async { (mails.subjects() == expected).then_some(()) }).await;
+            fake.start_again();
+            expected.push("The call engine is back");
+            until(|| async { (mails.subjects() == expected).then_some(()) }).await;
+        }
+        assert_eq!(mails.received()[0].to, ["sam@office.example"]);
+        server.shutdown().await;
+    }
+
+    /// The front runs in another container, and only its file says when a certificate ends.
+    #[tokio::test]
+    async fn a_mail_says_that_a_certificate_ends_soon() {
+        let dir = tempfile::tempdir().unwrap();
+        let mails = FakeServer::start().await;
+        let config = Config {
+            warnings: WarningRules {
+                look_every: Duration::from_millis(10),
+                least_free: 0,
+                ..WarningRules::default()
+            },
+            ..config_with_mail(dir.path(), &mails, Duration::from_secs(60))
+        };
+        let _fake = FakeEngine::start(dir.path());
+        let folder = dir.path().join("problem/web");
+        fs::create_dir_all(&folder).unwrap();
+        let ends = SystemTime::now() + Duration::from_secs(13 * 24 * 60 * 60);
+        let ends = ends.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        fs::write(
+            folder.join("problem"),
+            format!("ends 1 {}\n", ends.as_secs()),
+        )
+        .unwrap();
+        let server = Server::start(config).await.unwrap();
+        until(|| async { (!mails.received().is_empty()).then_some(()) }).await;
+        assert_eq!(
+            mails.subjects(),
+            ["The certificate for the web pages ends soon"]
+        );
+        assert_eq!(mails.received()[0].to, ["sam@office.example"]);
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_log_says_when_nobody_gets_a_mail() {
+        const FOLDER: &str = "there is no folder";
+        const ADDRESS: &str = "RUSTERISK_WARNING_MAIL is missing or not valid";
+        const SERVER: &str = "RUSTERISK_SMTP_SERVER is missing";
+        let mails = FakeServer::start().await;
+        for missing in [None, Some(FOLDER), Some(ADDRESS), Some(SERVER)] {
+            let (logged, _guard) = capture(tracing::Level::WARN);
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = config_with_mail(dir.path(), &mails, Duration::from_secs(60));
+            let warnings = config.mail.warnings.clone();
+            match missing {
+                Some(ADDRESS) => config.mail.warnings = None,
+                Some(SERVER) => {
+                    config.mail = MailSettings {
+                        warnings,
+                        ..MailSettings::default()
+                    }
+                }
+                _ => {}
+            }
+            if missing != Some(FOLDER) {
+                fs::create_dir_all(dir.path().join("problem/web")).unwrap();
+            }
+            Server::start(config).await.unwrap().shutdown().await;
+            for line in [FOLDER, ADDRESS, SERVER] {
+                let is_there = logged.text().contains(line);
+                assert_eq!(is_there, missing == Some(line), "{line}");
+            }
+        }
     }
 
     /// Whatever runs the service starts it again. Otherwise no stolen phone could be removed until

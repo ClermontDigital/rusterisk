@@ -578,6 +578,7 @@ mod tests {
                 connected: false,
                 more,
                 more_tried: 0,
+                more_connected: 0,
                 waited: 0,
             };
             Output::Journal(Store::Emergency, entry)
@@ -670,6 +671,7 @@ mod tests {
             connected: false,
             more: 0,
             more_tried: 0,
+            more_connected: 0,
             waited: 0,
         };
         let limit = || Entry::LimitReached {

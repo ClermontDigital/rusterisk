@@ -28,7 +28,8 @@ from .softphone import local_address_towards
 DATABASE = "/data/rusterisk.db"
 KEPT, RIGHT = f"{DATABASE}.kept", f"{DATABASE}.right"
 # What the engine says in every one of these tests, because run.sh sets them.
-FOR_TESTS = ("Settings are used that are only for tests, and an office must not have them: "
+FOR_TESTS = ("Settings are used that are only for tests, with ports for 40 legs in all, "
+             "and an office must not have them: "
              "RUSTERISK_TEST_SOUND_PORTS, RUSTERISK_TEST_RING_SECONDS")
 # Seconds for the two to agree again. After each attempt that fails, the server waits twice as long,
 # and it was alone for a few seconds at most.

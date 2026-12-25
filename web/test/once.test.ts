@@ -8,11 +8,13 @@ import { test } from "node:test";
 import {
   ANNA,
   FINE,
+  focusOn,
   held,
   hurry,
   NO_ANSWER,
   open,
   type Page,
+  pass,
   Refused,
   server,
   until,
@@ -39,6 +41,11 @@ async function addExtension(page: Page): Promise<void> {
 const COVERED =
   "This is covered because the person who was shown it may have gone. It is still here because " +
   "the server cannot show it a second time.";
+
+/** Turns and not only time, so that a slow machine draws what an answer changes as well. */
+async function someTurns(): Promise<void> {
+  for (let turns = 0; turns < 10; turns += 1) await new Promise((next) => setTimeout(next, 5));
+}
 
 /** Everything that someone could press by mistake, or that could happen by itself. */
 async function tryToLoseIt(page: Page): Promise<void> {
@@ -121,6 +128,135 @@ test("what one person was shown is covered for the next, whoever that is", async
   assert.ok(!document.body.innerHTML.includes("first-code"));
   await page.click("Show it again");
   await page.sees("first-code");
+});
+
+test("the end of the session covers it also when the server is silent", async (t) => {
+  hurry(t);
+  const inThreeMinutes = () => new Date(Date.now() + 180_000).toISOString();
+  let expires_at = inThreeMinutes();
+  let asked = 0;
+  let isSilent = false;
+  let isOut = false;
+  const unlessSilent = (answer: () => unknown) => () => (isSilent ? NO_ANSWER : answer());
+  const page = open(
+    "/",
+    server({
+      "GET session": unlessSilent(() => {
+        asked += 1;
+        return isOut ? { state: "signed_out" } : { ...ANNA, expires_at };
+      }),
+      "GET status": unlessSilent(() => FINE),
+      "POST extensions": () => NEW_PHONE,
+    }),
+  );
+  await addExtension(page);
+  await page.sees("the only password");
+
+  // The page asks before the end, and hears that the session goes on.
+  pass(100_000);
+  expires_at = inThreeMinutes();
+  const before = asked;
+  page.comeBack();
+  await until("it asks", () => asked > before);
+  await someTurns();
+  pass(100_000);
+  await someTurns();
+  assert.ok(page.says("the only password"), "that was the end before");
+
+  isSilent = true;
+  pass(70_000);
+  await someTurns();
+  assert.ok(page.says("the only password"), "it has not ended yet");
+  pass(20_000);
+  await page.sees(COVERED);
+  assert.ok(!document.body.innerHTML.includes("the only password"));
+  await page.click("Show it again");
+  await page.sees("the only password");
+  await someTurns();
+  assert.ok(page.says("the only password"), "someone is reading it");
+
+  // The server is back, and says what the clock knew already. That is the same end.
+  isOut = true;
+  isSilent = false;
+  page.comeBack();
+  await page.sees("I cannot sign in");
+  await someTurns();
+  assert.ok(page.says("the only password"), "one end covers once");
+});
+
+test("it is covered once for each end of a session, and not while someone reads it", async () => {
+  const OUT = { state: "signed_out" };
+  const inMinutes = (minutes: number) => ({
+    ...ANNA,
+    expires_at: new Date(Date.now() + minutes * 60_000).toISOString(),
+  });
+  let session: object = inMinutes(5);
+  let asked = 0;
+  const answers = {
+    "GET session": () => {
+      asked += 1;
+      return session;
+    },
+    "POST extensions": () => NEW_PHONE,
+  };
+  const page = open("/", server(answers));
+  const hears = async (next: object) => {
+    session = next;
+    const before = asked;
+    page.comeBack();
+    await until("it asks", () => asked > before);
+    await someTurns();
+  };
+  const isClear = () => page.says("the only password");
+  await addExtension(page);
+  await page.sees("the only password");
+  await hears(OUT);
+  assert.ok(page.says(COVERED));
+  await page.click("Show it again");
+  await hears(OUT);
+  assert.ok(isClear(), "someone is reading it");
+  await hears(inMinutes(6));
+  assert.ok(isClear(), "the session goes on, or there is a new one");
+  await hears(OUT);
+  assert.ok(page.says(COVERED), "that is another end");
+  // One more end while it is covered.
+  await hears(inMinutes(7));
+  await hears(OUT);
+  await page.click("Show it again");
+  await hears(OUT);
+  assert.ok(isClear(), "someone is reading it");
+});
+
+test("whoever comes next can remove what is covered without seeing it", async () => {
+  let session: object = ANNA;
+  const answers = { "GET session": () => session, "POST accounts": () => INVITATION };
+  const page = open("/account", server(answers));
+  await page.click("Invite another person");
+  await page.confirm();
+  await page.click("Make a setup code");
+  await page.sees("the-setup-code");
+  session = { state: "signed_out" };
+  page.comeBack();
+  await page.sees(COVERED);
+  const isUnseen = () => !document.body.innerHTML.includes("the-setup-code");
+  await page.click("Remove it without showing it");
+  await page.sees("nobody can see it again");
+  assert.match(words(page.dialog()), /^Remove this without showing it\?/);
+  // The second half of a double click comes to whatever is there by then.
+  for (const button of page.dialog()?.querySelectorAll("button") ?? []) {
+    button.dispatchEvent(Object.assign(new Event("click", { bubbles: true }), { detail: 2 }));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(page.has("Keep it"), "it still asks");
+  assert.ok(isUnseen() && asksFirst(), "nothing is removed yet");
+  await page.click("Keep it");
+  await page.sees(COVERED);
+  await page.click("Remove it without showing it");
+  await page.click("Remove it for good");
+  await until("it is gone", () => !page.dialog());
+  assert.ok(isUnseen() && !asksFirst());
+  await focusOn("H1");
+  assert.ok(page.has("Sign in"));
 });
 
 test("a desk phone's password waits as well", async () => {
@@ -222,6 +358,10 @@ test("an invitation waits", async () => {
   assert.ok(page.dialog());
   making.release();
   await page.sees("the-setup-code");
+  assert.ok(page.says("change your password. That cancels it, unless it has been used."));
+  assert.ok(page.says('So look at "People who can sign in" as well.'));
+  const titles = [...document.querySelectorAll("h2")].map((title) => words(title));
+  assert.ok(titles.includes("People who can sign in"), "that is on the same page");
   await tryToLoseIt(page);
   assert.ok(page.says("the-setup-code"));
 });

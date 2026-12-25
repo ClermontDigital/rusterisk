@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import type { AuditEntry } from "./api.ts";
-import { describe } from "./audit.ts";
+import { describe, timeOf } from "./audit.ts";
 
 const ENTRY: AuditEntry = {
   id: 1,
@@ -88,7 +88,8 @@ test("an emergency call says whether it connected", () => {
   const call = { who: { kind: "device", name: "d1" }, number: "000", address: null };
   assert.equal(
     text({ ...call, action: "emergency_call_failed" }),
-    "Extension 101 called 000. There was no phone line to try, so the call did not connect",
+    "Extension 101 called 000. No phone line was tried, so the call did not reach emergency " +
+      "services",
   );
   assert.equal(
     text({ ...call, action: "emergency_call", extension: null, device: "d1" }),
@@ -97,7 +98,7 @@ test("an emergency call says whether it connected", () => {
   assert.equal(
     text({ ...call, action: "emergency_call_tried" }),
     "Extension 101 called 000. A phone line was tried. If it answered, another entry says so. " +
-      "Without one, the call did not connect",
+      "Without one, the call most likely did not connect",
   );
   assert.equal(
     text({
@@ -106,7 +107,8 @@ test("an emergency call says whether it connected", () => {
       action: "emergency_call_failed",
       extension: null,
     }),
-    "An unknown phone called 000. There was no phone line to try, so the call did not connect",
+    "An unknown phone called 000. No phone line was tried, so the call did not reach emergency " +
+      "services",
   );
   // The server could not read it, or is newer than this page. It is still one.
   for (const action of ["emergency_call_unread", "emergency_call_new"]) {
@@ -117,6 +119,69 @@ test("an emergency call says whether it connected", () => {
       "An unknown phone called an emergency number. It is not known here if the call connected",
     );
   }
+});
+
+const PHONE = { kind: "device", name: "d1" };
+const NOBODY = { kind: "unknown", name: null };
+const CALL: AuditEntry = {
+  ...ENTRY,
+  at: "2026-01-31T09:38:00Z",
+  action: "emergency_call_failed",
+  who: PHONE,
+  number: "000",
+  call: { at: "2026-01-31T09:30:00Z", more: 0, more_tried: 0 },
+};
+/** What the page adds to a call when so many others have no entry. */
+const added = (more: number, more_tried: number, who: AuditEntry["who"] = PHONE) =>
+  describe({ ...CALL, who, call: { at: ENTRY.at, more, more_tried } }).notes;
+
+test("calls that have no entry of their own are counted, for a phone or for all strangers", () => {
+  assert.deepEqual(added(0, 0), []);
+  assert.deepEqual(added(1, 0), ["1 more call from this phone has no entry of its own."]);
+  assert.deepEqual(added(1, 1), [
+    "1 more call from this phone has no entry of its own. A phone line was tried for it.",
+  ]);
+  assert.deepEqual(added(6, 0), ["6 more calls from this phone have no entry of their own."]);
+  assert.deepEqual(added(6, 2), [
+    "6 more calls from this phone have no entry of their own. For 2 of them a phone line was " +
+      "tried.",
+  ]);
+  assert.deepEqual(added(1, 0, NOBODY), [
+    "1 more call from a phone that has not signed in has no entry of its own.",
+  ]);
+  assert.deepEqual(added(6, 0, NOBODY), [
+    "6 more calls from phones that have not signed in have no entry of their own.",
+  ]);
+});
+
+test("a call has the time when it was made, or the page says that nobody knows it", () => {
+  const LATER = "The time shown is when this was written down. The call can have been earlier.";
+  assert.equal(timeOf(CALL), "2026-01-31T09:30:00Z");
+  assert.deepEqual(describe(CALL).notes, []);
+  const unknown = { ...CALL, call: { at: null, more: 6, more_tried: 0 } };
+  assert.equal(timeOf(unknown), CALL.at);
+  assert.deepEqual(describe(unknown).notes, [
+    LATER,
+    "6 more calls from this phone have no entry of their own.",
+  ]);
+  // The server could not read it, or it is from before the server knew more.
+  const { call: _, ...older } = CALL;
+  for (const entry of [{ ...CALL, call: null }, older]) {
+    assert.equal(timeOf(entry), CALL.at);
+    assert.deepEqual(describe(entry).notes, [LATER]);
+  }
+  // Whatever else is in the record was written down at once.
+  assert.deepEqual(describe({ ...ENTRY, call: null }).notes, []);
+  assert.deepEqual(describe({ ...ENTRY, refused: true, action: "sign_in", call: null }).notes, []);
+});
+
+test("nobody is said to have called who has only been named", () => {
+  const named = { ...CALL, who: NOBODY };
+  assert.match(describe(named).text, /^Somebody who gave the name of extension 101 called 000\./);
+  assert.match(
+    describe({ ...named, extension: null, device: "d1" }).text,
+    /^Somebody who gave the name of the phone d1 called 000\./,
+  );
 });
 
 test("the record says what was done with voicemail, and by whom", () => {
