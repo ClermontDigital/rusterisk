@@ -92,6 +92,38 @@ impl Net {
     pub fn is_inside(&self, other: &Self) -> bool {
         self == other || (other.bits <= self.bits && other.contains(self.address))
     }
+
+    /// Whether something in it is no other machine that anybody could mean, such as this one, or
+    /// many at once. Of IPv6, everything that was never given out as well.
+    pub fn has_nobody(&self) -> bool {
+        let is_known = match self.address {
+            IpAddr::V4(_) => true,
+            // One that is an IPv4 address in fact has nothing in it, see `contains`.
+            IpAddr::V6(address) => {
+                let nets = PRIVATE.iter().chain([&GIVEN_OUT]);
+                address.to_ipv4_mapped().is_none()
+                    && nets.into_iter().any(|net| self.is_inside(net))
+            }
+        };
+        !is_known || NOBODY.iter().any(|net| self.overlaps(net))
+    }
+
+    /// How many of its addresses are not on the internet, also if it is much larger than that.
+    pub fn private_addresses(&self) -> u128 {
+        let nets = PRIVATE.iter().chain(&NOT_ON_THE_INTERNET);
+        let both = nets.map(|net| match (self.is_inside(net), net.is_inside(self)) {
+            (true, _) => self.size(),
+            (_, true) => net.size(),
+            _ => 0,
+        });
+        both.fold(0, u128::saturating_add)
+    }
+
+    fn size(&self) -> u128 {
+        let most = if self.address.is_ipv4() { 32 } else { 128 };
+        let free = most.saturating_sub(u32::from(self.bits));
+        1_u128.checked_shl(free).unwrap_or(u128::MAX)
+    }
 }
 
 /// Whether an address that somebody has named may be one of a private network.
@@ -438,6 +470,49 @@ mod tests {
         ] {
             assert_eq!(net(one).is_inside(&net(other)), is_inside, "{one} {other}");
         }
+    }
+
+    #[test]
+    fn what_a_network_of_a_provider_should_not_have() {
+        for (network, has_nobody, private) in [
+            ("203.0.113.0/24", false, 0),
+            ("8.8.8.8", false, 0),
+            ("2404:6800::/32", false, 0),
+            // Private ones, whole or as a part of a larger one.
+            ("192.168.1.0/24", false, 256),
+            ("10.1.2.3", false, 1),
+            ("10.0.0.0/8", false, 1 << 24),
+            ("192.0.0.0/8", false, (1 << 16) + (1 << 8)),
+            ("172.0.0.0/8", false, 1 << 20),
+            ("100.64.0.9", false, 1),
+            ("fd00::1", false, 1),
+            ("fc00::/7", false, 1 << 121),
+            // This machine, one without a router in between, many at once, all of them.
+            ("127.0.0.1", true, 0),
+            ("126.0.0.0/7", true, 0),
+            ("169.254.169.254", true, 0),
+            ("169.0.0.0/8", true, 0),
+            ("0.0.0.0/8", true, 0),
+            ("239.1.1.1", true, 0),
+            ("255.255.255.255", true, 0),
+            ("::1", true, 0),
+            ("fe80::1", true, 0),
+            ("ff02::1", true, 0),
+            ("2002:7f00:1::/48", true, 0),
+            ("2000::/3", true, 0),
+            // Never anybody's address, because it is an IPv4 one.
+            ("::ffff:203.0.113.7", true, 0),
+        ] {
+            let it = net(network);
+            assert_eq!(it.has_nobody(), has_nobody, "{network}");
+            assert_eq!(it.private_addresses(), private, "{network}");
+        }
+        let everything = net("0.0.0.0/0");
+        assert!(everything.has_nobody());
+        let all = (1 << 24) + (1 << 20) + (1 << 16) + (1 << 22) + (1 << 8) + (1 << 17);
+        assert_eq!(everything.private_addresses(), all);
+        // As large as they get. Nothing overflows.
+        assert!(net("::/0").private_addresses() >= 1 << 121);
     }
 
     #[test]

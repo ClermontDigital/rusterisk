@@ -44,6 +44,9 @@ struct EntryView {
     /// The name that it had before this.
     group: Option<String>,
     group_id: Option<i64>,
+    /// The same for a line to the outside.
+    line: Option<String>,
+    line_id: Option<i64>,
     /// Null unless this is a confirmed change.
     changes: Option<Value>,
     number: Option<String>,
@@ -87,6 +90,8 @@ impl From<AuditEntry> for EntryView {
             office_id: entry.office_id,
             group: entry.group,
             group_id: entry.group_id,
+            line: entry.line,
+            line_id: entry.line_id,
             changes: entry.changes,
             number: entry.number,
             call: entry.counted.map(CallView::from),

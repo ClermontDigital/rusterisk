@@ -63,6 +63,8 @@ pub enum Taken {
     /// A group has this number.
     ByGroup,
     ByExtension,
+    /// An office has this name.
+    OfficeName,
 }
 
 /// What still needs the extension or the group that somebody wants to remove.
@@ -72,6 +74,14 @@ pub struct Uses {
     pub by: Vec<Use>,
     /// How many there are besides.
     pub more: usize,
+}
+
+impl Uses {
+    pub(super) fn of(mut by: Vec<Use>) -> Self {
+        let more = by.len().saturating_sub(USES_TOLD);
+        by.truncate(USES_TOLD);
+        Self { by, more }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -86,6 +96,9 @@ pub enum User {
     /// Its number, as it is stored.
     Extension(String),
     Group(i64),
+    Line(i64),
+    /// Of the public network, as it is stored.
+    Number(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +107,12 @@ pub enum Why {
     Member,
     /// Calls that nobody takes go there.
     Then,
+    /// Calls to it go there.
+    Target,
+    /// Emergency services reach it when they call back.
+    Callback,
+    /// It is on this line.
+    Line,
 }
 
 /// Nobody reads more at once.
@@ -189,10 +208,15 @@ impl Db {
         let tx = &mut change.tx;
         let name = name_of(tx, id).await?;
         let rows = sqlx::query(
-            "SELECT number, NULL AS id, name, 'then' AS why FROM extensions WHERE then_group = ?1 \
+            "SELECT 'extension' AS kind, number, NULL AS id, name, 'then' AS why FROM extensions \
+                 WHERE then_group = ?1 \
              UNION ALL \
-             SELECT NULL, id, name, 'then' FROM groups WHERE then_group = ?1 AND id <> ?1 \
-             ORDER BY id, number",
+             SELECT 'group', NULL, id, name, 'then' FROM groups \
+                 WHERE then_group = ?1 AND id <> ?1 \
+             UNION ALL \
+             SELECT 'number', number, NULL, ifnull(name, number), 'target' FROM numbers \
+                 WHERE group_id = ?1 \
+             ORDER BY kind, id, number",
         )
         .bind(id.0)
         .fetch_all(&mut **tx)
@@ -242,14 +266,21 @@ pub(super) async fn nobody_uses_extension(
 ) -> Result<(), DbError> {
     let rows = sqlx::query(
         "WITH it AS (SELECT id FROM extensions WHERE number = ?) \
-         SELECT NULL AS number, g.id AS id, g.name AS name, 'member' AS why FROM groups g \
+         SELECT 'line' AS kind, NULL AS number, id, name, 'callback' AS why FROM lines \
+             WHERE callback = (SELECT id FROM it) \
+         UNION ALL \
+         SELECT 'group', NULL, g.id, g.name, 'member' FROM groups g \
              JOIN group_members m ON m.group_id = g.id WHERE m.extension_id = (SELECT id FROM it) \
          UNION ALL \
-         SELECT NULL, id, name, 'then' FROM groups WHERE then_extension = (SELECT id FROM it) \
+         SELECT 'number', number, NULL, ifnull(name, number), 'target' FROM numbers \
+             WHERE extension_id = (SELECT id FROM it) \
          UNION ALL \
-         SELECT number, NULL, name, 'then' FROM extensions \
+         SELECT 'group', NULL, id, name, 'then' FROM groups \
+             WHERE then_extension = (SELECT id FROM it) \
+         UNION ALL \
+         SELECT 'extension', number, NULL, name, 'then' FROM extensions \
              WHERE then_extension = (SELECT id FROM it) AND id <> (SELECT id FROM it) \
-         ORDER BY why, id, number",
+         ORDER BY why, kind, id, number",
     )
     .bind(number.as_str())
     .fetch_all(connection)
@@ -261,23 +292,29 @@ fn nobody_uses_it(rows: &[SqliteRow]) -> Result<(), DbError> {
     if rows.is_empty() {
         return Ok(());
     }
-    let by = rows.iter().take(USES_TOLD).map(|row| {
-        let number: Option<&[u8]> = row.try_get("number")?;
+    let by = rows.iter().map(|row| {
+        let number = || {
+            let number: &[u8] = row.try_get("number")?;
+            Ok::<_, sqlx::Error>(String::from_utf8_lossy(number).into_owned())
+        };
         Ok(Use {
-            user: match number {
-                Some(number) => User::Extension(String::from_utf8_lossy(number).into_owned()),
-                None => User::Group(row.try_get("id")?),
+            user: match row.try_get("kind")? {
+                "extension" => User::Extension(number()?),
+                "number" => User::Number(number()?),
+                "line" => User::Line(row.try_get("id")?),
+                _ => User::Group(row.try_get("id")?),
             },
             name: String::from_utf8_lossy(row.try_get("name")?).into_owned(),
             why: match row.try_get("why")? {
                 "member" => Why::Member,
+                "target" => Why::Target,
+                "callback" => Why::Callback,
                 _ => Why::Then,
             },
         })
     });
     let by = by.collect::<Result<_, sqlx::Error>>()?;
-    let more = rows.len().saturating_sub(USES_TOLD);
-    Err(DbError::InUse(Uses { by, more }))
+    Err(DbError::InUse(Uses::of(by)))
 }
 
 /// As it is stored, because an invalid one must not keep a group from being removed.

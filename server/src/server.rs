@@ -24,11 +24,11 @@ use crate::{
     },
     certificates::{self, Fronts},
     config::Config,
-    db::Db,
+    db::{Db, LineRules},
     engine::{Engine, EngineSettings},
     files,
     http::{self, listener::Socket},
-    mail::{Caretaker, MailState, Mailer, Receivers},
+    mail::{Caretaker, MailState, Mailer, Receivers, SMTP_SERVER, WARNING_MAIL},
     push::{Network, PushSettings, Pusher},
     shut::{CannotOpen, Gate},
     signin::SignIn,
@@ -125,6 +125,8 @@ impl Server {
                 zone: zone.into(),
                 reach: push.reach(),
                 has_voicemail: config.voicemail.is_available,
+                uses_lines: false,
+                most_minutes_a_day: config.most_minutes_a_day,
             },
             start_empty: config.start_empty,
             caretaker: caretaker.clone(),
@@ -236,6 +238,17 @@ impl Server {
             side_parts.push(tokio::spawn(keep));
         }
 
+        let mut no_mail_without = Vec::new();
+        if caretaker.is_none() {
+            no_mail_without.push(WARNING_MAIL);
+        }
+        if !mailer.can_send() {
+            no_mail_without.push(SMTP_SERVER);
+        }
+        let line_rules = LineRules {
+            no_mail_without,
+            most_minutes_a_day: config.most_minutes_a_day,
+        };
         let service = Service {
             gate: gate.clone(),
             data_dir: data_dir.clone(),
@@ -244,11 +257,12 @@ impl Server {
             voicemail,
             mailer,
             caretaker,
-            db: db.clone(),
+            db: db.clone().with_line_rules(line_rules),
             engine,
             sign_in,
             web,
             ws_url: config.ws_url.clone(),
+            external_address: config.external_address,
             host: OwnHost {
                 name: config.name.clone(),
                 any_port: config.listen.is_some(),

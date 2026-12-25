@@ -185,7 +185,7 @@ async fn the_admin_token_can_look_and_not_change() {
     let offices = test.admin("GET", "/api/v1/offices", Value::Null).await;
     assert_eq!(
         offices.json(),
-        json!([{"id": 1, "name": "Office", "area_code": null}])
+        json!([{"id": 1, "name": "Office", "area_code": null, "lines": []}])
     );
     for confirm in [Value::Null, json!({"password": PASSWORD, "totp": "000000"})] {
         let body = json!({"area_code": "07", "confirm": confirm});
@@ -221,4 +221,41 @@ async fn a_confirmed_change_is_told_by_mail() {
     };
     assert!(text.contains("- Area code: 07. Before: not set"), "{text}");
     assert!(text.contains(&format!("The pages: {SITE}")), "{text}");
+}
+
+/// A name costs nothing, and it is in the record as it was before.
+#[tokio::test]
+async fn an_office_is_called_something_else() {
+    let test = TestServer::start().await;
+    let path = "/api/v1/offices/1/name";
+    let renamed = test.admin("PUT", path, json!({"name": "Brisbane"})).await;
+    assert!(renamed.applied());
+    let offices = test.admin("GET", "/api/v1/offices", Value::Null).await;
+    assert_eq!(offices.json()[0]["name"], "Brisbane");
+    assert_eq!(&*test.engine.site().unwrap().offices[0].name, "Brisbane");
+    let record = test.admin("GET", "/api/v1/audit", Value::Null).await.json();
+    let entry = &record["entries"][0];
+    assert_eq!(
+        (&entry["action"], &entry["office"], &entry["office_id"]),
+        (&json!("rename_office"), &json!("Office"), &json!(1))
+    );
+    let nowhere = "/api/v1/offices/2/name";
+    let field = json!({"code": "invalid_name", "field": "name"});
+    for (path, body, expected) in [
+        (path, json!({"name": ""}), (400, field)),
+        (path, json!({}), (400, json!({"code": "invalid_body"}))),
+        (
+            path,
+            json!({"name": "Perth", "area_code": "08"}),
+            (400, json!({"code": "invalid_body"})),
+        ),
+        (
+            nowhere,
+            json!({"name": "Perth"}),
+            (404, json!({"code": "not_found"})),
+        ),
+    ] {
+        let refused = test.admin("PUT", path, body).await;
+        assert_eq!(refused.refusal(), expected);
+    }
 }

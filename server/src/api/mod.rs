@@ -12,6 +12,7 @@ pub mod door;
 mod error;
 mod groups;
 pub mod limit;
+mod lines;
 mod offices;
 mod session;
 mod setup;
@@ -20,7 +21,7 @@ pub mod web;
 
 use std::{
     future::{Future, ready},
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -84,6 +85,8 @@ pub struct Service {
     pub sign_in: SignIn,
     pub web: WebFiles,
     pub ws_url: Option<String>,
+    /// Where the internet reaches the call engine, for the provider of a line.
+    pub external_address: Option<Ipv4Addr>,
     pub host: OwnHost,
     /// Those that are not valid. The log says what is wrong with them.
     pub ignored_settings: Vec<&'static str>,
@@ -308,6 +311,35 @@ fn routes() -> Routes {
             "/api/v1/offices/{id}",
             offices::change,
         )
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/offices/{id}/name",
+            offices::rename,
+        )
+        .add(Admin, Method::GET, "/api/v1/lines", lines::list)
+        .add(Confirmed, Method::POST, "/api/v1/lines", lines::create)
+        .add(Confirmed, Method::PUT, "/api/v1/lines/order", lines::order)
+        .add(
+            Confirmed,
+            Method::PATCH,
+            "/api/v1/lines/{id}",
+            lines::change,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/lines/{id}",
+            lines::delete,
+        )
+        .add(Admin, Method::PUT, "/api/v1/lines/{id}/name", lines::rename)
+        .add(Admin, Method::GET, "/api/v1/limits", lines::limits)
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/limits",
+            lines::change_limits,
+        )
         .add(Admin, Method::GET, "/api/v1/audit", audit::list)
         .add(Anyone, Method::GET, "/api/v1/session", session::show)
         .add(
@@ -354,6 +386,7 @@ fn routes() -> Routes {
         .add(Anyone, Method::GET, "/setup", web::page)
         .add(Anyone, Method::GET, "/extensions/{number}", web::page)
         .add(Anyone, Method::GET, "/groups", web::page)
+        .add(Anyone, Method::GET, "/lines", web::page)
         .add(Anyone, Method::GET, "/activity", web::page)
         .add(Anyone, Method::GET, "/account", web::page)
         .add(Anyone, Method::GET, "/pair", web::page)
@@ -560,6 +593,8 @@ mod tests {
                     fcm: true,
                 },
                 has_voicemail: true,
+                uses_lines: false,
+                most_minutes_a_day: None,
             },
             start_empty: false,
             caretaker: None,
@@ -661,6 +696,7 @@ mod tests {
             sign_in,
             web: WebFiles::default(),
             ws_url: Some("wss://pbx.example/ws".into()),
+            external_address: None,
             host: OwnHost {
                 name: "test".parse().ok(),
                 any_port: false,

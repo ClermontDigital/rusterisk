@@ -11,7 +11,7 @@ use jiff::tz::TimeZone;
 use crate::{
     certificates::{Front, Refusal, Trouble},
     config::Config,
-    db::{Changed, Field, Message, Removed},
+    db::{Action, Changed, Field, Message, Removed, What},
     engine::{InUse, LinkTrouble, SetAside, Sign},
     shut::{NO_FOLDER, Waits},
     time::{local_date, local_day, local_minute},
@@ -485,18 +485,44 @@ impl Caretaker {
 
     /// Somebody has confirmed this with their password and a code.
     pub fn changed(&self, by: &AccountName, address: IpAddr, changed: &Changed) -> Letter {
-        let office = &changed.office.name;
+        let (subject, what) = what_changed(changed);
         let now = local_minute(SystemTime::now(), &self.zone);
         let one = |value: &Option<String>| value.clone().unwrap_or_else(|| "not set".into());
         let line = |field: &Field| {
+            let what = field.what.in_words();
             let (from, to) = (one(&field.from), one(&field.to));
-            format!("- {}: {to}. Before: {from}\n", field.what.in_words())
+            match changed.action {
+                Action::AddLine => format!("- {what}: {to}\n"),
+                Action::RemoveLine => format!("- {what}: {from}\n"),
+                _ => format!("- {what}: {to}. Before: {from}\n"),
+            }
         };
         let fields: String = changed.fields.iter().map(line).collect();
+        let introduced = match changed.action {
+            Action::AddLine => "This is what it has:",
+            Action::RemoveLine => "This is gone:",
+            _ => "This is new:",
+        };
+        // People can have given it any name.
+        let which = match (&changed.line, changed.action) {
+            (Some(line), Action::ChangeLine) => format!(
+                "The line goes to {}, and its main number is {}.\n\n",
+                line.server, line.main_number
+            ),
+            _ => String::new(),
+        };
+        let who = changed.can_call_outside.map(|(extensions, phones)| {
+            format!(
+                "This is the first line. As soon as Rusterisk makes calls on lines, everybody can \
+                 call outside with it: extensions: {extensions}, phones: {phones}. Look through \
+                 them, and remove those that you do not know.\n\n"
+            )
+        });
+        let who = who.unwrap_or_default();
         let mut text = format!(
-            "The account {by} has changed the office {office} on {now}, from the address {address}. \
-             This is new:\n\n\
+            "The account {by} has {what} on {now}, from the address {address}. {introduced}\n\n\
              {fields}\n\
+             {which}{who}\
              It was confirmed with the password and a code. If you did not expect this, ask the \
              person with this account. If it was not them, somebody else can sign in as them. Then \
              somebody on the machine runs the command \"rusterisk-server reset-account {by}\", \
@@ -506,7 +532,7 @@ impl Caretaker {
             text += &format!("\nThe pages: {url}\n");
         }
         Letter {
-            subject: format!("An office was changed: {office}"),
+            subject,
             text,
             recording: None,
         }
@@ -530,6 +556,58 @@ impl Caretaker {
             text,
             recording: None,
         }
+    }
+}
+
+/// The subject of the mail about it, and what somebody has done. What can cost more than before has
+/// a subject of its own.
+fn what_changed(changed: &Changed) -> (String, String) {
+    let line = changed.line.as_ref().map_or("", |line| &line.name);
+    let office = changed.office.as_ref().map_or("", |(_, name)| name);
+    let is_new = |what| changed.fields.iter().any(|field| field.what == what);
+    let is_more = |what| {
+        let minutes = |value: &Option<String>| value.as_ref()?.parse::<u32>().ok();
+        let mut fields = changed.fields.iter();
+        fields.any(|field| field.what == what && minutes(&field.to) > minutes(&field.from))
+    };
+    match changed.action {
+        Action::AddLine => (
+            format!("A phone line was added: {line}"),
+            format!("added the phone line {line} for the office {office}"),
+        ),
+        Action::RemoveLine => (
+            format!("A phone line was removed: {line}"),
+            format!("removed the phone line {line}"),
+        ),
+        Action::ChangeLine => {
+            let subject = if is_new(What::Server) {
+                format!("A phone line has a new provider: {line}")
+            } else if is_more(What::MinutesADay) {
+                format!("A phone line can be used for more minutes: {line}")
+            } else {
+                format!("A phone line was changed: {line}")
+            };
+            (subject, format!("changed the phone line {line}"))
+        }
+        Action::OrderLines => (
+            "The order of the phone lines was changed".into(),
+            "changed the order in which calls to the outside try the phone lines".into(),
+        ),
+        Action::ChangeLimits => {
+            let subject = if is_more(What::SiteMinutesADay) || is_more(What::ExtensionMinutesADay) {
+                "Calls to the outside can take more minutes"
+            } else {
+                "The limits for calls to the outside were changed"
+            };
+            (
+                subject.into(),
+                "changed the limits for calls to the outside".into(),
+            )
+        }
+        _ => (
+            format!("An office was changed: {office}"),
+            format!("changed the office {office}"),
+        ),
     }
 }
 

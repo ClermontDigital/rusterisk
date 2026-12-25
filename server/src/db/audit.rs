@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use ::types::GroupId;
+use ::types::{GroupId, OfficeId, TrunkId};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -79,7 +79,7 @@ const COMMAND: (&str, Option<&str>) = ("command", None);
 const SYSTEM: (&str, Option<&str>) = ("system", None);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Action {
+pub enum Action {
     CreateExtension,
     RenameExtension,
     DeleteExtension,
@@ -117,6 +117,15 @@ pub(super) enum Action {
     /// Whatever lets somebody in was taken out of an older copy.
     Restored,
     ChangeOffice,
+    RenameOffice,
+    AddLine,
+    ChangeLine,
+    /// Nobody has to confirm that.
+    RenameLine,
+    RemoveLine,
+    OrderLines,
+    /// What can be called, and for how long.
+    ChangeLimits,
     AddGroup,
     ChangeGroup,
     RemoveGroup,
@@ -153,6 +162,13 @@ impl Action {
             Self::TrySiteAgain => "try_site_again",
             Self::Restored => "restored",
             Self::ChangeOffice => "change_office",
+            Self::RenameOffice => "rename_office",
+            Self::AddLine => "add_line",
+            Self::ChangeLine => "change_line",
+            Self::RenameLine => "rename_line",
+            Self::RemoveLine => "remove_line",
+            Self::OrderLines => "order_lines",
+            Self::ChangeLimits => "change_limits",
             Self::AddGroup => "add_group",
             Self::ChangeGroup => "change_group",
             Self::RemoveGroup => "remove_group",
@@ -166,7 +182,12 @@ impl Action {
     fn kind(self) -> &'static str {
         match self {
             Self::SignIn => SIGN_IN,
-            Self::ChangeOffice => LINE,
+            Self::ChangeOffice
+            | Self::AddLine
+            | Self::ChangeLine
+            | Self::RemoveLine
+            | Self::OrderLines
+            | Self::ChangeLimits => LINE,
             Self::PlayVoicemail | Self::MarkVoicemail | Self::DeleteVoicemail => VOICEMAIL,
             _ => CHANGE,
         }
@@ -325,6 +346,9 @@ struct Entry<'a> {
     account: Option<&'a str>,
     /// Its ID, and its name before this change.
     group: Option<(GroupId, &'a str)>,
+    /// The same.
+    line: Option<(TrunkId, &'a str)>,
+    office: Option<(OfficeId, &'a str)>,
     changed: Option<&'a Changed>,
     number: Option<&'a str>,
     counted: Option<Counted>,
@@ -365,6 +389,8 @@ pub struct AuditEntry {
     pub office_id: Option<i64>,
     pub group: Option<String>,
     pub group_id: Option<i64>,
+    pub line: Option<String>,
+    pub line_id: Option<i64>,
     /// Only for confirmed changes.
     pub changes: Option<Value>,
     pub number: Option<String>,
@@ -432,6 +458,46 @@ impl Db {
         self.write(connection, &entry).await
     }
 
+    /// The same for a line, if nobody had to confirm it.
+    pub(super) async fn record_line(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        id: TrunkId,
+        name: &str,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            line: Some((id, name)),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for an office.
+    pub(super) async fn record_office(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        id: OfficeId,
+        name: &str,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            office: Some((id, name)),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
     /// The same for what somebody has confirmed.
     pub(super) async fn record_changed(
         &self,
@@ -444,6 +510,8 @@ impl Db {
             action: changed.action.as_str(),
             who: by.who.kind_and_name(),
             address: Some(by.address),
+            line: changed.line.as_ref().map(|line| (line.id, &*line.name)),
+            office: changed.office.as_ref().map(|(id, name)| (*id, &**name)),
             changed: Some(changed),
             ..Entry::default()
         };
@@ -637,6 +705,8 @@ impl Db {
                 office_id: row.try_get("office_id")?,
                 group: row.try_get("group_name")?,
                 group_id: row.try_get("group_id")?,
+                line: row.try_get("line")?,
+                line_id: row.try_get("line_id")?,
                 changes: changes(row)?,
                 number: row.try_get("number")?,
                 counted: counted(row)?,
@@ -656,13 +726,13 @@ impl Db {
             entry.kind == EMERGENCY,
             entry.action.starts_with("emergency_")
         );
-        let office = entry.changed.map(|changed| &changed.office);
         let changes = entry.changed.map(Changed::to_json);
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
-                                device, account, office, office_id, group_name, group_id, \
-                                changes, number, called_at, more, more_tried, more_connected) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                device, account, office, office_id, group_name, group_id, line, \
+                                line_id, changes, number, called_at, more, more_tried, \
+                                more_connected) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
@@ -673,10 +743,12 @@ impl Db {
         .bind(entry.extension)
         .bind(entry.device)
         .bind(entry.account)
-        .bind(office.map(|office| office.name.as_str()))
-        .bind(office.map(|office| office.id.0))
+        .bind(entry.office.map(|(_, name)| name))
+        .bind(entry.office.map(|(id, _)| id.0))
         .bind(entry.group.map(|(_, name)| name))
         .bind(entry.group.map(|(id, _)| id.0))
+        .bind(entry.line.map(|(_, name)| name))
+        .bind(entry.line.map(|(id, _)| id.0))
         .bind(changes)
         .bind(entry.number)
         .bind(entry.counted.and_then(|call| call.at).map(unix_seconds))

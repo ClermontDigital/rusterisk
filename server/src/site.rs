@@ -6,11 +6,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ::types::{GroupId, OfficeId};
-use link::{Broken, FORMAT, Site, Target, check};
+use ::types::{FullNumber, GroupId, OfficeId, TrunkId};
+use link::{Broken, EmergencyRoute, FORMAT, OutsideNumber, Prompt, Site, Spending, Target, check};
 
 use crate::{
-    db::{Device, Extension, Group, Office, Stored, Then},
+    db::{
+        Device, Extension, Group, Limits, Line, Number, NumberTarget, Office, Provider, Stored,
+        Then,
+    },
     push::Reach,
     types::{AreaCode, DatabaseId, DisplayName, ExtensionId, ExtensionNumber, SecretHash},
 };
@@ -31,6 +34,11 @@ pub struct Facts {
     pub reach: Reach,
     /// Whether the engine takes messages.
     pub has_voicemail: bool,
+    /// Whether the engine can call on every line. One that cannot gets none: it would try them all
+    /// for each call to emergency services, and the caller would wait for nothing.
+    pub uses_lines: bool,
+    /// No line and no site gets more than this, whatever is stored.
+    pub most_minutes_a_day: Option<u32>,
 }
 
 /// A site that follows the rules, and what had to be left out for that.
@@ -44,13 +52,14 @@ pub struct Described {
     pub names: Names,
 }
 
-/// How people know what a site has. In there and in what breaks its rules, extensions, groups and
-/// offices have IDs that nobody has ever seen.
+/// How people know what a site has. In there and in what breaks its rules, extensions, groups,
+/// offices and lines have IDs that nobody has ever seen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Names {
     extensions: HashMap<ExtensionId, ExtensionNumber>,
     groups: HashMap<GroupId, DisplayName>,
     offices: HashMap<OfficeId, DisplayName>,
+    lines: HashMap<TrunkId, DisplayName>,
 }
 
 impl Names {
@@ -58,18 +67,23 @@ impl Names {
         let extensions = site.extensions.iter();
         let groups = site.groups.iter();
         let offices = site.offices.iter();
+        let lines = site.trunks.iter();
         Self {
             extensions: extensions.map(|it| (it.id, it.number.clone())).collect(),
             groups: groups.map(|it| (it.id, it.name.clone())).collect(),
             offices: offices.map(|it| (it.id, it.name.clone())).collect(),
+            lines: lines.map(|it| (it.id, it.name.clone())).collect(),
         }
     }
 
-    /// Such as `extension 101` for `extension 4f1d7c0a92be4e35a8d6b3097c21e5f8`, and `office
-    /// Brisbane` for `office 1`.
+    /// Such as `extension 101` for `extension 4f1d7c0a92be4e35a8d6b3097c21e5f8`, `office Brisbane`
+    /// for `office 1`, and `line Reception` for `trunk 1`.
     pub fn name(&self, broken: Broken) -> Broken {
         let named = broken.row.rsplit_once(' ').and_then(|(what, id)| {
+            let line = || self.lines.get(&TrunkId(id.parse().ok()?));
             let name = match what {
+                "trunk" => return Some(format!("line {}", line()?).into()),
+                ROUTE => line()?.to_string(),
                 "office" => self.offices.get(&OfficeId(id.parse().ok()?))?.to_string(),
                 "group" | "then of group" => {
                     self.groups.get(&GroupId(id.parse().ok()?))?.to_string()
@@ -96,10 +110,23 @@ pub fn format_for(engine_reads: &[u16]) -> Option<u16> {
 
 /// The revision is still 0.
 pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Described {
-    let mut left_out = stored.problems;
-    let unusable = stored.unusable;
-    let rows = (stored.offices, stored.extensions, stored.groups);
-    let mut site = whole_site(database, rows, facts);
+    let mut stored = stored;
+    let mut left_out = std::mem::take(&mut stored.problems);
+    let mut unusable = std::mem::take(&mut stored.unusable);
+    let broken_lines = std::mem::take(&mut stored.unusable_lines);
+    if facts.uses_lines {
+        unusable.extend(broken_lines);
+        if let Some(most) = facts.most_minutes_a_day {
+            keep_to(most, &mut stored, &mut left_out);
+        }
+    } else {
+        // Nothing comes of them yet, so phones do not have to wait for somebody to repair them.
+        left_out.extend(broken_lines);
+        stored.lines.clear();
+        stored.numbers.clear();
+        stored.limits = None;
+    }
+    let mut site = whole_site(database, stored, facts);
     shorten(&mut site, &mut left_out);
     let names = Names::of(&site);
     let mut described = Described {
@@ -139,7 +166,7 @@ impl Described {
 
     /// A row can need another one, and is then broken in the next round.
     fn leave_out_broken(&mut self) {
-        while let Err(broken) = check(&self.site) {
+        while let Err(broken) = check_by_name(&self.site) {
             let before = self.left_out.len();
             for row in &broken {
                 self.leave_out_row(row.clone());
@@ -170,6 +197,9 @@ fn any_site() -> (DatabaseId, Facts) {
         zone: "UTC".into(),
         reach: Reach::default(),
         has_voicemail: true,
+        // Whatever the engine gets, a line has to follow the rules.
+        uses_lines: true,
+        most_minutes_a_day: None,
     };
     (database, facts)
 }
@@ -177,25 +207,140 @@ fn any_site() -> (DatabaseId, Facts) {
 /// Every rule that this would break, and how people know the rows. Nothing is left out.
 pub fn broken(stored: Stored) -> (Vec<Broken>, Names) {
     let (database, facts) = any_site();
-    let rows = (stored.offices, stored.extensions, stored.groups);
-    let site = whole_site(database, rows, &facts);
-    (check(&site).err().unwrap_or_default(), Names::of(&site))
+    let site = whole_site(database, stored, &facts);
+    let broken = check_by_name(&site).err().unwrap_or_default();
+    (broken, Names::of(&site))
 }
 
-fn whole_site(
-    database: DatabaseId,
-    (offices, extensions, groups): (Vec<Office>, Vec<Extension>, Vec<Group>),
-    facts: &Facts,
-) -> Site {
+/// The row of a route to emergency services, in front of the ID of its line.
+const ROUTE: &str = "emergency route";
+
+/// The rules of a site. They count the routes, so without the first one, a mistake in the second
+/// one would look like a new one. Here a route goes by its line.
+fn check_by_name(site: &Site) -> Result<(), Vec<Broken>> {
+    let by_line = |broken: Broken| {
+        let place = broken.row.strip_prefix(ROUTE);
+        let place = place.and_then(|place| place.trim().parse::<usize>().ok());
+        let route = place.and_then(|place| site.emergency.get(place.checked_sub(1)?));
+        match route {
+            Some(route) => Broken {
+                row: format!("{ROUTE} {}", route.trunk).into(),
+                ..broken
+            },
+            None => broken,
+        }
+    };
+    check(site).map_err(|broken| broken.into_iter().map(by_line).collect())
+}
+
+/// Lowers what is above this. The setting can have been lowered since somebody has set it, and that
+/// is no reason to stop all phones.
+fn keep_to(most: u32, stored: &mut Stored, left_out: &mut Vec<Broken>) {
+    let mut lower = |minutes: &mut u32, row: &dyn Fn() -> String| {
+        if *minutes > most {
+            let rule = format!(
+                "Has {most} minutes a day and not {minutes}: {} allows no more.",
+                crate::config::MOST_MINUTES
+            );
+            left_out.push(Broken {
+                row: row().into(),
+                rule: rule.into(),
+            });
+            *minutes = most;
+        }
+    };
+    for line in &mut stored.lines {
+        let name = &line.name;
+        lower(&mut line.minutes_a_day, &|| format!("line {name}"));
+    }
+    if let Some(limits) = &mut stored.limits {
+        for minutes in [
+            &mut limits.minutes_a_day,
+            &mut limits.extension_minutes_a_day,
+        ] {
+            lower(minutes, &|| "limits".into());
+        }
+    }
+}
+
+fn whole_site(database: DatabaseId, stored: Stored, facts: &Facts) -> Site {
+    let has_lines = !stored.lines.is_empty();
+    // A site with lines needs some. Without a row for them, nothing can be called that costs money.
+    let limits = stored.limits.filter(|_| has_lines);
+    let limits = limits.or_else(|| has_lines.then(Limits::default));
+    let routes = stored.lines.iter().filter_map(|line| {
+        Some(EmergencyRoute {
+            trunk: line.id,
+            callback: line.callback?,
+        })
+    });
+    let extensions = stored.extensions.into_iter();
     Site {
         zone: facts.zone.clone(),
-        offices: offices.into_iter().map(office_for_engine).collect(),
-        extensions: extensions
-            .into_iter()
-            .map(|extension| for_engine(extension, facts))
-            .collect(),
-        groups: groups.into_iter().map(group_for_engine).collect(),
+        emergency: routes.collect(),
+        offices: stored.offices.into_iter().map(office_for_engine).collect(),
+        extensions: extensions.map(|it| for_engine(it, facts)).collect(),
+        groups: stored.groups.into_iter().map(group_for_engine).collect(),
+        numbers: stored.numbers.into_iter().map(number_for_engine).collect(),
+        trunks: stored.lines.into_iter().map(line_for_engine).collect(),
+        allowed: limits
+            .as_ref()
+            .map_or_else(Vec::new, |it| it.allowed.clone()),
+        spending: limits.map(|limits| Spending {
+            minutes_a_day: limits.minutes_a_day,
+            extension_minutes_a_day: limits.extension_minutes_a_day,
+            // Nobody can open a country yet.
+            overseas_minutes_a_day: 0,
+            overseas: Vec::new(),
+        }),
         ..Site::empty(database)
+    }
+}
+
+fn line_for_engine(line: Line) -> link::Trunk {
+    let Provider {
+        server,
+        port,
+        networks,
+        inside,
+        domain,
+        from_user,
+        shown_in,
+        sends,
+    } = line.provider;
+    link::Trunk {
+        id: line.id,
+        name: line.name,
+        office: line.office,
+        server: server.as_str().into(),
+        port,
+        networks,
+        our_port: line.our_port,
+        inside,
+        sign_in: None,
+        domain: domain.map(|domain| domain.as_str().into()),
+        from_user: from_user.map(|user| user.as_str().into()),
+        shown_in,
+        main_number: line.main_number,
+        sends,
+        calls: line.calls,
+        minutes_a_day: line.minutes_a_day,
+    }
+}
+
+fn number_for_engine(number: Number) -> OutsideNumber {
+    OutsideNumber {
+        number: number.number,
+        name: number.name,
+        trunk: number.line,
+        target: match number.target {
+            NumberTarget::Extension(id) => Target::Extension(id),
+            NumberTarget::Group(id) => Target::Group(id),
+            NumberTarget::Messages(id) => Target::Messages(id),
+            NumberTarget::Closed => Target::Say(Prompt::Closed),
+            NumberTarget::NotInUse => Target::Say(Prompt::NotInUse),
+        },
+        if_unreachable: None,
     }
 }
 
@@ -313,9 +458,32 @@ fn remove(site: &mut Site, row: &str) -> bool {
         "group" => name
             .parse()
             .is_ok_and(|id| remove_from_groups(site, GroupId(id))),
-        // An office is never left out, and neither is a route to emergency services.
+        "number" => FullNumber::parse(name).is_ok_and(|number| remove_number(site, &number)),
+        // An office is never left out, and neither is a line or a route to emergency services: it
+        // could be the only one.
         _ => false,
     }
+}
+
+/// One that leads to something that is not there is said to be not in use. If that is not what is
+/// wrong with it, it goes, unless a line needs it. Says if there was something to do.
+fn remove_number(site: &mut Site, number: &FullNumber) -> bool {
+    let is_it = |it: &OutsideNumber| it.number == *number;
+    let Some(place) = site.numbers.iter().rposition(is_it) else {
+        return false;
+    };
+    let nobody = Target::Say(Prompt::NotInUse);
+    if let Some(it) = site.numbers.get_mut(place)
+        && it.target != nobody
+    {
+        it.target = nobody;
+        return true;
+    }
+    let is_needed = site.trunks.iter().any(|line| line.main_number == *number);
+    if !is_needed {
+        site.numbers.remove(place);
+    }
+    !is_needed
 }
 
 /// Takes the members out of this group that are not there any more. If that is not what is wrong

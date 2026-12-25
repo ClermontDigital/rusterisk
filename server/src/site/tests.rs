@@ -1,14 +1,17 @@
 use std::time::SystemTime;
 
 use ::types::{
-    DeviceKind,
+    DeviceKind, NumberKind,
     limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS, GROUPS, MEMBERS_PER_GROUP},
 };
-use link::Group as Told;
+use link::{Group as Told, NumberFormat, ShownIn};
 
 use super::*;
 use crate::{
-    types::{ConnectionKey, DeviceId, RingSeconds, SipDigest, new_device_id, new_password},
+    types::{
+        ConnectionKey, DeviceId, Host, LineUser, RingSeconds, SipDigest, new_device_id,
+        new_password,
+    },
     voicemail::office::extension_id,
 };
 
@@ -24,6 +27,8 @@ fn facts() -> Facts {
             fcm: false,
         },
         has_voicemail: true,
+        uses_lines: true,
+        most_minutes_a_day: Some(500),
     }
 }
 
@@ -559,4 +564,251 @@ fn the_content_of_a_site_does_not_depend_on_its_revision() {
         content
     );
     assert_ne!(describe_with(&[], &facts()).content().unwrap(), content);
+}
+
+/// One without a sign-in, whose calls back from emergency services go to this extension.
+fn line(id: u32, name: &str, main_number: &str, callback: Option<u32>) -> Line {
+    Line {
+        id: TrunkId(id),
+        name: DisplayName::parse(name).unwrap(),
+        office: OfficeId(1),
+        our_port: 5061 + u16::try_from(id).unwrap(),
+        main_number: FullNumber::parse(main_number).unwrap(),
+        provider: Provider {
+            server: Host::parse("sip.provider.example").unwrap(),
+            port: Some(5070),
+            networks: vec!["203.0.113.0/24".parse().unwrap()],
+            inside: false,
+            domain: Host::parse("office.example").ok(),
+            from_user: LineUser::parse("0755501234").ok(),
+            shown_in: ShownIn::From,
+            sends: NumberFormat::International,
+        },
+        calls: 4,
+        minutes_a_day: 300,
+        callback: callback.map(extension_id),
+    }
+}
+
+fn number(number: &str, line: u32, target: NumberTarget) -> Number {
+    Number {
+        number: FullNumber::parse(number).unwrap(),
+        name: None,
+        line: TrunkId(line),
+        target,
+    }
+}
+
+const MAIN: &str = "+61755501234";
+const OTHER: &str = "+61755500002";
+
+/// Two lines, each with its main number, and the first one with a second number.
+fn with_lines() -> Stored {
+    let at = |n| NumberTarget::Extension(extension_id(n));
+    Stored {
+        lines: vec![
+            line(1, "Reception", MAIN, Some(101)),
+            line(2, "Sales", OTHER, None),
+        ],
+        numbers: vec![
+            number(OTHER, 2, NumberTarget::Closed),
+            number(MAIN, 1, at(101)),
+            number("+61755501235", 1, NumberTarget::Messages(extension_id(102))),
+        ],
+        limits: Some(Limits {
+            minutes_a_day: 400,
+            extension_minutes_a_day: 100,
+            allowed: vec![NumberKind::Mobile],
+        }),
+        ..stored(vec![extension(101, Vec::new()), extension(102, Vec::new())])
+    }
+}
+
+#[test]
+fn an_engine_that_uses_lines_gets_them() {
+    let described = describe(database(), with_lines(), &facts());
+    assert_eq!(
+        (&described.left_out[..], &described.unusable[..]),
+        (&[][..], &[][..])
+    );
+    let site = described.site;
+    assert_eq!(
+        site.trunks[0],
+        link::Trunk {
+            id: TrunkId(1),
+            name: DisplayName::parse("Reception").unwrap(),
+            office: OfficeId(1),
+            server: "sip.provider.example".into(),
+            port: Some(5070),
+            networks: vec!["203.0.113.0/24".parse().unwrap()],
+            our_port: 5062,
+            inside: false,
+            sign_in: None,
+            domain: Some("office.example".into()),
+            from_user: Some("0755501234".into()),
+            shown_in: ShownIn::From,
+            main_number: FullNumber::parse(MAIN).unwrap(),
+            sends: NumberFormat::International,
+            calls: 4,
+            minutes_a_day: 300,
+        }
+    );
+    // Calls to emergency services go first over a line that somebody can be called back on.
+    let route = EmergencyRoute {
+        trunk: TrunkId(1),
+        callback: extension_id(101),
+    };
+    assert_eq!(site.emergency, [route]);
+    let targets: Vec<_> = site
+        .numbers
+        .iter()
+        .map(|it| (&*it.number.as_str(), &it.target))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            (OTHER, &Target::Say(Prompt::Closed)),
+            (MAIN, &Target::Extension(extension_id(101))),
+            ("+61755501235", &Target::Messages(extension_id(102))),
+        ]
+    );
+    assert_eq!(site.allowed, [NumberKind::Mobile]);
+    let spending = site.spending.unwrap();
+    let minutes = (spending.minutes_a_day, spending.extension_minutes_a_day);
+    assert_eq!((minutes, spending.overseas_minutes_a_day), ((400, 100), 0));
+    assert_eq!(spending.overseas, []);
+}
+
+/// It would try them for each call to emergency services, and none of them works there.
+#[test]
+fn any_other_engine_gets_none() {
+    let facts = Facts {
+        uses_lines: false,
+        ..facts()
+    };
+    let without = Stored {
+        lines: Vec::new(),
+        numbers: Vec::new(),
+        limits: None,
+        ..with_lines()
+    };
+    let broken = refusal("line Sales");
+    let damaged = Stored {
+        unusable_lines: vec![broken.clone()],
+        ..with_lines()
+    };
+    let told = describe(database(), with_lines(), &facts);
+    assert_eq!(told.site, describe(database(), without, &facts).site);
+    assert_eq!((told.left_out, told.site.spending), (Vec::new(), None));
+    // One that is damaged holds nothing up there, and somebody reads of it all the same.
+    let told = describe(database(), damaged, &facts);
+    assert_eq!((told.left_out, told.unusable), (vec![broken], Vec::new()));
+}
+
+#[test]
+fn a_line_is_never_left_out() {
+    let broken = refusal("line Sales");
+    let damaged = Stored {
+        unusable_lines: vec![broken.clone()],
+        ..with_lines()
+    };
+    let described = describe(database(), damaged, &facts());
+    assert_eq!(described.unusable, [broken]);
+
+    let mut two_ports = with_lines();
+    two_ports.lines[1].our_port = 5062;
+    let described = describe(database(), two_ports, &facts());
+    assert_eq!(rows(&described.unusable), ["line Sales"]);
+    assert_eq!(described.site.trunks.len(), 2);
+
+    // Nor is the way back from emergency services.
+    let mut nobody = with_lines();
+    nobody.lines[1].callback = Some(extension_id(109));
+    let described = describe(database(), nobody, &facts());
+    assert_eq!(rows(&described.unusable), ["emergency route Sales"]);
+    assert_eq!(described.site.emergency.len(), 2);
+
+    let mut described = describe(database(), with_lines(), &facts());
+    let refused = ["trunk 1", "emergency route 1", "number +61755501234"].map(refusal);
+    described.leave_out(&refused);
+    assert_eq!(described.site.trunks.len(), 2);
+    assert_eq!(described.site.emergency.len(), 1);
+    assert_eq!(described.site.numbers.len(), 3);
+}
+
+#[test]
+fn a_number_that_leads_nowhere_is_not_in_use() {
+    let mut gone = with_lines();
+    gone.numbers[1].target = NumberTarget::Group(GroupId(9));
+    gone.numbers[2].target = NumberTarget::Extension(extension_id(109));
+    let mut described = describe(database(), gone, &facts());
+    let names = [format!("number {MAIN}"), "number +61755501235".into()];
+    assert_eq!(rows(&described.left_out), names);
+    let nobody = Target::Say(Prompt::NotInUse);
+    let targets: Vec<_> = described.site.numbers.iter().map(|it| &it.target).collect();
+    assert_eq!(targets, [&Target::Say(Prompt::Closed), &nobody, &nobody]);
+    // An engine that does not like even that gets it no more, but its line needs a main number.
+    described.leave_out(&["+61755501235", MAIN].map(|it| refusal(&format!("number {it}"))));
+    let numbers: Vec<_> = described
+        .site
+        .numbers
+        .iter()
+        .map(|it| it.number.as_str())
+        .collect();
+    assert_eq!(numbers, [OTHER, MAIN]);
+
+    let mut nowhere = with_lines();
+    nowhere.numbers[2].line = TrunkId(9);
+    let described = describe(database(), nowhere, &facts());
+    assert_eq!(described.site.numbers.len(), 2);
+}
+
+/// Somebody has lowered the setting since.
+#[test]
+fn nobody_gets_more_minutes_than_the_setting_allows() {
+    let facts = Facts {
+        most_minutes_a_day: Some(150),
+        ..facts()
+    };
+    let described = describe(database(), with_lines(), &facts);
+    let minutes = described.site.trunks.iter().map(|it| it.minutes_a_day);
+    assert_eq!(minutes.collect::<Vec<_>>(), [150, 150]);
+    let spending = described.site.spending.unwrap();
+    let minutes = (spending.minutes_a_day, spending.extension_minutes_a_day);
+    assert_eq!(minutes, (150, 100));
+    assert_eq!(
+        rows(&described.left_out),
+        ["line Reception", "line Sales", "limits"]
+    );
+    let rule = "Has 150 minutes a day and not 300: RUSTERISK_MOST_MINUTES_A_DAY allows no more.";
+    assert_eq!(&*described.left_out[0].rule, rule);
+
+    // Nobody can call outside before somebody has said for how long.
+    let without = Stored {
+        limits: None,
+        ..with_lines()
+    };
+    let site = describe(database(), without, &facts).site;
+    let spending = site.spending.unwrap();
+    let minutes = (spending.minutes_a_day, spending.extension_minutes_a_day);
+    assert_eq!((minutes, site.allowed), ((0, 0), Vec::new()));
+}
+
+/// The rules count the routes. Without the first one, what is wrong with the second would look like
+/// something new, and the first line could not be removed.
+#[test]
+fn a_route_is_known_by_its_line() {
+    let mut both = with_lines();
+    both.lines[1].callback = Some(extension_id(109));
+    let mut one = with_lines();
+    one.lines = vec![Line {
+        callback: Some(extension_id(109)),
+        ..one.lines.remove(1)
+    }];
+    one.numbers.truncate(1);
+    let (before, _) = broken(both);
+    let (after, names) = broken(one);
+    assert_eq!(before, after);
+    let row = names.name(after[0].clone()).row;
+    assert_eq!(&*row, "emergency route Sales");
 }

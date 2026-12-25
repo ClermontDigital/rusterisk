@@ -4,7 +4,7 @@ use ::types::OfficeId;
 use link::Broken;
 use sqlx::{Row, SqliteConnection};
 
-use super::{Db, DbError, problem, text};
+use super::{Action, Caller, Db, DbError, Taken, problem, text};
 use crate::types::{AreaCode, DisplayName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +16,40 @@ pub struct Office {
 }
 
 impl Db {
+    /// Only the name, which nobody has to confirm.
+    pub async fn rename_office(
+        &self,
+        by: &Caller,
+        id: OfficeId,
+        name: &DisplayName,
+    ) -> Result<(), DbError> {
+        let mut change = self.begin_site_change(by).await?;
+        let tx = &mut change.tx;
+        // As it is stored, because one that is not valid is a reason to choose another one.
+        let row = sqlx::query("SELECT name FROM offices WHERE id = ?")
+            .bind(id.0)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(DbError::NotFound)?;
+        let before = String::from_utf8_lossy(row.try_get("name")?).into_owned();
+        let other = sqlx::query("SELECT 1 FROM offices WHERE name = ? AND id <> ?")
+            .bind(name.as_str())
+            .bind(id.0)
+            .fetch_optional(&mut **tx)
+            .await?;
+        if other.is_some() {
+            return Err(DbError::Taken(Taken::OfficeName));
+        }
+        sqlx::query("UPDATE offices SET name = ? WHERE id = ?")
+            .bind(name.as_str())
+            .bind(id.0)
+            .execute(&mut **tx)
+            .await?;
+        self.record_office(tx, by, Action::RenameOffice, id, &before)
+            .await?;
+        change.commit().await
+    }
+
     /// Those that are valid, in the order in which they were added.
     pub async fn offices(&self) -> Result<Vec<Office>, DbError> {
         read_offices(&mut *self.pool.acquire().await?, &mut Vec::new()).await

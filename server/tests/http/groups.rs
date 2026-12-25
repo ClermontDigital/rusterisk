@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::support::{Response, TestServer};
+use crate::support::TestServer;
 
 const GROUPS: &str = "/api/v1/groups";
 
@@ -37,14 +37,6 @@ async fn list(test: &TestServer) -> Value {
     let list = test.admin("GET", GROUPS, Value::Null).await;
     assert_eq!(list.status, 200, "{list:?}");
     list.json()
-}
-
-/// The code of an error, with what stands beside it.
-fn error(refused: &Response) -> (u16, Value) {
-    let mut error = refused.json()["error"].clone();
-    let message = error.as_object_mut().unwrap().remove("message").unwrap();
-    assert!(message.as_str().unwrap().ends_with('.'), "{message}");
-    (refused.status, error)
 }
 
 #[tokio::test]
@@ -230,14 +222,14 @@ async fn whatever_is_wrong_with_a_group_is_named() {
         new[name] = value.clone();
         let refused = test.admin("POST", GROUPS, new).await;
         assert_eq!(
-            error(&refused),
+            refused.refusal(),
             (status, expected.clone()),
             "{name} {value}"
         );
         let refused = test
             .admin("PATCH", &path, json!({name: value.clone()}))
             .await;
-        assert_eq!(error(&refused), (status, expected), "{name} {value}");
+        assert_eq!(refused.refusal(), (status, expected), "{name} {value}");
         assert_eq!(list(&test).await, before);
     }
     // In a new one, nothing can be missing.
@@ -245,13 +237,13 @@ async fn whatever_is_wrong_with_a_group_is_named() {
         let mut new = sales();
         new.as_object_mut().unwrap().remove(name);
         let refused = test.admin("POST", GROUPS, new).await;
-        assert_eq!(error(&refused), (400, json!({"code": "invalid_body"})));
+        assert_eq!(refused.refusal(), (400, json!({"code": "invalid_body"})));
     }
     for (method, body) in [("PATCH", json!({"seconds": 20})), ("DELETE", Value::Null)] {
         for unknown in ["7", "x", "-1", "4294967296"] {
             let path = format!("{GROUPS}/{unknown}");
             let refused = test.admin(method, &path, body.clone()).await;
-            assert_eq!(error(&refused), (404, json!({"code": "not_found"})));
+            assert_eq!(refused.refusal(), (404, json!({"code": "not_found"})));
         }
     }
 }
@@ -309,7 +301,7 @@ async fn an_extension_hands_its_calls_on() {
         ),
     ] {
         let refused = test.admin("PUT", path, body).await;
-        assert_eq!(error(&refused), (status, expected));
+        assert_eq!(refused.refusal(), (status, expected));
     }
 }
 
@@ -322,7 +314,7 @@ async fn a_circle_is_refused_and_says_where() {
     let refused = test
         .admin("PATCH", &format!("{GROUPS}/{id}"), to_itself)
         .await;
-    let (status, error) = error(&refused);
+    let (status, error) = refused.refusal();
     assert_eq!((status, &error["code"]), (409, &json!("breaks_rule")));
     assert_eq!(error["row"], "then of group Sales");
     let rule = "A call can take at most 5 steps, and cannot come back to where it was.";
@@ -340,7 +332,7 @@ async fn whoever_is_still_needed_stays() {
     for (number, why) in [("101", "member"), ("102", "next")] {
         let path = format!("/api/v1/extensions/{number}");
         let refused = test.admin("DELETE", &path, Value::Null).await;
-        assert_eq!(error(&refused), (409, used(why)));
+        assert_eq!(refused.refusal(), (409, used(why)));
     }
     let to_sales = json!({"seconds": 12, "next": {"kind": "group", "group": id}});
     test.admin("PUT", "/api/v1/extensions/103/unanswered", to_sales)
@@ -349,7 +341,7 @@ async fn whoever_is_still_needed_stays() {
     let refused = test.admin("DELETE", &path, Value::Null).await;
     let by = json!({"kind": "extension", "id": "103", "name": "Reception", "why": "next"});
     let expected = json!({"code": "in_use", "used_by": [by], "more": 0});
-    assert_eq!(error(&refused), (409, expected));
+    assert_eq!(refused.refusal(), (409, expected));
 
     // A stolen phone goes all the same.
     let extensions = test.admin("GET", "/api/v1/extensions", Value::Null).await;
@@ -361,7 +353,7 @@ async fn whoever_is_still_needed_stays() {
     // An extension cannot get the number of a group.
     let body = json!({"number": "200", "name": "Kitchen"});
     let refused = test.admin("POST", "/api/v1/extensions", body).await;
-    assert_eq!(error(&refused), (409, json!({"code": "number_exists"})));
+    assert_eq!(refused.refusal(), (409, json!({"code": "number_exists"})));
 }
 
 /// It would not ring, so nobody may believe that it does.

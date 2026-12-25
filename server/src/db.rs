@@ -37,6 +37,7 @@ mod changes;
 mod files;
 mod groups;
 mod journal;
+mod lines;
 mod mail;
 mod offices;
 mod push;
@@ -49,11 +50,15 @@ pub use self::{
         DamagedAccount, ListedAccount, NewAuthenticator, NewSession, Proof, SecondFactor, Session,
         SetUp, SetupFor, StoredAccount,
     },
-    audit::{AuditEntry, Caller, Counted, Only, Refusal, Who},
-    changes::{Change, Changed, Field, Saved},
+    audit::{Action, AuditEntry, Caller, Counted, Only, Refusal, Who},
+    changes::{Change, Changed, Field, LineIs, Made, Saved, What},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
     journal::{JournalEntry, Seen},
+    lines::{
+        Limits, Line, LineChange, LineError, LineRules, NewLine, Number, NumberGoesTo,
+        NumberTarget, Place, Provider, Word, are_calls, are_networks,
+    },
     mail::{Claim, DueMail, DueNotice, Patience},
     offices::Office,
     push::Sleeper,
@@ -65,8 +70,9 @@ pub use self::{
     },
 };
 use self::{
-    audit::{Action, Keep},
+    audit::Keep,
     groups::{no_group_has, nobody_uses_extension, read_groups, seconds_from, then_from},
+    lines::{read_limits, read_lines, read_numbers},
     offices::read_offices,
 };
 
@@ -105,6 +111,8 @@ pub enum DbError {
     NoSuchMember(u32),
     #[error("what a call goes to does not exist")]
     NoSuchTarget,
+    #[error("a line cannot be like this: {0:?}")]
+    Line(LineError),
     /// It cannot go before something else is changed.
     #[error("still in use: {0:?}")]
     InUse(Uses),
@@ -229,12 +237,18 @@ pub struct Stored {
     pub offices: Vec<Office>,
     pub extensions: Vec<Extension>,
     pub groups: Vec<Group>,
+    /// Calls to the outside try them in this order.
+    pub lines: Vec<Line>,
+    pub numbers: Vec<Number>,
+    pub limits: Option<Limits>,
     /// Whether there are any phones at all, valid or not.
     pub has_phones: bool,
     /// What was left out or replaced.
     pub problems: Vec<Broken>,
     /// What is not valid and cannot be left out, so that the engine gets nothing.
     pub unusable: Vec<Broken>,
+    /// The same for an engine that uses lines. For any other, it makes no difference.
+    pub unusable_lines: Vec<Broken>,
 }
 
 /// A change to what the engine is told.
@@ -269,6 +283,7 @@ pub struct Db {
     /// begin one takes this first.
     is_held: Arc<tokio::sync::Mutex<bool>>,
     keep: Keep,
+    rules: Arc<LineRules>,
 }
 
 impl Db {
@@ -339,7 +354,20 @@ impl Db {
             handed_out,
             is_held: Arc::default(),
             keep: Keep::default(),
+            rules: Arc::default(),
         })
+    }
+
+    /// From now on, lines can be like this. Until then, none can be added.
+    pub fn with_line_rules(self, rules: LineRules) -> Self {
+        Self {
+            rules: Arc::new(rules),
+            ..self
+        }
+    }
+
+    pub fn line_rules(&self) -> &LineRules {
+        &self.rules
     }
 
     pub async fn close(&self) {
@@ -745,6 +773,9 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     }
     stored.extensions.extend(current.and_then(|(_, e)| e));
     stored.groups = read_groups(connection, &mut stored.problems).await?;
+    stored.lines = read_lines(connection, &mut stored.unusable_lines).await?;
+    stored.numbers = read_numbers(connection, &mut stored.problems).await?;
+    stored.limits = read_limits(connection, &mut stored.problems).await?;
     Ok(stored)
 }
 
@@ -1287,6 +1318,8 @@ mod tests {
                 fcm: false,
             },
             has_voicemail: true,
+            uses_lines: true,
+            most_minutes_a_day: None,
         };
         let described = describe(database, db.stored().await.unwrap(), &facts);
         assert_eq!(described.left_out, []);

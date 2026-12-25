@@ -1070,6 +1070,7 @@ impl Worker {
         }
         let facts = Facts {
             reach: self.progress.borrow().reach,
+            uses_lines: to.uses_lines,
             ..self.settings.facts.clone()
         };
         let allow = Allow {
@@ -1077,8 +1078,8 @@ impl Worker {
             // accident.
             remove_all_phones: start_empty || waits || !stored.has_phones,
             other_database: start_empty,
-            // Its site has no lines, so no routes either. It can have kept one with a route from a
-            // release that used them, and would then refuse every change.
+            // One that uses none gets a site without them, so without routes. It can have kept one
+            // with a route from a release that used them, and would then refuse every change.
             remove_emergency: start_empty || !to.uses_lines,
         };
         let mut described = describe(database, stored, &facts);

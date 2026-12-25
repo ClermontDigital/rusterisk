@@ -280,6 +280,11 @@ impl Mailer {
         }
     }
 
+    /// Whether the settings say how. It may still fail.
+    pub fn can_send(&self) -> bool {
+        matches!(self.provider, Provider::Configured(_))
+    }
+
     pub fn state(&self) -> MailState {
         match self.provider {
             Provider::NotConfigured => MailState::NotConfigured,

@@ -284,6 +284,9 @@ CREATE TABLE audit (
     -- The same for a group.
     group_name TEXT,
     group_id   INTEGER,
+    -- The same for a line to the outside.
+    line       TEXT,
+    line_id    INTEGER,
     -- What a confirmed change has changed, as JSON: a list of what, from and to.
     changes   TEXT,
     -- The emergency number that was called.

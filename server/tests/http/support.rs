@@ -363,6 +363,14 @@ impl Response {
         assert!(error.keys().all(|name| known.contains(&&**name)), "{json}");
         error["code"].as_str().unwrap().to_owned()
     }
+
+    /// The code of an error, with what stands beside it.
+    pub fn refusal(&self) -> (u16, Value) {
+        let mut error = self.json()["error"].clone();
+        let message = error.as_object_mut().unwrap().remove("message").unwrap();
+        assert!(message.as_str().unwrap().ends_with('.'), "{message}");
+        (self.status, error)
+    }
 }
 
 /// What the front writes in front of a connection.

@@ -763,7 +763,10 @@ impl State {
         });
         let groups = new.groups.iter();
         let groups = groups.flat_map(|group| {
-            let then = group.then.as_ref().map(|_| format!("then of group {}", group.id));
+            let then = group
+                .then
+                .as_ref()
+                .map(|_| format!("then of group {}", group.id));
             then.into_iter().chain([format!("group {}", group.id)])
         });
         let rows = rows.chain(groups);
