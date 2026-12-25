@@ -11,6 +11,7 @@ mod device;
 pub mod door;
 mod error;
 pub mod limit;
+mod offices;
 mod session;
 mod setup;
 mod voicemail;
@@ -97,9 +98,11 @@ pub struct Service {
     pub pairings: Semaphore,
     pub links: Semaphore,
     /// Requests of each client, from the first look at who is asking until there is an answer.
-    pub at_once: AtOnce,
+    pub at_once: AtOnce<IpAddr>,
     /// Those of them that are still arriving. They have no room yet.
-    pub arriving: AtOnce,
+    pub arriving: AtOnce<IpAddr>,
+    /// Changes that somebody tries out, by the ID of the session. Each has the database to itself.
+    pub trials: AtOnce<String>,
     pub push_changes: Budget<DeviceId>,
     /// Who plays which message, once it is in the audit record.
     pub playing: Recent<(String, MessageId)>,
@@ -287,6 +290,13 @@ fn routes() -> Routes {
             device::call_state,
         )
         .add(Device, Method::DELETE, "/api/v1/device", device::sign_out)
+        .add(Admin, Method::GET, "/api/v1/offices", offices::list)
+        .add(
+            Confirmed,
+            Method::PATCH,
+            "/api/v1/offices/{id}",
+            offices::change,
+        )
         .add(Admin, Method::GET, "/api/v1/audit", audit::list)
         .add(Anyone, Method::GET, "/api/v1/session", session::show)
         .add(
@@ -477,12 +487,12 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
 
 /// Runs a change to its end even if the caller hangs up. Otherwise the database could be changed
 /// without anyone telling the engine.
-async fn to_the_end<T: Send + 'static>(
-    change: impl Future<Output = Result<T, ApiError>> + Send + 'static,
-) -> Result<T, ApiError> {
+async fn to_the_end<T: Send + 'static, E: From<ApiError> + Send + 'static>(
+    change: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Result<T, E> {
     tokio::spawn(change)
         .await
-        .unwrap_or(Err(ApiError::INTERNAL))
+        .unwrap_or_else(|_| Err(ApiError::INTERNAL.into()))
 }
 
 #[cfg(test)]
@@ -650,6 +660,7 @@ mod tests {
             links: Semaphore::new(16),
             at_once: AtOnce::new(64),
             arriving: AtOnce::new(32),
+            trials: AtOnce::new(1),
             push_changes: Budget::new(10),
             playing: Recent::new(ONE_PLAY),
         })

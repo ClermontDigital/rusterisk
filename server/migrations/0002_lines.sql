@@ -10,3 +10,7 @@ CREATE TABLE offices (
 ) STRICT;
 
 INSERT INTO offices (id, name) VALUES (1, 'Office');
+
+-- Whether this is about a confirmed change to lines, or to what they need. These are counted apart,
+-- so that no others can push them out.
+ALTER TABLE mail_notices ADD COLUMN about_lines INTEGER NOT NULL DEFAULT 0;

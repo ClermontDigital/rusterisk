@@ -298,21 +298,35 @@ impl Db {
         session: &SecretHash,
     ) -> Result<bool, DbError> {
         let mut tx = self.begin().await?;
-        if !self.use_up(&mut tx, proof, by).await? {
+        let confirmed = self.confirm_in(&mut tx, by, proof, session).await?;
+        if confirmed {
+            tx.commit().await?;
+        }
+        Ok(confirmed)
+    }
+
+    /// The same as a part of the change itself.
+    pub(super) async fn confirm_in(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        proof: &Proof,
+        session: &SecretHash,
+    ) -> Result<bool, DbError> {
+        if !self.use_up(connection, proof, by).await? {
             return Ok(false);
         }
         sqlx::query("UPDATE sessions SET wrong_confirmations = 0 WHERE id_hash = ?")
             .bind(session.to_hex())
-            .execute(&mut *tx)
+            .execute(connection)
             .await?;
-        tx.commit().await?;
         Ok(true)
     }
 
-    /// Counts a wrong confirmation, and says whether it was the one that ended the session.
+    /// Counts a wrong confirmation, and says whether the session has ended, by this or before.
     pub async fn count_wrong_confirmation(&self, session: &SecretHash) -> Result<bool, DbError> {
         let mut tx = self.begin().await?;
-        sqlx::query(
+        let counted = sqlx::query(
             "UPDATE sessions SET wrong_confirmations = wrong_confirmations + 1 WHERE id_hash = ?",
         )
         .bind(session.to_hex())
@@ -325,7 +339,7 @@ impl Db {
                 .execute(&mut *tx)
                 .await?;
         tx.commit().await?;
-        Ok(ended.rows_affected() > 0)
+        Ok(counted.rows_affected() == 0 || ended.rows_affected() > 0)
     }
 
     /// Checks the proof against what is stored now, and makes sure that it cannot be used again.
@@ -779,7 +793,7 @@ fn stored_from(row: &SqliteRow) -> Result<StoredAccount, DbError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use tempfile::TempDir;
 
     use super::{super::tests::open, *};
@@ -793,7 +807,7 @@ mod tests {
     const ADDRESS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
     /// One account, with the password hash `old`.
-    async fn with_account() -> (TempDir, Db, Proof) {
+    pub(in crate::db) async fn with_account() -> (TempDir, Db, Proof) {
         let (dir, db) = open().await;
         let code = SecretHash::of("code");
         db.set_first_setup_code(&code).await.unwrap();
@@ -839,7 +853,7 @@ mod tests {
     }
 
     /// Someone with the session that `with_account` starts.
-    async fn signed_in(db: &Db) -> (Caller, Session) {
+    pub(in crate::db) async fn signed_in(db: &Db) -> (Caller, Session) {
         let session = db.session(&SecretHash::of("session"), false).await.unwrap();
         let session = session.unwrap();
         let by = Caller {

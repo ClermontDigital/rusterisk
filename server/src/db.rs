@@ -32,6 +32,7 @@ use crate::{
 
 mod accounts;
 mod audit;
+mod changes;
 mod files;
 mod journal;
 mod mail;
@@ -47,6 +48,7 @@ pub use self::{
         SetUp, SetupFor, StoredAccount,
     },
     audit::{AuditEntry, Caller, Counted, Only, Refusal, Who},
+    changes::{Change, Changed, Field, Saved},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     journal::{JournalEntry, Seen},
     mail::{Claim, DueMail, DueNotice, Patience},
@@ -224,12 +226,15 @@ struct SiteChange {
 }
 
 impl SiteChange {
-    /// Refuses it if it breaks a rule that nothing broke before.
-    async fn commit(mut self) -> Result<(), DbError> {
+    /// Whether it breaks a rule that nothing broke before.
+    async fn check(&mut self) -> Result<(), DbError> {
         let after = site::broken(read_site(&mut self.tx).await?);
-        if let Some(new) = after.into_iter().find(|row| !self.before.contains(row)) {
-            return Err(DbError::BreaksRule(new));
-        }
+        let new = after.into_iter().find(|row| !self.before.contains(row));
+        new.map_or(Ok(()), |new| Err(DbError::BreaksRule(new)))
+    }
+
+    async fn commit(mut self) -> Result<(), DbError> {
+        self.check().await?;
         self.tx.commit().await?;
         Ok(())
     }

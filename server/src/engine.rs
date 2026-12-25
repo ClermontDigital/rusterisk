@@ -291,6 +291,8 @@ struct Progress {
     reach: Reach,
     problems: Vec<Broken>,
     set_aside: Option<SetAside>,
+    /// What the engine has said when it was connected. `None` while it is not.
+    uses_lines: Option<bool>,
     /// What the engine has said last on this connection, and when it was asked for that.
     status: Option<(Box<EngineStatus>, Instant)>,
     /// Whether the last entries of the engine's journal could not be saved.
@@ -312,6 +314,7 @@ impl Progress {
             reach,
             problems: Vec::new(),
             set_aside: None,
+            uses_lines: None,
             status: None,
             journal_fails: false,
         }
@@ -331,6 +334,7 @@ impl Progress {
             self.lost = [Some(Instant::now()), newest, second];
         }
         self.set_link(false);
+        self.uses_lines = None;
         self.status = None;
     }
 
@@ -584,6 +588,11 @@ impl Engine {
     /// Whether the engine has failed with the site that it should have.
     pub fn set_aside(&self) -> Option<SetAside> {
         self.progress.borrow().set_aside
+    }
+
+    /// Whether it makes and takes calls on lines. `None` while nobody knows.
+    pub fn uses_lines(&self) -> Option<bool> {
+        self.progress.borrow().uses_lines
     }
 
     /// What the engine says about itself, unless it is gone or was not asked yet.
@@ -895,6 +904,7 @@ impl Worker {
         self.progress.send_modify(|progress| {
             progress.set_link(true);
             progress.link_trouble = None;
+            progress.uses_lines = Some(greeting.uses_lines);
             if !has_it && progress.applied == progress.wanted {
                 progress.want();
             }

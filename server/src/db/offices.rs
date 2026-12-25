@@ -22,6 +22,18 @@ impl Db {
     }
 }
 
+/// One that is not valid is not there for anybody who wants to change it.
+pub(super) async fn office(
+    connection: &mut SqliteConnection,
+    id: OfficeId,
+) -> Result<Office, DbError> {
+    let offices = read_offices(connection, &mut Vec::new()).await?;
+    let mut offices = offices.into_iter();
+    offices
+        .find(|office| office.id == id)
+        .ok_or(DbError::NotFound)
+}
+
 /// Those that are valid. The others go to `unusable`.
 pub(super) async fn read_offices(
     connection: &mut SqliteConnection,
