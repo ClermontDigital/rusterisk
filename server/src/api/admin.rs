@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AppState, Body, NewCredentials, Outcome, error::ApiError, to_the_end};
 use crate::{
-    db::{Caller, Db, DbError, Device, Extension, Removed},
+    db::{Caller, Db, DbError, Device, Extension, Office, Removed},
     time::rfc3339,
     types::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -85,6 +85,8 @@ struct DroppedView {
 #[derive(Serialize)]
 struct OfficeView {
     office: u32,
+    /// Null if the engine has an office that the database does not.
+    name: Option<String>,
     state: &'static str,
 }
 
@@ -200,9 +202,11 @@ async fn second_places(status: &EngineStatus, db: &Db) -> Result<Vec<SecondPlace
     Ok(places.collect())
 }
 
-fn emergency(status: &EngineStatus) -> Vec<OfficeView> {
+fn emergency(status: &EngineStatus, known: &[Office]) -> Vec<OfficeView> {
+    let name = |id| known.iter().find(|office| office.id == id);
     let offices = status.offices.iter().map(|office| OfficeView {
         office: office.office.0,
+        name: name(office.office).map(|office| office.name.to_string()),
         state: match office.emergency {
             EmergencyState::LineAnswers => "line_answers",
             EmergencyState::OtherOffice => "other_office",
@@ -257,6 +261,8 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         Some(status) => second_places(status, &state.db).await.ok(),
         None => None,
     };
+    // What a call for help would find is said in any case.
+    let offices = state.db.offices().await.unwrap_or_default();
     let voicemail = state.voicemail.health();
     let problems = state.engine.problems().into_iter();
     let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
@@ -267,7 +273,7 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         engine,
         engine_trouble,
         engine_status: status.as_deref().map(EngineView::from),
-        emergency: status.as_deref().map(emergency),
+        emergency: status.as_deref().map(|status| emergency(status, &offices)),
         pending_changes: pending.is_some(),
         pending,
         set_aside,

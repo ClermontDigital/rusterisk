@@ -146,6 +146,8 @@ export interface Problem {
 
 export interface OfficeEmergency {
   office: number;
+  /** Null if the engine has an office that the server does not know. A server may not say. */
+  name?: string | null;
   /** One of its own lines answers, only one of another office does, none does, or none is set. */
   state: "line_answers" | "other_office" | "no_line_answers" | "no_route";
 }
