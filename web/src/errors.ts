@@ -99,9 +99,9 @@ const TEXTS: Record<string, string> = {
     "until that is over. This does not stop phones or calls. Try again later. If this takes " +
     "long, ask whoever runs the server.",
   data_waits:
-    "Nothing was changed. These pages are shut until somebody has done something on the server " +
-    "itself. Ask whoever runs the server. Its log says what. Until then nobody can call with the " +
-    "app or in a browser. This does not stop desk phones.",
+    "Nothing was changed. These pages are shut until whoever runs the server has done something " +
+    "there, so tell them. The server's log says what. Until then nobody can call with the app or " +
+    "in a browser. This does not stop desk phones.",
   sign_in_off:
     "Nothing was changed. The server has a problem with a setting or a file that it needs to " +
     "check who you are. Ask whoever runs the server to look at its log and put that right.",
@@ -229,6 +229,15 @@ export function clockHint(ahead: number): string {
     ` The clocks of this device and of the server are ${duration(Math.abs(ahead))} apart. ` +
     "Codes only work when the clocks of the server and of your authenticator are both right."
   );
+}
+
+/** How long to wait before the page tries again by itself. */
+const TRY_AGAIN = 5_000;
+
+/** When to load something again by itself, in milliseconds. Null when that would not help. */
+export function loadAgainAfter(error: unknown): number | null {
+  if (!isUnanswered(error) && !isBusy(error)) return null;
+  return Math.max(TRY_AGAIN, waitAfter(error));
 }
 
 /**
