@@ -60,6 +60,7 @@ BOTH = {
     "b19": "Somebody does not read. The server lets go after 30 seconds, and the front 10 later",
     "b20": "A full front is killed, and as many people come to the next one. It has room for all",
     "b21": "On a slow machine, 100 newcomers at once all get their page from a full front, 20 times",
+    "b22": "Everybody in a full front has their own address, and somebody else has a page in a second",
 }
 DISKS = {
     "0d": "All three run through this without a fault. Engine and front stop when told",
