@@ -824,12 +824,12 @@ const WITHOUT_OFFICE: &str = "Nobody knows in which office these have a desk pho
      help may show the wrong address:";
 
 /// Of 3, `CALLS_PER_TRUNK_WITHOUT_WARNING`.
-const SMALL_LINES: &str = "Two calls to 000 can fill these lines, because they carry fewer than 3 \
-     at once:";
+const SMALL_LINES: &str = "Two calls to 000 can fill these lines, as they carry fewer than 3 at \
+     once. Ask their providers for more:";
 
 /// Of 4, `LOCAL_ADDRESSES_PER_TRUNK`.
-const WIDE_LINES: &str = "These lines name more than 4 local addresses. Phones at these addresses \
-     may call 000 without a sign-in:";
+const WIDE_LINES: &str = "These lines name more than 4 local addresses, so for 000 all of them \
+     count as phones. Name fewer:";
 
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";
