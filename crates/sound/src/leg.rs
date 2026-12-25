@@ -461,13 +461,26 @@ impl Leg {
     }
 
     /// Can come twice for one offer as well, and the last one counts.
+    ///
+    /// Whoever calls a line is connected with it by this. So it has to say where it wants its
+    /// sound, and that has to be a place where we may send it. Only a call that is up already can
+    /// be put on hold with 0.0.0.0 in place of that.
     pub fn take_answer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
+        let is_up = self.before.as_ref().is_some_and(Round::is_agreed);
         let round = go_on(&mut self.round, id, Side::Us)?;
         let ours = round.ours.as_ref().ok_or(Problem::OutOfOrder)?;
         let theirs = sdp::read(sdp.as_str()).and_then(|mut theirs| {
             theirs.formats.limit_to(&ours.formats);
-            let has_sound = theirs.formats.has_sound();
-            has_sound.then_some(theirs).ok_or(Unusable::NoCommonCodec)
+            if !theirs.formats.has_sound() {
+                return Err(Unusable::NoCommonCodec);
+            }
+            let address = theirs.address;
+            let holds = is_up && address.is_some_and(|address| address.is_unspecified());
+            if self.peer.named(address).is_none() && !holds {
+                tell_of(self.id, address);
+                return Err(Unusable::Malformed);
+            }
+            Ok(theirs)
         });
         match theirs {
             Ok(theirs) => {
@@ -521,9 +534,14 @@ impl Leg {
         self.before = self.earlier.take();
     }
 
-    /// The same if a step in it has failed.
+    /// The same if a step in it has failed. But our first offer to a line stays open: what the line
+    /// says before somebody is there can be of no use, and its answer after that a good one.
     pub fn give_up(&mut self, id: OfferId) {
         let round = self.round.as_ref().filter(|round| round.id == id);
+        let has_our_offer = id.by == Side::Us && round.is_some_and(|round| round.ours.is_some());
+        if has_our_offer && self.is_line() && !self.has_agreed() {
+            return;
+        }
         let is_their_offer = round.is_some_and(|round| round.offer_by == Side::Them);
         self.useless = is_their_offer.then_some(id);
         self.withdraw(id);
@@ -546,14 +564,9 @@ impl Leg {
             self.named = named;
             let theirs = self.theirs().filter(|it| it.direction.hears);
             if named.is_some_and(|named| named.sound.is_none())
-                && let Some(address) = theirs.and_then(|theirs| theirs.address)
+                && let Some(theirs) = theirs
             {
-                let leg = self.id;
-                tracing::warn!(
-                    ?leg,
-                    %address,
-                    "a line wants its sound at an address that is not in its networks"
-                );
+                tell_of(self.id, theirs.address);
             }
             self.sound.begin(named.and_then(|named| named.sound));
             self.reports.begin(named.and_then(|named| named.reports));
@@ -792,6 +805,17 @@ impl Leg {
         let us = (self.outgoing.source(), self.name);
         let packet = rtcp::write(now, us, sent, heard, is_last);
         Some((self.port + 1, to, packet))
+    }
+}
+
+/// The networks of a line that somebody has forgotten to write down are found by this.
+fn tell_of(leg: LegId, address: Option<IpAddr>) {
+    if let Some(address) = address {
+        tracing::warn!(
+            ?leg,
+            %address,
+            "a line wants its sound at an address that is not in its networks"
+        );
     }
 }
 
