@@ -62,6 +62,11 @@ impl ApiError {
         "call_not_found",
         "There is no such call for this phone.",
     );
+    pub const NUMBER_NOT_FOUND: Self = Self::new(
+        StatusCode::NOT_FOUND,
+        "number_not_found",
+        "This number is on none of the lines.",
+    );
     pub const METHOD_NOT_ALLOWED: Self = Self::new(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",
@@ -160,6 +165,16 @@ impl ApiError {
         message: "This number is on a line already.",
         ..Self::NUMBER_EXISTS
     };
+    pub const NUMBER_TWICE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_numbers",
+        "The request has this number more than once.",
+    );
+    pub const INVALID_LINE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_line",
+        "There is no such line.",
+    );
     pub const INVALID_OFFICE: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "invalid_office",
@@ -696,6 +711,9 @@ fn refused_line(error: LineError) -> Detailed {
         LineError::NumbersFull => ApiError::NUMBERS_FULL.into(),
         LineError::NameExists => field(ApiError::LINE_NAME_EXISTS, "name"),
         LineError::NumberExists(place) => Detailed::from(ApiError::LINE_NUMBER_EXISTS).at(place),
+        LineError::NoSuchNumber(place) => Detailed::from(ApiError::NUMBER_NOT_FOUND).at(place),
+        LineError::NumberTwice(place) => Detailed::from(ApiError::NUMBER_TWICE).at(place),
+        LineError::NoSuchLine => field(ApiError::INVALID_LINE, "line"),
         LineError::NoSuchOffice => field(ApiError::INVALID_OFFICE, "office"),
         LineError::NoSuchTarget(place) => Detailed::no_such_number_target(place),
         LineError::NoSuchCallback => field(ApiError::INVALID_CALLBACK, "callback"),
@@ -734,6 +752,7 @@ fn in_use_by(used: &Use) -> Value {
         Why::Target => "target",
         Why::Callback => "callback",
         Why::Line => "line",
+        Why::MainNumber => "main_number",
     };
     json!({ "kind": kind, "id": id, "name": used.name, "why": why })
 }

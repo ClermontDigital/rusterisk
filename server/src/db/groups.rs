@@ -113,6 +113,8 @@ pub enum Why {
     Callback,
     /// It is on this line.
     Line,
+    /// People who are called over this line see it.
+    MainNumber,
 }
 
 /// Nobody reads more at once.

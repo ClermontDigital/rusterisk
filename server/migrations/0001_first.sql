@@ -289,6 +289,9 @@ CREATE TABLE audit (
     line_id    INTEGER,
     -- What a confirmed change has changed, as JSON: a list of what, from and to.
     changes   TEXT,
+    -- Numbers of ours in the public network, as they were written then: five at most, and how many
+    -- more there were.
+    numbers   TEXT,
     -- The emergency number that was called.
     number    TEXT,
     -- When that was, because an entry can be written later. Null if nobody knows.
