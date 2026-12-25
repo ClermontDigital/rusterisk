@@ -23,28 +23,73 @@ export function Notices({ list }: { list: Notice[] }) {
   return (
     <>
       <div aria-live="polite" className="notices">
-        {list.map(({ id, title, text, items = [], areRestless, canTryAgain }) => (
-          <section key={id} className="notice">
-            <WarningIcon />
-            <div>
-              <h2>{title}</h2>
-              <p>{text}</p>
-              {items.length > 0 && (
-                <ul aria-live={areRestless ? "off" : undefined}>
-                  {items.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              )}
-              {canTryAgain && (
-                <TryAgain onAgain={() => setAsking(true)}>Try the last change again</TryAgain>
-              )}
-            </div>
-          </section>
+        {list.map((notice, index) => (
+          <Card
+            key={notice.id}
+            notice={notice}
+            isFirst={index === 0}
+            onTryAgain={() => setAsking(true)}
+          />
         ))}
       </div>
       {isAsking && <TryLastChange onClose={close} />}
     </>
+  );
+}
+
+interface CardProps {
+  notice: Notice;
+  isFirst: boolean;
+  onTryAgain: () => void;
+}
+
+/**
+ * The list begins with the worst, so the first one opens by itself. Each closes only when somebody
+ * closes it, also when a worse one comes before it.
+ */
+function Card({ notice, isFirst, onTryAgain }: CardProps) {
+  const { title, text, items = [], areRestless, canTryAgain, isAboutHelp, isUrgent } = notice;
+  const neverFolds = Boolean(isAboutHelp || isUrgent || canTryAgain);
+  const opens = isFirst || neverFolds;
+  const [isOpen, setOpen] = useState(opens);
+  const [before, setBefore] = useState(opens);
+  if (before !== opens) {
+    setBefore(opens);
+    if (opens) setOpen(true);
+  }
+  const name = (
+    <>
+      <WarningIcon />
+      <h2>{title}</h2>
+    </>
+  );
+  const more = (
+    <div className="notice-more">
+      <p>{text}</p>
+      {items.length > 0 && (
+        <ul aria-live={areRestless ? "off" : undefined}>
+          {items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      )}
+      {canTryAgain && <TryAgain onAgain={onTryAgain}>Try the last change again</TryAgain>}
+    </div>
+  );
+  return (
+    <section className={isAboutHelp ? "notice help" : "notice"}>
+      {neverFolds ? (
+        <>
+          <div className="notice-title">{name}</div>
+          {more}
+        </>
+      ) : (
+        <details open={isOpen} onToggle={(event) => setOpen(event.currentTarget.open)}>
+          <summary className="notice-title">{name}</summary>
+          {more}
+        </details>
+      )}
+    </section>
   );
 }
 

@@ -298,6 +298,76 @@ test("the question goes on when what it is about has gone meanwhile", async () =
   await focusOn("H1");
 });
 
+/** Each notice, and whether what it says can be seen. */
+const shownNotices = () =>
+  [...document.querySelectorAll(".notice")].map((notice) => {
+    const details = notice.querySelector("details");
+    const how = details === null ? "never folds" : details.open ? "open" : "folded";
+    return `${words(notice.querySelector("h2"))}: ${how}`;
+  });
+const press = (title: string) => {
+  const all = [...document.querySelectorAll("summary")];
+  all.find((summary) => words(summary) === title)?.click();
+};
+
+test("the first notice is open, and the others until somebody closes them again", async () => {
+  const WARNS = "The call engine warns";
+  const JOURNAL = "The page Activity may miss calls to emergency services";
+  const MAIL = "Email from the server may not arrive";
+  const OLDER = "Phones and accounts that were removed may work again";
+  const { engine_status } = REAL["GET status"].busy;
+  const some: Status = { ...FINE, engine_status, journal: "failing", mail: "failing" };
+  let status = some;
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees(MAIL);
+  assert.deepEqual(shownNotices(), [`${WARNS}: open`, `${JOURNAL}: folded`, `${MAIL}: folded`]);
+  press(MAIL);
+  await until("it is open", () => shownNotices()[2] === `${MAIL}: open`);
+  await page.later();
+  assert.deepEqual(shownNotices(), [`${WARNS}: open`, `${JOURNAL}: folded`, `${MAIL}: open`]);
+
+  // Nothing folds under the eyes of somebody because a worse one comes.
+  status = { ...some, older_copy: real("older_copy").older_copy };
+  await page.later();
+  await page.sees(OLDER);
+  const below = [`${JOURNAL}: folded`, `${MAIL}: open`];
+  assert.deepEqual(shownNotices(), [`${OLDER}: open`, `${WARNS}: open`, ...below]);
+  press(WARNS);
+  await until("it is folded", () => shownNotices()[1] === `${WARNS}: folded`);
+  await page.later();
+  assert.deepEqual(shownNotices(), [`${OLDER}: open`, `${WARNS}: folded`, ...below]);
+  // Now it is the worst again.
+  status = some;
+  await page.later();
+  await until("it opens", () => shownNotices()[0] === `${WARNS}: open`);
+});
+
+test("what is about help, a removed phone or a button never folds", async () => {
+  const status: Status = {
+    ...real("previous"),
+    emergency: [
+      { office: 1, state: "line_answers" },
+      { office: 2, state: "other_office" },
+    ],
+    removed_phones: [{ username: "d1", extension: "101" }],
+    journal: "failing",
+  };
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees("The last change does not work");
+  const HELP = "Emergency services may send help to the wrong address";
+  assert.deepEqual(shownNotices().slice(0, 3), [
+    `${HELP}: never folds`,
+    "A phone that was removed can still make calls: never folds",
+    "The last change does not work: never folds",
+  ]);
+  assert.equal(shownNotices().at(-1)?.split(": ")[1], "folded");
+  // Nothing else has the colour of the first words of the page.
+  assert.deepEqual(
+    [...document.querySelectorAll(".notice.help h2")].map((title) => words(title)),
+    [HELP],
+  );
+});
+
 test("a list that changes all the time is not read out each time", async () => {
   const phone = { username: "d1", extension: "101", address: "192.0.2.7" };
   const second_places = [{ ...phone, also_at: "198.51.100.4" }];
