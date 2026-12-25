@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { api, type NumberTarget, type OurNumber, type PhoneLine } from "../api.ts";
+import { api, type LineList, type NumberTarget, type OurNumber, type PhoneLine } from "../api.ts";
 import { apart, inOrder } from "../extensions.ts";
 import { groupsInOrder, type Places } from "../groups.ts";
 import { errorAt, errorElsewhere, FIELDS, naming, saidOf } from "../lines.ts";
@@ -25,6 +25,7 @@ import { CloseButton, Dialog } from "./dialog.tsx";
 import { FormError, LongField, Select, Submit } from "./form.tsx";
 import { Rename } from "./line-dialogs.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
+import { MeansForHelp } from "./route-dialogs.tsx";
 
 interface Props {
   onChanged: () => void;
@@ -298,10 +299,11 @@ export function NameNumber({ number, ...props }: Props & { number: OurNumber }) 
 /** What people see who are called over a line, and what emergency services see. */
 export function ChangeMainNumber({
   line,
+  list,
   numbers,
   onChanged,
   onClose,
-}: Props & { line: PhoneLine; numbers: OurNumber[] }) {
+}: Props & { line: PhoneLine; list: LineList; numbers: OurNumber[] }) {
   const site = useSite();
   const [number, setNumber] = useState(line.main_number);
   const steps = useTwoSteps(async (confirm) => {
@@ -352,6 +354,7 @@ export function ChangeMainNumber({
           Emergency services see it too. Ask the provider which street address belongs to it. That
           has to be the address of the office where the phones are.
         </p>
+        <MeansForHelp {...{ steps, list }} />
       </ConfirmStep>
     </>
   );

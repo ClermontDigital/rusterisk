@@ -1,0 +1,202 @@
+// The page about calls to 000. Nothing on it may say that such a call gets through.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { Extension, Office, PhoneLine } from "../src/api.ts";
+import { LINE, list, SALES } from "./line.ts";
+import { open, RECEPTION, Refused, type Server, server, until } from "./page.ts";
+
+const KITCHEN: Extension = { ...RECEPTION, number: "102", name: "Kitchen" };
+const CELLAR: Extension = { ...RECEPTION, number: "103", name: "Cellar", devices: [] };
+const HOME: Office = { id: 1, name: "Head office", area_code: "07", lines: [7, 8] };
+const WORKSHOP: Office = { id: 2, name: "Workshop", area_code: "07", lines: [] };
+const DONE = { applied: true, lines: "not_used_yet" };
+const TITLE = "Calls to 000";
+
+const answers = (lines: PhoneLine[], offices: Office[], more: Server = {}): Server =>
+  server({
+    "GET extensions": () => [RECEPTION, KITCHEN, CELLAR],
+    "GET lines": () => list(...lines),
+    "GET offices": () => offices,
+    ...more,
+  });
+
+/** What the server says about an office whose last one would go. */
+const lost = (shown: object | null) => [{ kind: "office", id: 1, name: "Head office", shown }];
+
+/** As the server does it: first whether it is meant, then the password and a code. */
+function asking(sent: Record<string, unknown>[], shown: object | null, answer = () => DONE) {
+  const [office] = lost(shown);
+  return (body: Record<string, unknown>) => {
+    sent.push(body);
+    if (body.without_emergency !== true) {
+      return new Refused(409, "last_route", null, { offices: [{ ...office, why: "x" }] });
+    }
+    if ("confirm" in body) return answer();
+    const emergency = { lines: ["Reception"], offices: lost(shown) };
+    return new Refused(403, "confirm_needed", null, { emergency });
+  };
+}
+
+test("each office has its lines in the order in which calls to 000 try them", async () => {
+  // Without anybody who is rung, a line comes after the others, wherever it stands in the list.
+  const first = { ...SALES, place: 1 };
+  const page = open("/emergency", answers([first, { ...LINE, place: 2 }], [HOME, WORKSHOP]));
+  await page.sees("A call to 000 tries these lines in this order.");
+  assert.equal(document.title.split(" - ")[0], TITLE);
+  assert.ok(page.says("calls to 000 do not go out."), "no line is in use");
+  assert.ok(page.says("Never try it by calling 000."));
+  const names = [...document.querySelectorAll("ol h3")].map((name) => name.textContent);
+  assert.deepEqual(names, ["Reception", "Sales"]);
+  assert.ok(page.says("102 Kitchen is rung when they call back."));
+  assert.ok(page.says("Nobody has chosen who is rung when emergency services call back."));
+  assert.ok(page.says("Nobody has seen yet that a call over this line reaches them."));
+
+  // Reception comes first for them too.
+  assert.ok(page.says("Calls to 000 from here are to go over the line Reception of Head office."));
+  assert.ok(page.says("then see 07 5550 1234, and may go to the address of that office."));
+});
+
+test("without any line, the page says to take a mobile phone", async () => {
+  const page = open("/emergency", answers([], [HOME]));
+  await page.sees("There is no phone line for calls to 000. In an emergency, call from a mobile");
+  assert.ok(!page.says("Which address they see"));
+});
+
+test("somebody is chosen, and a mistake shows at the choice", async () => {
+  const sent: Record<string, unknown>[] = [];
+  let line: PhoneLine = SALES;
+  const page = open(
+    "/emergency",
+    answers([], [HOME], {
+      "GET lines": () => list(line),
+      "PUT lines/8/emergency": (body) => {
+        sent.push(body);
+        if (body.callback === "103") {
+          return new Refused(400, "invalid_callback", null, { field: "callback" });
+        }
+        const emergency = { lines: ["Sales"], offices: [] };
+        if (!("confirm" in body)) return new Refused(403, "confirm_needed", null, { emergency });
+        line = { ...SALES, callback: "102", emergency_missing: ["not_used_yet", "proof"] };
+        return DONE;
+      },
+    }),
+  );
+  await page.click("Choose who is rung for Sales");
+  const label = "Who is rung when emergency services call back?";
+  const choices = [...page.list(label).options].map((choice) => choice.textContent);
+  assert.deepEqual(choices, [
+    "Choose one",
+    "101 Reception",
+    "102 Kitchen",
+    "103 Cellar, has no phone",
+  ]);
+  page.choose(label, "103 Cellar, has no phone");
+  await page.click("Save");
+  await page.sees("This extension is not there any more.");
+  page.choose(label, "102 Kitchen");
+  await page.click("Save");
+  await page.sees("102 Kitchen (before: nobody)");
+  assert.ok(!page.says("What somebody has tried before"), "nobody can have tried it yet");
+  await page.confirm();
+  await page.click("Save");
+  await page.sees("102 Kitchen is now chosen for calls back on Sales.");
+  await page.sees("102 Kitchen is rung when they call back.");
+  assert.deepEqual(sent[1], { callback: "102" });
+});
+
+test("the last one goes only once somebody has said that it is meant", async () => {
+  const sent: Record<string, unknown>[] = [];
+  let line: PhoneLine = LINE;
+  const page = open(
+    "/emergency",
+    answers([], [HOME], {
+      "GET lines": () => list(line),
+      "DELETE lines/7/emergency": asking(sent, { id: 1, name: "Head office" }, () => {
+        line = { ...LINE, callback: null };
+        return DONE;
+      }),
+    }),
+  );
+  await page.click("Remove who is rung for Reception");
+  await page.sees("call back on 07 5550 1234, 102 Kitchen does not ring any more.");
+  const what = "Head office then still has a phone line, but nobody is chosen there who is rung";
+  assert.ok(!page.says(what), "nobody has asked the server yet");
+  await page.click("Remove");
+  await page.sees("Nothing was changed, because this is about calls to 000.");
+  assert.ok(page.says(what));
+  // Without the tick, the server says the same again.
+  await page.click("Remove");
+  await until("the second answer", () => sent.length === 2);
+  assert.ok(!page.has("Back"));
+  page.tick("I know that, and I mean it");
+  await page.click("Remove");
+  await until("the second step", () => page.has("Back"));
+  assert.ok(page.says(what), "whoever confirms it reads it again");
+  await page.confirm();
+  await page.click("Remove");
+  await page.sees("Nobody is chosen for Reception any more.");
+  const { confirm, ...rest } = sent[3] ?? {};
+  assert.deepEqual([sent[0], sent[1], sent[2], rest], [{}, {}, ...Array(2).fill(MEANT)]);
+  assert.ok(confirm);
+});
+
+const MEANT = { without_emergency: true };
+
+test("the last line of an office is removed only after a word about calls to 000", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const page = open("/lines/7", answers([LINE], [HOME], { "DELETE lines/7": asking(sent, null) }));
+  await page.click("Remove line");
+  await page.sees("Head office has no other line for calls to 000.");
+  await page.click("Remove line");
+  await page.sees("The line Reception was NOT removed.");
+  const what = "Head office then has no phone line for calls to 000. In an emergency, call from a";
+  assert.ok(page.says(what));
+  assert.ok(!page.says("has no other line"), "it is not said twice");
+  page.tick("I know that, and I mean it");
+  await page.click("Remove line");
+  await page.confirm();
+  assert.ok(page.says(what));
+  await page.click("Remove line");
+  await page.sees("The line Reception was removed.");
+  assert.deepEqual(sent.slice(0, 2), [{}, MEANT]);
+});
+
+test("a line goes to another office only after a word about whose number is shown", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const page = open(
+    "/lines/7",
+    answers([LINE], [HOME, WORKSHOP], {
+      "PATCH lines/7": asking(sent, { id: 2, name: "Workshop" }),
+    }),
+  );
+  await page.click("Change");
+  page.choose("Office", "Workshop");
+  await page.click("Change line");
+  await page.sees("Whoever calls 000 there shows a number of Workshop, and emergency services may");
+  page.tick("I know that, and I mean it");
+  await page.click("Change line");
+  await page.confirm();
+  await page.click("Change line");
+  await page.sees("The line Reception was changed.");
+  assert.deepEqual(sent.slice(0, 2), [{ office: 2 }, { office: 2, ...MEANT }]);
+});
+
+test("once lines are used, what somebody has tried before does not count any more", async () => {
+  const lines = [LINE, SALES].map((line) => ({ ...line, emergency_missing: ["proof"] }));
+  const page = open(
+    "/lines",
+    answers([], [HOME], {
+      "GET lines": () => ({ ...list(...lines), lines: "used" }),
+      "PUT lines/order": () =>
+        new Refused(403, "confirm_needed", null, {
+          emergency: { lines: ["Reception", "Sales"], offices: [] },
+        }),
+    }),
+  );
+  await page.click("Change the order");
+  await page.click("Move Sales up");
+  await page.click("Save the order");
+  await page.sees("where calls to 000 over Reception and Sales arrive. What somebody has tried");
+});

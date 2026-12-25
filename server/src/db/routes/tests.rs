@@ -491,9 +491,9 @@ async fn it_is_told_when_there_is_no_phone_to_ring() {
         )
     };
     by_hand(&db, &phones("102")).await;
-    let north = one(sales, "Sales", "102");
-    assert_eq!(db.callbacks_without_phone().await.unwrap(), [north.clone()]);
+    let north = || one(sales, "Sales", "102");
+    assert_eq!(db.callbacks_without_phone().await.unwrap(), [north()]);
     by_hand(&db, &phones("101")).await;
-    let both = [one(reception, "Reception", "101"), north];
+    let both = [one(reception, "Reception", "101"), north()];
     assert_eq!(db.callbacks_without_phone().await.unwrap(), both);
 }

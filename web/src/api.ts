@@ -142,6 +142,8 @@ export interface Status {
   disk?: { free_percent: number | null };
   /** Lines whose password the server cannot read any more. Null while nobody knows. */
   line_password?: { id: number; name: string }[] | null;
+  /** Lines whose extension for calls back from emergency services has no phone. */
+  callback_without_phone?: { id: number; name: string; extension: string }[] | null;
   /** Settings of the server that are not valid, so that it works as if they were not there. */
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */
@@ -356,7 +358,7 @@ export interface PhoneLine extends Omit<LineSettings, "sign_in"> {
   our_port: number;
   sign_in: LineSignIn | null;
   target: NumberTarget;
-  /** Which extension is rung when emergency services call back. */
+  /** Which extension is rung when emergency services call back, besides the phone that called. */
   callback: string | null;
   state: "not_used_yet" | null;
   /** Why calls to emergency services over it are not certain. A server may know more reasons. */
@@ -390,6 +392,11 @@ export interface NewLine extends LineSettings {
   callback: string | null;
   /** With the first line, and with no other. */
   limits?: Limits;
+}
+
+/** Said with a change that takes the last route for calls to 000 away from an office. */
+export interface Without {
+  without_emergency?: boolean;
 }
 
 export interface AddedLine extends LinesApplied {
@@ -749,10 +756,14 @@ export const api = {
     request<LineList>("GET", LINES, { background, signal }),
   addLine: (line: NewLine, confirm: Confirmation | null) =>
     asked<AddedLine>("POST", LINES, line, confirm, LINES),
-  changeLine: (id: number, change: Partial<LineSettings>, confirm: Confirmation | null) =>
+  changeLine: (id: number, change: Partial<LineSettings> & Without, confirm: Confirmation | null) =>
     asked<LinesApplied>("PATCH", `${LINES}/${id}`, change, confirm, LINES),
-  removeLine: (id: number, confirm: Confirmation | null) =>
-    asked<LinesApplied>("DELETE", `${LINES}/${id}`, {}, confirm, LINES),
+  removeLine: (id: number, without: Without, confirm: Confirmation | null) =>
+    asked<LinesApplied>("DELETE", `${LINES}/${id}`, without, confirm, LINES),
+  setCallback: (id: number, callback: string, confirm: Confirmation | null) =>
+    asked<LinesApplied>("PUT", `${LINES}/${id}/emergency`, { callback }, confirm, LINES),
+  removeCallback: (id: number, without: Without, confirm: Confirmation | null) =>
+    asked<LinesApplied>("DELETE", `${LINES}/${id}/emergency`, without, confirm, LINES),
   orderLines: (lines: number[], confirm: Confirmation | null) =>
     asked<LinesApplied>("PUT", `${LINES}/order`, { lines }, confirm, LINES),
   renameLine: (id: number, name: string) =>
