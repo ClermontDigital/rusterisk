@@ -515,8 +515,10 @@ impl Storm {
                     assert!(!line.in_signalling);
                     let story = self.stories.get_mut(&caller).unwrap();
                     story.lines.remove(leg);
+                    // A phone that got nothing from us goes on with the tone that it makes itself.
                     if story.heard == Some(*leg) {
-                        (story.heard, story.is_left) = (None, true);
+                        story.is_left = story.is_told || story.has_early;
+                        story.heard = None;
                     }
                 }
             }

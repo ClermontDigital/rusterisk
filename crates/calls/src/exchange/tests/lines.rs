@@ -948,6 +948,27 @@ fn after_a_line_that_was_heard_the_caller_hears_the_next_thing() {
     );
 }
 
+/// It makes the tone itself, and has nothing from us with which it could hear another one.
+#[test]
+fn a_phone_that_waits_for_our_offer_gets_no_tone_from_us() {
+    let mut bench = Bench::with_lines(2);
+    bench.exchange.has_sentence = false;
+    bench.call_without_offer(HELP);
+    bench.ours(ONE, U0);
+    bench.wait(2);
+    bench.ours(TWO, U0);
+    bench.plays(ONE);
+    bench.agreed(ONE);
+    assert!(bench.ours(HELP, T0).contains(&joins(ONE)));
+    assert_eq!(bench.refuses(ONE, 503), [close(ONE)]);
+    assert_eq!(bench.signal(rings(TWO)), []);
+    // Whoever answers there is heard all the same.
+    bench.answer(TWO);
+    let out = bench.agreed(TWO);
+    assert_eq!(out[..2], [joins(TWO), answers()]);
+    assert!(bench.is_connected_with(TWO));
+}
+
 /// The phone has its answer from us already.
 #[test]
 fn whoever_hears_the_sentence_hears_a_line_as_soon_as_there_is_sound() {
