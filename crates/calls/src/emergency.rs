@@ -19,8 +19,8 @@ use std::{
 
 use link::Tried;
 use types::{
-    Cause, Clip, Destination, EmergencyNumber, FullNumber, LegId, OfferId, Sdp, Shown, SignalEvent,
-    SignalOrder, SoundEvent, SoundKind, SoundOrder, ToSend, TrunkId,
+    Cause, Clip, Destination, EmergencyNumber, FullNumber, Gone, LegId, OfferId, Sdp, Shown,
+    SignalEvent, SignalOrder, SoundEvent, SoundKind, SoundOrder, ToSend, TrunkId,
     limits::{GIVE_UP_LINE, LINES_AT_ONCE, SENTENCE_READY_WITHIN, SENTENCE_TIME},
 };
 
@@ -29,6 +29,7 @@ use crate::{
     help::{Caller, Line, News, Search, Step, Why},
     leg::{End, Leg, Office},
     places::{Listener, Stage},
+    reach::Reach,
     record::{Attempt, Record, Whose},
     round::{Party, THEIRS},
 };
@@ -73,6 +74,9 @@ pub struct Help {
     first: Option<TrunkId>,
     /// Who talks to the caller.
     other: Option<OnLine>,
+    reach: Reach,
+    /// It ends because nobody could be reached any more.
+    is_lost: bool,
     /// Lines that have an entry.
     written: BTreeSet<TrunkId>,
     has_entry: bool,
@@ -135,6 +139,7 @@ pub struct Report {
     pub steps: Vec<Step>,
     pub hears_sentence: bool,
     pub has_caught: bool,
+    pub is_lost: bool,
 }
 
 impl OnLine {
@@ -164,8 +169,12 @@ impl OnLine {
 
 impl Help {
     pub fn new(record: Record, caller: Party, listener: Listener, about: About) -> Self {
+        let mut reach = Reach::new(listener.since);
+        reach.joins(caller.leg.id, listener.since);
         Self {
             record,
+            reach,
+            is_lost: false,
             idle_since: listener.since,
             listener,
             lines: Vec::new(),
@@ -275,6 +284,7 @@ impl Help {
             },
             hears_sentence: !is_over && self.hears_sentence(),
             has_caught,
+            is_lost: self.is_lost,
         }
     }
 
@@ -297,6 +307,7 @@ impl Help {
             self.begins_by,
             self.ends(),
             search.and_then(Search::next_due),
+            (!self.is_idle()).then(|| self.reach.asks_at()),
         ];
         let times = times.into_iter().chain(rounds).flatten().chain(answered);
         times.min().unwrap_or(Duration::MAX)
@@ -304,14 +315,24 @@ impl Help {
 
     /// Nobody hears the sentence for ever, and nobody else is cut off by the time.
     fn ends(&self) -> Option<Duration> {
-        let is_idle = self.tried.is_empty() && !self.is_joined();
-        is_idle.then(|| self.idle_since.saturating_add(SENTENCE_TIME))
+        let ends = self.idle_since.saturating_add(SENTENCE_TIME);
+        self.is_idle().then_some(ends)
+    }
+
+    /// No line has a call of this one.
+    fn is_idle(&self) -> bool {
+        self.tried.is_empty() && !self.is_joined()
     }
 
     pub fn due(&mut self, office: &mut Office) -> Outcome {
         let is_over = |time: Duration| time <= office.now;
         if self.ends().is_some_and(is_over) || self.begins_by.is_some_and(is_over) {
             return Err(Cause::NoTrunk);
+        }
+        if !self.is_idle() {
+            for leg in self.reach.asks(office.now) {
+                office.signal(SignalOrder::Ask { leg });
+            }
         }
         self.caller.due(office);
         if let Some(line) = &mut self.other {
@@ -332,6 +353,7 @@ impl Help {
     // What happens.
 
     pub fn signal(&mut self, event: SignalEvent, office: &mut Office) -> Outcome {
+        self.reach.signal(&event, office.now);
         if let Some(leg) = event.leg()
             && leg != self.caller.leg.id
         {
@@ -430,6 +452,7 @@ impl Help {
     }
 
     pub fn sound(&mut self, event: SoundEvent, office: &mut Office) -> Outcome {
+        self.reach.sound(&event, office.now);
         if let Some(leg) = event.leg()
             && leg != self.caller.leg.id
         {
@@ -630,6 +653,9 @@ impl Help {
             id: OURS,
             like: Some(caller),
         });
+        if self.is_idle() {
+            self.reach.begins_to_ask(office.now);
+        }
         self.tried.push(OnLine {
             trunk,
             party,
@@ -817,6 +843,7 @@ impl Help {
         let (a, b) = (self.caller.leg.id, line.party.leg.id);
         // In this order, or the first words of a caller who speaks at once could get lost.
         office.sound(SoundOrder::Join { a, b });
+        self.reach.joins(b, office.now);
         self.give(None, Some(b), office);
         line.party.has_agreed(OURS, line.tells);
         self.tone = Tone::Nothing;
@@ -830,6 +857,13 @@ impl Help {
     /// Does what can be done now.
     fn go_on(&mut self, office: &mut Office) -> Outcome {
         let now = office.now;
+        self.is_lost = self.reach.is_lost(self.caller.now().is_some(), now);
+        if self.is_lost {
+            return Err(match self.is_joined() {
+                true => cause_of(Gone::Lost),
+                false => Cause::NoTrunk,
+            });
+        }
         let useless = |this: &Self| {
             let mut lines = this.tried.iter();
             lines

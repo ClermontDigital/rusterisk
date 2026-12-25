@@ -380,3 +380,42 @@ fn whatever_breaks_while_room_is_made_the_others_go_on() {
         }
     }
 }
+
+/// What the line says is not heard any more, so the call would never end.
+#[test]
+fn an_ordinary_call_ends_with_its_line_and_one_for_help_does_not() {
+    let mut bench = Bench::busy(2, 5, 3);
+    // One more rings there, and one stays in the office.
+    bench.call_from(theirs(2001), someone(40), "102");
+    let rings = bench.exchange.legs[&theirs(2001)].call;
+    let call = bench.exchange.calls.get_mut(&rings).unwrap();
+    call.put_on_line(ONE);
+    bench.call_from(theirs(2002), someone(44), "102");
+    assert_eq!(bench.dials(1, &Caller::Device(device("101", 1)), 5).0, []);
+    let line = bench.line_of(HELP);
+
+    let mut site = Site::clone(&bench.exchange.site);
+    let first = site.trunks.remove(0);
+    let mut only_the_first = site.clone();
+    only_the_first.trunks = vec![first];
+    // The other line has nobody.
+    assert_eq!(bench.handle(Input::Site(Arc::new(only_the_first))), []);
+    let out = bench.handle(Input::Site(Arc::new(site)));
+    let expected = [
+        (1001, Cause::NoTrunk),
+        (1002, Cause::NoTrunk),
+        (1003, Cause::NoTrunk),
+        // Nobody else can take this one.
+        (2001, Cause::Offline),
+    ];
+    assert_eq!(ends(&out), expected);
+    assert_eq!(bench.ordinary_calls(), 1);
+
+    bench.takes(line);
+    let mut without_lines = Site::clone(&bench.exchange.site);
+    without_lines.trunks.clear();
+    assert_eq!(bench.handle(Input::Site(Arc::new(without_lines))), []);
+    bench.wait(3600);
+    let expected = [end(HELP, Cause::HungUp), close(HELP), close(line)];
+    assert_eq!(bench.gone(line, Gone::HungUp), expected);
+}

@@ -170,7 +170,7 @@ impl Bench {
     }
 
     /// The first one of so many lines is called and does not reply.
-    fn one_tried(count: u32) -> Self {
+    pub fn one_tried(count: u32) -> Self {
         let mut bench = Self::with_lines(count);
         bench.help();
         assert_eq!(called(&bench.ours(ONE, U0)), [1]);

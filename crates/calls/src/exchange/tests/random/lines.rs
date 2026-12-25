@@ -288,6 +288,13 @@ impl Storm {
         let caught = self.bench.exchange.caught() - caught;
         assert_eq!(caught, u64::from(has_broken), "{input:?}");
         assert!(is_known || out.is_empty(), "{input:?} leads to {out:?}");
+        for leg in mem::take(&mut self.bench.asked) {
+            let is_caller = self.stories.get(&leg).is_some_and(|story| story.is_up);
+            let is_other = self.stories.values().any(|story| story.joined == Some(leg));
+            assert!(is_caller || is_other, "{leg:?} is asked");
+            assert!(self.is_in_signalling(leg));
+            self.to_sip[index(leg.lane)].push_back(SignalOrder::Ask { leg });
+        }
         for output in &out {
             self.follow(output);
         }
