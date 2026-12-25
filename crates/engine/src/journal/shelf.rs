@@ -247,12 +247,14 @@ impl<F: Files> Shelf<F> {
         });
         let attempts = attempts(&pages.emergency);
         let last = Each::new(|store| *found.get(store).max(saved.reserved.get(store)));
+        let mut too_many = Each::default();
         let unseen = Each::new(|store| {
             let seen = *saved.seen.get(store);
             let pages = pages.get_mut(store).drain(..);
             let mut unseen: VecDeque<_> = pages.filter(|page| page.seq > seen).collect();
-            let too_many = unseen.len().saturating_sub(JOURNAL_ENTRIES);
-            unseen.drain(..too_many);
+            let first = unseen.len().saturating_sub(JOURNAL_ENTRIES);
+            unseen.drain(..first);
+            *too_many.get_mut(store) = u64::try_from(first).unwrap_or(u64::MAX);
             unseen
         });
         saved.reserved = Each::new(|store| last.get(store).saturating_add(RESERVED));
@@ -269,6 +271,7 @@ impl<F: Files> Shelf<F> {
             last,
             reserved: saved.reserved,
             unseen,
+            too_many,
             attempts,
             lost: saved.lost_by_store,
             leaves_some: !has_all || (is_new && has_files),
@@ -367,8 +370,8 @@ impl<F: Files> Shelf<F> {
         results.try_fold(false, |waits, result| Ok(waits | result?))
     }
 
-    fn write_names(&self, book: &Mutex<Book>, is_last: bool) -> io::Result<()> {
-        let saved = open(book).names_to_save(is_last);
+    fn write_names(&self, book: &Mutex<Book>, has_to: bool) -> io::Result<()> {
+        let saved = open(book).names_to_save(has_to);
         if let Some(saved) = saved {
             files::replace_json(&self.files, NAMES, &saved)?;
             open(book).have_saved_names(&saved);
@@ -461,27 +464,41 @@ impl<F: Files> Shelf<F> {
         Ok(part.last)
     }
 
-    /// The server has them, or there are too many newer ones. What an old copy has left is only
-    /// removed for the second reason.
-    fn remove_done(&mut self, book: &Mutex<Book>, store: Store, now: Duration) -> io::Result<()> {
+    /// The files that nobody needs any more, by the number of their first entry. The server has
+    /// everything in them, or there is too much that is newer. What an old copy has left goes only
+    /// for the second reason.
+    fn done(&self, book: &Mutex<Book>, store: Store, now: Duration) -> Vec<u64> {
         let (from, unseen) = open(book).done(store);
-        let (files, parts) = (&self.files, self.parts.get_mut(store));
+        let parts = self.parts.get(store);
         let mut entries: usize = parts.iter().map(|part| part.entries).sum();
-        let mut result = Ok(());
-        parts.retain(|part| {
+        let goes = |part: &&Part| {
             let newer = entries.saturating_sub(part.entries);
             let is_done = (from..unseen).contains(&part.last) && part.goes_at <= now;
-            if part.is_open || !(is_done || newer >= JOURNAL_ENTRIES) {
-                return true;
-            }
-            match files.remove(&path(store, part.first)) {
-                Ok(()) => entries = newer,
-                Err(error) => {
+            let goes = !part.is_open && (is_done || newer >= JOURNAL_ENTRIES);
+            entries = if goes { newer } else { entries };
+            goes
+        };
+        parts.iter().filter(goes).map(|part| part.first).collect()
+    }
+
+    fn remove_done(&mut self, book: &Mutex<Book>, store: Store, now: Duration) -> io::Result<()> {
+        let done = self.done(book, store, now);
+        if !done.is_empty() && open(book).has_unsaved_losses() {
+            // Without the files, nobody could count any more what was lost with them.
+            self.write_names(book, true)?;
+        }
+        let files = &self.files;
+        let mut result = Ok(());
+        self.parts.get_mut(store).retain(|part| {
+            let goes = done.contains(&part.first);
+            match goes.then(|| files.remove(&path(store, part.first))) {
+                Some(Ok(())) => false,
+                Some(Err(error)) => {
                     result = Err(error);
-                    return true;
+                    true
                 }
+                None => true,
             }
-            false
         });
         result
     }
