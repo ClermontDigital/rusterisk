@@ -573,11 +573,6 @@ impl Leg {
         }
     }
 
-    /// Something went wrong here, and the exchange has to know.
-    pub fn fail(&mut self, cx: &mut Context<'_>) {
-        self.end_by_ourselves(Gone::Broken, Cause::Broken, cx);
-    }
-
     /// The phone has no right to go on, and the exchange has to know.
     pub fn sign_out(&mut self, cx: &mut Context<'_>) {
         self.end_by_ourselves(Gone::Lost, Cause::DeviceRemoved, cx);
