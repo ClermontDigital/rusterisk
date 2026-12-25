@@ -113,8 +113,8 @@ function Entries({ only }: { only: Only }) {
         </p>
       )}
       <OutOfPlace calls={outOfPlace(entries)} />
-      {byDay(entries).map(({ name, entries }) => (
-        <section key={name} className="day">
+      {byDay(entries).map(({ key, name, entries }) => (
+        <section key={key} className="day">
           <h2>{name}</h2>
           <ul className="activity">
             {entries.map((entry) => (
@@ -187,23 +187,42 @@ function Entry({ entry }: { entry: AuditEntry }) {
   );
 }
 
+interface Day {
+  name: string;
+  entries: AuditEntry[];
+  /** What has a wrong time and was written down before one of these. */
+  below: AuditEntry[];
+}
+
 /**
  * Each day once, the newest first. A call from just before midnight can be written down after it.
- * Within a day everything stays in the order of the record. What has no time comes before all days,
- * or its place would be that of a time that is wrong.
+ * Within a day everything stays in the order of the record.
+ *
+ * What has a wrong time comes right below the day of what was written down after it. If it were at
+ * the top, a clock that falls back would put all that is old above a new call for help.
  */
-function byDay(entries: AuditEntry[]): { name: string; entries: AuditEntry[] }[] {
+function byDay(entries: AuditEntry[]): { key: string; name: string; entries: AuditEntry[] }[] {
   const now = Date.now();
-  const days = new Map<number, { name: string; entries: AuditEntry[] }>();
-  const unknown = entries.filter((entry) => entry.clock_wrong);
+  const days = new Map<number, Day>();
+  const first: AuditEntry[] = [];
+  let below = first;
   for (const entry of entries) {
-    if (entry.clock_wrong) continue;
+    if (entry.clock_wrong) {
+      below.push(entry);
+      continue;
+    }
     const at = timeOf(entry);
     const start = startOfDay(Date.parse(at));
-    const known = days.get(start);
-    if (known === undefined) days.set(start, { name: day(at, now), entries: [entry] });
-    else known.entries.push(entry);
+    const one: Day = days.get(start) ?? { name: day(at, now), entries: [], below: [] };
+    days.set(start, one);
+    one.entries.push(entry);
+    below = one.below;
   }
-  const sorted = [...days].sort(([a], [b]) => b - a).map(([, one]) => one);
-  return unknown.length === 0 ? sorted : [{ name: "Time not known", entries: unknown }, ...sorted];
+  const name = "Time not known";
+  const sorted = [...days].sort(([a], [b]) => b - a);
+  const all = sorted.flatMap(([start, one]) => [
+    { key: `${start}`, name: one.name, entries: one.entries },
+    { key: `below ${start}`, name, entries: one.below },
+  ]);
+  return [{ key: "first", name, entries: first }, ...all].filter((one) => one.entries.length > 0);
 }
