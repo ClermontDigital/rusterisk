@@ -17,8 +17,8 @@ use std::{
 };
 
 use link::{
-    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, OfficeStatus, Order,
-    PROTOCOL, PhoneStatus, Reader, Site, Trunk, Unreadable,
+    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, LineStatus,
+    OfficeStatus, Order, PROTOCOL, PhoneStatus, Reader, Site, Trunk, Unreadable,
 };
 use rustix::time::{ClockId, clock_gettime};
 use sip::names_an_office;
@@ -34,7 +34,7 @@ use tokio::{
 use tracing::{error, info, warn};
 use types::{
     DeviceId, DeviceKind, DisplayName, ExtensionNumber, JournalId, Lane, LegId, Net, OfficeId,
-    Timestamp,
+    Timestamp, TrunkId, TrunkState,
     limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER},
 };
 
@@ -93,6 +93,7 @@ pub struct Seen {
     pub legs: usize,
     pub emergency_legs: usize,
     pub phones: Vec<PhoneStatus>,
+    pub lines: Vec<LineStatus>,
     /// Who tries from where no phone can be, and how often.
     pub dropped: Vec<(IpAddr, u32)>,
     /// The setting says that nobody can call for help without a sign-in, and that does not hold.
@@ -633,7 +634,8 @@ impl Desk {
     async fn status(&self) -> Option<Event> {
         let seen = self.look().await?;
         let site = self.site();
-        let offices = site.as_deref().map(offices);
+        let offices = site.as_deref().map(|site| offices(site, &seen.lines));
+        let lines = site.as_deref().map(|site| of_site(site, seen.lines));
         let disk = self.disk.report();
         let is_on_disk = |site| disk.saved.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
         let saved = site.as_ref().is_some_and(is_on_disk);
@@ -662,8 +664,7 @@ impl Desk {
             memory_kb: used_kb(),
             processor_ms: processor_ms(),
             phones: seen.phones,
-            // No trunk can be called yet.
-            lines: Vec::new(),
+            lines: lines.unwrap_or_default(),
             offices: offices.unwrap_or_default(),
             minutes: 0,
             overseas_minutes: 0,
@@ -693,6 +694,8 @@ impl Facts<'_> {
     fn warnings(&self) -> Vec<Box<str>> {
         let Self { disk, journal, .. } = self;
         let nobody_can_sign_in = self.site.is_none_or(Site::nobody_can_sign_in);
+        let mut lines = self.site.into_iter().flat_map(|site| &site.trunks);
+        let signs_in = lines.any(|line| line.sign_in.as_ref().is_some_and(|it| it.register));
         let texts = [
             self.site.is_none().then(|| no_site(disk)),
             nobody_can_sign_in.then_some(NOBODY_CAN_SIGN_IN),
@@ -706,6 +709,7 @@ impl Facts<'_> {
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
             journal.is_in_memory.then_some(ONLY_IN_MEMORY),
             journal.leaves_some.then_some(LEAVES_SOME),
+            disk.about_machine.filter(|_| signs_in),
         ];
         let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, self.now);
         let failures = disk.failed_at.iter().filter(is_recent).count();
@@ -781,15 +785,41 @@ fn lost(entries: &Each<u64>) -> String {
     named.join(", ")
 }
 
-/// What a call to emergency services would find. No trunk can be called yet.
-fn offices(site: &Site) -> Vec<OfficeStatus> {
-    let emergency = match site.emergency.is_empty() {
-        true => EmergencyState::NoRoute,
+/// Signalling and this thread can have another site for a moment, so it counts what this one has.
+fn of_site(site: &Site, lines: Vec<LineStatus>) -> Vec<LineStatus> {
+    let of_site = |mut status: LineStatus| {
+        let line = site.trunks.iter().find(|line| line.id == status.trunk)?;
+        status.lacks_password = line.lacks_password();
+        Some(status)
+    };
+    lines.into_iter().filter_map(of_site).collect()
+}
+
+/// What a call to emergency services would find. Only a line with a route counts, although the
+/// others are tried as well.
+fn offices(site: &Site, lines: &[LineStatus]) -> Vec<OfficeStatus> {
+    let is_ready = |line: TrunkId| {
+        let mut lines = lines.iter();
+        lines.any(|it| it.trunk == line && it.state == TrunkState::Ready)
+    };
+    let with_route = site.trunks.iter();
+    let with_route = with_route.filter(|line| site.emergency.iter().any(|it| it.trunk == line.id));
+    let ready: Vec<OfficeId> = with_route
+        .filter(|line| is_ready(line.id))
+        .map(|line| line.office)
+        .collect();
+    let of = |office: OfficeId| match ready.contains(&office) {
+        _ if site.emergency.is_empty() => EmergencyState::NoRoute,
+        true => EmergencyState::LineAnswers,
+        false if !ready.is_empty() => EmergencyState::OtherOffice,
         false => EmergencyState::NoTrunkAnswers,
     };
     let offices = site.offices.iter().map(|office| office.id);
     offices
-        .map(|office| OfficeStatus { office, emergency })
+        .map(|office| OfficeStatus {
+            office,
+            emergency: of(office),
+        })
         .collect()
 }
 

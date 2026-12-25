@@ -19,7 +19,7 @@ use types::{Now, Timestamp};
 use crate::{
     files::{Files, InUse, reserve::Reserve},
     journal::{Book, Past, shelf::Shelf},
-    kept::{Chosen, Kept, Places},
+    kept::{Chosen, Kept, Machine, Places},
     world::{self, Clock, SystemRandom},
 };
 
@@ -80,6 +80,8 @@ pub struct Report {
     pub is_behind: bool,
     /// It has not answered for longer than anyone waits for it.
     pub is_slow: bool,
+    /// See `Kept::about_machine`.
+    pub about_machine: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -224,6 +226,9 @@ pub struct Before {
     pub places: Places,
     /// The calls for help, the oldest first.
     pub attempts: Vec<(Timestamp, Entry)>,
+    /// Whether lines may sign in from this machine. As long as the disk has not said that, none
+    /// does.
+    pub may_sign_in: bool,
 }
 
 /// What the last engine has left.
@@ -279,9 +284,15 @@ pub struct Opening {
     opened: oneshot::Sender<Result<(), InUse>>,
     read: oneshot::Receiver<(Clock, bool)>,
     found: oneshot::Sender<Found>,
+    machine: Machine,
 }
 
 impl Opening {
+    /// Which machine this is. Without it, nobody knows that.
+    pub fn on(self, machine: Machine) -> Self {
+        Self { machine, ..self }
+    }
+
     /// The whole life of the thread. It fails if another engine has the folder. `release` can take
     /// a while, because it reads the program.
     pub fn run<F: Files>(
@@ -306,7 +317,7 @@ impl Opening {
         let mut kept = if needs_site {
             let release = release();
             info!(%release, "looking for what the last engine has left");
-            Kept::open(files, world::machine(), &release, clock.now())
+            Kept::open(files, world::boot(), &release, clock.now())
         } else {
             Kept::open_uncounted(files, clock.now())
         };
@@ -318,6 +329,7 @@ impl Opening {
         let before = Before {
             places: kept.read_phones(clock.now().wall),
             attempts: attempts.unwrap_or_default(),
+            may_sign_in: kept.may_sign_in(&self.machine),
         };
         let mut thread = DiskThread::new(kept, clock, self.shared);
         thread.shelf = shelf;
@@ -371,6 +383,7 @@ pub fn begin(patience: Duration) -> (Disk, Opening, AtStart) {
         opened: say_opened,
         read: asked,
         found: say_found,
+        machine: Machine::default(),
     };
     let at_start = AtStart {
         opened,
@@ -518,6 +531,7 @@ impl<F: Files> DiskThread<F> {
             is_full: self.reserve.is_missing(&self.files),
             is_behind: self.kept.is_behind() || journal.is_some(),
             is_slow: false,
+            about_machine: self.kept.about_machine(),
         };
         self.shared.state().report = report;
     }

@@ -14,6 +14,7 @@ use std::{
 use calls::{Input, Output};
 use sip::{Home, Path};
 use tempfile::TempDir;
+use tokio::net::UdpSocket;
 use types::{
     Caller, Cause, DeviceId, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
     SoundEvent, SoundOrder, WayIn, Where,
@@ -117,6 +118,22 @@ impl Signalling for StandIn {
 
     fn phones(&self, _: Now) -> Vec<::link::PhoneStatus> {
         Vec::new()
+    }
+
+    fn lines(&self, _: Now) -> Vec<::link::LineStatus> {
+        Vec::new()
+    }
+
+    fn machine(&mut self, _: Addresses) {}
+
+    fn line_is_at(&mut self, _: Now, _: &sip::LineAt) {}
+
+    fn may_sign_in(&mut self, _: Now, _: bool) {}
+
+    fn sign_lines_out(&mut self, _: Now, _: &mut sip::Out) {}
+
+    fn lines_leaving(&self) -> usize {
+        0
     }
 
     fn places(&self, _: Now) -> Places {
@@ -233,14 +250,18 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
     let socket = runtime.block_on(UdpSocket::bind((HERE, 0))).unwrap();
     let folder = TempDir::new().unwrap();
     let mut threads = Threads::default();
-    let (disk, at_start) = threads.start_disk(folder.path().into()).unwrap();
+    let disk = threads.start_disk(folder.path().into(), Machine::default());
+    let (disk, at_start) = disk.unwrap();
     assert!(runtime.block_on(at_start.read(clock, true)).is_some());
     let engine = Engine {
         clock,
         rules: stand_in.clone(),
         signalling: stand_in.clone(),
         bridge: stand_in,
-        socket,
+        sockets: Sockets {
+            phones: socket,
+            lines: Vec::new(),
+        },
         ports: free_ports(2).0,
         link: Link {
             path: folder.path().join("engine.sock"),
@@ -257,13 +278,14 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
         disk,
         used,
         lookout: lookout(clock),
+        own: vec![HERE.into()],
     };
     (folder, threads, runtime, engine)
 }
 
 fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
     let (folder, threads, runtime, engine) = open(stand_in.clone(), clock, used);
-    let address = engine.socket.local_addr().unwrap();
+    let address = engine.sockets.phones.local_addr().unwrap();
     let (ask, asked) = mpsc::channel(2);
     let engine = thread::spawn(move || {
         let _folder = folder;
@@ -301,7 +323,7 @@ fn everything_is_open_before_the_threads_start_and_the_network_is_the_last_one()
     let (_folder, threads, runtime, engine) = open(stand_in, Clock::start(), || None);
     let names = |threads: &Threads| threads.all.iter().map(|it| it.0).collect::<Vec<_>>();
     assert_eq!(names(&threads), ["disk"]);
-    let port = engine.socket.local_addr().unwrap();
+    let port = engine.sockets.phones.local_addr().unwrap();
     assert!(net::UdpSocket::bind(port).is_err(), "it is not open");
     let work = engine.start(threads, runtime, LONG).unwrap();
     let all = names(&work.threads);
@@ -635,7 +657,8 @@ fn a_good_disk_hardly_holds_up_a_start() {
     for n in 1..=3 {
         let mut threads = Threads::default();
         let start = Instant::now();
-        let (disk, mut at_start) = threads.start_disk(folder.path().into()).unwrap();
+        let disk = threads.start_disk(folder.path().into(), Machine::default());
+        let (disk, mut at_start) = disk.unwrap();
         let runtime = new_runtime().unwrap();
         let found = runtime.block_on(async {
             let ports = || Ok(free_ports(8));
