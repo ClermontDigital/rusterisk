@@ -584,8 +584,11 @@ anew once, in the same way.
 4. **Rusterisk itself.** **Planned:** the page of this repository sends you a mail about each
    release, and its notes say what it repairs. One that repairs security is installed within a
    week, as 8.2 and 8.3 say. If its notes name a file of `deploy/`, take that commit as in 4.4,
-   install that one file as in 4.6, 4.7 or 5.1, never `.env`, and make anew the service that the
-   notes name. Until there are releases, nothing tells you of a repair.
+   install that one file as in 4.5 to 4.8 or 5.1, never `.env`, and make anew the service that the
+   notes name. `daemon.json` changes only while no container runs, as 4.5 says. An engine that
+   runs asks for the buffer only at its start: after 4.8 on a machine in use, it is made anew with
+   the command of the row "Docker was stopped" in part 9, when nobody is on a call and not within
+   an hour after a call to 000. Until there are releases, nothing tells you of a repair.
 5. **Who can get in.** The list of 3.5, and the rules of 3.3. In an office, that is
    `~/.ssh/authorized_keys` of each user of the machine, and what the router forwards. **Look:**
    both are as you left them, and nobody is on the list who has left.
