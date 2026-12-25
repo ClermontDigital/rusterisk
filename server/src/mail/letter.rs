@@ -239,6 +239,15 @@ impl Caretaker {
             Warning::Engine { since, trouble } => {
                 return self.engine(*since, trouble.as_ref());
             }
+            Warning::EngineComesAndGoes => (
+                "The call engine keeps going away, and calls may be cut off",
+                "The server has lost the call engine three times within an hour. If the engine \
+                 starts anew each time, all calls end each time, also those to emergency services. \
+                 In an emergency, call from a mobile phone.\n\n\
+                 Somebody on the machine has to find out why. The log of the engine says it. This \
+                 is over once an hour goes by without it.\n\n"
+                    .into(),
+            ),
             Warning::Certificate(front, trouble) => return self.certificate(*front, trouble),
             Warning::Trial { since, .. } => (
                 "An update is still on trial",

@@ -61,6 +61,9 @@ const WAITING_WAKES: usize = 1024;
 /// catch up after the server was away.
 const READ_AT_ONCE: usize = 128 * 1024;
 
+/// An engine that is lost three times within this time comes and goes.
+const LOST_WITHIN: Duration = Duration::from_secs(60 * 60);
+
 /// When the engine has not read yet what it was told before.
 const ASK_AGAIN: Duration = Duration::from_millis(50);
 
@@ -264,6 +267,8 @@ const NOT_SAVED: &str = "The call engine uses the changes, but cannot save them 
 struct Progress {
     link: Link,
     link_trouble: Option<LinkTrouble>,
+    /// When the engine was lost last, with the newest one first.
+    lost: [Option<Instant>; 3],
     wanted: u64,
     tried: u64,
     applied: u64,
@@ -286,6 +291,7 @@ impl Progress {
         Self {
             link: Link::new(false),
             link_trouble: None,
+            lost: [None; 3],
             wanted: 1,
             tried: 0,
             applied: 0,
@@ -305,6 +311,16 @@ impl Progress {
         if self.link.is_up != is_up {
             self.link = Link::new(is_up);
         }
+    }
+
+    fn end(&mut self, trouble: &Trouble) {
+        // Where there is no kind, this server has ended the connection itself.
+        if self.link.is_up && trouble.kind().is_some() {
+            let [newest, second, _] = self.lost;
+            self.lost = [Some(Instant::now()), newest, second];
+        }
+        self.set_link(false);
+        self.status = None;
     }
 
     fn want(&mut self) -> u64 {
@@ -506,6 +522,12 @@ impl Engine {
         self.progress.borrow().link
     }
 
+    /// Whether it is lost again and again, however long it is there in between.
+    pub fn comes_and_goes(&self) -> bool {
+        let [.., oldest] = self.progress.borrow().lost;
+        oldest.is_some_and(|at| at.elapsed() < LOST_WITHIN)
+    }
+
     /// How things are now. The engine is asked at once how it is, or called at once if it is gone,
     /// so whoever looks again a moment later knows more.
     pub fn look(&self) -> Look {
@@ -609,6 +631,13 @@ impl Engine {
             began: Instant::now() - lasts,
         };
         self.progress.send_modify(|progress| progress.link = link);
+    }
+
+    /// Three times, and the first of them so long ago.
+    pub fn was_lost(&self, ago: Duration) {
+        let now = Instant::now();
+        self.progress
+            .send_modify(|progress| progress.lost = [Some(now), Some(now), Some(now - ago)]);
     }
 
     pub fn has_trouble(&self, kind: &'static str) {
@@ -771,8 +800,7 @@ impl Worker {
             self.tried_at = Instant::now();
             let trouble = self.talk().await;
             self.progress.send_modify(|progress| {
-                progress.set_link(false);
-                progress.status = None;
+                progress.end(&trouble);
             });
             self.settles = None;
             let again = self.failed(target, &trouble);

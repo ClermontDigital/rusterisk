@@ -1406,6 +1406,41 @@ async fn it_counts_for_how_long_the_engine_has_been_gone() {
     assert!(away().unwrap() <= stopped.elapsed());
 }
 
+#[tokio::test]
+async fn it_counts_how_often_the_engine_was_lost() {
+    let setup = Setup::new().await;
+    for is_third in [false, false, true] {
+        assert!(!setup.engine.comes_and_goes());
+        setup.fake.stop();
+        setup.until_connected(false).await;
+        // To try in vain is nothing new.
+        setup.until_trouble(Some("unreachable")).await;
+        sleep(QUICK.retry_longest * 3).await;
+        assert_eq!(setup.engine.comes_and_goes(), is_third);
+        setup.fake.start_again();
+        setup.until_connected(true).await;
+    }
+    assert!(setup.engine.comes_and_goes(), "also when it is there");
+}
+
+/// Such as once a minute while its disk is full.
+#[test]
+fn a_connection_that_this_server_ends_is_not_lost() {
+    let mut progress = Progress::new(Reach::default());
+    for _ in 0..3 {
+        progress.set_link(true);
+        progress.end(&Trouble::JournalNotSaved);
+        progress.end(&Trouble::Gone);
+    }
+    assert_eq!(progress.lost, [None; 3]);
+    for trouble in [Trouble::Gone, Trouble::Silent] {
+        progress.set_link(true);
+        progress.end(&trouble);
+    }
+    let [newest, second, third] = progress.lost;
+    assert!(newest >= second && second.is_some() && third.is_none());
+}
+
 /// Nobody knows how long it was on its way.
 #[tokio::test]
 async fn a_status_that_nobody_asked_for_is_old() {

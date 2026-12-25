@@ -32,6 +32,8 @@ const UNSURE: &str = "engine_unsure";
 const APART: &str = "engine_apart";
 /// This one is never in the database.
 const BACK: &str = "engine_back";
+/// It comes back each time, so nothing ends this one.
+const LOST: &str = "engine_lost";
 
 /// Between two tries for the same mail.
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
@@ -75,6 +77,8 @@ pub enum Warning {
         since: SystemTime,
         trouble: Option<LinkTrouble>,
     },
+    /// The engine was lost three times within an hour.
+    EngineComesAndGoes,
     /// An update that nobody has ended. The file has this time, and it is on trial since then.
     Trial {
         file: SystemTime,
@@ -96,6 +100,7 @@ impl Warning {
                 Some(Sign::Unsure) => UNSURE,
                 Some(Sign::Runs) => APART,
             },
+            Self::EngineComesAndGoes => LOST,
             Self::Trial { .. } => "trial",
             Self::NoFolder => "no_folder",
             Self::Waits(Waits::NoMachine) => "no_machine",
@@ -184,6 +189,9 @@ impl Warnings {
             // Without it no phone works, so it does not wait for the others.
             if let Some(trouble) = self.look_at_engine(&mut signs) {
                 self.tell(trouble, &mut known).await;
+            }
+            if self.engine.comes_and_goes() {
+                self.tell(Warning::EngineComesAndGoes, &mut known).await;
             }
             for warning in self.look(SystemTime::now()).await {
                 self.tell(warning, &mut known).await;
@@ -343,6 +351,9 @@ impl Warnings {
             Warning::Engine { .. } => "the call engine has not been reached for longer than a \
                                        minute, so phones may not work"
                 .into(),
+            Warning::EngineComesAndGoes => {
+                "the call engine was lost three times within an hour".into()
+            }
             Warning::Trial { file, .. } => self.gate.why(Shut::Trial(Trial::On(*file))),
             Warning::NoFolder => self.gate.why(Shut::Trial(Trial::NoFolder)),
             Warning::Waits(waits) => self.gate.why(Shut::Data(*waits)),
@@ -516,6 +527,7 @@ mod tests {
     const NO_ENTRY: &str = "Phones may work or not. Try a call";
     const NO_CHANGES: &str = "The call engine and the server do not work together";
     const IS_BACK: &str = "The call engine is back";
+    const IS_LOST: &str = "The call engine keeps going away, and calls may be cut off";
     const ENDS: &str = "The certificate for the web pages ends soon";
 
     /// Long enough to look many times.
@@ -782,6 +794,25 @@ mod tests {
             let subjects = site.after(warnings, 1, &["engine_apart"]).await;
             assert_eq!(subjects, [NO_CHANGES]);
         }
+    }
+
+    /// It is never away for a minute.
+    #[tokio::test]
+    async fn an_engine_that_was_lost_three_times_within_an_hour_is_mailed_once_a_day() {
+        let site = Site::new().await;
+        site.engine.was_lost(60 * MINUTE);
+        assert_eq!(
+            site.after(site.warnings(None, QUICK), 0, &[]).await,
+            [""; 0]
+        );
+        site.engine.was_lost(59 * MINUTE);
+        let warnings = site.warnings(None, QUICK);
+        let subjects = site.after(warnings, 1, &["engine_lost"]).await;
+        assert_eq!(subjects, [IS_LOST]);
+        // Ten minutes without a break change nothing about that.
+        site.engine.has_link(true, 10 * MINUTE);
+        let subjects = site.after(site.warnings(None, QUICK), 1, &[]).await;
+        assert_eq!(subjects, [IS_LOST]);
     }
 
     #[test]
