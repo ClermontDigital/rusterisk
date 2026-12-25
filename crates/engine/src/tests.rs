@@ -541,6 +541,17 @@ fn meter() -> Meter {
     }
 }
 
+/// They end at once, because no network wants to know anything.
+fn no_lookups() -> Lookups<NameServers> {
+    let ours = Ours {
+        addresses: Vec::new(),
+        machine: watch::channel(Addresses::new()).1,
+        networks: Vec::new(),
+    };
+    let (names, found) = (watch::channel(Vec::new()).1, mpsc::channel(1).0);
+    Lookups::new(NameServers::of_this_machine(), ours, names, found)
+}
+
 /// Nobody is to blame for that, also if the engine has not begun yet, or does not come to its end.
 #[test]
 fn the_next_start_knows_that_somebody_has_asked_it_to_stop() {
@@ -581,6 +592,7 @@ fn the_next_start_knows_that_somebody_has_asked_it_to_stop() {
         stop: oneshot::channel().0,
         meter: meter(),
         lookout: lookout(Clock::start()),
+        lookups: no_lookups(),
         disk,
     };
     let patience = Patience {
@@ -613,6 +625,7 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
         stop,
         meter: meter(),
         lookout: lookout(Clock::start()),
+        lookups: no_lookups(),
         disk,
     };
     let patience = Patience {
