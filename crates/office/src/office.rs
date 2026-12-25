@@ -13,7 +13,7 @@ use sound::Sound;
 use types::{
     Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane,
     LegId, Maker, Net, Now, OfficeId, Random, Repeatable, Secret, SignalOrder, SipDigest,
-    SoundKind, SoundOrder, Timestamp,
+    SoundKind, SoundOrder, Timestamp, Where,
 };
 
 use crate::{
@@ -347,7 +347,8 @@ impl Office {
     pub fn is_at_home(&self, phone: PhoneId) -> bool {
         let phone = self.phone(phone);
         let device = DeviceId::parse(&phone.user).expect("the name of a device");
-        self.sip.is_at_home(&device, phone.address.ip())
+        self.sip
+            .is_at_home(&device, Where::Direct(phone.address.ip()))
     }
 
     /// Returns which call of this phone it is.

@@ -1,4 +1,4 @@
-//! One leg: a call to a phone or from one, from the first message to the last.
+//! One leg: a call to a phone or a line or from one, from the first message to the last.
 //!
 //! What both sides agree on after the beginning is in `rounds`.
 //!
@@ -11,14 +11,17 @@ use std::{net::SocketAddr, time::Duration};
 
 use types::{
     Caller, Cause, DeviceId, Gone, Lane, LegId, Presence, Random, RecordId, Refusal, Rejection,
-    Sdp, SignalEvent, limits,
+    Sdp, Shown, SignalEvent, WayIn, limits,
 };
 
 use crate::{
     Out, Path,
     asking::Outside,
+    caller,
     dialog::{Ack, Dialog, branch, contact},
+    host,
     leg::rounds::Rounds,
+    lines::Reach,
     message::{ALLOW, Draft, Method, Request, Response},
     pace::Pace,
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key, RequestSent, Step},
@@ -37,7 +40,8 @@ const REST: Duration = Duration::from_secs(1);
 /// What a leg is given for one step.
 pub struct Context<'a> {
     pub now: Duration,
-    pub office: SocketAddr,
+    /// Our address, as the other end of this leg knows it.
+    pub us: SocketAddr,
     pub random: &'a mut dyn Random,
     pub out: &'a mut Out,
 }
@@ -80,6 +84,7 @@ pub struct Leg {
     pub peer: Caller,
     /// Where our requests go.
     pub path: Path,
+    pub reach: Reach,
     /// With whom it counts, if a phone calls for help.
     pub whose: Option<Whose>,
     /// What it has asked for, if no device counts that.
@@ -129,6 +134,7 @@ pub struct Party {
     pub tag: Box<str>,
     pub peer: Caller,
     pub path: Path,
+    pub reach: Reach,
 }
 
 /// A call that is about to be made.
@@ -139,16 +145,52 @@ pub struct NewCall<'a> {
     /// `From` and `To` without tags.
     pub from: String,
     pub to: String,
-    /// The value of `X-PBX-Call-ID`.
-    pub call: Option<String>,
+    /// The headers that not everybody gets.
+    pub more: Vec<(&'static str, String)>,
     pub sdp: &'a Sdp,
+}
+
+impl NewCall<'_> {
+    const FIRST: u32 = 1;
+
+    /// The `INVITE`, its branch, and what both ends know of each other from then on.
+    fn write(&self, us: SocketAddr) -> (Vec<u8>, Box<str>, Dialog) {
+        let dialog = Dialog {
+            call_id: self.call_id.clone(),
+            ours: format!("{};tag={}", self.from, self.party.tag).into(),
+            theirs: self.to.as_str().into(),
+            their_tag: None,
+            answer_tag: None,
+            target: self.target.clone(),
+            routes: Vec::new(),
+            cseq: Self::FIRST,
+        };
+        let branch: Box<str> = branch(&self.party.tag, 0).into();
+        let mut draft = dialog
+            .draft(&Method::Invite, &branch, Self::FIRST, us)
+            .header("Contact", contact(us))
+            .header("Allow", ALLOW);
+        for (name, value) in &self.more {
+            draft = draft.header(name, value);
+        }
+        let request = named(draft, self.party.told()).finish(Some(self.sdp));
+        (request, branch, dialog)
+    }
+
+    /// How long the `INVITE` becomes.
+    pub fn bytes(&self, us: SocketAddr) -> usize {
+        let (request, ..) = self.write(us);
+        request.len()
+    }
 }
 
 impl Party {
     /// The name of the call, if the other end may know it.
     fn told(&self) -> Option<RecordId> {
         match self.peer {
-            Caller::Device(_) | Caller::Stranger(_) => Some(self.record),
+            Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => {
+                Some(self.record)
+            }
             Caller::Trunk(_) => None,
         }
     }
@@ -176,31 +218,12 @@ impl Leg {
     }
 
     pub fn call(call: NewCall<'_>, cx: &mut Context<'_>) -> Self {
-        const FIRST: u32 = 1;
-        let party = call.party;
-        let dialog = Dialog {
-            call_id: call.call_id,
-            ours: format!("{};tag={}", call.from, party.tag).into(),
-            theirs: call.to.into(),
-            their_tag: None,
-            answer_tag: None,
-            target: call.target,
-            routes: Vec::new(),
-            cseq: FIRST,
-        };
-        let branch: Box<str> = branch(&party.tag, 0).into();
-        let mut draft = dialog
-            .draft(&Method::Invite, &branch, FIRST, cx.office)
-            .header("Contact", contact(cx.office))
-            .header("Allow", ALLOW);
-        if let Caller::Device(_) = party.peer {
-            draft = draft.header("Expires", limits::PHONE_RINGS_AT_MOST.as_secs());
+        let (request, branch, dialog) = call.write(cx.us);
+        let (party, first) = (call.party, NewCall::FIRST);
+        let mut invite = InviteSent::new(cx.now, branch, first, party.path, request, cx.out);
+        if is_for_help_on_a_line(party.id, &party.peer) {
+            invite = invite.often(cx.now);
         }
-        if let Some(call) = call.call {
-            draft = draft.header("X-PBX-Call-ID", call);
-        }
-        let request = named(draft, party.told()).finish(Some(call.sdp));
-        let invite = InviteSent::new(cx.now, branch, FIRST, party.path, request, cx.out);
         Self::new(cx.now, party, dialog, Invite::Sent(invite))
     }
 
@@ -211,6 +234,7 @@ impl Leg {
             tag,
             peer,
             path,
+            reach,
             ..
         } = party;
         Self {
@@ -218,6 +242,7 @@ impl Leg {
             record,
             peer,
             path,
+            reach,
             whose: None,
             asks: Pace::default(),
             tag,
@@ -248,7 +273,7 @@ impl Leg {
     pub fn device(&self) -> Option<&DeviceId> {
         match &self.peer {
             Caller::Device(device) => Some(device),
-            Caller::Stranger(_) | Caller::Trunk(_) => None,
+            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => None,
         }
     }
 
@@ -340,17 +365,23 @@ impl Leg {
     // What the exchange wants.
 
     pub fn trying(&mut self, cx: &mut Context<'_>) {
-        self.progress_with(100, None, cx);
+        self.progress_with(100, None, None, cx);
     }
 
     pub fn progress(&mut self, early: Option<&Sdp>, cx: &mut Context<'_>) {
         if self.state == State::Ringing {
             let code = if early.is_some() { 183 } else { 180 };
-            self.progress_with(code, early, cx);
+            self.progress_with(code, early, None, cx);
         }
     }
 
-    fn progress_with(&mut self, code: u16, sdp: Option<&Sdp>, cx: &mut Context<'_>) {
+    fn progress_with(
+        &mut self,
+        code: u16,
+        sdp: Option<&Sdp>,
+        shown: Option<&Shown>,
+        cx: &mut Context<'_>,
+    ) {
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
@@ -358,26 +389,33 @@ impl Leg {
             if code == 100 {
                 invite.progress(self.path, draft.finish(None), cx.out);
             } else {
-                let draft = draft.header("Contact", contact(cx.office));
+                let draft = draft.header("Contact", contact(cx.us));
+                let draft = shows(draft, shown, cx.us);
                 invite.ring(cx.now, self.path, draft.finish(sdp), cx.out);
             }
         }
     }
 
-    pub fn answer(&mut self, sdp: &Sdp, cx: &mut Context<'_>) {
+    /// `shown`: what the phone is to show in place of what it has dialled.
+    pub fn answer(&mut self, shown: Option<&Shown>, sdp: &Sdp, cx: &mut Context<'_>) {
         if self.state == State::Ringing {
-            self.say_yes(sdp, cx);
+            // Some phones look for it only here.
+            if shown.is_some() {
+                self.progress_with(180, None, shown, cx);
+            }
+            self.say_yes(shown, sdp, cx);
         }
     }
 
-    fn say_yes(&mut self, sdp: &Sdp, cx: &mut Context<'_>) {
+    fn say_yes(&mut self, shown: Option<&Shown>, sdp: &Sdp, cx: &mut Context<'_>) {
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
             let draft = named(echo.reply(200, &self.tag), self.record);
             let draft = draft
-                .header("Contact", contact(cx.office))
+                .header("Contact", contact(cx.us))
                 .header("Allow", ALLOW);
+            let draft = shows(draft, shown, cx.us);
             invite.accept(cx.now, self.path, draft.finish(Some(sdp)), cx.out);
             self.state = State::Talking;
         }
@@ -480,7 +518,7 @@ impl Leg {
 
     fn send_bye(&mut self, dialog: &Dialog, cx: &mut Context<'_>) {
         let branch = self.next_branch();
-        let draft = dialog.draft(&Method::Bye, &branch, dialog.cseq, cx.office);
+        let draft = dialog.draft(&Method::Bye, &branch, dialog.cseq, cx.us);
         self.send(branch, Method::Bye, draft, cx);
     }
 
@@ -505,14 +543,21 @@ impl Leg {
         let elsewhere = "SIP;cause=200;text=\"Call completed elsewhere\"";
         let reason = (why == Cause::AnsweredElsewhere).then_some(elsewhere);
         self.cancel = Cancel::Wanted { reason };
+        // Another call for help may go out on this line now, and must not meet this one there. The
+        // line still gets a `CANCEL` or a `BYE` if it replies after all.
+        if is_for_help_on_a_line(self.id, &self.peer)
+            && let Invite::Sent(invite) = &mut self.invite
+        {
+            invite.stop();
+        }
         self.send_cancel(cx);
     }
 
     /// Does nothing before the first reply, because RFC 3261 does not let us cancel earlier.
     ///
-    /// Until then the `INVITE` goes on being repeated, although nobody wants the call any more. The
-    /// phone may be ringing, and only its reply was lost. It does not repeat that by itself, but it
-    /// replies to every repeated `INVITE`, and then we can tell it to stop.
+    /// Until then the `INVITE` to a phone goes on being repeated, although nobody wants the call.
+    /// The phone may be ringing, and only its reply was lost. It does not repeat that by itself,
+    /// but it replies to every repeated `INVITE`, and then we can tell it to stop.
     ///
     /// After the `CANCEL` no `INVITE` goes out again, or a phone that has forgotten the call would
     /// ring anew.
@@ -530,7 +575,7 @@ impl Leg {
         let branch = invite.branch.clone();
         let draft = self
             .dialog
-            .draft(&Method::Cancel, &branch, invite.cseq, cx.office);
+            .draft(&Method::Cancel, &branch, invite.cseq, cx.us);
         let draft = match reason {
             Some(reason) => draft.header("Reason", reason),
             None => draft,
@@ -761,11 +806,10 @@ impl Leg {
 
     /// Whether the call goes out again to someone who has said only 100. On a connection nothing
     /// gets lost, nobody knows what a provider makes of it, and an offer during a call has a time
-    /// of its own.
+    /// of its own. A call for help is worth the risk.
     fn is_worth_repeating(&self) -> bool {
-        self.state == State::Ringing
-            && matches!(self.peer, Caller::Device(_))
-            && matches!(self.path, Path::Udp { .. })
+        let is_worth_it = self.device().is_some() || is_for_help_on_a_line(self.id, &self.peer);
+        is_worth_it && self.state == State::Ringing && matches!(self.path, Path::Udp { .. })
     }
 
     fn rings(&mut self, response: &Response, cx: &mut Context<'_>) {
@@ -825,7 +869,7 @@ impl Leg {
             invite.finish();
         }
         let branch = self.next_branch();
-        let ack = dialog.draft(&Method::Ack, &branch, response.cseq, cx.office);
+        let ack = dialog.draft(&Method::Ack, &branch, response.cseq, cx.us);
         let ack = ack.finish(None);
         self.acks.retain(|ack| cx.now < ack.until);
         if self.acks.len() >= MOST_ACKS {
@@ -847,9 +891,8 @@ impl Leg {
             return;
         }
         // It repeats its no until it gets this, also when we are at another round already.
-        let ack = |dialog: &Dialog| {
-            dialog.draft(&Method::Ack, &response.branch, response.cseq, cx.office)
-        };
+        let ack =
+            |dialog: &Dialog| dialog.draft(&Method::Ack, &response.branch, response.cseq, cx.us);
         let ack = match self.dialog.their_tag {
             Some(_) => ack(&self.dialog),
             None => ack(&self.dialog.with_tag_of(response)),
@@ -924,12 +967,30 @@ impl Leg {
     }
 }
 
+/// Such an `INVITE` goes out more often than others, and never after its end.
+fn is_for_help_on_a_line(id: LegId, peer: &Caller) -> bool {
+    id.lane == Lane::Emergency && matches!(peer, Caller::Trunk(_))
+}
+
 /// With the name of the call, so that a phone can say which one it means.
 fn named(draft: Draft, record: Option<RecordId>) -> Draft {
     match record {
         Some(record) => draft.header("X-Rusterisk-Call", record),
         None => draft,
     }
+}
+
+/// With what a phone is to show in place of what it has dialled. Which of the two headers it reads
+/// depends on who has made it.
+fn shows(draft: Draft, shown: Option<&Shown>, us: SocketAddr) -> Draft {
+    let Some(shown) = shown else {
+        return draft;
+    };
+    let who = caller(shown, &host(us));
+    let more = "party=called;id-type=subscriber;privacy=off;screen=yes";
+    draft
+        .header("P-Asserted-Identity", &who)
+        .header("Remote-Party-ID", format_args!("{who};{more}"))
 }
 
 /// What a caller is told whom nobody has answered. Whoever calls for help always gets 503, and can

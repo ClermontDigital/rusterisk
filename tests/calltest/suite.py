@@ -53,10 +53,17 @@ def place_calls():
         group(("5", calls.needs_a_password, site))
 
 
+SIGNS_OF_A_FAULT = "|".join([
+    "panicked(?!=false)", "thread failed", "a fault of ours",
+    # The server says so of the front. It has more places than the front ever takes.
+    "has all of its places already",
+    # The front says with one word how each connection has ended, and counts them once they are many.
+    r" connection \S+ \S+ [\d.]+ fault$", r" more lines about connections: .*\d fault\b",
+])
+
+
 def ran_without_fault(log, restarts_of_server=0):
-    # The last one is of the server, about the front. It has more places than the front ever takes.
-    signs = "panicked(?!=false)|thread failed|a fault of ours|has all of its places already"
-    faults = re.findall(rf"^.*(?:{signs}).*$", log, re.M)
+    faults = re.findall(rf"^.*(?:{SIGNS_OF_A_FAULT}).*$", log, re.M)
     check(not faults, "its log has faults:\n" + "\n".join(faults[:5]))
     Ended().check(of_server=restarts_of_server)
     return "it stopped when it was told to, and its log has no faults"

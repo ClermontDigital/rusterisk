@@ -36,9 +36,19 @@ pub(super) fn speaks(leg: LegId) -> [Output; 4] {
     ]
 }
 
+/// Somebody has dialled 000 at a site without a line.
 fn answered(leg: LegId) -> Output {
+    answered_with(leg, Some("000"))
+}
+
+/// With what the phone shows, if it shows that nobody is connected.
+fn answered_with(leg: LegId, number: Option<&str>) -> Output {
+    let shown = number.map(|number| Shown {
+        number: Some(number.into()),
+        name: Some("NOT CONNECTED".into()),
+    });
     let sdp = sdp("ours");
-    Output::Signal(SignalOrder::Answer { leg, sdp })
+    Output::Signal(SignalOrder::Answer { leg, shown, sdp })
 }
 
 fn caller() -> Caller {
@@ -81,7 +91,7 @@ impl Bench {
             leg,
             record: record_of(leg),
             from: caller(),
-            address: place("101", 1).address,
+            address: Where::Direct(place("101", 1).address),
             is_at_home: true,
             dialled: Dialled::parse("000").unwrap(),
             unknown: None,
@@ -90,7 +100,7 @@ impl Bench {
         })
     }
 
-    fn accepts(&mut self, id: OfferId) -> Vec<Output> {
+    fn accepts_help(&mut self, id: OfferId) -> Vec<Output> {
         let (leg, sdp) = (HELP, sdp("their answer"));
         self.signal(SignalEvent::Accepted { leg, id, sdp })
     }
@@ -134,11 +144,60 @@ fn a_phone_without_an_offer_hears_it_too() {
     assert_eq!(bench.wait(1), []);
     let (leg, id, sdp) = (HELP, T0, sdp("their answer"));
     let expected = Output::Sound(SoundOrder::TakeAnswer { leg, id, sdp });
-    assert_eq!(bench.accepts(T0), [expected]);
+    assert_eq!(bench.accepts_help(T0), [expected]);
     assert_eq!(bench.ready(HELP), []);
     assert_eq!(bench.wait(SENTENCE - 2), []);
     assert_eq!(bench.wait(1), over());
     assert!(bench.is_empty());
+}
+
+impl Bench {
+    /// What the phone gets when the sentence can begin.
+    fn answer_to(&mut self, from: Caller, number: &str) -> Vec<Output> {
+        self.call_from(HELP, from, number);
+        assert_eq!(self.ours(HELP, T0), []);
+        self.ready(HELP)
+    }
+}
+
+/// Somebody else in the room could believe that help is on its way. The number stays, because the
+/// phone takes it from there when somebody dials again.
+#[test]
+fn a_phone_shows_that_nobody_is_connected() {
+    for (dialled, number) in [
+        ("000", "000"),
+        ("112", "112"),
+        ("0000", "0000"),
+        ("+61000", "000"),
+        ("000#", "000"),
+    ] {
+        for from in [caller(), STRANGER, over_tls("101", 1)] {
+            let out = Bench::new().answer_to(from, dialled);
+            assert_eq!(out, [answered_with(HELP, Some(number))], "{dialled}");
+        }
+    }
+    // What is left of a site on the disk has no revision.
+    let mut bench = Bench::new();
+    let site = site().for_emergency();
+    assert_eq!(site.revision, 0);
+    bench.handle(Input::Site(Arc::new(site)));
+    assert_eq!(bench.answer_to(caller(), "000"), [answered(HELP)]);
+}
+
+/// Nobody knows whether the words would go away when the line answers.
+#[test]
+fn with_a_line_or_without_a_site_a_phone_shows_what_it_wants() {
+    let empty = Site::empty(DatabaseId::generate(&mut Repeatable::new(1)));
+    for site in [
+        site_with_a_trunk(),
+        site_with_a_trunk().for_emergency(),
+        empty,
+    ] {
+        let mut bench = Bench::new();
+        bench.handle(Input::Site(Arc::new(site)));
+        let out = bench.answer_to(caller(), "000");
+        assert_eq!(out, [answered_with(HELP, None)]);
+    }
 }
 
 /// Nobody waits in silence.
@@ -156,7 +215,7 @@ fn without_the_sentence_there_is_a_no_after_200_milliseconds() {
     let accepted = || {
         let mut bench = Bench::offered();
         bench.wait(1);
-        bench.accepts(T0);
+        bench.accepts_help(T0);
         bench
     };
     let has_only = |step: fn(&mut Bench) -> Vec<Output>| {
@@ -245,7 +304,7 @@ fn an_offer_that_is_of_no_use_ends_nothing_that_has_begun() {
 
     // This one has never said where it listens, and nobody can speak to it.
     let mut bench = Bench::offered();
-    bench.accepts(T0);
+    bench.accepts_help(T0);
     assert_eq!(unusable(&mut bench, T0), over());
 }
 
@@ -272,7 +331,7 @@ fn a_phone_can_agree_again_while_it_listens() {
         let sdp = sdp("ours");
         let accept = Output::Signal(SignalOrder::Accept { leg, id, sdp });
         assert_eq!(bench.ours(HELP, id), [accept]);
-        assert_eq!(bench.accepts(id).len(), usize::from(wants_ours));
+        assert_eq!(bench.accepts_help(id).len(), usize::from(wants_ours));
     }
     // We never offer anything, and nothing of this makes it longer.
     assert_eq!(bench.wait(SENTENCE - 1), []);
@@ -403,9 +462,16 @@ fn a_call_for_help_that_breaks_is_over() {
             assert_eq!(bench.exchange.legs(Lane::Emergency), is_up);
             assert_eq!(bench.exchange.timers.len(), 1 + is_up);
             assert_eq!(bench.exchange.legs(Lane::Ordinary), 2);
-            // And the next call hears the sentence.
+            // And the next call hears the sentence. If it broke before the first one had a place, that
+            // one was let in without any, and whoever dials again has given it up.
+            let mut expected = Vec::new();
+            let mut calls = bench.exchange.help.values();
+            if calls.any(|help| !help.listener.has_place) {
+                expected.extend([end(HELP, Cause::MadeRoom), close(HELP)]);
+            }
+            expected.extend(speaks(urgent(2)));
             let out = bench.call_from(urgent(2), caller(), "000");
-            assert_eq!(orders(out), speaks(urgent(2)));
+            assert_eq!(orders(out), expected);
         }
         assert!(breaks >= 2, "step {n}: {breaks}");
     }
