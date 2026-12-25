@@ -90,7 +90,7 @@ impl Bench {
         })
     }
 
-    fn accepts(&mut self, id: OfferId) -> Vec<Output> {
+    fn accepts_help(&mut self, id: OfferId) -> Vec<Output> {
         let (leg, sdp) = (HELP, sdp("their answer"));
         self.signal(SignalEvent::Accepted { leg, id, sdp })
     }
@@ -134,7 +134,7 @@ fn a_phone_without_an_offer_hears_it_too() {
     assert_eq!(bench.wait(1), []);
     let (leg, id, sdp) = (HELP, T0, sdp("their answer"));
     let expected = Output::Sound(SoundOrder::TakeAnswer { leg, id, sdp });
-    assert_eq!(bench.accepts(T0), [expected]);
+    assert_eq!(bench.accepts_help(T0), [expected]);
     assert_eq!(bench.ready(HELP), []);
     assert_eq!(bench.wait(SENTENCE - 2), []);
     assert_eq!(bench.wait(1), over());
@@ -156,7 +156,7 @@ fn without_the_sentence_there_is_a_no_after_200_milliseconds() {
     let accepted = || {
         let mut bench = Bench::offered();
         bench.wait(1);
-        bench.accepts(T0);
+        bench.accepts_help(T0);
         bench
     };
     let has_only = |step: fn(&mut Bench) -> Vec<Output>| {
@@ -245,7 +245,7 @@ fn an_offer_that_is_of_no_use_ends_nothing_that_has_begun() {
 
     // This one has never said where it listens, and nobody can speak to it.
     let mut bench = Bench::offered();
-    bench.accepts(T0);
+    bench.accepts_help(T0);
     assert_eq!(unusable(&mut bench, T0), over());
 }
 
@@ -272,7 +272,7 @@ fn a_phone_can_agree_again_while_it_listens() {
         let sdp = sdp("ours");
         let accept = Output::Signal(SignalOrder::Accept { leg, id, sdp });
         assert_eq!(bench.ours(HELP, id), [accept]);
-        assert_eq!(bench.accepts(id).len(), usize::from(wants_ours));
+        assert_eq!(bench.accepts_help(id).len(), usize::from(wants_ours));
     }
     // We never offer anything, and nothing of this makes it longer.
     assert_eq!(bench.wait(SENTENCE - 1), []);
