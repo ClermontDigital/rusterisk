@@ -107,6 +107,9 @@ pub struct Past {
     /// Up to here, this run may give them.
     reserved: Each<u64>,
     unseen: Each<VecDeque<Page>>,
+    /// So many before those have no room any more, and the last run may not have counted them. The
+    /// server can have some of these if it took them after the names were saved.
+    too_many: Each<u64>,
     /// The newest calls for help, the oldest of them first, also those that the server has. They are
     /// for the exchange.
     pub attempts: Vec<(Timestamp, Entry)>,
@@ -188,7 +191,8 @@ pub struct Book {
     is_server_wrong: bool,
     lost: Each<Option<Lost>>,
     left: Left,
-    /// As the disk knows it.
+    /// Both as the disk knows them.
+    saved_lost: Each<Option<Lost>>,
     saved_left: Left,
     /// Whether anyone writes the entries down.
     has_disk: bool,
@@ -204,6 +208,7 @@ impl Book {
             last,
             reserved,
             mut unseen,
+            too_many,
             attempts: _,
             lost,
             leaves_some,
@@ -234,6 +239,7 @@ impl Book {
             }),
             talk: None,
             is_server_wrong: false,
+            saved_lost: lost.clone(),
             lost,
             left: Left {
                 has_some: leaves_some,
@@ -246,6 +252,9 @@ impl Book {
             saved_left: left,
             has_disk,
         };
+        for store in STORES {
+            book.count_losses(store, *too_many.get(store), now);
+        }
         for store in [Store::Calls, Store::Lines] {
             book.add(store, Entry::Started, now);
         }
@@ -282,16 +291,20 @@ impl Book {
             add_to(&mut pages.unsaved, page.clone());
         }
         if !add_to(&mut pages.unseen, page) {
-            self.count_loss(store, at);
+            self.count_losses(store, 1, at);
             self.drop_finished();
         }
     }
 
-    fn count_loss(&mut self, store: Store, now: Timestamp) {
-        let count = self.recently_lost(store, now).saturating_add(1);
-        if count == 1 {
+    fn count_losses(&mut self, store: Store, count: u64, now: Timestamp) {
+        if count == 0 {
+            return;
+        }
+        let before = self.recently_lost(store, now);
+        if before == 0 {
             warn!(?store, "the journal is full, so its oldest entries go");
         }
+        let count = before.saturating_add(count);
         *self.lost.get_mut(store) = Some(Lost { count, last: now });
     }
 
@@ -449,8 +462,12 @@ impl Book {
         (*self.name.name.from.get(store), first)
     }
 
-    /// `None`: the disk knows enough. `is_last`: this run gives no more numbers.
-    fn names_to_save(&self, is_last: bool) -> Option<Saved> {
+    fn has_unsaved_losses(&self) -> bool {
+        self.saved_lost != self.lost
+    }
+
+    /// `None`: the disk knows enough, unless it has to hear all of it.
+    fn names_to_save(&self, has_to: bool) -> Option<Saved> {
         let is_short = |store| {
             let pages = self.stores.get(store);
             pages.reserved.saturating_sub(pages.last) < RESERVED / 2
@@ -459,7 +476,7 @@ impl Book {
         let is_known = names().all(|name| name.is_saved)
             && !STORES.into_iter().any(is_short)
             && self.saved_left == self.left;
-        if is_known && !is_last {
+        if is_known && !has_to {
             return None;
         }
         Some(Saved {
@@ -476,6 +493,7 @@ impl Book {
 
     fn have_saved_names(&mut self, saved: &Saved) {
         self.saved_left = saved.left;
+        self.saved_lost = saved.lost_by_store.clone();
         for store in STORES {
             self.stores.get_mut(store).reserved = *saved.reserved.get(store);
         }
