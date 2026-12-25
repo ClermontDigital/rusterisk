@@ -459,10 +459,15 @@ impl Passing<'_> {
                             self.passed();
                         }
                         Poll::Ready(Err(_)) => return Some(End::Closed),
-                        // Nothing of an earlier piece waited in `rustls`, and a piece leaves
-                        // room for what `rustls` itself may put before it. So it takes a whole
-                        // piece, and anything else is a fault of ours.
-                        _ => return Some(End::Fault),
+                        // `rustls` took nothing, though nothing of an earlier piece waited in
+                        // it. When it is time for new keys, it changes them within this same
+                        // call and then takes the piece. It cannot do so while the client is in
+                        // the middle of a message of its own, which the rules of TLS forbid at
+                        // that moment, and it has told the client so.
+                        Poll::Pending => return Some(End::NotTls),
+                        // It took a part. A piece leaves room for what `rustls` itself may put
+                        // before it, so that is a fault of ours.
+                        Poll::Ready(Ok(_)) => return Some(End::Fault),
                     }
                 }
                 Down::Ending => match Pin::new(&mut self.client).poll_shutdown(cx) {
