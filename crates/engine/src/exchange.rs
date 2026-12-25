@@ -274,7 +274,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use link::Tried;
-    use types::{Caller, Dialled, FullNumber, TrunkId};
+    use types::{Caller, Dialled, FullNumber, TrunkId, WayIn};
 
     use super::*;
     use crate::{
@@ -526,7 +526,7 @@ mod tests {
         let entries = [(None, 0), (None, 6), (Some(line), 7)].map(|(tried, more)| {
             let entry = Entry::Emergency {
                 record: record(),
-                by: Caller::Stranger,
+                by: Caller::Stranger(WayIn::LocalNetwork),
                 address: Ipv4Addr::LOCALHOST.into(),
                 dialled: Dialled::parse("000").unwrap(),
                 office: None,
