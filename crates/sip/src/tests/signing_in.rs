@@ -1093,7 +1093,17 @@ fn a_fault_in_a_line_stops_nothing_else() {
     let out = breaks(&mut world, Out::default(), |sip, now, out| {
         sip.due(now, out)
     });
-    assert_eq!(out, Out::default());
+    // The status says so as well, whatever has broken.
+    let is_silent = SignalEvent::Trunk {
+        trunk: TrunkId(1),
+        state: NoReply,
+    };
+    let told = Out {
+        events: vec![is_silent.clone()],
+        ..Out::default()
+    };
+    assert_eq!(out, told);
+    world.hears(is_silent);
     is_broken.store(false, Ordering::Relaxed);
     world.packets.clear();
     let next = world.sip.next_due().unwrap();
