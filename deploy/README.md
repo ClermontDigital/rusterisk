@@ -120,7 +120,7 @@ contract counts. **Planned:** a test in the job that makes a release holds them.
 has a folder for each format. `journal-id`, `registrations.json`, later `minutes.json`, and what
 stands around each entry of the journal only ever get new fields, and an engine passes over those
 that it does not know. An entry can have a form that is new as a whole. Whoever cannot read one
-passes over it and goes on with the next. `devices.json` is the exception: an engine refuses one
-with a field that it does not know. So after going back over a release that has added one, no phone
-can sign in until the server has sent its site. The journal never goes back, so no number is given
-twice.
+passes over it and goes on with the next. `devices.json` and `emergency.json` are the exceptions: an
+engine refuses one with a field that it does not know. So after going back over a release that has
+added one, no phone can sign in, or there is no small site for 000, until the server has sent its
+site. The journal never goes back, so no number is given twice.

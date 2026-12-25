@@ -251,6 +251,7 @@ fn what_the_status_says_of_a_phone() {
     let mut expected = PhoneStatus {
         device: DeviceId::parse(BEN).unwrap(),
         address: "192.168.1.12".parse().unwrap(),
+        also_at: None,
         since: at_second(1000),
         encrypted: false,
         model: PhoneModel::of("Example T1 2.0"),
