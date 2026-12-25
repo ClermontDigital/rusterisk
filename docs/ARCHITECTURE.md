@@ -151,7 +151,7 @@ The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. Whi
 | `Alive` | |
 | `Applied` | The site is in use. `saved` says whether it is on the disk as well. If it is not, the engine goes on trying, and `saved` in each `Status` says whether it is there now |
 | `Rejected` | The site broke a rule, with up to 100 of the rows that did. The one before stays in use |
-| `Status` | Each phone that is signed in, with its address, since when, whether its way to us is encrypted, what model it says it is, and whether it still replies when it is asked. Legs, memory in KB, the time that processors have worked since the start in milliseconds, how each line is, what a call to 000 would find from each office, minutes to the outside, who was dropped, and warnings of up to 200 characters each. `takes_apps` says whether this engine lets apps connect. An engine that says nothing about it takes none. **Planned:** an engine that says yes |
+| `Status` | Each phone that is signed in, with its address, since when, whether its way to us is encrypted, what model it says it is, and whether it still replies when it is asked. Legs, memory in KB, the time that processors have worked since the start in milliseconds, how each line is, what a call to 000 would find from each office, minutes to the outside, who was dropped, and at most 32 warnings of up to 200 characters each. `takes_apps` says whether this engine lets apps connect. An engine that says nothing about it takes none. **Planned:** an engine that says yes |
 | `Done` | A request was carried out, such as `Ticket` or a change of a message, or why not |
 | `Ring`, `RingOver` | An extension with sleeping phones rings, and how that ended |
 | `Journal` | Something that happened, for the record |
