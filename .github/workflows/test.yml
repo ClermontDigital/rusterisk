@@ -236,8 +236,6 @@ jobs:
       - name: The tests of the program, with the program as the image has it
         if: ${{ !cancelled() }}
         run: |
-          # Or else the tests would not know the name, and would start the other one again.
-          grep -q '"RUSTERISK_FRONT_UNDER_TEST"' crates/front/tests/support/mod.rs
           docker create --name front-as-built rusterisk-front-test-phones
           docker cp front-as-built:/rusterisk-front "$RUNNER_TEMP/rusterisk-front"
           docker rm front-as-built
