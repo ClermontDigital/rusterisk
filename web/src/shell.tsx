@@ -12,7 +12,6 @@ import {
 
 import { api, type SessionState } from "./api.ts";
 import { notices } from "./notices.ts";
-import { ExtensionPage } from "./pages/extension.tsx";
 import { ExtensionsPage } from "./pages/extensions.tsx";
 import { UnknownPage } from "./pages/unknown.tsx";
 import type { Route } from "./route.ts";
@@ -53,6 +52,7 @@ const PAGES = [
 
 const AccountPage = later(async () => (await import("./pages/account.tsx")).AccountPage);
 const ActivityPage = later(async () => (await import("./pages/activity.tsx")).ActivityPage);
+const ExtensionPage = later(async () => (await import("./pages/extension.tsx")).ExtensionPage);
 const GroupsPage = later(async () => (await import("./pages/groups.tsx")).GroupsPage);
 const LinePages = later(async () => (await import("./pages/line-pages.tsx")).LinePages);
 

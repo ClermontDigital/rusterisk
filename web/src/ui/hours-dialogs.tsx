@@ -1,8 +1,7 @@
 // Adding, changing and removing the hours at which somebody is there.
 
 import { useState } from "react";
-
-import { type Applied, api, type Hours, type HoursPlan } from "../api.ts";
+import type { Applied, Hours, HoursPlan } from "../api.ts";
 import { serverNow } from "../clock.ts";
 import { apart } from "../extensions.ts";
 import {
@@ -20,6 +19,7 @@ import {
   ZONES,
   zoneName,
 } from "../hours.ts";
+import { lineApi } from "../line-api.ts";
 import { errorAt, errorElsewhere } from "../lines.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { calendarDay } from "../time.ts";
@@ -69,7 +69,7 @@ export function EditHours({ hours, zone, onChanged, onClose }: Props & { hours: 
       special: hours?.special ?? [],
     };
     const answer =
-      hours === null ? await api.addHours(plan) : await api.changeHours(hours.id, plan);
+      hours === null ? await lineApi.addHours(plan) : await lineApi.changeHours(hours.id, plan);
     site.refreshStatus();
     onChanged();
     onClose();
@@ -163,7 +163,7 @@ export function SpecialDays({ hours, zone, onChanged, onClose }: Props & { hours
 
   const save = async (special: Hours["special"], words: string) => {
     setDone(null);
-    const answer = await api.changeHours(hours.id, { ...plan, special });
+    const answer = await lineApi.changeHours(hours.id, { ...plan, special });
     site.refreshStatus();
     onChanged();
     setDone(said(words, answer)[0]);
@@ -277,7 +277,7 @@ export function RemoveHours({ hours, onChanged, onClose }: Props & { hours: Hour
   const site = useSite();
   const what = `The hours ${apart(hours.name)}`;
   const action = useAction(async () => {
-    const answer = await api.removeHours(hours.id);
+    const answer = await lineApi.removeHours(hours.id);
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);

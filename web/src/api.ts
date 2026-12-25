@@ -630,7 +630,7 @@ interface Options {
   limit?: number;
 }
 
-async function request<T>(method: string, path: string, options: Options = {}): Promise<T> {
+export async function request<T>(method: string, path: string, options: Options = {}): Promise<T> {
   // Signing in and out is nothing that people have to look for afterwards.
   const isWork = path !== "session" && !options.parting;
   try {
@@ -765,23 +765,18 @@ async function proving<T>(confirm: Confirmation, answer: Promise<T>): Promise<T>
   }
 }
 
-const seg = encodeURIComponent;
+export const seg = encodeURIComponent;
 
 /** Where the list of extensions and their phones is, and the voicemail of one of them. */
-const LIST = "extensions";
+export const LIST = "extensions";
 const GROUPS = "groups";
-const HOURS = "hours";
-const LINES = "lines";
-const LIMITS = "limits";
-const NUMBERS = "numbers";
-const OFFICES = "offices";
 const voicemailOf = (number: string) => `extensions/${seg(number)}/voicemail`;
 
 /**
  * A change that counts only with the password and a code. Without them the server looks whether it
  * could make it, and refuses with "confirm_needed" if so.
  */
-function asked<T>(
+export function asked<T>(
   method: string,
   path: string,
   body: object,
@@ -872,67 +867,6 @@ export const api = {
   changeGroup: (id: number, change: Partial<Omit<Group, "id">>) =>
     request<Applied>("PATCH", `${GROUPS}/${id}`, { body: change, shownBy: GROUPS }),
   removeGroup: (id: number) => request<Applied>("DELETE", `${GROUPS}/${id}`, { shownBy: GROUPS }),
-
-  lines: (background: boolean, signal?: AbortSignal) =>
-    request<LineList>("GET", LINES, { background, signal }),
-  addLine: (line: NewLine, confirm: Confirmation | null) =>
-    asked<AddedLine>("POST", LINES, line, confirm, LINES),
-  changeLine: (id: number, change: Partial<LineSettings> & Without, confirm: Confirmation | null) =>
-    asked<LinesApplied>("PATCH", `${LINES}/${id}`, change, confirm, LINES),
-  removeLine: (id: number, without: Without, confirm: Confirmation | null) =>
-    asked<LinesApplied>("DELETE", `${LINES}/${id}`, without, confirm, LINES),
-  setCallback: (id: number, callback: string, confirm: Confirmation | null) =>
-    asked<LinesApplied>("PUT", `${LINES}/${id}/emergency`, { callback }, confirm, LINES),
-  removeCallback: (id: number, without: Without, confirm: Confirmation | null) =>
-    asked<LinesApplied>("DELETE", `${LINES}/${id}/emergency`, without, confirm, LINES),
-  proveLine: (id: number, tried: Tried, confirm: Confirmation | null) =>
-    asked<LinesApplied>("PUT", `${LINES}/${id}/proof`, tried, confirm, LINES),
-  takeBackProof: (id: number) =>
-    request<LinesApplied>("DELETE", `${LINES}/${id}/proof`, { shownBy: LINES }),
-  orderLines: (lines: number[], confirm: Confirmation | null) =>
-    asked<LinesApplied>("PUT", `${LINES}/order`, { lines }, confirm, LINES),
-  renameLine: (id: number, name: string) =>
-    request<Applied>("PUT", `${LINES}/${id}/name`, { body: { name }, shownBy: LINES }),
-  /** Null until there is a line. */
-  limits: (background: boolean, signal?: AbortSignal) =>
-    request<Limits | null>("GET", LIMITS, { background, signal }),
-  changeLimits: (limits: Limits, confirm: Confirmation | null) =>
-    asked<LinesApplied>("PUT", LIMITS, limits, confirm, LIMITS),
-
-  numbers: (background: boolean, signal?: AbortSignal) =>
-    request<OurNumber[]>("GET", NUMBERS, { background, signal }),
-  addNumbers: (numbers: NewNumbers, confirm: Confirmation | null) =>
-    asked<LinesApplied>("POST", NUMBERS, numbers, confirm, NUMBERS),
-  changeNumbers: (
-    numbers: string[],
-    change: { line?: number; target?: NumberTarget; when_closed?: WhenClosed | null },
-    confirm: Confirmation | null,
-  ) => asked<LinesApplied>("PATCH", NUMBERS, { numbers, ...change }, confirm, NUMBERS),
-  removeNumbers: (numbers: string[], confirm: Confirmation | null) =>
-    asked<LinesApplied>("DELETE", NUMBERS, { numbers }, confirm, NUMBERS),
-  nameNumber: (number: string, name: string | null) =>
-    request<Applied>("PUT", `${NUMBERS}/${seg(number)}/name`, { body: { name }, shownBy: NUMBERS }),
-
-  hours: (background: boolean, signal?: AbortSignal) =>
-    request<HoursList>("GET", HOURS, { background, signal }),
-  addHours: (plan: HoursPlan) => request<NewGroup>("POST", HOURS, { body: plan, shownBy: HOURS }),
-  changeHours: (id: number, plan: HoursPlan) =>
-    request<Applied>("PUT", `${HOURS}/${id}`, { body: plan, shownBy: HOURS }),
-  removeHours: (id: number) => request<Applied>("DELETE", `${HOURS}/${id}`, { shownBy: HOURS }),
-
-  offices: (background: boolean, signal?: AbortSignal) =>
-    request<Office[]>("GET", OFFICES, { background, signal }),
-  addOffice: (office: OfficeSettings & { name: string }, confirm: Confirmation | null) =>
-    asked<AddedOffice>("POST", OFFICES, office, confirm, OFFICES),
-  changeOffice: (id: number, change: Partial<OfficeSettings>, confirm: Confirmation | null) =>
-    asked<LinesApplied>("PATCH", `${OFFICES}/${id}`, change, confirm, OFFICES),
-  removeOffice: (id: number, confirm: Confirmation | null) =>
-    asked<LinesApplied>("DELETE", `${OFFICES}/${id}`, {}, confirm, OFFICES),
-  /** Null: nobody knows where they stand. */
-  placeDeskPhones: (office: number | null, phones: string[], confirm: Confirmation | null) =>
-    asked<LinesApplied>("PUT", "desk-phones/office", { office, phones }, confirm, LIST),
-  renameOffice: (id: number, name: string) =>
-    request<Applied>("PUT", `${OFFICES}/${id}/name`, { body: { name }, shownBy: OFFICES }),
 
   voicemail: (number: string, background: boolean, signal?: AbortSignal) =>
     request<Voicemail>("GET", voicemailOf(number), { background, signal }),

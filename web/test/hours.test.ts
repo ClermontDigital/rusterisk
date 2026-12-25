@@ -282,7 +282,7 @@ test("new numbers can go by hours at once", async () => {
   const when_closed = { hours: 4, target: then };
   assert.deepEqual(sent[0], {
     line: 7,
-    numbers: [{ number: "0755501240", name: null, target, when_closed }],
+    numbers: [{ number: "07 5550 1240", name: null, target, when_closed }],
   });
 });
 

@@ -1,7 +1,7 @@
 import { useState } from "react";
-
 import { api, type LineList, type Office } from "../api.ts";
 import { apart } from "../extensions.ts";
+import { lineApi } from "../line-api.ts";
 import {
   deskPhones,
   MOST_OFFICES,
@@ -28,8 +28,8 @@ type Open =
   { dialog: "add" | "phones" } | { dialog: "change" | "rename" | "remove"; office: Office };
 
 export function OfficesPage() {
-  const offices = useLoad(api.offices);
-  const lines = useLoad(api.lines);
+  const offices = useLoad(lineApi.offices);
+  const lines = useLoad(lineApi.lines);
   const people = useLoad(api.extensions);
   const [open, setOpen] = useState<Open | null>(null);
   const all = offices.data ?? [];

@@ -1,5 +1,4 @@
 import { Fragment, useState } from "react";
-
 import {
   api,
   type LineList,
@@ -10,6 +9,7 @@ import {
 } from "../api.ts";
 import { apart } from "../extensions.ts";
 import { extensionName, type Places } from "../groups.ts";
+import { lineApi } from "../line-api.ts";
 import {
   ALL_IS_DONE,
   callsTo,
@@ -38,11 +38,11 @@ import { HowItIs, NotUsed } from "./lines.tsx";
 type Open = "rename" | "change" | "remove" | "main-number" | "prove" | "take-back";
 
 export function LinePage({ id }: { id: number }) {
-  const lines = useLoad(api.lines);
-  const offices = useLoad(api.offices);
+  const lines = useLoad(lineApi.lines);
+  const offices = useLoad(lineApi.offices);
   const people = useLoad(api.extensions);
   const groups = useLoad(api.groups);
-  const numbers = useLoad(api.numbers);
+  const numbers = useLoad(lineApi.numbers);
   const [open, setOpen] = useState<Open | null>(null);
   const close = () => setOpen(null);
   const { data, reload } = lines;

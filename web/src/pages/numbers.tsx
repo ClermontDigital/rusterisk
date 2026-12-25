@@ -1,7 +1,7 @@
 import { useState } from "react";
-
 import { api, type Hours, type OurNumber, type PhoneLine } from "../api.ts";
 import type { Places } from "../groups.ts";
+import { lineApi } from "../line-api.ts";
 import {
   AT_ONCE,
   goesTo,
@@ -27,11 +27,11 @@ type Open =
 const MANY = 12;
 
 export function NumbersPage() {
-  const loaded = useLoad(api.numbers);
-  const lines = useLoad(api.lines);
+  const loaded = useLoad(lineApi.numbers);
+  const lines = useLoad(lineApi.lines);
   const people = useLoad(api.extensions);
   const groups = useLoad(api.groups);
-  const times = useLoad(api.hours);
+  const times = useLoad(lineApi.hours);
   const [open, setOpen] = useState<Open | null>(null);
   const [query, setQuery] = useState("");
   /** Null: nobody chooses several. */

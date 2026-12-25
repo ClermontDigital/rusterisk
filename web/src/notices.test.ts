@@ -815,6 +815,14 @@ test("a problem that does not keep a phone from calling is not made worse than i
   const [some] = notices({ ...FINE, problems: [number, other] }, true, [], NONE);
   assert.equal(some?.title, "Some numbers do not work as they should");
   assert.equal(takesPhone({ ...FINE, problems: [number] }, "101", "d1"), true);
+  // Nor do hours, and calls go on without them.
+  const hours = { row: "hours Office", rule: "Left out: its time zone is not known." };
+  const [closed] = notices({ ...FINE, problems: [hours] }, true, [], NONE);
+  assert.equal(closed?.title, "Some opening hours do not work as they should");
+  assert.deepEqual(closed?.items, [
+    "Opening hours Office: Calls go as if somebody was always there. Left out: its time zone is " +
+      "not known.",
+  ]);
   const left = { row: "device d1", rule: "Left out: its password is not valid." };
   assert.equal(smallProblem(left), null);
   assert.ok(!takesPhone({ ...FINE, problems: [left] }, "101", "d1"));

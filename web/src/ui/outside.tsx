@@ -1,9 +1,9 @@
 // What an extension can do outside: who sees which number, and for how long it can call.
 
 import { useState } from "react";
-
 import { type ApiError, api, type Extension, type Limits, type LineList } from "../api.ts";
 import { apart, exactPhoneName } from "../extensions.ts";
+import { lineApi } from "../line-api.ts";
 import { callsIn, count, errorAt, errorElsewhere, FIELDS, saidOf } from "../lines.ts";
 import { shownNumber } from "../our-numbers.ts";
 import {
@@ -31,8 +31,8 @@ interface Props {
 
 /** On the page of an extension. */
 export function OutsideOf({ extension, onChanged }: Props) {
-  const lines = useLoad(api.lines);
-  const limits = useLoad(api.limits);
+  const lines = useLoad(lineApi.lines);
+  const limits = useLoad(lineApi.limits);
   const [isOpen, setOpen] = useState(false);
   const list = lines.data;
   // There are none until there is a line.
@@ -73,7 +73,7 @@ interface ChooseProps {
 
 /** For a new extension, which calls nobody outside unless somebody says so. */
 export function ChooseOutside({ value, onChange }: ChooseProps) {
-  const limits = useLoad(api.limits);
+  const limits = useLoad(lineApi.limits);
   // There are none until there is a line, and then there is nothing to choose.
   if (limits.data === null) return limits.error === null ? null : <LoadState loaded={limits} />;
   return (
@@ -106,7 +106,7 @@ const asEverybody = ({ extension_minutes_a_day: minutes }: Limits) =>
 
 function ChangeOutside({ extension, list, limits, onChanged, onClose }: ChangeProps) {
   const site = useSite();
-  const numbers = useLoad(api.numbers);
+  const numbers = useLoad(lineApi.numbers);
   const [form, setForm] = useState<OutsideForm>(() => formOf(extension));
   const put = (change: Partial<OutsideForm>) => setForm((form) => ({ ...form, ...change }));
   const who = `${extension.number} ${apart(extension.name)}`;
