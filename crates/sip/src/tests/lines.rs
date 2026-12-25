@@ -383,6 +383,49 @@ fn a_line_can_have_a_domain_a_port_and_a_name() {
     assert_eq!(from(&calls(&other)), format!("\"{NAME}\" {shown}"));
 }
 
+/// Many providers know a line by its name in `From`, as they do when it signs in, and refuse every
+/// call that has another one there.
+#[test]
+fn a_line_that_signs_in_has_its_name_at_the_provider() {
+    let place = |domain: Option<&str>| domain.unwrap_or("203.0.113.10").to_owned();
+    for (domain, from_user, shown_in, name) in [
+        (None, None, ShownIn::AssertedIdentity, "line-7"),
+        (None, None, ShownIn::RemotePartyId, "line-7"),
+        (None, None, ShownIn::Nowhere, "line-7"),
+        (None, None, ShownIn::From, "0733334444"),
+        (Some("voice.example.com"), None, ShownIn::Nowhere, "line-7"),
+        (Some("voice.example.com"), None, ShownIn::From, "0733334444"),
+        (None, Some("office"), ShownIn::AssertedIdentity, "office"),
+        (None, Some("office"), ShownIn::From, "0733334444"),
+    ] {
+        for register in [true, false] {
+            let mut world = world(vec![Trunk {
+                sign_in: Some(TrunkSignIn {
+                    user: "line-7".into(),
+                    password: TrunkPassword::Kept,
+                    register,
+                }),
+                domain: domain.map(Into::into),
+                from_user: from_user.map(Into::into),
+                shown_in,
+                ..line()
+            }]);
+            call_out(&mut world, urgent(1), 1, help("000"));
+            let invite = world.got_one(PROVIDER, "INVITE");
+            let (from, _) = invite.header("From").split_once(";tag=").unwrap();
+            let host = place(domain);
+            assert_eq!(from, format!("\"{NAME}\" <sip:{name}@{host}>"));
+            let number = format!("<sip:0733334444@{host}>");
+            let elsewhere = match shown_in {
+                ShownIn::AssertedIdentity => invite.header("P-Asserted-Identity"),
+                ShownIn::RemotePartyId => invite.header("Remote-Party-ID"),
+                ShownIn::From | ShownIn::Nowhere => continue,
+            };
+            assert!(elsewhere.starts_with(&number), "{elsewhere}");
+        }
+    }
+}
+
 #[test]
 fn a_hidden_caller_is_hidden_from_a_line_but_not_from_help() {
     let named = format!("\"{NAME}\" ");
