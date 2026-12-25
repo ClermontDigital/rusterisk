@@ -19,7 +19,8 @@ use super::{
         NewOffice, OfficeChange, add_office, change_office, place_desk_phones, remove_office,
     },
     outside::{Callers, Outside, Unseen, change_outside},
-    routes::{Emergency, Routes, WhyNoRoute, change_callback},
+    proof::{is_new_way, prove, take_back},
+    routes::{Emergency, EndsCalls, Routes, WhyNoRoute, change_callback},
     sent::ROUTE_REMOVED,
 };
 use crate::{
@@ -55,6 +56,10 @@ pub enum Change {
         /// It may be the last one with a route to emergency services in its office.
         without_emergency: bool,
     },
+    /// Somebody has tried this line as it is now.
+    Prove(TrunkId),
+    /// It was not right after all.
+    TakeBackProof(TrunkId),
     /// Who is rung when emergency services call back. So calls to them try this line first.
     SetRoute {
         line: TrunkId,
@@ -99,7 +104,9 @@ pub struct Changed {
     pub can_call_outside: Option<(i64, i64)>,
     /// Whether an extension can call outside for longer.
     pub has_more_minutes: bool,
-    /// Only a newcomer can do without.
+    /// The calls of a line that end with this. `None`: none can.
+    pub ends_calls: Option<EndsCalls>,
+    /// Not everything does: a newcomer may not, and what only makes people more careful does not.
     pub needs_confirmation: bool,
     /// What it means for calls to emergency services, if anything.
     pub emergency: Option<Emergency>,
@@ -276,6 +283,7 @@ impl Changed {
             fields: Vec::new(),
             can_call_outside: None,
             has_more_minutes: false,
+            ends_calls: None,
             needs_confirmation: true,
             emergency: None,
             made: None,
@@ -296,7 +304,12 @@ impl Changed {
 
     /// Whether there is something to record.
     pub(super) fn is_anything(&self) -> bool {
-        let can_be_bare = self.action.is_about_a_newcomer() || self.action == Action::RemoveOffice;
+        let can_be_bare = match self.action {
+            Action::RemoveOffice | Action::ProveLine => true,
+            // There may have been none.
+            Action::TakeBackProof => self.line.is_some(),
+            action => action.is_about_a_newcomer(),
+        };
         !self.fields.is_empty() || can_be_bare
     }
 
@@ -371,14 +384,18 @@ impl Change {
         let unseen = Unseen::read(connection).await?;
         let callers = Callers::read(connection).await?;
         // Once, so that a phone that moves meanwhile does not count.
-        let phones_at = (given.phones_at)();
-        let before = Routes::read(connection, &phones_at).await?;
+        let says = (given.engine_says)();
+        let before = Routes::read(connection, &says.phones_at).await?;
         let mut changed = self.make_alone(connection, given).await?;
         unseen.may_become(Unseen::read(connection).await?)?;
         let news = callers.news(connection).await?;
         // Whoever has just added somebody need not look for them.
         changed.can_call_outside = news.filter(|_| !changed.action.is_about_a_newcomer());
-        let after = Routes::read(connection, &phones_at).await?;
+        let after = Routes::read(connection, &says.phones_at).await?;
+        for line in before.new_ways(&after) {
+            is_new_way(connection, line, given.now).await?;
+        }
+        changed.ends_calls = says.calls.that_end(&before.ended_by(&after));
         changed.emergency = before.until(&after);
         let lost = changed.emergency.iter().flat_map(|it| &it.offices);
         let lost: Vec<_> = lost.cloned().collect();
@@ -419,6 +436,8 @@ impl Change {
             | Self::RemoveOffice(_)
             | Self::PlaceDeskPhones { .. }
             | Self::AddLine(_)
+            | Self::Prove(_)
+            | Self::TakeBackProof(_)
             | Self::SetRoute { .. }
             | Self::OrderLines(_)
             | Self::Limits(_)
@@ -447,6 +466,8 @@ impl Change {
             Self::RemoveLine {
                 line, with_numbers, ..
             } => remove_line(connection, *line, *with_numbers).await,
+            Self::Prove(line) => prove(connection, given, *line).await,
+            Self::TakeBackProof(line) => take_back(connection, *line).await,
             Self::SetRoute { line, callback } => {
                 change_callback(connection, *line, Some(callback)).await
             }

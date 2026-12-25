@@ -1,13 +1,16 @@
 //! Lines to the outside, and what can be called over them.
 //!
-//! No answer says that a line works. While the engine does not use lines, none does.
+//! No answer says more of a line than the engine and an administrator have found out about it.
 
-use ::types::{Dialled, GroupId, Net, NumberKind, OfficeId, Secret, TrunkId};
+use std::net::IpAddr;
+
+use ::types::{Dialled, GroupId, Net, NumberKind, OfficeId, Secret, TrunkId, TrunkState};
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
+use link::LineStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,9 +23,9 @@ use super::{
 use crate::{
     db::{
         Caller, Change, Extension, Limits, Line, LineChange, Made, NewLine, NewSignIn, Number,
-        NumberGoesTo, NumberTarget, Place, Provider, Stored, Word, are_calls, are_networks,
+        NumberGoesTo, NumberTarget, Place, Proven, Provider, Stored, Word, are_calls, are_networks,
     },
-    engine::Engine,
+    engine::{Engine, LinesNow},
     signin::vault::Vault,
     time::rfc3339,
     types::{AreaCode, DisplayName, ExtensionId, ExtensionNumber, Host, Invalid, LineUser},
@@ -66,6 +69,8 @@ pub struct LineList {
     our_address: Option<String>,
     /// That of a line that is added now. Null: there is no room for one.
     next_port: Option<u16>,
+    /// Of all calls to the outside in the last 24 hours together. Null while nobody knows.
+    minutes_used: Option<u32>,
     items: Vec<LineView>,
 }
 
@@ -96,8 +101,65 @@ pub struct LineView {
     callback: Option<String>,
     /// Null while nobody knows.
     state: Option<&'static str>,
-    /// Why calls to emergency services over it are not certain. It never says that they are.
+    /// Null while nobody knows, and as long as no line is used.
+    now: Option<NowView>,
+    /// Who has tried it as it is, with a call to a mobile phone. Null: nobody.
+    proof: Option<ProofView>,
+    /// Why nobody can count on calls to emergency services over it. If there is nothing, all is done
+    /// that can be done before such a call.
     emergency_missing: Vec<&'static str>,
+}
+
+/// What the call engine says of it.
+#[derive(Serialize)]
+struct NowView {
+    /// When its state has become this one.
+    since: String,
+    calls: u16,
+    /// Within the last 24 hours.
+    minutes: u32,
+    /// Where the provider sees us, if it says so.
+    seen_at: Option<String>,
+    seen_port: Option<u16>,
+    signed_in_elsewhere: bool,
+    held_back: bool,
+    why_failed: Option<String>,
+    /// Addresses that the provider uses and that are not in its networks.
+    unlisted: Vec<String>,
+    /// Numbers that were called on it and are none of ours.
+    unknown: Vec<String>,
+}
+
+impl From<&LineStatus> for NowView {
+    fn from(now: &LineStatus) -> Self {
+        Self {
+            since: rfc3339(now.since.into()),
+            calls: now.calls,
+            minutes: now.minutes,
+            seen_at: now.seen_at.as_ref().map(IpAddr::to_string),
+            seen_port: now.seen_port,
+            signed_in_elsewhere: now.signed_in_elsewhere,
+            held_back: now.held_back,
+            why_failed: now.why_failed.as_ref().map(|why| why.to_string()),
+            unlisted: now.unlisted.iter().map(IpAddr::to_string).collect(),
+            unknown: now.unknown.iter().map(Dialled::to_string).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ProofView {
+    at: String,
+    by: String,
+}
+
+impl From<&Proven> for ProofView {
+    fn from(proven: &Proven) -> Self {
+        Self {
+            at: rfc3339(proven.at),
+            by: proven.by.clone(),
+        }
+    }
 }
 
 /// The password is never in it.
@@ -161,8 +223,46 @@ fn extension(stored: &Stored, id: ExtensionId) -> Option<&Extension> {
     stored.extensions.iter().find(|it| it.id == id)
 }
 
+/// What a line is seen with.
+struct Around<'a> {
+    stored: &'a Stored,
+    lines: Lines,
+    now: Option<LinesNow>,
+    vault: Option<&'a Vault>,
+}
+
+impl<'a> Around<'a> {
+    fn of(state: &'a AppState, stored: &'a Stored) -> Self {
+        Self {
+            stored,
+            lines: lines_in(&state.engine),
+            now: state.engine.lines(),
+            vault: state.db.vault(),
+        }
+    }
+
+    /// In the order in which calls try them.
+    fn views(&self) -> Vec<LineView> {
+        let lines = (1..).zip(&self.stored.lines);
+        let views = lines.map(|(place, line)| LineView::of(place, line, self));
+        views.collect()
+    }
+
+    fn now(&self, line: TrunkId) -> Option<&LineStatus> {
+        let mut lines = self.now.iter().flat_map(|now| &now.lines);
+        lines.find(|now| now.trunk == line)
+    }
+}
+
 impl LineView {
-    fn of(place: usize, line: &Line, stored: &Stored, lines: Lines, vault: Option<&Vault>) -> Self {
+    fn of(place: usize, line: &Line, around: &Around<'_>) -> Self {
+        let Around {
+            stored,
+            lines,
+            vault,
+            ..
+        } = *around;
+        let now = around.now(line.id);
         let main_number = |it: &&Number| it.number == line.main_number;
         let target = stored.numbers.iter().find(main_number);
         let callback = line.callback.and_then(|id| extension(stored, id));
@@ -187,40 +287,91 @@ impl LineView {
             main_number: line.main_number.to_string(),
             target: target.map_or(TargetView::NotInUse, |it| TargetView::of(it.target, stored)),
             callback: callback.map(|extension| extension.number.to_string()),
-            state: lines.filter(|lines| *lines == NOT_USED_YET),
-            emergency_missing: emergency_missing(callback, lines),
+            state: match lines {
+                Some(NOT_USED_YET) => lines,
+                _ => now.map(|now| word_for(now.state)),
+            },
+            now: now.map(NowView::from),
+            proof: line.proven.as_ref().map(ProofView::from),
+            emergency_missing: emergency_missing(line, callback, lines, now),
         }
     }
 }
 
-fn emergency_missing(callback: Option<&Extension>, lines: Lines) -> Vec<&'static str> {
+const READY: &str = "ready";
+
+fn word_for(state: TrunkState) -> &'static str {
+    match state {
+        TrunkState::Ready => READY,
+        TrunkState::SignInFailed => "sign_in_failed",
+        TrunkState::NoReply => "no_reply",
+        TrunkState::NoAddress => "no_address",
+    }
+}
+
+fn emergency_missing(
+    line: &Line,
+    callback: Option<&Extension>,
+    lines: Lines,
+    now: Option<&LineStatus>,
+) -> Vec<&'static str> {
     let mut missing = Vec::new();
-    if lines == Some(NOT_USED_YET) {
-        missing.push(NOT_USED_YET);
+    match now {
+        _ if lines == Some(NOT_USED_YET) => missing.push(NOT_USED_YET),
+        None => missing.push("not_known"),
+        Some(now) => {
+            if now.state != TrunkState::Ready {
+                missing.push("no_answer");
+            }
+            // Calls back from emergency services may not get here.
+            if now.held_back {
+                missing.push("held_back");
+            }
+            if now.signed_in_elsewhere {
+                missing.push("signed_in_elsewhere");
+            }
+        }
     }
     match callback {
         None => missing.push("route"),
         Some(extension) if extension.devices.is_empty() => missing.push("callback_has_no_phone"),
         Some(_) => {}
     }
-    // Nobody can say yet that a call has reached them.
-    missing.push("proof");
+    if line.proven.is_none() {
+        missing.push("proof");
+    }
     missing
+}
+
+/// The offices from which a call to emergency services goes over a line of their own on which nothing
+/// is missing. That is the first one with a route that answers.
+pub fn ready_offices(state: &AppState, stored: &Stored) -> Vec<OfficeId> {
+    let mut seen = Vec::new();
+    let mut ready = Vec::new();
+    for line in Around::of(state, stored).views() {
+        let is_tried_first = line.callback.is_some() && line.state == Some(READY);
+        if !is_tried_first || seen.contains(&line.office) {
+            continue;
+        }
+        seen.push(line.office);
+        if line.emergency_missing.is_empty() {
+            ready.push(OfficeId(line.office));
+        }
+    }
+    ready
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<LineList>, ApiError> {
     let stored = state.db.stored().await?;
-    let lines = lines_in(&state.engine);
-    let items = (1..).zip(&stored.lines);
+    let around = Around::of(&state, &stored);
     Ok(Json(LineList {
-        lines,
+        lines: around.lines,
         settings_missing: state.db.line_rules().missing(),
         most_minutes_a_day: state.db.line_rules().most_minutes_a_day,
         our_address: state.external_address.map(|address| address.to_string()),
         next_port: state.db.next_port().await?,
-        items: items
-            .map(|(place, line)| LineView::of(place, line, &stored, lines, state.db.vault()))
-            .collect(),
+        minutes_used: around.now.as_ref().map(|now| now.minutes),
+        items: around.views(),
     }))
 }
 
@@ -490,6 +641,52 @@ pub async fn remove_route(
     };
     to_the_end(async move {
         asked.confirmation.save(&state, &change).await?;
+        Ok(Json(LinesOutcome::of(&state.engine).await))
+    })
+    .await
+}
+
+/// What only a person can find out: they have called a mobile phone over this line, and it was all as
+/// it should be. Each stands here on its own, so that nobody says it without having looked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tried {
+    both_heard: bool,
+    /// The mobile phone showed the main number of the line.
+    number_shown: bool,
+    /// The provider has the address of the office for that number, and it is right.
+    address_right: bool,
+}
+
+pub async fn prove(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    asked: Asked<Tried>,
+) -> Result<Json<LinesOutcome>, Detailed> {
+    let change = Change::Prove(existing_line(&id)?);
+    let Tried {
+        both_heard,
+        number_shown,
+        address_right,
+    } = asked.fields;
+    if !(both_heard && number_shown && address_right) {
+        return Err(ApiError::NOT_PROVEN.into());
+    }
+    to_the_end(async move {
+        asked.confirmation.save(&state, &change).await?;
+        Ok(Json(LinesOutcome::of(&state.engine).await))
+    })
+    .await
+}
+
+pub async fn take_back_proof(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Result<Json<LinesOutcome>, Detailed> {
+    let change = Change::TakeBackProof(existing_line(&id)?);
+    to_the_end(async move {
+        state.db.make_unconfirmed(&caller, &change).await?;
         Ok(Json(LinesOutcome::of(&state.engine).await))
     })
     .await
