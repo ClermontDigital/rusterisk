@@ -7,16 +7,34 @@ use std::{
 };
 
 use types::{
-    LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable,
-    limits::{SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND},
+    Lane, LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable,
+    limits::{
+        EMERGENCY_QUIET_BEFORE_ASKING, QUIET_BEFORE_ASKING, SOUND_PACKET_BYTES,
+        SOUND_PACKETS_PER_SECOND,
+    },
 };
 
 use crate::{
+    clip::{self, Convert, Playing},
     rtcp,
-    rtp::{Frame, Header, Incoming, Outgoing},
+    rtp::{Frame, HEADER, Header, Incoming, Outgoing},
     sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
     way::Way,
 };
+
+/// When packets of a clip are later than this, the clip goes on from there. Otherwise they all come
+/// at once.
+const CATCH_UP: Duration = Duration::from_millis(100);
+
+/// What a leg does by the clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Task {
+    Report,
+    /// The next packet of a clip.
+    Play,
+    /// To look whether it is quiet.
+    Listen,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
@@ -89,6 +107,19 @@ pub struct Leg {
     pub joined: Option<LegId>,
     /// When the next report to this phone is due.
     pub report_at: Duration,
+    /// When the next packet of the clip is due. `None` as long as it hears the other phone.
+    play_at: Option<Duration>,
+    playing: Option<Playing>,
+    /// The exchange knows that this clip has begun.
+    is_ready: bool,
+    /// So many bytes of silence are still to come before the first clip.
+    silence: usize,
+    /// Nothing has come yet, or not since the exchange was told that it is quiet.
+    pub is_quiet: bool,
+    /// When the last packet of sound came, or when both had agreed if that was later.
+    sound_at: Duration,
+    /// When to look whether it is quiet. `None` until both have agreed.
+    listen_at: Option<Duration>,
     /// A test sets it, and then no report can be made.
     #[cfg(test)]
     pub is_faulty: bool,
@@ -138,6 +169,13 @@ impl Leg {
             id,
             joined: None,
             report_at: now + rtcp::wait(u16::from_be_bytes(some(random))),
+            play_at: None,
+            playing: None,
+            is_ready: false,
+            silence: clip::first_silence(),
+            is_quiet: true,
+            sound_at: now,
+            listen_at: None,
             #[cfg(test)]
             is_faulty: false,
             port,
@@ -171,6 +209,102 @@ impl Leg {
     pub fn join(&mut self, other: LegId) {
         self.joined = Some(other);
         self.outgoing.change_speaker();
+    }
+
+    /// What is due next, and when.
+    pub fn next_task(&self) -> (Duration, Task) {
+        let due = |at: Option<Duration>, task| (at.unwrap_or(Duration::MAX), task);
+        (self.report_at, Task::Report)
+            .min(due(self.play_at, Task::Play))
+            .min(due(self.listen_at, Task::Listen))
+    }
+
+    /// From the moment when both have agreed, sound should come.
+    pub fn begins_to_listen(&mut self, now: Duration) {
+        if self.listen_at.is_none() && self.has_agreed() {
+            self.sound_at = now;
+            self.listen_at = Some(now + self.patience());
+        }
+    }
+
+    fn patience(&self) -> Duration {
+        match self.id.lane {
+            Lane::Emergency => EMERGENCY_QUIET_BEFORE_ASKING,
+            Lane::Ordinary => QUIET_BEFORE_ASKING,
+        }
+    }
+
+    /// Since when it is quiet, if that is long enough. As long as it stays so, this comes again
+    /// after the same time.
+    pub fn listen(&mut self, now: Duration) -> Option<Duration> {
+        let is_quiet = self.sound_at + self.patience() <= now;
+        let from = if is_quiet { now } else { self.sound_at };
+        self.listen_at = Some(from + self.patience());
+        self.is_quiet |= is_quiet;
+        is_quiet.then_some(self.sound_at)
+    }
+
+    /// In place of the clip that it hears now, if there is one, and of the other phone.
+    pub fn play(&mut self, playing: Playing) {
+        self.playing = Some(playing);
+        self.is_ready = false;
+        // What both had agreed on can be gone. Then this one waits, and no part of it is lost.
+        if self.clip_format().is_none() {
+            self.play_at = None;
+        }
+    }
+
+    /// From here on it hears the other phone again.
+    pub fn stop_playing(&mut self) {
+        (self.playing, self.play_at) = (None, None);
+    }
+
+    /// Begins with the clip as soon as the phone can hear it, and says so once.
+    pub fn begins_to_play(&mut self, now: Duration) -> bool {
+        if self.is_ready || self.playing.is_none() || self.clip_format().is_none() {
+            return false;
+        }
+        self.is_ready = true;
+        // After another clip, the packets go on as if it was the same one.
+        self.play_at.get_or_insert(now);
+        true
+    }
+
+    /// The next packet of the clip, and whether that is over. While the phone is on hold, the clip
+    /// goes on without it.
+    pub fn play_on(&mut self, now: Duration) -> (Option<Packet>, bool) {
+        let length = self.theirs().map_or(sdp::USUAL_LENGTH, |it| it.length);
+        let length = Duration::from_millis(length.into());
+        let (Some(due), Some(playing)) = (self.play_at, &mut self.playing) else {
+            return (None, false);
+        };
+        let due = if due + CATCH_UP < now { now } else { due };
+        self.play_at = Some(due + length);
+        match playing.sound(clip::bytes(length), &mut self.silence) {
+            Some(sound) => (self.packet(due, &sound), false),
+            None => {
+                self.stop_playing();
+                (None, true)
+            }
+        }
+    }
+
+    /// Lets this phone hear sound in A-law.
+    fn packet(&mut self, due: Duration, sound: &[u8]) -> Option<Packet> {
+        let (to, (number, convert)) = (self.hears_at()?, self.clip_format()?);
+        let mut packet = vec![0; HEADER];
+        packet.extend(sound.iter().map(|byte| convert(*byte)));
+        let sound = HEADER..packet.len();
+        let header = self.outgoing.play(due, number, sound.len());
+        Some((self.port, to, header.write(&mut packet, &sound)?))
+    }
+
+    /// The number and the converter of the first codec that both have agreed on and that clips can
+    /// be heard in.
+    fn clip_format(&self) -> Option<(u8, Convert)> {
+        let agreed = self.current().filter(|round| round.is_agreed())?;
+        let mut sounds = agreed.answer()?.sounds();
+        sounds.find_map(|(number, codec)| Some((number, clip::converter(codec)?)))
     }
 
     pub fn make_offer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
@@ -247,16 +381,33 @@ impl Leg {
         }
     }
 
+    /// Whether there is sound that goes on if nothing else is agreed.
+    pub fn has_agreed(&self) -> bool {
+        self.agreed().next().is_some()
+    }
+
+    fn agreed(&self) -> impl Iterator<Item = &Round> {
+        let rounds = [&self.round, &self.before, &self.earlier];
+        rounds.into_iter().flatten().filter(|it| it.is_agreed())
+    }
+
     /// This round has failed, or the phone did not get our answer. What was agreed before it counts
-    /// again.
+    /// again. If nothing was, a phone in an emergency call keeps this one.
     pub fn withdraw(&mut self, id: OfferId) {
-        let is_this = |round: &Round| round.id == id;
-        if self.round.as_ref().is_some_and(is_this) {
-            self.round = self.before.take();
-            self.before = self.earlier.take();
-        } else if self.before.as_ref().is_some_and(is_this) {
-            self.before = self.earlier.take();
+        let is_this = |round: &&Round| round.id == id;
+        let newest = self.round.as_ref().filter(is_this);
+        let is_newest = newest.is_some();
+        let Some(round) = newest.or(self.before.as_ref().filter(is_this)) else {
+            return;
+        };
+        let is_only_one = round.is_agreed() && self.agreed().count() == 1;
+        if is_only_one && self.id.lane == Lane::Emergency {
+            return;
         }
+        if is_newest {
+            self.round = self.before.take();
+        }
+        self.before = self.earlier.take();
     }
 
     /// Belongs behind everything that changes a round.
@@ -362,9 +513,9 @@ impl Leg {
             origin.version = self.version;
             text = sdp::write(&origin, &ours, offer);
         }
-        round.ours = Some(ours);
         // An offer that is full of other streams can give an answer that is too long.
         let sdp = Sdp::new(text).ok_or(Problem::Unusable(Unusable::Malformed))?;
+        round.ours = Some(ours);
         self.said = Some(sdp.clone());
         Ok(sdp)
     }
@@ -387,6 +538,8 @@ impl Leg {
         if !self.sound.takes(now, from) || self.is_too_much(now) {
             return None;
         }
+        // Whatever is in it, the phone is there.
+        (self.is_quiet, self.sound_at) = (false, now);
         let codec = self.codec_of(header.number)?;
         let is_silent = self.theirs().is_some_and(|it| !it.direction.sends);
         if is_silent || sound.is_empty() {
@@ -415,15 +568,24 @@ impl Leg {
         rounds.find_map(|round| round.codec_of(number))
     }
 
-    /// Lets this phone hear a frame that lies in `packet`.
-    pub fn send(&mut self, now: Duration, frame: &Frame, packet: &mut [u8]) -> Option<Packet> {
+    /// Where its sound goes. `None` if it is on hold.
+    fn hears_at(&self) -> Option<SocketAddr> {
         let theirs = self.theirs().filter(|it| it.direction.hears)?;
-        let number = self.takes()?.number_of(frame.codec)?;
         // It must not miss the beginning, so this does not wait for its first packet.
         let at_first = SocketAddr::new(self.signed_in_from, theirs.port);
-        let to = self.sound.found().unwrap_or(at_first);
+        Some(self.sound.found().unwrap_or(at_first))
+    }
+
+    /// Lets this phone hear a frame that lies in `packet`, unless it hears a clip.
+    pub fn send(&mut self, now: Duration, frame: &Frame, packet: &mut [u8]) -> Option<Packet> {
+        if self.play_at.is_some() {
+            return None;
+        }
+        let to = self.hears_at()?;
+        let number = self.takes()?.number_of(frame.codec)?;
         let header = self.outgoing.pass(now, frame, number)?;
         let packet = header.write(packet, &frame.sound)?;
+        self.silence = 0;
         Some((self.port, to, packet))
     }
 

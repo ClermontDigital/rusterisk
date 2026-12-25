@@ -6,11 +6,12 @@ set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; how=${1:-}
 unset ENGINE_IMAGE PHONES_IMAGE WEB_IMAGE SERVER_IMAGE CERTIFICATES_IMAGE     # they would beat .env
 top=/var/lib/rusterisk; data=$top/server; copies=$top/copies; trial=$top/trial/trial
 next='Nothing was changed. There is only: ./back-server   and   ./back-server restore'
-trap 'echo "STOPPED at line $LINENO: $BASH_COMMAND"; echo "$next"' ERR
+trap 'case $BASH_COMMAND in false) echo "STOPPED at line $LINENO." ;; *) echo "STOPPED at line $LINENO: $BASH_COMMAND" ;; esac; echo "$next"' ERR
 trap 'echo "STOPPED by hand. $next"; exit 1' INT TERM HUP
+healthy() { test "$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps --quiet "$1")")" = healthy || { echo "Docker does not call the $1 healthy."; false; }; }   # compose up --wait can end with 0 when its time is over
 test -z "$how" || test "$how" = restore
-gone="The copy from before the update is not there any more. If the server works: rm -f $trial   If it is only stopped: docker compose start server   If neither: a restore from the snapshot, by the guide."
-again="Nothing is lost. Put right what that line says, then run the same command again: ./back-server $how"
+gone="The copy from before the update is not there any more. If the server works: rm -f $trial   If it is only stopped: docker compose restart --no-deps -t 30 server   If neither: a restore from the snapshot, by the guide."
+again="Nothing is lost. If a line above begins with \"STOPPED at\", put right what failed there. Then run the same command again: ./back-server $how"
 ours() { test "$trial" -ef "$copies/trial"; }                 # the file that update-server made, and none made by hand
 if test "$how" = restore && ! ours; then
   next="Nothing was changed. $gone"
@@ -34,12 +35,15 @@ if test -e "$copies/before.db"; then
   if test -e "$data/rusterisk.db"; then mv "$data/rusterisk.db" "$copies/after.db"; else touch "$copies/after.db"; fi
   mv "$copies/before.db" "$data/rusterisk.db"; sync
 fi
-next=$gone; test -s "$data/rusterisk.db"; next=$again
+next='The server has no database any more. What is left is a restore from the snapshot, by the guide.'; test -s "$data/rusterisk.db"; next=$again
 { grep -v '^SERVER_IMAGE=' .env; cat "$copies/image"; } > .env.new; sync; mv .env.new .env; sync
+next="The old server did not come up. The reason is in the lines above or in: docker compose logs server   Nothing is lost. Put it right, then run the same command again: ./back-server $how"
 docker compose up -d --no-deps --wait --wait-timeout 180 server
-next="The old server runs, but the engine does not have its site yet, so the pages stay shut. If this comes again: docker compose logs server   $again"
+healthy server || false
+next="The old server runs. The engine is not there or does not have its site yet, so the pages stay shut. Run the same command again: ./back-server $how   If this comes again: docker compose logs server"
 code=0; docker compose exec -T server rusterisk-server calls < /dev/null || code=$?
 test "$code" = 0 || test "$code" = 9                          # once they have met, no higher number comes after trial is gone
 rm "${trial:?}"; sync
 echo 'THE OLD SERVER RUNS, with the data from before the update.'
 if test ! -e "$data/machine"; then echo 'The pages wait. Type: docker compose exec server rusterisk-server restored ACCOUNT'; fi
+echo 'Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'

@@ -228,7 +228,10 @@ impl<R: Rules> ExchangeThread<R> {
                 match store {
                     // The log has room for this also when nobody reads it.
                     Store::Emergency if is_without_a_line(&entry) => {
-                        error!(?entry, "somebody calls for help and is not connected: no line");
+                        error!(
+                            ?entry,
+                            "somebody calls for help and is not connected: no line"
+                        );
                     }
                     Store::Emergency => warn!(?entry, "somebody calls for help"),
                     // Whom somebody has called is nobody's business who only reads the log.
