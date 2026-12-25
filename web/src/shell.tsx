@@ -14,7 +14,6 @@ import { api, type SessionState } from "./api.ts";
 import { notices } from "./notices.ts";
 import { ExtensionPage } from "./pages/extension.tsx";
 import { ExtensionsPage } from "./pages/extensions.tsx";
-import { GroupsPage } from "./pages/groups.tsx";
 import { UnknownPage } from "./pages/unknown.tsx";
 import type { Route } from "./route.ts";
 import { SessionEnd } from "./session-end.tsx";
@@ -54,6 +53,7 @@ const PAGES = [
 
 const AccountPage = later(async () => (await import("./pages/account.tsx")).AccountPage);
 const ActivityPage = later(async () => (await import("./pages/activity.tsx")).ActivityPage);
+const GroupsPage = later(async () => (await import("./pages/groups.tsx")).GroupsPage);
 const LinePages = later(async () => (await import("./pages/line-pages.tsx")).LinePages);
 
 /** Each extension and each line has a page of its own, which begins anew. */

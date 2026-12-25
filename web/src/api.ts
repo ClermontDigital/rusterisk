@@ -687,10 +687,11 @@ function asked<T>(
   path: string,
   body: object,
   confirm: Confirmation | null,
-  shownBy: string,
+  shownBy?: string,
 ): Promise<T> {
-  if (confirm === null) return request<T>(method, path, { body, shownBy });
-  return proving(confirm, request<T>(method, path, { body: { ...body, confirm }, shownBy }));
+  const options = shownBy === undefined ? {} : { shownBy };
+  if (confirm === null) return request<T>(method, path, { body, ...options });
+  return proving(confirm, request<T>(method, path, { body: { ...body, confirm }, ...options }));
 }
 
 const SESSION_STATES = ["setup", "signed_out", "off", "signed_in"];
@@ -724,25 +725,31 @@ export const api = {
   /** The same, for the notices to find out which phones there are. */
   extensionsUnseen: (signal: AbortSignal) =>
     request<Extension[]>("GET", LIST, { background: true, unseen: true, signal }),
-  addExtension: (number: string, name: string) =>
-    request<NewExtension>("POST", "extensions", { body: { number, name }, shownBy: LIST }),
+  /** Without `minutes` it calls nobody outside. Null: as long as everybody. */
+  addExtension: (
+    number: string,
+    name: string,
+    minutes: null | undefined,
+    confirm: Confirmation | null,
+  ) => {
+    const body = { number, name, minutes_a_day: minutes };
+    return asked<NewExtension>("POST", "extensions", body, confirm, LIST);
+  },
   renameExtension: (number: string, name: string) =>
     request<Applied>("PATCH", `extensions/${seg(number)}`, { body: { name }, shownBy: LIST }),
   deleteExtension: (number: string) =>
     request<Applied>("DELETE", `extensions/${seg(number)}`, { shownBy: LIST }),
-  addDeskPhone: (number: string) =>
-    request<NewPhone>("POST", `extensions/${seg(number)}/devices`, { shownBy: LIST }),
-  offerPairing: (number: string) => request<Pairing>("POST", `extensions/${seg(number)}/pairing`),
+  addDeskPhone: (number: string, confirm: Confirmation | null) =>
+    asked<NewPhone>("POST", `extensions/${seg(number)}/devices`, {}, confirm, LIST),
+  offerPairing: (number: string, confirm: Confirmation | null) =>
+    asked<Pairing>("POST", `extensions/${seg(number)}/pairing`, {}, confirm),
   /** A phone may have used the code meanwhile. The answer is "not_found" then. */
   cancelPairing: (number: string, code: string, parting = false) =>
     request<void>("DELETE", `extensions/${seg(number)}/pairing`, { body: { code }, parting }),
   removePhone: (username: string) =>
     request<Applied>("DELETE", `devices/${seg(username)}`, { shownBy: LIST }),
-  newPerson: (number: string, name: string) =>
-    request<Applied>("POST", `extensions/${seg(number)}/new-person`, {
-      body: { name },
-      shownBy: LIST,
-    }),
+  newPerson: (number: string, name: string, confirm: Confirmation | null) =>
+    asked<Applied>("POST", `extensions/${seg(number)}/new-person`, { name }, confirm, LIST),
 
   changeUnanswered: (number: string, seconds: number, next: Target | null) =>
     request<Applied>("PUT", `extensions/${seg(number)}/unanswered`, {

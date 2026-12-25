@@ -40,7 +40,7 @@ export function OutsideOf({ extension, onChanged }: Props) {
     <>
       <h2>Calls to the outside</h2>
       <LoadState loaded={lines} />
-      <LoadState loaded={limits} />
+      {list !== null && list.items.length > 0 && <LoadState loaded={limits} />}
       {isLoaded && (
         <>
           <p>{callsOutside(extension, limits.data).join(" ")}</p>
@@ -65,6 +65,29 @@ export function OutsideOf({ extension, onChanged }: Props) {
   );
 }
 
+interface ChooseProps {
+  value: boolean;
+  onChange: (value: boolean) => void;
+}
+
+/** For a new extension, which calls nobody outside unless somebody says so. */
+export function ChooseOutside({ value, onChange }: ChooseProps) {
+  const limits = useLoad(api.limits);
+  // There are none until there is a line, and then there is nothing to choose.
+  if (limits.data === null) return limits.error === null ? null : <LoadState loaded={limits} />;
+  return (
+    <Select
+      label="How long it can call people outside"
+      hint="Minutes of its own, and the number that people see, are on its page."
+      value={value ? "as_everybody" : "nobody"}
+      onChange={(how_long) => onChange(how_long === "as_everybody")}
+    >
+      <option value="nobody">{HOW_LONG.nobody}</option>
+      <option value="as_everybody">{asEverybody(limits.data)}</option>
+    </Select>
+  );
+}
+
 interface ChangeProps extends Props {
   list: LineList;
   limits: Limits | null;
@@ -76,6 +99,9 @@ const HOW_LONG: Record<HowLong, string> = {
   nobody: "Not at all, only emergency services",
   own: "For minutes of its own",
 };
+
+const asEverybody = ({ extension_minutes_a_day: minutes }: Limits) =>
+  `${HOW_LONG.as_everybody}, ${count(minutes)} minutes in 24 hours`;
 
 function ChangeOutside({ extension, list, limits, onChanged, onClose }: ChangeProps) {
   const site = useSite();
@@ -130,10 +156,7 @@ function ChangeOutside({ extension, list, limits, onChanged, onClose }: ChangePr
           >
             {Object.entries(HOW_LONG).map(([value, label]) => (
               <option key={value} value={value}>
-                {label}
-                {value === "as_everybody" &&
-                  limits !== null &&
-                  `, ${count(limits.extension_minutes_a_day)} minutes in 24 hours`}
+                {value === "as_everybody" && limits !== null ? asEverybody(limits) : label}
               </option>
             ))}
           </Select>

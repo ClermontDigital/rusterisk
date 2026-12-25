@@ -1,6 +1,6 @@
 // Adding, renaming and deleting an extension. Used from the list and from the extension's page.
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 
 import { api, type Extension, type NewPhone } from "../api.ts";
 import { takesPhone } from "../engine.ts";
@@ -8,6 +8,7 @@ import { ifUnanswered } from "../errors.ts";
 import { apart, suggestNumber } from "../extensions.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { useStatusNow } from "../status.ts";
+import { CanCallOutside, ConfirmStep, useTwoSteps } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import {
   Button,
@@ -21,6 +22,7 @@ import {
 } from "./form.tsx";
 import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
 import { DoneIcon, WarningIcon } from "./icons.tsx";
+import { later, PartNotLoaded } from "./later.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
 import { useOnce } from "./once.tsx";
 import { SecretLine, ShownOnce } from "./secret.tsx";
@@ -30,13 +32,21 @@ interface Props {
   onClose: () => void;
 }
 
+/** Only for a site with a line. It comes with the pages about those. */
+const ChooseOutside = later(
+  async () => (await import("../pages/line-pages.tsx")).ChooseOutside,
+  PartNotLoaded,
+);
+
 export function AddExtension({ all, onChanged, onClose }: Props & { all: Extension[] }) {
   const site = useSite();
   const once = useOnce();
   const [number, setNumber] = useState(() => suggestNumber(all));
   const [name, setName] = useState("");
-  const action = useAction(async () => {
-    const adding = api.addExtension(number.trim(), name.trim());
+  const [callsOutside, setCallsOutside] = useState(false);
+  const steps = useTwoSteps(async (confirm) => {
+    const minutes = callsOutside ? null : undefined;
+    const adding = api.addExtension(number.trim(), name.trim(), minutes, confirm);
     const phone = await ifUnanswered("extension_unanswered", adding);
     once.show(`Set up the phone for ${phone.number}`, (close) => (
       <NewPhoneLogin
@@ -52,41 +62,55 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
     onChanged();
     onClose();
   });
-  const numberError = errorFor(action.error, NUMBER_ERRORS);
-  const nameError = errorFor(action.error, NAME_ERRORS);
+  const { error, busy, submit } = steps.first;
+  const numberError = errorFor(error, NUMBER_ERRORS);
+  const nameError = errorFor(error, NAME_ERRORS);
   return (
-    <Dialog title="Add extension" onClose={onClose} busy={action.busy}>
-      <form onSubmit={action.submit}>
-        <Field
-          label="Number"
-          hint="What people dial to reach it. 2 to 6 digits."
-          value={number}
-          onChange={setNumber}
-          error={numberError}
-          inputMode="numeric"
-          pattern="\s*[1-9][0-9]{1,5}\s*"
-          title="2 to 6 digits, and the first is not 0"
-          className="short number-field"
-          maxLength={8}
-        />
-        <Field
-          label="Name"
-          hint={`The person or place it rings. Other phones show it when this one calls. ${NAME_RULE}`}
-          value={name}
-          onChange={setName}
-          error={nameError}
-          autoCapitalize="words"
-          maxLength={60}
-        />
-        <FormError error={numberError || nameError ? null : action.error} />
-        <div className="buttons">
-          <Submit action={action} busy="Adding">
-            Add extension
-          </Submit>
-          <CloseButton>Cancel</CloseButton>
-        </div>
-      </form>
-    </Dialog>
+    <>
+      <Dialog title="Add extension" onClose={onClose} busy={busy}>
+        <form onSubmit={submit}>
+          <Field
+            label="Number"
+            hint="What people dial to reach it. 2 to 6 digits."
+            value={number}
+            onChange={setNumber}
+            error={numberError}
+            inputMode="numeric"
+            pattern="\s*[1-9][0-9]{1,5}\s*"
+            title="2 to 6 digits, and the first is not 0"
+            className="short number-field"
+            maxLength={8}
+          />
+          <Field
+            label="Name"
+            hint={`The person or place it rings. Other phones show it when this one calls. ${NAME_RULE}`}
+            value={name}
+            onChange={setName}
+            error={nameError}
+            autoCapitalize="words"
+            maxLength={60}
+          />
+          <Suspense fallback={null}>
+            <ChooseOutside value={callsOutside} onChange={setCallsOutside} />
+          </Suspense>
+          <FormError error={numberError || nameError ? null : error} />
+          <div className="buttons">
+            <Submit action={steps.first} busy="Adding">
+              Add extension
+            </Submit>
+            <CloseButton>Cancel</CloseButton>
+          </div>
+        </form>
+      </Dialog>
+      <ConfirmStep
+        steps={steps}
+        title={`Add extension ${number.trim()}?`}
+        act="Add extension"
+        busy="Adding"
+      >
+        <CanCallOutside number={number.trim()} />
+      </ConfirmStep>
+    </>
   );
 }
 
