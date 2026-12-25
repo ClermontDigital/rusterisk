@@ -31,6 +31,10 @@ const USERNAME: usize = 17;
 #[cfg(test)]
 pub const FAULTY_SITE: u64 = u64::MAX;
 
+/// Looking for this username breaks.
+#[cfg(test)]
+pub const FAULTY_NAME: &str = "faulty-name";
+
 pub struct Auth {
     key: [u8; 64],
     /// How many challenges there have been. Tells which of two is older.
@@ -84,6 +88,8 @@ pub enum NotSignedIn {
     Stale,
     /// After too many wrong passwords. This one was not even looked at, and it gets no reply.
     TooOften,
+    /// It has answered a good challenge, and there is no list to look for its name.
+    NoList,
 }
 
 impl Auth {
@@ -199,7 +205,7 @@ impl Auth {
         request: &Request,
         is_emergency: bool,
     ) -> Result<DeviceId, NotSignedIn> {
-        use NotSignedIn::{Stale, TooOften, Unproven};
+        use NotSignedIn::{NoList, Stale, TooOften, Unproven};
         let signed = match signature(request) {
             Ok(signed) => signed.ok_or(Unproven)?,
             Err(why) => {
@@ -209,10 +215,16 @@ impl Auth {
                 return Err(Unproven);
             }
         };
+        #[cfg(test)]
+        assert!(signed.user != FAULTY_NAME, "a name that breaks");
         // This comes first. It proves that the sender is where the request says, so nothing is kept
         // of an address that somebody made up. And nobody finds out about a password past the brake
         // by answering a challenge that they made up.
         let serial = self.serial(now, address, &signed.nonce).ok_or(Stale)?;
+        // Every name and every password looks the same then, and none counts as a wrong one.
+        if self.nobody_can_sign_in() {
+            return Err(NoList);
+        }
         let Ok(id) = DeviceId::parse(&signed.user) else {
             self.wrong_name(now, address, &signed.user);
             return Err(Unproven);
