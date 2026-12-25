@@ -337,18 +337,14 @@ export function whoIsCalling(status: Status | null): string {
   const said = status !== null && isUnderstood(status) ? status.engine_status : null;
   if (said === null) return "This page does not know whether anybody is on the phone.";
   const { legs: others, emergency_legs: urgent } = said;
-  if (urgent === 0) {
-    if (others === 0) return "Nobody is on the phone now.";
-    return `${others} ${others === 1 ? "phone or phone line is in a call" : "phones and phone lines are in calls"} now.`;
-  }
-  // This comes first, because it decides.
-  const forHelp =
-    urgent === 1
-      ? "1 phone is in a call to emergency services now"
-      : `${urgent} phones are in calls to emergency services now`;
-  if (others === 0) return `${forHelp}.`;
-  const andOthers = others === 1 ? "1 other is in a call" : `${others} others are in calls`;
-  return `${forHelp}, and ${andOthers}.`;
+  const forHelp = urgent > 0 ? "Somebody is in a call to emergency services now." : "";
+  if (others === 0) return forHelp || "Nobody is on the phone now.";
+  // A call to the outside has a phone in it, and a phone line.
+  const all = others === 1 ? "" : ` ${others} phones and phone lines are in calls.`;
+  // Calls for help come first, because they decide.
+  return forHelp
+    ? `${forHelp} Others are on the phone as well.`
+    : `Somebody is on the phone now.${all}`;
 }
 
 const KEEPS_TRYING = "The server keeps trying.";
@@ -531,7 +527,7 @@ function callsBack({ callback_without_phone }: Status): Notice[] {
 /** A line answers there, and that alone says little. */
 function notReady({ emergency }: Status): Notice[] {
   const offices = (emergency ?? []).filter(
-    ({ state, ready }) => state === "line_answers" && ready === false,
+    ({ state, ready }) => state === "line_answers" && ready !== true,
   );
   if (offices.length === 0) return [];
   return [
