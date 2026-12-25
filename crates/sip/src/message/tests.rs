@@ -85,6 +85,60 @@ fn to_print_a_request_shows_only_names() {
     }
 }
 
+#[test]
+fn whom_to_tell_takes_only_what_is_a_header() {
+    let start = "INVITE  sip:000@a SIP/2.0\r\n";
+    let four = "v:SIP/2.0/UDP a\r\nf:<sip:a>\r\nt:<sip:a>\r\nCSeq:1 INVITE\r\n";
+    let tell = |text: &str| Some(whom_to_tell(text.as_bytes(), None)?.head);
+    let expected = "Via: SIP/2.0/UDP a\r\nFrom: <sip:a>\r\nCall-ID: 1\r\nCSeq: 1 INVITE\r\n";
+    let with = |call_id: &str| tell(&format!("{start}{four}{call_id}"));
+    for good in [
+        "i:1\r\n",
+        "i:1\n",
+        "i:\r\n 1\r\n\r\nv=0",
+        "i:1\r\nnonsense\r\n of two lines\r\n",
+        "i:1\r\n\r\ni:2\r\n",
+        "i:1\r\nTimestamp:",
+        "nonsense\r\ni:1\r\n",
+    ] {
+        assert_eq!(with(good).as_deref(), Some(expected), "{good:?}");
+    }
+    // The last one of these can be a part of `i:12`.
+    for bad in ["", "i 1\r\n", "\r\ni:1\r\n", "x:\r\n i:1\r\n", "i:1"] {
+        assert_eq!(with(bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        tell(&format!("\r\n\n{start}{four}i:1\n")).as_deref(),
+        Some(expected)
+    );
+    assert_eq!(tell(""), None);
+    assert_eq!(tell("\r\n\r\n"), None);
+    assert_eq!(
+        tell(&format!("{start} x\r\n{four}i:1\n")).as_deref(),
+        Some(expected)
+    );
+}
+
+#[test]
+fn whom_to_tell_looks_no_further_than_a_message_goes() {
+    let four = "INVITE sip:000@a SIP/2.0\r\nv:SIP/2.0/UDP a\r\nf:<sip:a>\r\nt:<sip:a>\r\n\
+                CSeq:1 INVITE\r\n";
+    let last = "i:1\r\n";
+    let is_told = |more: String, after: &str| {
+        let text = format!("{four}{more}{last}{after}");
+        whom_to_tell(text.as_bytes(), None).is_some()
+    };
+    // The four are headers as well. Lines that go on are not, and those without a name count.
+    for line in ["x:\r\n", "x\r\n", "x:\r\n \r\n"] {
+        assert!(is_told(line.repeat(95), line), "{line:?}");
+        assert!(!is_told(line.repeat(96), line), "{line:?}");
+    }
+    let room = limits::SIP_BYTES_UDP - four.len() - last.len() - "x:\r\n".len();
+    let long = |length: usize| format!("x:{}\r\n", "y".repeat(length));
+    assert!(is_told(long(room), "\r\n"));
+    assert!(!is_told(long(room + 1), "\r\n"));
+}
+
 /// Pieces that messages are made of, so that chance gets further than the first line.
 fn piece() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -107,24 +161,28 @@ proptest! {
     #[test]
     fn any_bytes(bytes in proptest::collection::vec(any::<u8>(), 0..300)) {
         let _ = parse(&bytes, None);
+        let _ = whom_to_tell(&bytes, None);
     }
 
     #[test]
     fn any_pieces(pieces in proptest::collection::vec(piece(), 0..20)) {
         let source = "192.168.1.5:5060".parse().ok();
-        let echo = match parse(pieces.concat().as_bytes(), source) {
-            Ok(Parsed::Request(request)) => request.echo,
-            Ok(Parsed::Refused { echo, .. }) => echo,
-            Ok(Parsed::Response(_)) | Err(_) => return Ok(()),
+        let text = pieces.concat();
+        let read = match parse(text.as_bytes(), source) {
+            Ok(Parsed::Request(request)) => Some(request.echo),
+            Ok(Parsed::Refused { echo, .. }) => Some(echo),
+            Ok(Parsed::Response(_)) | Err(_) => None,
         };
         // Whoever gets our reply can find the request that it is for.
-        let reply = echo.reply(400, "ours").finish(None);
-        let text = String::from_utf8(reply).unwrap();
-        prop_assert_eq!(text.matches("\r\n\r\n").count(), 1);
-        for line in text.trim_end().split("\r\n").skip(1) {
-            let (name, _) = line.split_once(": ").unwrap();
-            let known = ["Via", "From", "To", "Call-ID", "CSeq", "Timestamp", "Content-Length"];
-            prop_assert!(known.contains(&name), "{}", line);
+        for echo in read.into_iter().chain(whom_to_tell(text.as_bytes(), source)) {
+            let reply = echo.reply(400, "ours").finish(None);
+            let text = String::from_utf8(reply).unwrap();
+            prop_assert_eq!(text.matches("\r\n\r\n").count(), 1);
+            for line in text.trim_end().split("\r\n").skip(1) {
+                let (name, _) = line.split_once(": ").unwrap();
+                let known = ["Via", "From", "To", "Call-ID", "CSeq", "Timestamp", "Content-Length"];
+                prop_assert!(known.contains(&name), "{}", line);
+            }
         }
     }
 

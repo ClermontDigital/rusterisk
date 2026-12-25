@@ -8,7 +8,7 @@ use types::{Caller, DeviceId, GivenName, WayIn};
 
 /// With whom a call for help counts. That stays so to its end, wherever its phone signs in
 /// meanwhile.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Whose {
     Home(DeviceId),
     Elsewhere(DeviceId),

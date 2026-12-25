@@ -84,6 +84,22 @@ fn whoever_only_calls_has_a_place_too() {
 }
 
 #[test]
+fn a_phone_counts_its_register_that_gets_a_challenge() {
+    let mut world = World::new();
+    let [mut ben, mut other] = two(BEN, "ben's", [HOME, THERE]);
+    signs_in(&mut world, &mut ben);
+    other.starts = ben.starts;
+    for expected in [None, Some(THERE)] {
+        // It signs with the number that Ben's next question has.
+        other.n = ben.n - 1;
+        signs_in(&mut world, &mut other);
+        assert_eq!(other.n, ben.n + 1);
+        signs_in(&mut world, &mut ben);
+        assert_eq!(also_at(&world, BEN).as_deref(), expected);
+    }
+}
+
+#[test]
 fn whoever_lacks_the_password_has_no_place() {
     let mut world = World::new();
     let [mut ben, mut other] = two(BEN, "ben's", [HOME, THERE]);

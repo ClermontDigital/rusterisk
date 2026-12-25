@@ -875,7 +875,8 @@ async fn the_record_says_who_changed_what() {
     let shown: Vec<_> = entries
         .iter()
         .map(|e| {
-            assert_eq!(e.as_object().unwrap().len(), 10);
+            assert_eq!(e.as_object().unwrap().len(), 12);
+            assert_eq!(e["clock_wrong"], false);
             assert!(e["at"].as_str().unwrap().ends_with('Z'));
             let is_local = e["who"]["kind"] == "command";
             assert_eq!(e["address"].is_null(), is_local);
@@ -929,6 +930,11 @@ async fn the_record_says_who_changed_what() {
         "?limit=x",
         "?before=x",
         "?limit=-1",
+        // Otherwise somebody would take everything for what they have asked for.
+        "?only=calls",
+        "?only=Emergencies",
+        "?only=",
+        "?only=emergencies&only=emergencies",
     ] {
         let refused = page(&mut alice, bad).await;
         assert_eq!(
