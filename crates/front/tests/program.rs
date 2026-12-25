@@ -28,7 +28,10 @@ use front::limits::{
     HANDSHAKE_BYTES, LOG_LINES, OWN_QUESTIONS, PHONES, PIECE, SETTLED, STORE, STORE_BACK,
     UNFINISHED, WEB,
 };
-use preface::{Preface, Tls};
+use preface::{
+    Preface, Tls,
+    app::{Answer, Who},
+};
 use rustix::net::sockopt;
 use rustls::{
     AlertDescription, ClientConnection, HandshakeKind, NamedGroup, ProtocolVersion, StreamOwned,
@@ -47,6 +50,15 @@ use crate::support::{
 const ASKED: &[u8] = b"ASKED as a client would";
 /// What the engine or the server says to that.
 const ANSWERED: &[u8] = b"ANSWERED as the other side would";
+/// How an app asks to be a phone, with the key of RFC 6455, 1.3.
+const AS_AN_APP: &str = "GET /ws HTTP/1.1\r\nHost: pbx.example\r\nConnection: Upgrade\r\n\
+    Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+    Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: sip\r\n\
+    Authorization: Bearer 6f0c6d1e\r\n\r\n";
+/// What it hears when it may come in.
+const COME_IN: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+    Connection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\
+    Sec-WebSocket-Protocol: sip\r\n\r\n";
 /// What a client is told that is refused before it has seen a certificate.
 fn refused() -> rustls::Error {
     rustls::Error::AlertReceived(AlertDescription::AccessDenied)
@@ -329,6 +341,8 @@ fn a_client_waits_a_moment_for_the_engine_and_no_longer() {
     let pages_front = Running::start(&pages);
     let mut phone = client.connect(front.at);
     let mut browser = Client::of(&pages).connect(pages_front.at);
+    // The server is looked for once a browser has said what it wants.
+    browser.send(ASKED);
     assert_eq!(phone.rest(), (Vec::new(), false));
     assert_eq!(browser.rest(), (Vec::new(), false));
     let ended = front.end_of(phone.local);
@@ -913,8 +927,10 @@ fn behind_the_handshake_pages_give_way_to_a_new_one() {
             } else {
                 address(2 + others)
             };
-            let browser = client.try_with(Arc::clone(&config), front.at);
+            let mut browser = client.try_with(Arc::clone(&config), front.at);
             assert!(browser.failed.is_none(), "{:?}", browser.failed);
+            // The server sees a browser once it has said what it wants.
+            browser.send(ASKED);
             browser
         })
         .collect();
@@ -923,10 +939,10 @@ fn behind_the_handshake_pages_give_way_to_a_new_one() {
     });
     assert!(front.all_ended().is_empty());
 
-    // The oldest of that address says something. So the next one was silent for longest.
+    // The oldest of that address says something more. So the next one was silent for longest.
     browsers[0].send(ASKED);
     let mut oldest = kept.take(browsers[0].local);
-    assert_eq!(oldest.receive(ASKED.len()), ASKED);
+    assert_eq!(oldest.receive(2 * ASKED.len()), [ASKED, ASKED].concat());
     let mut new = client.clone();
     new.from = address(100);
     let mut new = new.connect(front.at);
@@ -939,7 +955,7 @@ fn behind_the_handshake_pages_give_way_to_a_new_one() {
     );
     // What it held behind the front is closed, both ways.
     let mut gone = kept.take(browsers[1].local);
-    assert_eq!(gone.rest(), b"");
+    assert_eq!(gone.rest(), ASKED);
     assert!(gone.takes_nothing());
     thread::sleep(Duration::from_millis(100));
     let closed: Vec<usize> = (0..places)
@@ -1321,12 +1337,14 @@ fn a_disk_that_does_not_answer_ends_nothing_and_the_front_says_so() {
 #[test]
 fn a_connection_on_which_nothing_passes_is_closed() {
     let site = Site::new("web");
-    let _kept = Behind::new(&site).takes_all();
+    let kept = Behind::new(&site).takes_all();
     let front = Running::start(&site);
     let silence = WEB.silence;
     let client = Client::of(&site);
     let mut quiet = client.connect(front.at);
     let mut busy = client.connect(front.at);
+    // And one that never says what it wants. It has as long, and the server never sees it.
+    let mut mute = client.connect(front.at);
     quiet.send(ASKED);
     busy.send(ASKED);
     // Half-way, one of them says something.
@@ -1341,9 +1359,139 @@ fn a_connection_on_which_nothing_passes_is_closed() {
         lasted >= silence && lasted < silence + Duration::from_secs(3),
         "{ended:?}"
     );
+    let ended = front.end_of(mute.local);
+    assert_eq!(line(&ended), ("1.3", "silent"));
+    let lasted = Duration::from_secs_f64(ended.lasted);
+    assert!(
+        lasted >= silence && lasted < silence + Duration::from_secs(3),
+        "{ended:?}"
+    );
     thread::sleep(Duration::from_secs(1));
-    assert_eq!(front.all_ended().len(), 1);
+    assert_eq!(front.all_ended().len(), 2);
     assert_eq!(quiet.rest().0, b"");
+    assert_eq!(mute.rest().0, b"");
+    assert_eq!(kept.count(), 2);
+}
+
+/// An app comes to the port for pages and asks to be a phone. The engine hears who it says it
+/// is, and after the engine's yes the app is passed on to it as a desk phone is. The server has
+/// nothing to do with that, and need not be there.
+#[test]
+fn an_app_on_the_port_for_pages_is_a_phone_of_the_engine() {
+    let site = Site::new("web");
+    let engine = Behind::for_apps(&site);
+    let front = Running::start(&site);
+    let mut app = Client::of(&site).connect(front.at);
+    app.send(AS_AN_APP.as_bytes());
+    let asks = engine.next_asks();
+    let (client, tls) = (app.local, Tls::V1_3);
+    assert_eq!(asks.first, Preface { client, tls });
+    let key = "6f0c6d1e".into();
+    assert!(asks.who == Who::App { key });
+    let mut passed = asks.is_told(Answer::ComeIn);
+    assert_eq!(app.receive(COME_IN.len()), COME_IN.as_bytes());
+    // From here on there are frames, which are nothing to the front.
+    app.send(ASKED);
+    assert_eq!(passed.receive(ASKED.len()), ASKED);
+    passed.send(ANSWERED);
+    assert_eq!(app.receive(ANSWERED.len()), ANSWERED);
+    assert!(front.all_ended().is_empty());
+
+    // The server comes only now, and a page beside the app is for it as ever.
+    let behind = Behind::new(&site);
+    let mut browser = Client::of(&site).connect(front.at);
+    browser.send(ASKED);
+    let mut server = behind.next();
+    assert_eq!(server.first.client, browser.local);
+    assert_eq!(server.receive(ASKED.len()), ASKED);
+    assert!(engine.gets_nothing(Duration::from_millis(200)));
+
+    // The app ends. The engine gets the end, and can send nothing more.
+    app.end();
+    assert_eq!(passed.rest(), b"");
+    assert!(passed.takes_nothing());
+    assert_eq!(line(&front.end_of(app.local)), ("1.3", "closed"));
+    // Neither the key nor anything that passed is in the log.
+    let (well, said) = front.stop();
+    assert!(well, "{said}");
+    let secrets = ["6f0c6d1e", "Bearer", "ASKED", "ANSWERED", "GET /ws"];
+    assert!(!secrets.iter().any(|it| said.contains(it)), "{said}");
+}
+
+/// Whoever may not be a phone hears why, in the words of HTTP, and the log says that it was
+/// turned away. An engine that cannot be asked has another word, because that one is for
+/// whoever maintains the system.
+#[test]
+fn whoever_may_not_be_a_phone_hears_why() {
+    let site = Site::new("web");
+    let behind = Behind::new(&site);
+    let front = Running::start(&site);
+    let client = Client::of(&site);
+    let heard = |app: &mut Tried| {
+        let (said, as_tls_ends) = app.rest();
+        assert!(as_tls_ends);
+        String::from_utf8(said).unwrap()
+    };
+
+    // The engine is not there yet. The app is told to come again, after a moment.
+    let mut early = client.connect(front.at);
+    early.send(AS_AN_APP.as_bytes());
+    let said = heard(&mut early);
+    let come_again = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\n";
+    assert!(said.starts_with(come_again), "{said}");
+    let ended = front.end_of(early.local);
+    assert_eq!(line(&ended), ("1.3", "engine_away"));
+    assert!((4.5..7.0).contains(&ended.lasted), "{ended:?}");
+
+    let engine = Behind::for_apps(&site);
+    let answers = [
+        (Answer::Unknown, "401 Unauthorized", "turned_away"),
+        (Answer::Forbidden, "403 Forbidden", "turned_away"),
+        (Answer::TooMany, "429 Too Many Requests", "turned_away"),
+        (Answer::NotNow, "503 Service Unavailable", "engine_away"),
+    ];
+    for (answer, hears, word) in answers {
+        let mut app = client.connect(front.at);
+        app.send(AS_AN_APP.as_bytes());
+        let mut refused = engine.next_asks().is_told(answer);
+        let said = heard(&mut app);
+        assert!(said.starts_with(&format!("HTTP/1.1 {hears}\r\n")), "{said}");
+        assert!(said.ends_with("Connection: close\r\n\r\n"), "{said}");
+        // Nothing is left of it at the engine.
+        assert_eq!(refused.rest(), b"");
+        let ended = front.end_of(app.local);
+        assert_eq!(line(&ended), ("1.3", word));
+        assert!(ended.lasted < 2.0, "{ended:?}");
+    }
+
+    // What is no request of an app or a page is answered by the front, and the engine never
+    // hears of it: something behind the request, and a request that shows no key.
+    let no_key = AS_AN_APP.replace("Authorization: Bearer 6f0c6d1e\r\n", "");
+    assert_ne!(no_key, AS_AN_APP);
+    let not_ours = [
+        (format!("{AS_AN_APP}more"), "400 Bad Request"),
+        (no_key, "401 Unauthorized"),
+    ];
+    for (asked, hears) in not_ours {
+        let mut app = client.connect(front.at);
+        app.send(asked.as_bytes());
+        let said = heard(&mut app);
+        assert!(said.starts_with(&format!("HTTP/1.1 {hears}\r\n")), "{said}");
+        assert_eq!(line(&front.end_of(app.local)), ("1.3", "turned_away"));
+    }
+    assert!(engine.gets_nothing(Duration::from_millis(200)));
+
+    // A request whose end does not come in time gets no answer at all.
+    let mut slow = client.connect(front.at);
+    let (most, _) = AS_AN_APP.split_at(AS_AN_APP.len() - 2);
+    slow.send(most.as_bytes());
+    assert_eq!(slow.rest(), (Vec::new(), false));
+    let ended = front.end_of(slow.local);
+    assert_eq!(line(&ended), ("1.3", "too_slow"));
+    assert!((4.5..7.0).contains(&ended.lasted), "{ended:?}");
+    assert!(engine.gets_nothing(Duration::from_millis(200)));
+    // And the server has seen none of them.
+    assert!(behind.gets_nothing(Duration::from_millis(200)));
 }
 
 #[test]
