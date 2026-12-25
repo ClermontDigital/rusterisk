@@ -526,7 +526,10 @@ impl World {
             },
             3 | 4 => SignalOrder::Answer {
                 leg,
-                shown: None,
+                shown: (what == 4).then(|| Shown {
+                    number: Some("000".into()),
+                    name: Some("NOT CONNECTED".into()),
+                }),
                 sdp,
             },
             5 => SignalOrder::Offer { leg, id, sdp },
