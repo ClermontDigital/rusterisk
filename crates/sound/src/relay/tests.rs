@@ -931,8 +931,8 @@ fn orders_that_cannot_be_done_end_the_leg() {
             make_answer(THEIRS),
         ),
         // What comes in later stages.
-        (vec![], play(&[Clip::Hold])),
-        (vec![], play(&[Clip::Ringing, Clip::Hold])),
+        (vec![], play(&[Clip::Closed])),
+        (vec![], play(&[Clip::Ringing, Clip::Closed])),
         (vec![], SoundOrder::Apart { leg: A }),
         // The same one again.
         (vec![], open(A, A_IP)),
