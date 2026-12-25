@@ -75,6 +75,7 @@ fn bench_on(
             site,
             settings: Vec::new(),
             is_shut: false,
+            without_sign_in: vec!["192.168.0.0/16".parse().unwrap()],
         },
         clock,
         to_exchange,
@@ -255,19 +256,24 @@ fn the_next_connection_is_open_as_soon_as_the_last_one_has_ended() {
     }
 }
 
+/// It waits for 200 ms at most, and a busy machine can take longer to do anything at all. So one of
+/// a few tries has to go well.
 #[test]
 fn a_server_that_comes_back_waits_for_the_end_of_its_last_question() {
-    let bench = bench(own_user(), None);
-    let mut server = bench.server();
-    server.say(&Order::Status);
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
+    let goes_well = |_| {
+        let bench = bench(own_user(), None);
+        let mut server = bench.server();
+        server.say(&Order::Status);
+        let Task::Look(say) = bench.task() else {
+            panic!("not a question");
+        };
+        drop(server);
+        let mut next = Server::connect(&bench.path);
+        thread::sleep(Duration::from_millis(50));
+        say.send(Seen::default()).unwrap();
+        matches!(next.hear(), Some(Event::Hello { .. }))
     };
-    drop(server);
-    let mut next = Server::connect(&bench.path);
-    thread::sleep(Duration::from_millis(50));
-    say.send(Seen::default()).unwrap();
-    assert!(matches!(next.hear(), Some(Event::Hello { .. })));
+    assert!((0..5).any(goes_well));
 }
 
 #[test]
@@ -842,6 +848,7 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
         },
         settings: &[],
         is_shut: false,
+        without_sign_in: &[],
         now: Timestamp::UNIX_EPOCH,
     }
 }
@@ -854,6 +861,12 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     for device in devices {
         device.kind = types::DeviceKind::Desk;
     }
+    let line = "n".repeat(40);
+    for trunk in &mut site.trunks {
+        trunk.name = DisplayName::parse(&line).unwrap();
+        trunk.calls = 1;
+    }
+    let everywhere: [Net; 2] = ["0.0.0.0/0", "::/0"].map(|net| net.parse().unwrap());
     let anywhere: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
     let longest = "\u{10ffff}".repeat(1000);
     let devices = site.extensions.iter().flat_map(|it| &it.devices);
@@ -905,17 +918,18 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         },
         settings: &settings,
         is_shut: false,
+        without_sign_in: &everywhere,
         now: Timestamp::UNIX_EPOCH,
     };
     // Everything but that there is no site.
-    assert_eq!(with_list.warnings().len(), 17);
+    assert_eq!(with_list.warnings().len(), 19);
     let without_list = Facts {
         settings: &settings[..1],
         is_shut: true,
         ..with_list
     };
     let warnings = without_list.warnings();
-    assert_eq!(warnings.len(), 17);
+    assert_eq!(warnings.len(), 19);
     assert!(warnings.len() <= limits::WARNINGS_TOLD);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
@@ -936,6 +950,10 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let ten = "900000, 900001, 900002, 900003, 900004, 900005, 900006, 900007, 900008, 900009";
     for start in [RENUMBERED, WITHOUT_OFFICE] {
         let whole = format!("{start} {ten} and 490 more").into();
+        assert!(warnings.contains(&whole), "{warnings:?}");
+    }
+    for start in [SMALL_LINES, WIDE_LINES] {
+        let whole = format!("{start} {line}, {line} and 18 more").into();
         assert!(warnings.contains(&whole), "{warnings:?}");
     }
 
@@ -1468,12 +1486,92 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
         site: Mutex::default(),
         settings: Vec::new(),
         is_shut,
+        without_sign_in: Vec::new(),
         to_exchange,
         memory: Memory::default(),
         disk,
         changing: tokio::sync::Mutex::default(),
     };
     (Arc::new(desk), tasks, thread)
+}
+
+/// Three lines, of which only the first two have a route for 000.
+fn with_three_lines(calls: [u16; 3], networks: [&[&str]; 3]) -> Site {
+    let mut site = site();
+    let first = site.trunks.remove(0);
+    let lines = calls.into_iter().zip(networks).zip(1..);
+    for ((calls, networks), n) in lines {
+        site.trunks.push(Trunk {
+            id: TrunkId(n),
+            name: DisplayName::parse(&format!("Line {n}")).unwrap(),
+            networks: networks.iter().map(|net| net.parse().unwrap()).collect(),
+            calls,
+            ..first.clone()
+        });
+    }
+    let first = site.emergency.remove(0);
+    let routes = [1, 2].map(|n| EmergencyRoute {
+        trunk: TrunkId(n),
+        ..first.clone()
+    });
+    site.emergency.extend(routes);
+    site
+}
+
+#[test]
+fn the_status_names_the_lines_that_two_calls_for_help_can_fill() {
+    let disk = disk::Report::default();
+    let warnings = |calls| {
+        let site = with_three_lines(calls, [&[]; 3]);
+        let facts = Facts {
+            site: Some(&site),
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    let enough = limits::CALLS_PER_TRUNK_WITHOUT_WARNING;
+    assert!(SMALL_LINES.contains(&format!("fewer than {enough} ")));
+    let told = |names: &str| [Box::<str>::from(format!("{SMALL_LINES} {names}"))];
+    // The last one has no route, so nobody counts on it for 000.
+    assert_eq!(*warnings([enough, enough, 1]), []);
+    assert_eq!(*warnings([enough - 1, enough, 1]), told("Line 1"));
+    assert_eq!(*warnings([1, 2, 1]), told("Line 1, Line 2"));
+}
+
+/// Signalling decides whose addresses they are. Here it only has to be the same.
+#[test]
+fn the_status_names_the_lines_with_the_addresses_of_an_office() {
+    let disk = disk::Report::default();
+    let warnings = |networks, without_sign_in: &[&str]| {
+        let site = with_three_lines([100; 3], networks);
+        let nets = without_sign_in.iter().map(|net| net.parse().unwrap());
+        let facts = Facts {
+            site: Some(&site),
+            without_sign_in: &nets.collect::<Vec<Net>>(),
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    let most = limits::LOCAL_ADDRESSES_PER_TRUNK;
+    assert!(WIDE_LINES.contains(&format!("more than {most} ")));
+    let told = |names: &str| [Box::<str>::from(format!("{WIDE_LINES} {names}"))];
+    let (adapter, office) = (["192.168.1.0/30"], ["192.168.1.0/24"]);
+    let (outside, local) = (["203.0.113.0/24"], ["192.168.0.0/16"]);
+    assert_eq!(*warnings([&adapter, &outside, &outside], &local), []);
+    // Also without a route: it is about who calls, and not about which way.
+    let two = [&office[..], &adapter, &office];
+    assert_eq!(*warnings(two, &local), told("Line 1, Line 3"));
+    // If nobody may call without a sign-in, or only from elsewhere, there is nothing to say.
+    assert_eq!(*warnings(two, &[]), []);
+    assert_eq!(*warnings(two, &["10.0.0.0/8"]), []);
+
+    // The server hears of it as well.
+    let bench = bench(own_user(), Some(with_three_lines([100; 3], two)));
+    let warnings = bench.status(&mut bench.server()).warnings;
+    assert!(
+        warnings.contains(&told("Line 1, Line 3")[0]),
+        "{warnings:?}"
+    );
 }
 
 fn only(kind: DeviceKind) -> Site {

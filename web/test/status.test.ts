@@ -19,6 +19,14 @@ const TRY = "Try the last change again";
 
 const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> = {
   fine: { ids: [], says: [] },
+  second_places: {
+    ids: ["second-places"],
+    says: [
+      "3 desk phones sign in from two places",
+      "2 phones, all from the network addresses 198.51.100.7 and 203.0.113.9: d6 of extension 101",
+      "The phone d8 of extension 103, from the network addresses 192.0.2.20 and 2001:db8::7",
+    ],
+  },
   busy: {
     ids: ["other-office", "warnings"],
     says: ["No phone line of office 2 answers.", "It refuses new calls, but not those for help"],
@@ -286,6 +294,21 @@ test("the question goes on when what it is about has gone meanwhile", async () =
   await page.click("Not now");
   await until("it is closed", () => !page.dialog());
   await focusOn("H1");
+});
+
+test("a list that changes all the time is not read out each time", async () => {
+  const phone = { username: "d1", extension: "101", address: "192.0.2.7" };
+  const second_places = [{ ...phone, also_at: "198.51.100.4" }];
+  const said = REAL["GET status"].busy.engine_status;
+  const status = { ...FINE, engine_status: said, second_places };
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees("A desk phone signs in from two places");
+  const lists = [...document.querySelectorAll(".notice ul")];
+  // The list of what the engine warns of is read out as before.
+  assert.deepEqual(
+    lists.map((list) => list.getAttribute("aria-live")),
+    [null, "off"],
+  );
 });
 
 test("a screen reader hears a new notice, and not all of them again", async () => {

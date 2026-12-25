@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 
 use types::{ContactState, OfferId, Presence, Refusal, Registration, Side};
 
-use super::*;
+use super::{
+    upkeep::{Broken, breaks},
+    *,
+};
 use crate::asking::Asking;
 
 fn new_world() -> World {
@@ -821,6 +824,27 @@ fn a_phone_that_calls_after_its_sign_in_was_over_is_not_gone() {
         world.send(BEN_AT, &ack);
         assert_eq!(world.event(), SignalEvent::Confirmed { leg });
         assert_eq!(without_a_reply(&mut world, leg).0, Presence::Mute);
+    }
+}
+
+/// The exchange hears that only once.
+#[test]
+fn a_silent_phone_whose_call_breaks_is_there() {
+    for (number, code) in [("101", "500"), ("000", "503")] {
+        let mut world = new_world();
+        let (mut ben, contact) = silent_ben(&mut world);
+        let uri = format!("sip:{number}@192.168.1.2");
+        let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+        let invite = ben.request("INVITE", &uri, "<sip:x@y>", &more);
+        world.sip.random = Box::new(Broken);
+        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.received(now, path(BEN_AT), invite.as_bytes(), out);
+        });
+        assert_eq!(out.events, [state(contact, ContactState::Alive)]);
+        let [(_, reply)] = &out.packets[..] else {
+            panic!("{out:?}");
+        };
+        assert!(reply.starts_with(format!("SIP/2.0 {code} ").as_bytes()));
     }
 }
 

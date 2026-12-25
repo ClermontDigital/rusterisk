@@ -269,6 +269,14 @@ impl Settings {
         !self.local.iter().any(|net| net.address.is_ipv4())
     }
 
+    /// Where a phone can be that may call for help without a sign-in.
+    pub fn without_sign_in(&self) -> Vec<Net> {
+        match self.emergency_without_sign_in {
+            true => self.local.clone(),
+            false => Vec::new(),
+        }
+    }
+
     /// The same for the local networks, once the office address is known. `route` is the address of
     /// the default route, if there is one.
     pub fn warning_at(&self, office: IpAddr, route: Option<Ipv4Addr>) -> Option<&'static str> {
@@ -567,6 +575,14 @@ mod tests {
             let settings = settings(&[(PLACE, place), (LOCAL_NETS, nets)]).unwrap();
             assert_eq!(settings.is_shut(), expected, "{place}: {nets}");
         }
+    }
+
+    #[test]
+    fn a_phone_that_may_call_for_help_without_a_sign_in_is_in_a_local_network() {
+        let mut settings = settings(&[(LOCAL_NETS, "10.1.0.0/16")]).unwrap();
+        assert_eq!(settings.without_sign_in(), settings.local);
+        settings.emergency_without_sign_in = false;
+        assert_eq!(settings.without_sign_in(), []);
     }
 
     #[test]
