@@ -819,6 +819,32 @@ fn an_entry_can_speak_for_several_calls() {
     diary.check();
 }
 
+/// There can be several about one call. After a fault, only the one that says the same is enough.
+#[test]
+fn an_entry_says_what_is_new_only_if_nothing_is_missing() {
+    let dialled = Dialled::parse("000").unwrap();
+    let attempt = |n, line: Option<u32>, connected| Attempt {
+        tried: line.map(|line| Tried {
+            trunk: TrunkId(line),
+            shown: FullNumber::parse("+61733334444").unwrap(),
+        }),
+        connected,
+        ..Attempt::new(SECOND, name(n), phone(1), HOME, dialled.clone())
+    };
+    let new = attempt(1, Some(1), true);
+    let mut same = new.clone();
+    (same.more, same.more_tried) = (3, 2);
+    assert!(new.is_in(&same.entry(3 * SECOND)));
+    for other in [
+        attempt(2, Some(1), true),
+        attempt(1, Some(2), true),
+        attempt(1, None, true),
+        attempt(1, Some(1), false),
+    ] {
+        assert!(!new.is_in(&other.clone().entry(SECOND)), "{other:?}");
+    }
+}
+
 #[test]
 fn whoever_leaves_the_site_gives_the_place_back() {
     let (stays, leaves) = (phone(1), phone(2));
@@ -883,6 +909,34 @@ fn a_name_that_leaves_the_site_gives_the_place_back() {
         assert_eq!(places(&mut diary), (1, usize::from(others == 0)));
         diary.wait(2 * RECORD_SELDOM);
         assert_eq!(diary.crowd.next_due(), None);
+        diary.check();
+    }
+}
+
+/// Two calls hear that there is no line, and the phone leaves the site and comes back meanwhile. The
+/// end of the first one takes nothing from the second.
+#[test]
+fn whoever_listens_keeps_the_place_until_the_end() {
+    for by in [phone(1), over_tls(1)] {
+        let mut diary = Diary::new();
+        let [first, second] = [(); 2].map(|()| {
+            let call = diary.begin(&by, AWAY);
+            diary.hear(&call, None, false, 0);
+            diary.over(&call);
+            diary.crowd.listens(diary.now, &call.whose);
+            let entries = diary.keep_only(&[], &[]);
+            diary.write(entries);
+            call.whose
+        });
+        let places = |diary: &Diary| diary.crowd.devices.len() + diary.crowd.over_tls.single.len();
+        assert_eq!(places(&diary), 1, "{by:?}");
+        diary.crowd.has_listened(diary.now, &first);
+        assert!(diary.crowd.has_time(diary.now, &second), "{by:?}");
+        diary.wait(SENTENCE_PROTECTED);
+        assert!(!diary.crowd.has_time(diary.now, &second), "{by:?}");
+        diary.crowd.has_listened(diary.now, &second);
+        assert_eq!(diary.keep_only(&[], &[]), []);
+        assert_eq!(places(&diary), 0, "{by:?}");
         diary.check();
     }
 }
