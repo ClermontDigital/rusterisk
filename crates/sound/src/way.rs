@@ -27,8 +27,8 @@ pub enum Peer {
         /// In a call to 000, the address that the line names counts as well, because it must not
         /// stay silent only because `networks` is not complete.
         is_emergency: bool,
-        /// Never one of these, also if it is in `networks`.
-        ours: [IpAddr; 2],
+        /// The addresses of this machine. Never one of these, also if it is in `networks`.
+        ours: Arc<[IpAddr]>,
         /// Where phones are. A line can be there only if that is in `networks`.
         local: Arc<[Net]>,
     },
@@ -75,6 +75,13 @@ impl Peer {
         match self {
             Self::Desk { .. } => true,
             Self::Line { ours, .. } => may_be_named(address, ours, &[], Private::Listed),
+        }
+    }
+
+    /// This machine has other addresses now.
+    pub fn is_not_at(&mut self, addresses: &Arc<[IpAddr]>) {
+        if let Self::Line { ours, .. } = self {
+            *ours = Arc::clone(addresses);
         }
     }
 

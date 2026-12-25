@@ -164,7 +164,7 @@ pub struct Leg {
     port: u16,
     /// Our address, as this phone or line is told.
     ours: IpAddr,
-    peer: Peer,
+    pub peer: Peer,
     session: u32,
     version: u32,
     /// The last thing that we said.

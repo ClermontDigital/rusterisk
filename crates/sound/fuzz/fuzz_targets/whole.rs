@@ -33,6 +33,8 @@ use crate::common::{Speaker, Stream};
 mod common;
 
 const OFFICE: &str = "192.168.1.10";
+/// Another address of this machine.
+const SECOND: &str = "203.0.113.2";
 const PHONES: &[Peer] = &[
     Peer::Desk("192.168.1.20"),
     Peer::Desk("192.168.1.30"),
@@ -57,6 +59,7 @@ const PLACES: &[&str] = &[
     "198.51.100.7",
     // None of these is another machine.
     OFFICE,
+    SECOND,
     "0.0.0.0",
 ];
 /// Where a line usually is.
@@ -149,7 +152,7 @@ impl Peer {
 
 /// Whether no line can ever be there.
 fn is_nobody(address: IpAddr) -> bool {
-    address == ip(OFFICE)
+    [OFFICE, SECOND].map(ip).contains(&address)
         || address.is_unspecified()
         || address.is_loopback()
         || address.is_multicast()
@@ -430,6 +433,7 @@ impl World {
             came: BTreeSet::new(),
             crowd: 0,
         };
+        world.sound.machine([ip(SECOND)]);
         world.call(A, *input.choose(&[B, E, F])?, input)?;
         Ok(world)
     }
