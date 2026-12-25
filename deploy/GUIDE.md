@@ -19,7 +19,8 @@ today" there.
 
 - Every step says what to type, and then **Look:** what shows that it worked. Do not go on while a
   look shows something else.
-- Type as root, after `sudo -i`. A command that begins with `./` is typed in `/etc/rusterisk`.
+- Type as root, after `sudo -i`. A command that begins with `./` or has `docker compose` in it is
+  typed in `/etc/rusterisk`.
 - Words in capitals stand for something of your own. `pbx.example.com`, `phones.pbx.example.com`
   and addresses that begin with `192.0.2.` or `198.51.100.` are examples.
 - `deploy/` is the folder of that name in this repository. Step 4.4 fetches it to
@@ -32,7 +33,7 @@ done today. All of them:
 
 | | Where |
 |---|---|
-| A release job that publishes the images, and whose page names their digests and their commit | 4.4, 5.2, 9.1 |
+| A release job that publishes the images, and whose page names their digests and their commit | 4.4, 5.2, 7, 9.1, 9.5 |
 | Lines to a provider, calls in apps and browsers, voicemail | 1, 2, 3.3 |
 | The lines for 443 and 5061 in the compose file. Until then nothing answers on these two | 3.3, 6, 8 |
 | The front for desk phones on 5061, with its name | 3.3, 5.2, 6, 7, 9.4, 10 |
@@ -195,26 +196,39 @@ factor. The same holds for the account at your DNS provider: whoever can change 
 get certificates for them.
 
 Sign in with an SSH key, never with a password. At Google, take OS Login with a second factor, or
-keys for this machine alone with "Block project-wide SSH keys" switched on. The rule for 22 lets
-Google's range in, so the SSH button of the console works. If your own address is not fixed,
-connect that way, through Google (IAP). Become root with `sudo -i`.
+keys for this machine alone with "Block project-wide SSH keys" switched on. If your own address is
+not fixed, connect through Google (IAP), with the role "IAP-secured Tunnel User", from your own
+computer:
+
+    gcloud compute ssh MACHINE --tunnel-through-iap
+
+Nobody has tried that command with this guide yet. The SSH button of the console may come from
+another address. **If it does not get through, leave the rule as it is, and never let everyone in
+on 22,** whatever a page of Google proposes. Become root with `sudo -i`.
 
 **Look,** on the machine:
 
-    sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '
+    sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authenticationmethods) '
     grep PRETTY_NAME /etc/os-release
     findmnt --target /var/lib
     curl -s -H 'Metadata-Flavor: Google' http://169.254.169.254/computeMetadata/v1/instance/service-accounts/
 
-The first shows three lines: `passwordauthentication no`, `kbdinteractiveauthentication no`, and
-`permitrootlogin` with `no` or `without-password`. The second names the system. The third names
-`/` as the place that `/var/lib` lies on. The fourth shows nothing. If it shows a name, take the
+The first shows `passwordauthentication no`, `permitrootlogin` with `no` or `without-password`,
+and one of two pairs. With keys alone: `kbdinteractiveauthentication no` and
+`authenticationmethods any`. With OS Login and a second factor: `kbdinteractiveauthentication yes`
+and `authenticationmethods publickey,keyboard-interactive`, because Google asks for the second
+factor that way, after the key. Leave that as it is. The second names the system. The third names
+`/` as the place that `/var/lib` lies on. The fourth names no account. If it names one, take the
 service account away from the machine before you go on.
 
-If the first shows something else, open a second window and see that your key works. Then:
+With keys alone, if the first shows something else, open a second window and see that your key
+works. Then the two lines below. Never with OS Login and a second factor, or nobody gets in any
+more.
 
     printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/00-keys-only.conf
     sshd -t && systemctl reload ssh
+
+Whichever way you took, sign in once more from a second window before you close the first one.
 
 ## 4. The system on the machine
 
@@ -463,12 +477,14 @@ The same guide, with these differences:
 | 2 | The machine hangs on the battery of the router and the switch as well. The network for visitors has no way to this machine. The machine stands where only few people can get at it, because whoever takes its disk has every key and all data |
 | 3.1 | Any machine of that size with Debian 12 or newer, or Ubuntu 22.04 or newer, and one disk. What is said about a network, a tag, a service account and metadata has no meaning there |
 | 3.2, 3.4 | The names point to the public address of the office, which has to be a fixed one. The router has to lead the names back to the machine for people in the office as well |
-| 3.3 | There is no firewall of Google, and today the router forwards nothing to the machine. **Planned:** it forwards TCP 443 and UDP 3478, and only TCP 443, for the certificates, if no app is used outside the office. For desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. The router forwards nothing else to it, and above all never UDP 5060 and never TCP 22: desk phones do not come over the internet on 5060. If the office has IPv6, the router lets nothing in to this machine that way. A router or firewall of the office must never drop anything on 5061 without a word: it refuses, so that a phone knows at once that its connection is dead. **Look:** the page of the router lists the ports of this row and no other |
+| 3.3 | There is no firewall of Google, and today the router forwards nothing to the machine. **Planned:** it forwards TCP 443 and UDP 3478, and only TCP 443, for the certificates, if no app is used outside the office, or none at all then if the certificates are your own. For desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. The router forwards nothing else to it, and above all never UDP 5060 and never TCP 22: desk phones do not come over the internet on 5060. If the office has IPv6, the router lets nothing in to this machine that way. A router or firewall of the office must never drop anything on 5061 without a word: it refuses, so that a phone knows at once that its connection is dead. **Look:** the page of the router lists the ports of this row and no other |
 | 3.5 | The step about SSH counts here as well, and more: a new Debian lets people in with a password |
 | 4.7 | A machine without an ID in its firmware shows `none`, and so does one whose ID is nothing but `0` and `F`, which is printed on more than one machine of its kind. Then nothing notices data that has come from another machine, and after a restore a person runs `restored` by hand: [part 11](#11-data-that-comes-back) |
 | 5.2 | `RUSTERISK_PLACE` is `office`. `RUSTERISK_LOCAL_NETS` names the networks that desk phones are on, such as `192.168.20.0/24`. If it stays empty, every private network counts as one. A phone in a network that is not named gets no answer. |
 
 ## 7. The first start
+
+**Planned:** the images. Until the release job is there, this part cannot be done.
 
 One service at a time, in this order, each under the lock of the scripts. Nobody starts a service
 without `--no-deps`, its name and that lock.
@@ -481,8 +497,9 @@ without `--no-deps`, its name and that lock.
 
     docker compose ps
 
-The line of each service that was started says `(healthy)`. `RUSTERISK_START_EMPTY` stays empty:
-a first start does not need it.
+The line of each service that was started says `(healthy)`. If one does not get there:
+`docker compose logs engine`, or `server`. `RUSTERISK_START_EMPTY` stays empty: a first start does
+not need it.
 
 **Planned:** `web` is started in the same way once its certificate is there, and `phones` once
 its name is in `.env` as well.
@@ -516,14 +533,16 @@ will be.
       printf 'Authorization: Bearer %s\n' "$(cat /var/lib/rusterisk/server/admin-token)" |
         curl --resolve pbx.example.com:443:127.0.0.1 -H @- https://pbx.example.com/api/v1/status
 
-  **Look:** the answer has `"engine":"connected"`.
+  **Look:** the answer has `"engine":"connected"`. If `curl` says something about the certificate,
+  stop. Never add `-k`.
 - **The first account.** The pages show the setup page while there is no account. It asks for a
   code that only the machine has: `cat /var/lib/rusterisk/server/setup-code`. **Look:** you are
   signed in, and that file is gone.
 - **Two phones.** Add two extensions with a desk phone each, and let them call each other.
   **Look:** they hear each other, both ways.
 - **Mail.** Give an extension your own mail address on the pages, and send it a test mail there.
-  **Look:** it arrives. No look before this one shows whether mail works.
+  Then once with the address for the warnings. **Look:** both arrive. No look before this one
+  shows whether mail works.
 - **The watch from outside,** because everything of ours that warns runs on the machine that it
   warns about. A check at Google for HTTPS on `/healthz` of the name of the pages. It looks for
   `ok` and not at the certificate, and tells two people after 5 minutes without it: you, and
@@ -599,12 +618,13 @@ Fill the file as in 5.3. The server reads its keys only at its start:
 
 If its line in `.env` is new or changed as well, the container is made anew in its place:
 
-    flock /etc/rusterisk docker compose up -d --no-deps server
+    flock /etc/rusterisk docker compose up -d --no-deps -t 30 server
 
 **Look:** `docker compose ps server` says `(healthy)`, and `calls` ends with 0. Not during a trial.
 
-**A key that is no longer used is emptied,** and not only its line in `.env`:
-`: > /etc/rusterisk/smtp-password`.
+**A key that is no longer used:** empty its line in `.env`, empty the file as well
+(`: > /etc/rusterisk/smtp-password`), and make the server anew as above. In that order: a line
+that names an empty file stops all mail, warnings as well.
 
 **Planned:** when `phones` is no longer used, its name goes out of `.env`, and the server is made
 anew once, in the same way.
@@ -616,7 +636,8 @@ anew once, in the same way.
 
        apt-get update && apt list --upgradable 2> /dev/null | grep -E 'docker|containerd'
 
-   One that repairs security is installed within a week, when no call is up:
+   One that repairs security is installed within a week, when no call is up, not within an hour
+   after a call to 000, and not during a trial:
 
        apt-mark unhold docker-ce docker-ce-cli containerd.io docker-compose-plugin
        apt-get install docker-ce docker-ce-cli containerd.io docker-compose-plugin
@@ -624,19 +645,27 @@ anew once, in the same way.
 
    **Look:** the looks of 4.3 and 4.5 again, `docker compose ps` says `(healthy)` for every
    service, and `calls` ends with 0. If it ends with 1: the row "Docker was stopped" in part 10.
-3. **The kernel.** If `/var/run/reboot-required` is there, restart the machine when no call is up:
-   `calls` names the calls that are up. **Look:** `docker compose ps` afterwards, as in part 7.
-4. **Who can get in.** The list of 3.5, and the rules of 3.3. **Look:** both are as you left
-   them, and nobody is on the list who has left.
-5. **Planned:** a restore, tried on a new machine.
+3. **The kernel.** If `/var/run/reboot-required` is there, restart the machine at such a time as
+   well: `calls` says whether a call is up. **Look:** `docker compose ps` afterwards, as in part 7.
+4. **Rusterisk itself.** **Planned:** the page of this repository sends you a mail about each
+   release, and its notes say what it repairs. One that repairs security is installed within a
+   week, as 9.2 and 9.3 say. If its notes name a file of `deploy/`, take that commit as in 4.4,
+   install that one file as in 4.6, 4.7 or 5.1, never `.env`, and make anew the service that the
+   notes name. Until there are releases, nothing tells you of a repair.
+5. **Who can get in.** The list of 3.5, and the rules of 3.3. In an office, that is
+   `~/.ssh/authorized_keys` of each user of the machine, and what the router forwards. **Look:**
+   both are as you left them, and nobody is on the list who has left.
+6. **Planned:** a restore, tried on a new machine.
 
 ### 9.6 When a person leaves
 
 On the same day: their account in the project at Google, their SSH key, their account in
-Rusterisk, and their account at the DNS provider. A key of 5.3 that they knew gets a new value
+Rusterisk, and their account at the DNS provider. Also their desk phone and their apps, and their
+address wherever warnings go: `RUSTERISK_WARNING_MAIL`, Docker's mails, the watch from outside.
+Whoever was on the list of 3.5 could read all four keys of 5.3, so each of them gets a new value
 where it was made, and then here (9.4).
 
-**Look:** none of the four names them any more.
+**Look:** none of these names them any more.
 
 ## 10. When something is wrong
 
@@ -651,32 +680,36 @@ looked for names, numbers and addresses in it.
 | The same in `./back-server` | The same command again |
 | The same in `./replace` | The same command again, or the one that it printed for going back. At once: there may be no engine |
 | `docker compose ps` shows no engine | `./replace engine IMAGE`, with the image that `ENGINE_IMAGE` names in `.env`. It says that nothing of the engine runs, so its question takes a `yes` at once. Until then no phone of this system can call 000. The same for a front that is missing |
+| `docker compose ps` shows no server, and none of the rows above is yours | `flock /etc/rusterisk docker compose up -d --no-deps server`. If it comes again, or says `(unhealthy)`: `docker compose logs server`. Calls go on meanwhile |
 | Docker was stopped, or updated | Run `calls`. 0 or 9: nothing. 1, and nobody is on a call: `flock /etc/rusterisk docker compose up -d --no-deps --force-recreate engine` |
 | The pages say `update_on_trial` | A trial is on: 9.2 |
 | The pages say `data_waits` | [Part 11](#11-data-that-comes-back). The log of the server and a mail say why |
 | The status says `other_database` | The server has another database than the one that the engine knows. Put the right one back from a backup, as part 11 says. Only the server stops for that, so no call ends. Without a backup, see below |
-| All phones of one office are gone at once | Its public address has changed: "About 5061" in 3.3 |
+| All phones of one office are gone at once | Its public address has changed. Put the new one into the rule for 5061, or open it to everyone: "About 5061" in 3.3 |
 | Many strangers on 5061 | Restrict its rule to the offices, as "About 5061" says |
+| A desk phone, a mobile phone with the app or a computer was stolen | Remove it on the pages at once. During a trial, end the trial first. If your SSH key was on it: 3.5 |
 
 **Without a backup for `other_database`.** Every phone that only the engine knew is gone after
 this, and has to be added again with a new password. Write `RUSTERISK_START_EMPTY=yes` into
-`.env`, and make the server anew. Then empty that line, and make it anew a second time, because
-the setting must not stay:
+`.env`, and make the server anew. Wait until `calls` ends with 0. Then empty that line, and make
+it anew a second time, because the setting must not stay:
 
-    flock /etc/rusterisk docker compose up -d --no-deps server
+    flock /etc/rusterisk docker compose up -d --no-deps -t 30 server
 
 **Look:** `grep -c '^RUSTERISK_START_EMPTY=$' /etc/rusterisk/.env` says 1, and `calls` ends with
 0.
 
-**After a break-in,** make new whatever the part that somebody was in could read. **Planned:** how
-a certificate is made new.
+**After a break-in,** first put in a release without that fault, with `./update-server` or
+`./replace`: what is made new while somebody can still get in is read again. Then make new
+whatever that part could read. **Planned:** how a certificate is made new.
 
 | Somebody was in | New |
 |---|---|
+| `engine` | A new name and password for every desk phone. **Planned:** the passwords of the lines, at the provider |
 | `web` | The key and the certificate of the pages |
 | `phones` | The key and the certificate of its name, and a new name and password for every desk phone |
-| `server` | All four keys of 5.3, every account with `reset-account`, and every phone |
-| The machine | A new machine by this guide, with the data of a snapshot from before, and then all of the rows above |
+| `server` | All four keys of 5.3. Then `restored`, as in part 11, which takes every app, session, link and code and the password of every account. Then a new name and password for every desk phone |
+| The machine | A new machine with the data of a snapshot from before, as part 11 says, and then all of the rows above, and every SSH key that was on it. Switch the old one off, and keep its disk until somebody has looked at it |
 
 **Planned: a desk phone that does not connect.** `docker compose logs --since 10m phones` has one
 line for each connection, and its last word says how it ended. Do not try from the machine itself:
@@ -691,6 +724,7 @@ nothing that comes from there is passed on.
 | `too_slow` | The handshake took too long, or the phone did not take what was sent | The line of that office |
 | `too_many`, `pushed_out` | More connections than there are places | Visitors off the address of the office: part 2 |
 | `engine_away` | The engine did not take the connection | `docker compose ps` |
+| `closed`, `silent` | It ended as connections end, or nothing passed for too long | Nothing |
 | `fault` | Something of ours is wrong | Send that line to whoever maintains the system |
 
 ## 11. Data that comes back
@@ -699,10 +733,12 @@ An older copy of the data brings back what was removed since: phones, accounts, 
 pages stay shut until a person on the machine has said which of them are gone. Desk phones, lines
 and 000 work at once.
 
-1. **Always a new machine from the snapshot,** with the reserved address moved to it. Never put
-   the disk of a snapshot into the old machine. **Look:** `cat /run/rusterisk/machine` on the new
-   machine says another ID than on the old one, and the pages say `data_waits`. If the ID is the
-   same, nothing has noticed the copy: step 2 counts for you as well.
+1. **Always a new machine from the snapshot,** made with the whole table of 3.1: its network, its
+   tag, no service account. Stop the old one first, and move the reserved address. Never put the
+   disk of a snapshot into the old machine. Once the new one is right, delete the old one with
+   its disk. **Look:** all looks of 3.1 and 3.5, `cat /run/rusterisk/machine` on the new machine
+   says another ID than on the old one, and the pages say `data_waits`. If the ID is the same,
+   nothing has noticed the copy: step 2 counts for you as well.
 2. **Whoever puts back the database or the folder `server` by hand,** also on the same machine,
    types `rm /var/lib/rusterisk/server/machine` first, before any server starts or is updated.
 3. **On the same day,** once `calls` has ended with 0 or 9:
@@ -711,7 +747,13 @@ and 000 work at once.
 
    It shows all desk phones and all mail addresses, asks which are gone, and goes on after a
    `yes`. Then it prints a setup code for that account. Every other account gets one with
-   `rusterisk-server reset-account NAME`, and every app is paired again.
+   `docker compose exec server rusterisk-server reset-account NAME`, and every app is paired
+   again.
+4. **Still on the same day, the rest of that disk.** It has the SSH keys, the keys of 5.3, the
+   images in `.env`, Docker and the system of that day as well. Take out the SSH keys of everybody
+   who has left, fill in again each key that has changed since (9.4), bring back the images that
+   ran last (9.2, 9.3), and go through 9.5. The same counts in an office, where a backup is put
+   onto a new machine.
 
 **Look:** the pages open, and `calls` ends with 0.
 
