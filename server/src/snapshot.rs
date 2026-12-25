@@ -122,7 +122,7 @@ mod tests {
             let copied = Db::open(&copy).await.unwrap();
             assert_eq!(copied.damage().await.unwrap(), None);
             assert_eq!(copied.name().await.unwrap(), db.name().await.unwrap());
-            let entries = async |db: &Db| db.audit(None, 100).await.unwrap().0.len();
+            let entries = async |db: &Db| db.audit(None, None, 100).await.unwrap().0.len();
             assert_eq!(entries(&copied).await, entries(&db).await);
             copied.close().await;
         }

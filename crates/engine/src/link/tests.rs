@@ -6,7 +6,7 @@ use std::{
 
 use link::{EmergencyRoute, Entry, LineStatus, Office, Renumbered, Store};
 use tempfile::TempDir;
-use types::{DeviceId, Lane, TrunkId, limits};
+use types::{DeviceId, Lane, TrunkId, Where, limits};
 
 use super::*;
 use crate::{
@@ -816,7 +816,7 @@ fn the_status_says_which_desk_phones_are_in_no_office() {
     let disk = disk::Report::default();
     let warnings = |site: &Site, address: &str| {
         let phones = [PhoneStatus {
-            address: address.parse().unwrap(),
+            address: Where::Direct(address.parse().unwrap()),
             ..signed_in(device.clone())
         }];
         let facts = Facts {
@@ -873,7 +873,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let phones: Vec<_> = devices
         .enumerate()
         .map(|(n, device)| PhoneStatus {
-            address: anywhere,
+            address: Where::Direct(anywhere),
             also_at: (n < limits::SECOND_PLACES_TOLD).then_some(anywhere),
             since: "2026-12-25T01:02:03.123456789Z".parse().unwrap(),
             model: types::PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),

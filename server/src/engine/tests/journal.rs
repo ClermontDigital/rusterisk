@@ -1,6 +1,6 @@
 //! Either side can stop at any moment, and still each entry is saved once.
 
-use ::types::{Caller as Phone, Cause, Dialled, RecordId, WayIn};
+use ::types::{Caller as Phone, Cause, Dialled, RecordId, WayIn, Where};
 use link::{Entry, Store};
 use sqlx::{Connection as _, Row, sqlite::SqliteRow};
 use tokio::time::sleep;
@@ -24,13 +24,14 @@ fn emergency_call() -> Entry {
     Entry::Emergency {
         record: RecordId::parse(&"b".repeat(32)).unwrap(),
         by: Phone::Stranger(WayIn::LocalNetwork),
-        address: [192, 0, 2, 7].into(),
+        address: Where::Direct([192, 0, 2, 7].into()),
         dialled: Dialled::parse("000").unwrap(),
         office: None,
         tried: None,
         connected: false,
         more: 0,
         more_tried: 0,
+        more_connected: 0,
         waited: 0,
     }
 }
@@ -111,7 +112,7 @@ async fn nothing_is_lost_or_saved_twice_wherever_one_side_stops() {
     for store in ["calls", "emergency", "lines"] {
         assert_eq!(setup.saved(store).await, all(1..=120), "{store}");
     }
-    let (audit, _) = setup.db.audit(None, 1_000).await.unwrap();
+    let (audit, _) = setup.db.audit(None, None, 1_000).await.unwrap();
     let calls = audit.iter().filter(|e| e.action == "emergency_call_failed");
     assert_eq!(calls.count(), 120);
 }
@@ -130,7 +131,7 @@ async fn what_was_saved_comes_again_if_the_engine_has_not_heard_it() {
     setup.fake.writes(Store::Emergency, emergency_call());
     setup.until_confirmed().await;
     assert_eq!(setup.saved("emergency").await, all(1..=2));
-    assert_eq!(setup.db.audit(None, 1_000).await.unwrap().0.len(), 3);
+    assert_eq!(setup.db.audit(None, None, 1_000).await.unwrap().0.len(), 3);
 }
 
 /// It has a journal of its own for as long as its disk is broken.
