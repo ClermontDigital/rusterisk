@@ -304,10 +304,10 @@ pub struct PhoneStatus {
     pub address: IpAddr,
     /// For desk phones only: the other address, once the phone has come back twice within
     /// `limits::SECOND_PLACE_WITHIN` to one that it had left, with the `Call-ID` that it had there
-    /// and with another one in between at the other address. It stays until
-    /// `limits::SECOND_PLACE_TOLD_FOR` has passed without that or the phone has a new password. A
-    /// call from an address where it has not signed in counts like a sign-in with another
-    /// `Call-ID`. An engine that does not count this says nothing.
+    /// and with another one in between at the other address. The same `Call-ID` counts as another
+    /// one if its `CSeq` does not go up, and so does a call from an address where the phone has not
+    /// signed in. It stays until `limits::SECOND_PLACE_TOLD_FOR` has passed without that or the
+    /// phone has a new password. An engine that does not count this says nothing.
     ///
     /// At most `limits::SECOND_PLACES_TOLD` phones have one, and the others have no word about it,
     /// or the longest status would not fit into a message.
