@@ -224,6 +224,20 @@ fn warnings(settings: &Settings) -> impl Iterator<Item = Box<str>> {
         .chain(IS_FOR_TESTS.map(Box::from))
 }
 
+/// Whether whoever calls for help in vain hears what to do. As long as there is no recording, an
+/// engine that is built for tests can play notes in its place.
+fn has_sentence(settings: &Settings) -> bool {
+    if ::sound::HAS_SENTENCE || !settings.wants_notes {
+        return ::sound::HAS_SENTENCE;
+    }
+    if types::HAS_FAULTS {
+        warn!("whoever calls for help in vain hears notes in place of a sentence");
+    } else {
+        warn!("notes in place of a sentence need an engine that is built for tests");
+    }
+    types::HAS_FAULTS
+}
+
 fn new_runtime() -> Result<Runtime, StartError> {
     let mut builder = runtime::Builder::new_current_thread();
     builder.enable_all().build().map_err(StartError::System)
@@ -460,7 +474,8 @@ impl Engine<Exchange, Sip, Sound> {
                 settings.calls.clone(),
                 Arc::clone(&site),
                 Box::new(random()?),
-            ),
+            )
+            .with_sentence(has_sentence(settings)),
             signalling: Sip::new(sip_settings, site, Box::new(random()?)),
             bridge: Sound::new(sound_settings, Box::new(random()?)),
             socket,

@@ -39,13 +39,15 @@ const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
 const DATA: &str = "RUSTERISK_TEST_DATA";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
-const FOR_TESTS: [&str; 6] = [
+const SENTENCE: &str = "RUSTERISK_TEST_SENTENCE";
+const FOR_TESTS: [&str; 7] = [
     PHONE_PORT,
     SOUND_PORTS,
     SOCKET,
     DATA,
     RING_SECONDS,
     MAX_CALL_SECONDS,
+    SENTENCE,
 ];
 
 /// Where the server connects. The folder belongs to the engine, and the server can only read it.
@@ -164,6 +166,9 @@ pub struct Settings {
     pub socket: PathBuf,
     pub data: PathBuf,
     pub calls: calls::Settings,
+    /// Whether whoever calls for help in vain hears notes, as long as there is no recording of the
+    /// sentence. For trying real phones, see `has_sentence` in `main.rs`.
+    pub wants_notes: bool,
     /// Which of the settings are set that only tests need.
     pub for_tests: Vec<&'static str>,
 }
@@ -201,6 +206,7 @@ impl Settings {
             socket: SERVER_SOCKET.into(),
             data: DATA_FOLDER.into(),
             calls: calls::Settings::default(),
+            wants_notes: false,
             for_tests: Vec::new(),
         };
         if let Some(value) = get(ADDRESS)? {
@@ -250,6 +256,12 @@ impl Settings {
         }
         if let Some(value) = get(MAX_CALL_SECONDS)? {
             settings.calls.longest_call = seconds(MAX_CALL_SECONDS, &value)?;
+        }
+        if let Some(value) = get(SENTENCE)? {
+            if value != "notes" {
+                return Err(wrong(SENTENCE, "has to be notes"));
+            }
+            settings.wants_notes = true;
         }
         for name in FOR_TESTS {
             settings.for_tests.extend(get(name)?.map(|_| name));
@@ -550,6 +562,7 @@ mod tests {
             (DATA, "/tmp/data"),
             (RING_SECONDS, "3"),
             (MAX_CALL_SECONDS, "15"),
+            (SENTENCE, "notes"),
         ]);
         let expected = Settings {
             site_file: Some("/site.json".into()),
@@ -569,6 +582,7 @@ mod tests {
                 ring: Some(Duration::from_secs(3)),
                 longest_call: Duration::from_secs(15),
             },
+            wants_notes: true,
             for_tests: FOR_TESTS.into(),
         };
         assert_eq!(changed, Ok(expected));
@@ -715,6 +729,7 @@ mod tests {
             DATA,
             RING_SECONDS,
             MAX_CALL_SECONDS,
+            SENTENCE,
         ];
         assert_eq!(settings(&names.map(|name| (name, ""))), settings(&[]));
     }
@@ -750,6 +765,7 @@ mod tests {
             (RING_SECONDS, "-1"),
             (RING_SECONDS, "2.5"),
             (MAX_CALL_SECONDS, "an hour"),
+            (SENTENCE, "yes"),
         ] {
             let error = settings(&[(name, value)]).unwrap_err();
             assert!(error.starts_with(&format!("{name}: has to ")), "{error}");
