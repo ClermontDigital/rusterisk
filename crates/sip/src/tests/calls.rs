@@ -482,9 +482,6 @@ fn a_phone_that_says_nothing() {
     world.no_event();
 }
 
-/// When a call goes out again to a phone that has said only 100, counted from that reply.
-const TRYING: [f64; 4] = [1.0, 3.0, 7.0, 11.0];
-
 #[test]
 fn a_phone_that_has_said_only_100_is_called_again() {
     // Some say it again each time. That does not begin the count anew.

@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use types::{GivenName, OfferId, Rejection, Side, TrunkId, WayIn, limits};
 
-use super::*;
+use super::{registering::with_a_trunk, *};
 use crate::{
     leg::{Leg, Party},
     lines::Reach,
@@ -456,15 +456,15 @@ fn only_a_call_for_help_with_a_good_signature_is_counted() {
 #[test]
 fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
     use types::Caller::{Stranger, Trunk};
-    let at = "192.168.1.77:5060";
+    let phone = "192.168.1.77:5060";
     let given = GivenName::new(DeviceId::parse(ANNA).unwrap());
-    for (peer, has_limit) in [
-        (Stranger(WayIn::LocalNetwork), true),
-        (Stranger(WayIn::Tls(given)), true),
+    for (peer, at, has_limit) in [
+        (Stranger(WayIn::LocalNetwork), phone, true),
+        (Stranger(WayIn::Tls(given)), phone, true),
         // A provider sends what all of its calls need.
-        (Trunk(TrunkId(1)), false),
+        (Trunk(TrunkId(1)), "1/192.168.1.77:5060", false),
     ] {
-        let mut world = World::new();
+        let mut world = World::with(with_a_trunk("192.168.1.77"));
         let phone = Caller {
             phone: Phone::anna(),
             invite: String::new(),
@@ -478,6 +478,7 @@ fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
             };
             let mut leg = world.sip.legs.take(id).unwrap();
             leg.peer = peer.clone();
+            leg.path = path(at);
             world.sip.legs.put(world.now, leg);
             answer(&mut world, id);
             let ok = world.got_one(at, "200");

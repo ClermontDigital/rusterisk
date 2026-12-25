@@ -619,6 +619,8 @@ impl Caller {
 const OFTEN: [f64; 10] = [0.5, 1.5, 3.5, 7.5, 11.5, 15.5, 19.5, 23.5, 27.5, 31.5];
 /// The same for a call to a phone.
 const SELDOM: [f64; 6] = [0.5, 1.5, 3.5, 7.5, 15.5, 31.5];
+/// When a call goes out again to somebody who has said only 100, counted from that reply.
+const TRYING: [f64; 4] = [1.0, 3.0, 7.0, 11.0];
 
 fn each(times: &[f64], what: &str) -> Vec<(f64, String)> {
     times.iter().map(|time| (*time, what.to_owned())).collect()
