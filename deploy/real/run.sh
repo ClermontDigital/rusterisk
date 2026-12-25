@@ -1930,6 +1930,9 @@ if [ "$part" = compose ]; then
     "[\"10001:10001\",$every,$((512 * mb)),$((512 * mb)),1024,1000000000,256,500,\"unless-stopped\",\"rusterisk_server\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\",\"mode=non-blocking\"],[\"core 0 0\"],[\"/certificates-state /var/lib/rusterisk/certificates-state read\",\"/data /var/lib/rusterisk/server written\",\"/problem/phones rusterisk_problem-phones read\",\"/problem/web rusterisk_problem-web read\",\"/run/engine rusterisk_run read\",\"/run/rusterisk /run/rusterisk read\",\"/run/web rusterisk_web written\",\"/trial /var/lib/rusterisk/trial read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
   want 'no port of the machine leads to a front' \
     "$(docker ps --format '{{.Ports}}' --filter label=com.docker.compose.project=rusterisk | tr -d '\n')" ''
+  want 'each bridge has the network that the file names' \
+    "$(for n in phones web server; do docker network inspect "rusterisk_$n" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'; done | tr '\n' ' ')" \
+    '198.18.0.0/28 198.18.0.16/28 198.18.0.32/28 '
 
   section 'A folder that is missing'
   docker compose rm -sf server > /dev/null 2>&1
