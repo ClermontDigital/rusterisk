@@ -277,14 +277,22 @@ impl Sip {
                 return;
             }
         };
+        let is_only_for_calls = self.gate.is_only_for_calls(path);
         match message::parse(message, path.remote()) {
             Ok(Parsed::Request(request)) => {
                 let path = path.for_replies(&request.echo);
+                if is_only_for_calls && self.leg_of(path, &request).is_none() {
+                    debug!(
+                        ?path,
+                        "a request on a line that is gone, and for no call of it"
+                    );
+                    return;
+                }
                 self.request(now, path, &request, out);
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                if !self.cannot_read(now, path, why, bytes, out) {
+                if !self.cannot_read(now, path, why, bytes, out) && !is_only_for_calls {
                     let draft = echo.reply(code, &self.auth.tag(&echo));
                     reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
                 }
@@ -541,10 +549,12 @@ impl Sip {
     }
 
     /// A device that is in no site any more can go on with a call for help, and has to keep to the
-    /// limits like any other. That ends with its last leg.
+    /// limits like any other. That ends with its last leg. So does what a line that is gone has left
+    /// to its calls for help.
     fn forget_removed(&mut self) {
         let has_leg = |device: &_| self.legs.iter().any(|leg| leg.device() == Some(device));
         self.auth.forget_removed(has_leg);
+        self.gate.forget(|leg| self.legs.has(leg));
     }
 
     /// While this is on, new ordinary calls get 503 before anything is kept of them.
@@ -827,7 +837,7 @@ impl Sip {
     /// all of them are in the networks of the line, and speak to its port.
     fn is_from_other_end(&self, leg: &Leg, path: Path) -> bool {
         if let Caller::Trunk(line) = leg.peer {
-            return self.gate.is_line(line, path);
+            return self.gate.is_line(line, leg.id, path);
         }
         let is_here = |place: Path| place.sender() == path.sender();
         let home = leg.device().and_then(|it| self.registrar.find(it));
@@ -1345,6 +1355,9 @@ impl Sip {
             self.cannot_call(now, trunk, "the message would be too long");
             out.events.push(unavailable(id));
             return;
+        }
+        if id.lane == Lane::Emergency {
+            self.gate.keep(id, line);
         }
         self.begin_call(now, us, call, out);
     }
