@@ -11,7 +11,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use types::{
     Caller, Cause, DeviceId, Gone, Lane, LegId, Presence, Random, RecordId, Refusal, Rejection,
-    Sdp, Shown, SignalEvent, limits,
+    Sdp, Shown, SignalEvent, WayIn, limits,
 };
 
 use crate::{
@@ -277,6 +277,13 @@ impl Leg {
 
     pub fn is_open(&self) -> bool {
         !matches!(self.state, State::Ended { .. })
+    }
+
+    /// Whether this is a call for help that is connected. As long as nobody hangs up, only the
+    /// exchange ends it: what one end does not reply, or does not know any more, says nothing about
+    /// whether they still hear each other.
+    fn is_help_under_way(&self) -> bool {
+        self.id.lane == Lane::Emergency && self.is_connected()
     }
 
     /// Whether it was answered, and neither side has hung up.
@@ -775,8 +782,15 @@ impl Leg {
     ///
     /// The price is on purpose: a phone that was switched off for a moment, and that names its
     /// registrations as before, keeps its dead call until the longest time for a call is over.
+    ///
+    /// Of somebody without a sign-in nobody can see whether they have begun anew, so there 481 is
+    /// enough. It ends no call by itself.
     fn is_forgotten(&self, code: u16) -> bool {
-        code == 481 && self.has_begun_anew && self.was_away
+        let has_begun_anew = match &self.peer {
+            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => true,
+            Caller::Device(_) | Caller::Trunk(_) => self.has_begun_anew && self.was_away,
+        };
+        code == 481 && has_begun_anew
     }
 
     /// What it means that the phone has not replied to our question.
@@ -920,12 +934,10 @@ impl Leg {
             Invite::Received(invite) => {
                 let was_accepted = invite.is_accepted();
                 let is_over = invite.step(cx.now, self.path, cx.out) == Step::GiveUp;
-                // The phone never said that it knows of the answer. If it has hung up all the same,
-                // there is nothing more to say.
+                // If the phone has hung up all the same, there is nothing more to say.
                 let has_hung_up = self.state == State::Ended { owes_bye: false };
                 if is_over && was_accepted && !has_hung_up {
-                    self.gone(Gone::Lost, cx);
-                    self.hang_up(cx);
+                    self.never_confirmed(cx);
                 }
             }
             Invite::Sent(invite) => {
@@ -948,6 +960,16 @@ impl Leg {
         if is_silent {
             let phone = self.without_reply(outside);
             self.asked(phone, cx);
+        }
+    }
+
+    /// The phone never said that it knows of the answer.
+    fn never_confirmed(&mut self, cx: &mut Context<'_>) {
+        if !self.is_help_under_way() {
+            self.gone(Gone::Lost, cx);
+            self.hang_up(cx);
+        } else if let Some(id) = self.rounds.wants_answer() {
+            self.rejected(id, Rejection::NoReply, cx);
         }
     }
 

@@ -10,7 +10,7 @@ use std::{
 };
 
 use link::Trunk;
-use types::{Net, TrunkId, limits};
+use types::{LegId, Net, TrunkId, limits};
 
 use crate::{Path, lines};
 
@@ -20,6 +20,9 @@ pub struct Gate {
     /// The networks of those trunks that do not name an office.
     trunks: Vec<Net>,
     doors: Vec<Door>,
+    /// Those that the calls for help on lines have begun with. A line can go from the site while
+    /// such a call is up.
+    kept: BTreeMap<LegId, Door>,
     /// How many packets each sender has sent to where it may not send any.
     strangers: BTreeMap<IpAddr, u32>,
 }
@@ -67,6 +70,7 @@ impl Gate {
             local,
             trunks: Vec::new(),
             doors: Vec::new(),
+            kept: BTreeMap::new(),
             strangers: BTreeMap::new(),
         }
     }
@@ -79,13 +83,35 @@ impl Gate {
         self.doors = lines.iter().filter_map(Door::new).collect();
     }
 
-    /// Whether the other end of this line can be there.
-    pub fn is_line(&self, line: TrunkId, path: Path) -> bool {
+    /// A call for help begins on this line. For as long as its leg is there, it is let in as now,
+    /// whatever becomes of the line.
+    pub fn keep(&mut self, leg: LegId, line: &Trunk) {
+        self.kept.extend(Door::new(line).map(|door| (leg, door)));
+    }
+
+    /// Closes what was kept for legs that are not there any more.
+    pub fn forget(&mut self, is_there: impl Fn(LegId) -> bool) {
+        self.kept.retain(|leg, _| is_there(*leg));
+    }
+
+    /// Whether the other end of this leg on this line can be there.
+    pub fn is_line(&self, line: TrunkId, leg: LegId, path: Path) -> bool {
         let Path::Udp { socket, remote } = path else {
             return false;
         };
-        let mut doors = self.doors.iter().filter(|door| door.line == line);
+        let doors = self.doors.iter().filter(|door| door.line == line);
+        let mut doors = doors.chain(self.kept.get(&leg));
         doors.any(|door| door.lets_in(socket, remote.ip()))
+    }
+
+    /// Whether no line of the site lets anybody in from there, so that only a call that is still up
+    /// can.
+    pub fn is_only_for_calls(&self, path: Path) -> bool {
+        let Path::Udp { socket, remote } = path else {
+            return false;
+        };
+        let is_open = |door: &Door| door.lets_in(socket, remote.ip());
+        path.is_of_a_line() && !self.doors.iter().any(is_open)
     }
 
     /// Whether a desk phone can be there.
@@ -108,7 +134,10 @@ impl Gate {
         };
         let address = remote.ip();
         let may_send = match path.is_of_a_line() {
-            true => self.doors.iter().any(|door| door.lets_in(socket, address)),
+            true => {
+                let mut doors = self.doors.iter().chain(self.kept.values());
+                doors.any(|door| door.lets_in(socket, address))
+            }
             false => self.is_local(address),
         };
         if !may_send {
@@ -183,6 +212,8 @@ fn size(net: &Net) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use types::{Lane, Maker};
+
     use super::*;
 
     fn gate() -> Gate {
@@ -254,18 +285,22 @@ mod tests {
             (3, at(3, second), false),
             (1, Path::App { connection: 1 }, false),
         ] {
-            assert_eq!(gate.is_line(TrunkId(id), path), is_there, "{id} {path:?}");
+            assert_eq!(
+                gate.is_line(TrunkId(id), leg(1), path),
+                is_there,
+                "{id} {path:?}"
+            );
         }
 
         // Another one has the port of the first, and the second is gone.
         gate.set_lines(&[line(3, 5062, &["192.168.1.12"])]);
         assert!(gate.check(at(1, second), b"BYE").is_ok());
-        assert!(gate.is_line(TrunkId(3), at(1, second)));
+        assert!(gate.is_line(TrunkId(3), leg(1), at(1, second)));
         for path in [at(1, first), at(3, second)] {
             assert_eq!(gate.check(path, b"BYE"), Err(Dropped::Stranger));
         }
         for path in [at(1, first), at(1, second)] {
-            assert!(!gate.is_line(TrunkId(1), path));
+            assert!(!gate.is_line(TrunkId(1), leg(1), path));
         }
     }
 
@@ -319,6 +354,44 @@ mod tests {
             networks: nets(networks),
             ..link::sample::small().trunks.remove(0)
         }
+    }
+
+    fn leg(n: u64) -> LegId {
+        let (maker, lane) = (Maker::Exchange, Lane::Emergency);
+        LegId { maker, lane, n }
+    }
+
+    #[test]
+    fn a_call_for_help_keeps_the_door_of_its_line() {
+        let mut gate = gate();
+        let at = |socket: u16, remote: &str| {
+            let remote = remote.parse().unwrap();
+            Path::Udp { socket, remote }
+        };
+        let line = || line(1, 5062, &["203.0.113.0/28"]);
+        let (provider, other) = (at(1, "203.0.113.9:5060"), at(1, "198.51.100.1:5060"));
+        gate.set_lines(&[line()]);
+        gate.keep(leg(1), &line());
+        assert!(!gate.is_only_for_calls(provider));
+        gate.set_lines(&[]);
+        assert!(gate.check(provider, b"BYE").is_ok());
+        assert!(gate.is_only_for_calls(provider));
+        // For this call only, from there only, and on this port only.
+        for (line, leg, path, is_there) in [
+            (1, leg(1), provider, true),
+            (1, leg(2), provider, false),
+            (1, leg(1), other, false),
+            (1, leg(1), at(2, "203.0.113.9:5060"), false),
+        ] {
+            assert_eq!(gate.is_line(TrunkId(line), leg, path), is_there);
+        }
+        assert_eq!(gate.check(other, b"BYE"), Err(Dropped::Stranger));
+        gate.forget(|it| it == leg(1));
+        assert!(gate.check(provider, b"BYE").is_ok());
+        gate.forget(|_| false);
+        assert_eq!(gate.check(provider, b"BYE"), Err(Dropped::Stranger));
+        // Phones are not on the port of a line.
+        assert!(!gate.is_only_for_calls(at(0, "192.168.1.5:5060")));
     }
 
     /// Whether a phone without a sign-in can be at each of these.
