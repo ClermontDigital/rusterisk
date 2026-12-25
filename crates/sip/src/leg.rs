@@ -80,7 +80,7 @@ enum Cancel {
 pub struct Leg {
     pub id: LegId,
     /// The name of the whole call. A trunk is never told of it, so there it is missing.
-    record: Option<RecordId>,
+    pub record: Option<RecordId>,
     /// Who is at the other end.
     pub peer: Caller,
     /// Where our requests go.
