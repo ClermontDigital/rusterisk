@@ -163,6 +163,15 @@ impl Sound {
             }),
             SoundOrder::Join { a, b } => self.join(a, b, out),
             SoundOrder::Close { leg } => self.close(now, leg, out),
+            // This comes for each line of each call for help. The exchange says it once for a call.
+            SoundOrder::Open {
+                leg,
+                kind: SoundKind::Trunk { .. },
+                ..
+            } if !self.legs.contains_key(&leg) => {
+                tracing::debug!(?leg, "lines have no sound yet");
+                out.events.push(SoundEvent::Failed { leg });
+            }
             SoundOrder::Open { leg, .. } => self.refuse(leg, "only desk phones work yet", out),
             // So that a test can see what a panic does. A release does not have it.
             #[cfg(any(test, feature = "faults"))]
