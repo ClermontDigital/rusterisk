@@ -142,7 +142,7 @@ impl From<&LineStatus> for NowView {
             held_back: now.held_back,
             why_failed: now.why_failed.as_ref().map(|why| why.to_string()),
             unlisted: now.unlisted.iter().map(IpAddr::to_string).collect(),
-            unknown: now.unknown.iter().map(Dialled::to_string).collect(),
+            unknown: now.unknown.iter().map(|it| it.as_str().into()).collect(),
         }
     }
 }
