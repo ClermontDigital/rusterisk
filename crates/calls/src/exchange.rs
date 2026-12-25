@@ -26,7 +26,7 @@ use crate::{
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
     redials::Redials,
-    room::Rooms,
+    room::{Made, Rooms},
     round::Party,
 };
 
@@ -866,6 +866,9 @@ impl Exchange {
             for new in &report.tries {
                 self.takes_room(now, *new, (n, is_signed), out);
             }
+            if let Some(help) = self.help.get(&n) {
+                self.rooms.hears(n, |trunk| help.does(trunk));
+            }
         } else if !self.pairs.contains_key(&n) {
             self.rooms.over(now, n);
         }
@@ -951,10 +954,11 @@ impl Exchange {
     /// not count, because it never has two at once.
     fn is_full(&self, now: Duration, trunk: TrunkId, n: u64) -> bool {
         let others = self.calls_on(trunk).filter(|other| *other != n).count();
-        others >= self.most_on(trunk) && !self.rooms.is_kept(now, trunk)
+        let most = self.rooms.most(now, trunk, self.most_on(trunk));
+        others >= most && !self.rooms.is_kept(now, trunk)
     }
 
-    /// How many calls this line can have.
+    /// How many calls this line can have, as the site says.
     fn most_on(&self, trunk: TrunkId) -> usize {
         let mut lines = self.site.trunks.iter();
         let line = lines.find(|line| line.id == trunk);
@@ -984,10 +988,11 @@ impl Exchange {
     ) {
         let Try { trunk, makes_room } = new;
         let newest = self.ordinary_on(trunk).max().filter(|_| makes_room);
-        let made = newest.map(|_| {
-            let is_full = self.is_full(now, trunk, n);
-            self.rooms.made(now, trunk, is_full, is_signed);
-            self.calls_on(trunk).filter(|other| *other != n).count()
+        let made = newest.map(|_| Made {
+            by: n,
+            is_signed,
+            is_full: self.is_full(now, trunk, n),
+            calls: self.calls_on(trunk).filter(|other| *other != n).count(),
         });
         self.rooms.takes(now, trunk, n, made);
         if let Some(call) = newest.and_then(|n| self.take_out(n)) {

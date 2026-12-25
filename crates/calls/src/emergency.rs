@@ -31,6 +31,7 @@ use crate::{
     places::{Listener, Stage},
     reach::Reach,
     record::{Attempt, Record, Whose},
+    room::Does,
     round::{Party, THEIRS},
 };
 
@@ -273,6 +274,22 @@ impl Help {
 
     pub fn hears_sentence(&self) -> bool {
         self.tone == Tone::Sentence
+    }
+
+    /// How far it has come on this line.
+    pub fn does(&self, trunk: TrunkId) -> Does {
+        let mut lines = self.tried.iter().chain(&self.other);
+        match lines.find(|line| line.trunk == trunk) {
+            Some(line) if line.rings => Does::Rings,
+            Some(_) => Does::IsTried,
+            None => {
+                let search = self.search.as_ref();
+                match search.is_some_and(|search| search.is_on(trunk)) {
+                    true => Does::IsTried,
+                    false => Does::Nothing,
+                }
+            }
+        }
     }
 
     /// How many more legs it can need now.
