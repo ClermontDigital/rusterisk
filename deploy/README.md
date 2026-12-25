@@ -100,7 +100,9 @@ for each.
 The part `compose` takes the compose file of an installation as it is, with the same stand-in
 images. It holds what Compose reads from that file to the list, looks at each container that Docker
 has made from it, takes a folder and the file of a key away to see that Docker makes neither, and
-runs each of the three scripts once.
+runs each of the three scripts once. It puts a small network of its own beside the machine, with a
+listener in it, and looks which container gets an answer from there: the server does, and a front
+does not.
 
 `replace` waits 12 s before it looks once more at what it has started. The run lets these 12 s
 pass at once (`deploy/real/quick/sleep`), except in the cases that are about that wait.
