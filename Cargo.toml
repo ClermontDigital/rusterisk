@@ -9,6 +9,7 @@ exclude = [
     "crates/preface/fuzz",
     "crates/sip/fuzz",
     "crates/sound/fuzz",
+    "crates/types/fuzz",
 ]
 
 [workspace.package]
