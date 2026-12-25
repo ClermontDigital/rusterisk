@@ -48,11 +48,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::io::Errno;
+use rustix::{io::Errno, net::sockopt};
 use rustls::crypto::{CryptoProvider, SecureRandom, aws_lc_rs::default_provider};
 use steady::{Pulse, Watchdog};
 use tokio::{
-    net::{TcpListener, TcpSocket},
+    net::{TcpListener, TcpSocket, TcpStream},
     runtime,
     signal::unix::{SignalKind, signal},
     task::yield_now,
@@ -96,9 +96,11 @@ struct Front {
     /// What a handshake needs, as it is since the last look at the certificates.
     tls: Mutex<Arc<Tls>>,
     leaves: AtomicBool,
-    /// Whether the log knows that the kernel has refused a time or a size for a connection.
+    /// Whether the log knows that the kernel has refused a time or a size for a connection, or
+    /// to keep nothing of one.
     no_time: AtomicBool,
     no_size: AtomicBool,
+    no_letting_go: AtomicBool,
     /// Since when it runs.
     began: Instant,
 }
@@ -119,6 +121,7 @@ impl Front {
             leaves: AtomicBool::new(false),
             no_time: AtomicBool::new(false),
             no_size: AtomicBool::new(false),
+            no_letting_go: AtomicBool::new(false),
             began: Instant::now(),
         }
     }
@@ -252,6 +255,14 @@ fn listen(at: SocketAddrV4, numbers: &Numbers) -> io::Result<TcpListener> {
     socket.listen(limits::BACKLOG)
 }
 
+/// Says to one connection what `listen` says for all of them: the kernel keeps nothing of it
+/// once the front lets go of it. Linux hands that on from the listener, and there this changes
+/// nothing. It is said to each connection as well, so that it does not rest on what a kernel
+/// hands on.
+fn keep_nothing(tcp: &TcpStream) -> Result<(), Errno> {
+    sockopt::set_socket_linger(tcp, Some(Duration::ZERO))
+}
+
 /// Takes new connections for as long as the front runs.
 async fn accept(front: Arc<Front>, listener: TcpListener) {
     let mut said: Option<Instant> = None;
@@ -278,6 +289,12 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
                 continue;
             }
         };
+        // Before anything else is done with it, so that one that is refused has it too.
+        if let Err(error) = keep_nothing(&tcp) {
+            let what = "the setting by which it keeps nothing of a connection that the front \
+                        lets go of";
+            front.kernel_refused(&front.no_letting_go, what, error);
+        }
         let SocketAddr::V4(peer) = peer else {
             continue;
         };
@@ -658,9 +675,22 @@ mod tests {
         assert_eq!(heard.said(), "");
     }
 
+    /// The two looks at a connection of which the kernel is to keep nothing: the kernel says
+    /// so when it is asked, and the client is reset when the front just drops the connection,
+    /// whatever the client does.
+    fn nothing_is_kept(ours: TcpStream, client: &std::net::TcpStream) {
+        assert_eq!(ours.linger().unwrap(), Some(Duration::ZERO));
+        drop(ours);
+        let end = leaving::testing::end_of(client);
+        let reset = |error: &io::Error| error.kind() == io::ErrorKind::ConnectionReset;
+        assert!(end.as_ref().is_err_and(reset), "{end:?}");
+    }
+
     /// Whoever connects has it from the listener that the kernel keeps nothing of a
-    /// connection once the front lets go of it. So one that the front just drops is reset,
-    /// whatever its client does, behind both fronts.
+    /// connection once the front lets go of it, behind both fronts. Linux hands on what the
+    /// listener was told as it is, and a front runs on Linux. Other systems make a time of
+    /// their own of it.
+    #[cfg(target_os = "linux")]
     #[test]
     fn what_the_front_lets_go_of_is_reset() {
         let runtime = runtime::Builder::new_current_thread().enable_all().build();
@@ -669,14 +699,30 @@ mod tests {
                 let own = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
                 let listener = listen(own, role.numbers()).unwrap();
                 let at = listener.local_addr().unwrap();
-                let client = std::net::TcpStream::connect(at).unwrap();
+                let client = leaving::testing::client_of(at);
                 let (ours, _) = listener.accept().await.unwrap();
-                assert_eq!(ours.linger().unwrap(), Some(Duration::ZERO));
-                drop(ours);
-                let end = leaving::testing::end_of(&client);
-                let reset = |error: &io::Error| error.kind() == io::ErrorKind::ConnectionReset;
-                assert!(end.as_ref().is_err_and(reset), "{role:?}: {end:?}");
+                nothing_is_kept(ours, &client);
             }
+        });
+    }
+
+    /// Each connection is told the same itself as soon as it has come, so that this does not
+    /// rest on what a kernel hands on. Here the listener was told nothing, and the connection
+    /// that has been told is reset all the same.
+    #[test]
+    fn a_connection_that_is_told_so_itself_is_reset_as_well() {
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            let socket = TcpSocket::new_v4().unwrap();
+            let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            socket.bind(own).unwrap();
+            let listener = socket.listen(1).unwrap();
+            let at = listener.local_addr().unwrap();
+            let client = leaving::testing::client_of(at);
+            let (ours, _) = listener.accept().await.unwrap();
+            assert_eq!(ours.linger().unwrap(), None);
+            assert_eq!(keep_nothing(&ours), Ok(()));
+            nothing_is_kept(ours, &client);
         });
     }
 

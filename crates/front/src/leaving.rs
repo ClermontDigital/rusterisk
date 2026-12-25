@@ -49,7 +49,7 @@ impl Leaving {
 pub mod testing {
     use std::{
         io::{self, Read},
-        net::{Ipv4Addr, TcpListener, TcpStream},
+        net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
         time::Duration,
     };
 
@@ -58,11 +58,20 @@ pub mod testing {
     /// Far longer than anything here takes. Reached only when a test fails.
     const LONG: Duration = Duration::from_secs(10);
 
+    /// A client of a listener on this machine. How long it waits for the end of its connection
+    /// is said here, while the connection is whole: not every system takes a setting for one
+    /// that has been reset.
+    pub fn client_of(listener: SocketAddr) -> TcpStream {
+        let client = TcpStream::connect(listener).unwrap();
+        client.set_read_timeout(Some(LONG)).unwrap();
+        client
+    }
+
     /// A connection as the front has it, and its client. The front's end is told what `listen`
     /// tells every connection of a front.
     pub fn connection() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let client = client_of(listener.local_addr().unwrap());
         let (ours, _) = listener.accept().unwrap();
         sockopt::set_socket_linger(&ours, Some(Duration::ZERO)).unwrap();
         (ours, client)
@@ -78,9 +87,8 @@ pub mod testing {
     }
 
     /// Waits until the front has let go of the connection of this client, and says how the
-    /// client learns of it.
+    /// client learns of it. The client is one of `client_of`, so it does not wait for ever.
     pub fn end_of(client: &TcpStream) -> io::Result<usize> {
-        client.set_read_timeout(Some(LONG)).unwrap();
         let mut from = client;
         from.read(&mut [0; 16])
     }
