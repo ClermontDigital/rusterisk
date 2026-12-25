@@ -147,7 +147,7 @@ The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. Whi
 
 | From the engine | Meaning |
 |---|---|
-| `Hello` | The version of the messages, the formats of a site that it reads, the site that it uses, the one that it has set aside, and its journal |
+| `Hello` | The version of the messages, the formats of a site that it reads, the site that it uses, the one that it has set aside, its journal, and with `uses_lines` whether it makes and takes calls on lines |
 | `Alive` | |
 | `Applied` | The site is in use. `saved` says whether it is on the disk as well. If it is not, the engine goes on trying, and `saved` in each `Status` says whether it is there now |
 | `Rejected` | The site broke a rule, with up to 100 of the rows that did. The one before stays in use |
@@ -185,6 +185,8 @@ The server always sends everything the engine has to know at once: offices, exte
 A number that can be shown is not a 13, 1300, 1800 or 190 number, because those only take calls. The order of the trunks is the order in which they are tried.
 
 **A site that breaks a rule is refused whole.** Three things also need a flag from the server, because they are usually an accident: a site without phones that replaces one with phones, a site from another database, and a site that takes the last route for 000 away from any office. An office that never had a route is accepted, and the pages warn about it.
+
+**Lines are only for an engine that uses them.** `uses_lines` in `Hello` is about the program, and stays the same as long as it runs. How each line is comes in `Status`. Today every engine says no, and one that says nothing about it uses none. **Planned:** as long as the engine says no, the site that the server sends has no line, no outside number, no route for 000 and no limits for minutes, and no extension shows a number. If the engine had such a route before, for example because an older release has come back, the server says with its flag that this is meant. What an administrator has entered stays in the database, is checked with every change, and goes to the engine once one says yes.
 
 **One bad row must not block everything else,** such as removing a stolen phone. So the server leaves out the rows that `check` names, and those that an older engine refuses, and warns about them on the pages. `then of extension <id>` and `then of group <id>` are rows of their own. Without one of these, only the `then` is gone, and the phones stay. If a `then` leads in a circle, `check` names that `then` and no number that leads to it. Whoever has added or changed something that was left out gets `applied: false`.
 
