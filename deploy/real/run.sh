@@ -1924,7 +1924,8 @@ if [ "$part" = compose ]; then
     docker compose config --format json | jq -c . | sed 's/^/       | /'
   fi
   printf '%s\n' RUSTERISK_PHONES_NAME=phones.pbx.example RUSTERISK_URL=https://pbx.example \
-    RUSTERISK_LOCAL_NETS=10.8.0.0/24 RUSTERISK_WARNING_MAIL=sam@pbx.example RUSTERISK_LOG=debug >> .env
+    RUSTERISK_LOCAL_NETS=10.8.0.0/24 RUSTERISK_EXTERNAL_ADDRESS=198.51.100.7 RUSTERISK_WARNING_MAIL=sam@pbx.example \
+    RUSTERISK_LOG=debug >> .env
   want 'and so it is with more lines in .env' "$(read_by_compose)" ''
   printf 'services:\n  web:\n    privileged: true\n' > compose.override.yaml
   want 'a second file that lies beside it is not read, because .env names the one that counts' "$(read_by_compose)" ''
