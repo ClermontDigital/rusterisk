@@ -370,7 +370,8 @@ pub fn seems_for_help(bytes: &[u8]) -> bool {
     // Also without `sip:` in front.
     let address = address.trim_start_matches('<');
     let behind_colon = address.split_once(':').map(|(_, rest)| rest);
-    [Some(address), behind_colon].into_iter().flatten().any(|text| {
+    let texts = [Some(address), behind_colon];
+    texts.into_iter().flatten().any(|text| {
         let user = text.split(['@', ':', ';', '?', '>']).next();
         is_number_for_help(user.unwrap_or_default())
     })
