@@ -366,7 +366,7 @@ async fn the_status_names_removed_phones_that_work_again() {
     let named = json!([{"username": stolen, "extension": "102"}]);
     until(async || removed().await == named).await;
     // Where a phone is signed in from can be where somebody lives.
-    let address = &fake_engine::phone(&phone).address.to_string();
+    let address = &fake_engine::phone(&phone).address.ip().to_string();
     let status = test.admin("GET", "/api/v1/status", Value::Null).await;
     assert!(!status.body.contains(address), "{}", status.body);
     let stored = fs::read(test.path("data/rusterisk.db")).unwrap();
