@@ -15,8 +15,8 @@ use types::{
 };
 
 use crate::common::{
-    SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open_with,
-    pick_up,
+    SECOND, both_talk, check_sound, close, connect, has_ended, has_left_a_message, in_all_weathers,
+    is, open_with, pick_up, speaks_after_the_tone, takes_messages,
 };
 
 /// Whoever is at the other end of the first line, and of the second one.
@@ -201,6 +201,7 @@ for_each_kind! {
     a_line_takes_a_call_for_help
     a_phone_without_a_password_reaches_help
     help_calls_back
+    somebody_outside_leaves_a_message
 }
 
 /// Whether an entry for emergency services says that somebody has answered, and on which line.
@@ -268,6 +269,29 @@ fn somebody_outside_calls(kind: Kind) {
             };
             office.hang_up(who);
             ends(&mut office, 0, OUTSIDE);
+        }
+        close(office);
+        is_good
+    });
+}
+
+fn somebody_outside_leaves_a_message(kind: Kind) {
+    with_a_line(kind, |setup| {
+        let weather = setup.weather;
+        let setup = Setup {
+            change: Box::new(|mut site| {
+                takes_messages(&mut site, "101");
+                site
+            }),
+            ..setup
+        };
+        let mut office = open(setup);
+        office.call_in(0, Some(CALLER), &main_number(0));
+        let is_good = speaks_after_the_tone(&mut office, OUTSIDE);
+        if is_good {
+            office.hang_up(OUTSIDE);
+            let left = has_left_a_message(&mut office, OUTSIDE, weather);
+            assert_eq!(left.number.as_deref(), Some(CALLER));
         }
         close(office);
         is_good

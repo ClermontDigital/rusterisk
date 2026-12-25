@@ -323,6 +323,12 @@ fn read_payload(codec: u8, sound: &[u8]) -> Option<(u16, u32, u32)> {
     (sound == payload(codec, who, sent, passed)).then_some((who, sent, passed))
 }
 
+/// Who has said this, which is in A-law, how many blocks were there before it, and how many it has.
+pub fn said_in(sound: &[u8]) -> Option<(u16, u32, u32)> {
+    let (who, _, passed, blocks) = read_packet(ALAW, sound)?;
+    Some((who, passed, blocks))
+}
+
 /// Whether somebody has said what is in this packet. Otherwise the engine plays something.
 pub fn is_said(packet: &[u8]) -> bool {
     packet.get(12..).is_some_and(is_of_a_phone)
