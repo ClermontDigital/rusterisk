@@ -83,6 +83,11 @@ pub enum Path {
 }
 
 impl Path {
+    /// Whether this is the socket of a phone line, also if no line has it now.
+    fn is_of_a_line(self) -> bool {
+        matches!(self, Self::Udp { socket: 1.., .. })
+    }
+
     fn remote(&self) -> Option<SocketAddr> {
         match self {
             Self::Udp { remote, .. } => Some(*remote),
@@ -179,6 +184,8 @@ pub struct Sip {
     cannot_help: Complaints,
     not_taken: Complaints,
     strangers: Strangers,
+    /// The same on the ports of phone lines.
+    not_the_provider: Strangers,
     breaks: Complaints,
     cannot_call: Complaints,
     refuses_ordinary: bool,
@@ -189,7 +196,7 @@ pub struct Sip {
 impl Sip {
     pub fn new(settings: Settings, site: Arc<Site>, mut random: Box<dyn Random>) -> Self {
         let mut gate = Gate::new(settings.local.clone());
-        gate.set_trunks(site.trunks.iter().map(|trunk| &*trunk.networks));
+        gate.set_lines(&site.trunks);
         lines::tell_who_waits(&site.trunks);
         Self {
             gate,
@@ -208,6 +215,7 @@ impl Sip {
             cannot_help: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             not_taken: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             strangers: Strangers::default(),
+            not_the_provider: Strangers::default(),
             breaks: Complaints::default(),
             cannot_call: Complaints::default(),
             refuses_ordinary: false,
@@ -279,14 +287,22 @@ impl Sip {
                 return;
             }
         };
+        let is_only_for_calls = self.gate.is_only_for_calls(path);
         match message::parse(message, path.remote()) {
             Ok(Parsed::Request(request)) => {
                 let path = path.for_replies(&request.echo);
+                if is_only_for_calls && self.leg_of(path, &request).is_none() {
+                    debug!(
+                        ?path,
+                        "a request on a line that is gone, and for no call of it"
+                    );
+                    return;
+                }
                 self.request(now, path, &request, out);
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                if !self.cannot_read(now, path, why, bytes, out) {
+                if !self.cannot_read(now, path, why, bytes, out) && !is_only_for_calls {
                     let draft = echo.reply(code, &self.auth.tag(&echo));
                     reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
                 }
@@ -315,24 +331,44 @@ impl Sip {
             Dropped::TooManyHeaders => {
                 self.cannot_read(now, path, "it has too many headers", bytes, out);
             }
-            Dropped::Stranger => {
-                let address = path.remote().map(|remote| remote.ip().to_canonical());
-                let said = address.and_then(|it| Some((it, self.strangers.add(now, it)?)));
-                if let Some((address, (packets, addresses))) = said {
-                    info!(
-                        packets,
-                        %addresses,
-                        %address,
-                        "packets from a network where no phone may be"
-                    );
-                }
-            }
+            Dropped::Stranger => self.stranger(now, path),
+        }
+    }
+
+    fn stranger(&mut self, now: Duration, path: Path) {
+        let Path::Udp { socket, remote } = path else {
+            return;
+        };
+        let address = remote.ip().to_canonical();
+        let port = lines::port(socket);
+        let strangers = match port {
+            None => &mut self.strangers,
+            Some(_) => &mut self.not_the_provider,
+        };
+        let Some((packets, addresses)) = strangers.add(now, address) else {
+            return;
+        };
+        match port {
+            None => info!(
+                packets,
+                %addresses,
+                %address,
+                "packets from a network where no phone may be"
+            ),
+            Some(port) => info!(
+                packets,
+                %addresses,
+                %address,
+                port,
+                "packets to the port of a phone line that do not come from the networks of its \
+                 provider"
+            ),
         }
     }
 
     /// A call for help among these has no entry anywhere, because nobody knows who has sent it. So
     /// it has a line of its own, and the phone gets 503 if that is possible. `false` for everything
-    /// else, which has had no reply yet.
+    /// else, which has had no reply yet. Nobody calls for help on a phone line.
     fn cannot_read(
         &mut self,
         now: Duration,
@@ -341,7 +377,7 @@ impl Sip {
         bytes: &[u8],
         out: &mut Out,
     ) -> bool {
-        if !message::seems_for_help(bytes) {
+        if path.is_of_a_line() || !message::seems_for_help(bytes) {
             self.unreadable(now, path, why);
             return false;
         }
@@ -485,8 +521,7 @@ impl Sip {
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
         let devices = self.auth.set_site(&site);
-        let trunks = site.trunks.iter().map(|trunk| &*trunk.networks);
-        self.gate.set_trunks(trunks);
+        self.gate.set_lines(&site.trunks);
         lines::tell_who_waits(&site.trunks);
         self.site = Arc::clone(&site);
         self.homes
@@ -526,10 +561,12 @@ impl Sip {
     }
 
     /// A device that is in no site any more can go on with a call for help, and has to keep to the
-    /// limits like any other. That ends with its last leg.
+    /// limits like any other. That ends with its last leg. So does what a line that is gone has left
+    /// to its calls for help.
     fn forget_removed(&mut self) {
         let has_leg = |device: &_| self.legs.iter().any(|leg| leg.device() == Some(device));
         self.auth.forget_removed(has_leg);
+        self.gate.forget(|leg| self.legs.has(leg));
     }
 
     /// While this is on, new ordinary calls get 503 before anything is kept of them.
@@ -550,8 +587,8 @@ impl Sip {
         open
     }
 
-    /// Who has sent the most from where no phone can be, and at least how many packets. Not more
-    /// than the status has room for.
+    /// Who has sent the most to where they may not send anything, and at least how many packets.
+    /// Not more than the status has room for.
     pub fn dropped(&self) -> Vec<(IpAddr, u32)> {
         self.gate.dropped()
     }
@@ -792,10 +829,16 @@ impl Sip {
         format!("{:016x}{:x}", u64::from_be_bytes(bytes), self.next()).into()
     }
 
-    // What comes from phones.
+    // What comes from phones, and from the other end of a line.
 
     fn request(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
+        let is_of_a_line = path.is_of_a_line();
         match request.method {
+            // Phones sign in on another port, and nobody can call us on a line yet.
+            Method::Register if is_of_a_line => self.reply(403, path, request, out),
+            Method::Invite if is_of_a_line && request.to_tag.is_none() => {
+                self.reply(480, path, request, out);
+            }
             Method::Ack => self.ack(now, path, request, out),
             Method::Cancel => self.cancel(now, path, request, out),
             Method::Register => self.register(now, path, request, out),
@@ -819,9 +862,13 @@ impl Sip {
         reply_to_stranger(path, &request.echo, draft, out);
     }
 
-    /// Whether a packet comes from where the phone of this leg is. What names a call can be read by
-    /// everyone on the way, so it proves nothing.
-    fn is_from_phone(&self, leg: &Leg, path: Path) -> bool {
+    /// Whether a packet comes from where the other end of this leg is. What names a call can be
+    /// read by everyone on the way, so it proves nothing. A provider can have several machines, and
+    /// all of them are in the networks of the line, and speak to its port.
+    fn is_from_other_end(&self, leg: &Leg, path: Path) -> bool {
+        if let Caller::Trunk(line) = leg.peer {
+            return self.gate.is_line(line, leg.id, path);
+        }
         let is_here = |place: Path| place.sender() == path.sender();
         let home = leg.device().and_then(|it| self.registrar.find(it));
         is_here(leg.path) || home.is_some_and(|home| is_here(home.path))
@@ -829,7 +876,7 @@ impl Sip {
 
     fn leg_of(&self, path: Path, request: &Request) -> Option<&Leg> {
         let leg = self.legs.by_tag(request.to_tag.as_deref()?)?;
-        (self.is_from_phone(leg, path) && leg.is_theirs(request)).then_some(leg)
+        (self.is_from_other_end(leg, path) && leg.is_theirs(request)).then_some(leg)
     }
 
     fn within_call(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
@@ -1212,7 +1259,7 @@ impl Sip {
 
     fn response(&mut self, now: Duration, path: Path, response: &Response, out: &mut Out) {
         let leg = tag_of_branch(&response.branch).and_then(|tag| self.legs.by_tag(tag));
-        let leg = leg.filter(|leg| self.is_from_phone(leg, path));
+        let leg = leg.filter(|leg| self.is_from_other_end(leg, path));
         if let Some(leg) = leg {
             let is_yes = (200..300).contains(&response.code);
             let answers = is_yes && response.method == Method::Invite;
@@ -1334,6 +1381,9 @@ impl Sip {
             self.cannot_call(now, trunk, "the message would be too long");
             out.events.push(unavailable(id));
             return;
+        }
+        if id.lane == Lane::Emergency {
+            self.gate.keep(id, line);
         }
         self.begin_call(now, us, call, out);
     }
