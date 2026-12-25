@@ -828,8 +828,8 @@ const SMALL_LINES: &str = "Two calls to 000 can fill these lines, as they carry 
      once. Ask their providers for more:";
 
 /// Of 4, `LOCAL_ADDRESSES_PER_TRUNK`.
-const WIDE_LINES: &str = "These lines name more than 4 local addresses, so for 000 all of them \
-     count as phones. Name fewer:";
+const WIDE_LINES: &str = "These lines name more than 4 local addresses, so for 000 all count as \
+     phones. Name only the provider's:";
 
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";
