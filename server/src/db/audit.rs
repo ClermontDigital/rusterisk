@@ -225,6 +225,9 @@ pub struct Counted {
     pub more: u32,
     /// How many of those had reached a line.
     pub more_tried: u32,
+    /// Calls that were answered, and have no entry that says so. They can have one for their line,
+    /// so they are no part of `more`.
+    pub more_connected: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -584,8 +587,9 @@ impl Db {
         );
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
-                                device, account, number, called_at, more, more_tried) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                device, account, number, called_at, more, more_tried, \
+                                more_connected) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
@@ -600,6 +604,7 @@ impl Db {
         .bind(entry.counted.and_then(|call| call.at).map(unix_seconds))
         .bind(entry.counted.map(|call| call.more))
         .bind(entry.counted.map(|call| call.more_tried))
+        .bind(entry.counted.map(|call| call.more_connected))
         .execute(&mut *connection)
         .await?;
         let keep = match entry.kind {
@@ -632,7 +637,11 @@ impl Db {
 }
 
 fn counted(row: &SqliteRow) -> Result<Option<Counted>, sqlx::Error> {
-    let (Some(more), Some(more_tried)) = (row.try_get("more")?, row.try_get("more_tried")?) else {
+    let (Some(more), Some(more_tried), Some(more_connected)) = (
+        row.try_get("more")?,
+        row.try_get("more_tried")?,
+        row.try_get("more_connected")?,
+    ) else {
         return Ok(None);
     };
     let at: Option<i64> = row.try_get("called_at")?;
@@ -640,6 +649,7 @@ fn counted(row: &SqliteRow) -> Result<Option<Counted>, sqlx::Error> {
         at: at.map(from_unix_seconds),
         more,
         more_tried,
+        more_connected,
     }))
 }
 
@@ -768,6 +778,7 @@ mod tests {
                     at: Some(now - MINUTE),
                     more: 0,
                     more_tried: 0,
+                    more_connected: 0,
                 }),
             };
             let mut tx = db.begin().await.unwrap();

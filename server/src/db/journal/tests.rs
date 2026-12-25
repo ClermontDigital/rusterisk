@@ -55,16 +55,17 @@ fn emergency(seq: u64, by: ::types::Caller, tried: Option<Tried>, connected: boo
     }
 }
 
-/// The same as if its entry had waited for so many seconds.
+/// The same as if its entry had waited for so many seconds. It speaks for others too.
 fn later(mut call: JournalEntry, seconds: u32) -> JournalEntry {
     if let Ok(Entry::Emergency {
         more,
         more_tried,
+        more_connected,
         waited,
         ..
     }) = &mut call.entry
     {
-        (*more, *more_tried, *waited) = (7, 2, seconds);
+        (*more, *more_tried, *more_connected, *waited) = (7, 2, 9, seconds);
     }
     call
 }
@@ -135,12 +136,29 @@ async fn the_record_says_when_a_call_was_and_how_many_have_no_entry() {
     let before = record.iter().map(|entry| {
         assert_eq!(unix_seconds(entry.at), 1_798_065_060, "it was written then");
         let call = entry.counted.unwrap();
-        assert_eq!((call.more, call.more_tried), (7, 2));
+        assert_eq!(call.more, 7);
+        assert_eq!((call.more_tried, call.more_connected), (2, 9));
         call.at.map(|at| 1_798_065_060 - unix_seconds(at))
     });
     let expected = [Some(0), Some(20 * 60), Some(30 * 60), None, None];
     assert_eq!(before.collect::<Vec<_>>(), expected);
     assert_eq!(called_at(SystemTime::UNIX_EPOCH, 1), None);
+}
+
+#[tokio::test]
+async fn no_more_calls_have_reached_a_line_than_there_were() {
+    let (_dir, db) = open().await;
+    let mut call = emergency(1, STRANGER, None, false);
+    if let Ok(Entry::Emergency {
+        more, more_tried, ..
+    }) = &mut call.entry
+    {
+        (*more, *more_tried) = (3, 7);
+    }
+    db.save_journal(journal(1), &[call]).await.unwrap();
+    let (record, _) = db.audit(None, None, 1).await.unwrap();
+    let call = record[0].counted.unwrap();
+    assert_eq!((call.more, call.more_tried), (3, 3));
 }
 
 #[tokio::test]

@@ -47,6 +47,8 @@ struct CallView {
     at: Option<String>,
     more: u32,
     more_tried: u32,
+    /// Not a part of `more`, and it can be the larger one.
+    more_connected: u32,
 }
 
 #[derive(Serialize)]
@@ -83,6 +85,7 @@ impl From<Counted> for CallView {
             at: call.at.map(rfc3339),
             more: call.more,
             more_tried: call.more_tried,
+            more_connected: call.more_connected,
         }
     }
 }
