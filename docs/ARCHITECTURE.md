@@ -872,7 +872,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | UDP 3478 | Sound of all apps and browsers | The internet |
 | TCP 443 | Pages, apps and browsers that call, through the front | The internet |
 
-All ports for sound are opened at the start, so none can be missing for 000. The router of the office forwards two ports to the machine, TCP 443 and UDP 3478, and none at all if no app is used outside. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. On 5061 a firewall must never drop anything silently: a refusal tells a phone at once that its connection is dead, and without one it can take minutes to notice. Signalling is marked cs3 and sound ef. IPv4 only: the names of the site have no `AAAA` record.
+All ports for sound are opened at the start, so none can be missing for 000. The router of the office forwards two ports to the machine, TCP 443 and UDP 3478. If no app is used outside the office, it forwards only TCP 443, for the certificates: Let's Encrypt checks there that the name is ours. With certificates of one's own, it then forwards none. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. On 5061 a firewall must never drop anything silently: a refusal tells a phone at once that its connection is dead, and without one it can take minutes to notice. Signalling is marked cs3 and sound ef. IPv4 only: the names of the site have no `AAAA` record.
 
 If the office address does not exist yet when the engine starts, it tries again every second.
 
