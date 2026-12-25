@@ -208,7 +208,8 @@ fn signing_in_elsewhere_changes_no_count() {
             address: address.into(),
             ..place("101", 1)
         };
-        bench.exchange.registered(device("101", 1), place);
+        let now = bench.now;
+        bench.exchange.registered(now, device("101", 1), place);
     };
     let mut bench = Bench::new();
     is_at(&mut bench, SOMEWHERE);
