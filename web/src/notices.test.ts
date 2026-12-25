@@ -692,7 +692,9 @@ test("what is not right in the database is named in plain words", () => {
 
 test("a problem that does not keep a phone from calling is not made worse than it is", (t) => {
   connectApps(t);
-  const source = readFileSync(new URL("../../server/src/db.rs", import.meta.url), "utf8");
+  const source = ["db.rs", "db/groups.rs"]
+    .map((file) => readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8"))
+    .join("\n");
   for (const [start, says] of Object.entries(SMALL_PROBLEMS)) {
     const meaning = says();
     const from = source.indexOf(`"${start}`);
@@ -710,7 +712,7 @@ test("a problem that does not keep a phone from calling is not made worse than i
   const rule = "This leads in a circle.";
   for (const [row, name] of [
     ["then of extension 101", "Extension 101"],
-    ["then of group 1", "Group 1"],
+    ["then of group Orders", "Group Orders"],
   ] as const) {
     const status: Status = { ...FINE, problems: [{ row, rule }] };
     const [notice] = notices(status, true, [], NONE);
@@ -726,7 +728,7 @@ test("a problem that does not keep a phone from calling is not made worse than i
   assert.ok(!takesPhone({ ...FINE, problems: [left] }, "101", "d1"));
   assert.ok(takesPhone({ ...FINE, problems: [left] }, "101", "d2"));
   // What is still there is not said to be gone because something else is.
-  const both: Status = { ...FINE, problems: [{ row: "then of group 1", rule }, left] };
+  const both: Status = { ...FINE, problems: [{ row: "then of group Orders", rule }, left] };
   const [gone, small] = notices(both, true, [], NONE);
   assert.deepEqual([gone?.id, small?.id], ["problems", "small-problems"]);
   assert.equal(gone?.items?.length, 1);

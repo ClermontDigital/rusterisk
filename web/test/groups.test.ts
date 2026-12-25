@@ -232,9 +232,13 @@ test("the page of an extension says what happens when nobody answers", async () 
 });
 
 test("a server that knows no groups yet is not asked for what happens then", async () => {
+  const { seconds: _, next: __, ...older } = RECEPTION;
   const page = open(
     "/extensions/101",
-    server({ "GET groups": () => new Refused(404, "not_found") }),
+    server({
+      "GET extensions": () => [older],
+      "GET groups": () => new Refused(404, "not_found"),
+    }),
   );
   await page.sees("Voicemail");
   assert.ok(!page.says("When nobody answers"));

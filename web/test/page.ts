@@ -114,6 +114,8 @@ export const RECEPTION: Extension = {
     },
   ],
   nearly_full: false,
+  seconds: 30,
+  next: null,
 };
 export const MESSAGE: Message = {
   id: "v1",
