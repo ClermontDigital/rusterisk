@@ -615,6 +615,16 @@ impl Sip {
         self.registrar.knows(address) || self.legs.knows(address)
     }
 
+    /// The addresses that `knows` has forgotten since this was last asked. The last phone there has
+    /// signed out or moved, or the last open leg there has ended. What goes out to them in the same
+    /// step is still for somebody whom we knew when it began.
+    pub fn gone(&mut self) -> Vec<IpAddr> {
+        let mut gone = self.registrar.gone();
+        gone.append(&mut self.legs.gone());
+        gone.retain(|address| !self.knows(*address));
+        gone.into_iter().collect()
+    }
+
     /// The phones that are signed in, for the status.
     pub fn phones(&self, now: Now) -> Vec<PhoneStatus> {
         let mut phones = self.registrar.phones(now);

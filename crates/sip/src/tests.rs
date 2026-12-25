@@ -192,6 +192,10 @@ struct World {
     phones_say_yes: bool,
     /// Every address that a packet has come from or has gone to.
     seen: BTreeSet<IpAddr>,
+    /// Where there was somebody after the last step.
+    there: BTreeSet<IpAddr>,
+    /// What `Sip::gone` has said so far.
+    gone: Vec<IpAddr>,
 }
 
 impl World {
@@ -215,6 +219,8 @@ impl World {
             tried: Vec::new(),
             phones_say_yes: true,
             seen: BTreeSet::new(),
+            there: BTreeSet::new(),
+            gone: Vec::new(),
         }
     }
 
@@ -261,7 +267,7 @@ impl World {
     }
 
     /// Counts them anew. With a whole office that takes too long.
-    fn knows_whoever_is_there(&self) {
+    fn knows_whoever_is_there(&mut self) {
         if self.seen.len() > 20 {
             return;
         }
@@ -272,6 +278,13 @@ impl World {
             let is_there = there.contains(address);
             assert_eq!(self.sip.knows(*address), is_there, "{address}");
         }
+        let gone = self.sip.gone();
+        assert!(gone.iter().all(|address| !there.contains(address)));
+        for address in self.there.difference(&there) {
+            assert!(gone.contains(address), "{address}");
+        }
+        self.gone.extend(gone);
+        self.there = there;
     }
 
     /// `Trying` comes once, and before what the first reply means.
