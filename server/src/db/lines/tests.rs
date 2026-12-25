@@ -266,6 +266,7 @@ async fn the_first_line_brings_everything_that_it_needs() {
             calls: 10,
             minutes_a_day: 600,
             callback: Some(person),
+            proven: None,
         }]
     );
     assert_eq!(
