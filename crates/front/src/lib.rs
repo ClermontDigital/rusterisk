@@ -15,6 +15,7 @@ mod certificates;
 mod connection;
 mod der;
 mod health;
+mod leaving;
 pub mod limits;
 mod log;
 #[cfg(test)]
@@ -61,6 +62,7 @@ use tokio::{
 use crate::{
     certificates::{Keeper, Shown},
     connection::{Visit, serve},
+    leaving::Leaving,
     limits::Numbers,
     log::Log,
     places::Places,
@@ -87,6 +89,8 @@ struct Front {
     /// Where the engine or the server listens.
     socket: PathBuf,
     places: Places,
+    /// Connections that have ended in the ordinary way, and are kept for a moment longer.
+    leaving: Leaving,
     log: Log,
     problem: Problem,
     /// What a handshake needs, as it is since the last look at the certificates.
@@ -108,6 +112,7 @@ impl Front {
             socket,
             // Behind desk phones the engine decides who stays. Behind pages nobody does.
             places: Places::new(numbers.places, role == Role::Web),
+            leaving: Leaving::default(),
             log,
             problem: Problem::default(),
             tls: Mutex::new(Arc::new(tls)),
@@ -238,6 +243,11 @@ fn listen(at: SocketAddrV4, numbers: &Numbers) -> io::Result<TcpListener> {
     // How much the kernel keeps for each client. Whoever connects gets these sizes from here.
     socket.set_recv_buffer_size(u32::try_from(numbers.kernel_in).unwrap_or(u32::MAX))?;
     socket.set_send_buffer_size(u32::try_from(numbers.kernel_out).unwrap_or(u32::MAX))?;
+    // And when the front lets go of a connection, the kernel keeps nothing of it: unless the
+    // client has ended it as well by then, it is reset. Whoever connects gets this from here
+    // too, so there is no moment at which a connection is without it, and nothing takes it
+    // back.
+    socket.set_zero_linger()?;
     socket.bind(SocketAddr::V4(at))?;
     socket.listen(limits::BACKLOG)
 }
@@ -450,6 +460,8 @@ fn run(settings: Settings, queue: &steady::Log) -> Result<(), Failed> {
             passing.beat();
             // So that a count of lines that were left out does not wait for the next connection.
             front.log.look();
+            // And those that have ended in the ordinary way do not wait for the next one either.
+            front.leaving.look(Instant::now());
             let ends = poll_fn(|cx| {
                 if asked.poll_recv(cx).is_ready() || interrupted.poll_recv(cx).is_ready() {
                     return Poll::Ready(Ok(()));
@@ -534,6 +546,8 @@ pub fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
     use crate::log::heard::Heard;
 
@@ -621,6 +635,28 @@ mod tests {
         assert!(took >= every * limits::LOOKS, "{took:?}");
         // The other one stood still for as long, less one look: nothing is said of it yet.
         assert_eq!(heard.said(), "");
+    }
+
+    /// Whoever connects has it from the listener that the kernel keeps nothing of a
+    /// connection once the front lets go of it. So one that the front just drops is reset,
+    /// whatever its client does, behind both fronts.
+    #[test]
+    fn what_the_front_lets_go_of_is_reset() {
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            for role in [Role::Phones, Role::Web] {
+                let own = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+                let listener = listen(own, role.numbers()).unwrap();
+                let at = listener.local_addr().unwrap();
+                let client = std::net::TcpStream::connect(at).unwrap();
+                let (ours, _) = listener.accept().await.unwrap();
+                assert_eq!(ours.linger().unwrap(), Some(Duration::ZERO));
+                drop(ours);
+                let end = leaving::testing::end_of(&client);
+                let reset = |error: &io::Error| error.kind() == io::ErrorKind::ConnectionReset;
+                assert!(end.as_ref().is_err_and(reset), "{role:?}: {end:?}");
+            }
+        });
     }
 
     fn ends_by_a_fault(queue: &steady::Log) {

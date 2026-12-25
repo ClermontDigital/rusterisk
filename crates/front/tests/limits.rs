@@ -30,7 +30,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use front::limits::{HANDSHAKE_BYTES, PHONES, STORE, UNFINISHED, WEB};
+use front::limits::{HANDSHAKE_BYTES, LEAVERS, PHONES, STORE, UNFINISHED, WEB};
 use rustix::{net::sockopt, process::Signal};
 use rustls::{
     ClientConfig,
@@ -88,6 +88,11 @@ const WEB_PARTS: [usize; 4] = [16_464, 23_174, 5_836, 20_428];
 /// What 100,000 connections may leave behind, in kilobytes. One and a half times 116, which was
 /// the most in the first runs. Since then it was 108 to 124.
 const LEFT_BEHIND: usize = 174;
+
+/// What a thousand clients that never read may leave behind, in kilobytes: in the front, and in
+/// the kernel for its clients. It is far less than the kernel would hold for a few of them, if
+/// it kept anything of a connection that the front has let go of.
+const LEFT_BY_WHO_NEVER_READS: usize = 2 * 1024;
 
 /// The times. The same program is up to five times as fast on one of these machines as on
 /// another, and they are shared with others. A limit must not be missed for that alone. So each
@@ -548,6 +553,113 @@ fn what_waits_when_nobody_reads_is_not_much() {
             if part > most {
                 too_much.push(format!("{role}: {part} KB {name}"));
             }
+        }
+    }
+    assert!(too_much.is_empty(), "{too_much:?}");
+}
+
+/// The connections of clients to a front, as the kernel has them: how many are open, how many
+/// are not open any more and still have bytes that wait to go, and how much the kernel holds
+/// for all of them, in bytes.
+fn kernel_has(front: &Running) -> (usize, usize, usize) {
+    let lines = sockets(&["--tcp", "src", &front.at.to_string()]);
+    let open = lines.iter().filter(|line| line.contains("ESTAB")).count();
+    // Of one that is over for the kernel as well, `ss` knows no memory.
+    let with_memory = lines.iter().filter(|line| line.contains("skmem:("));
+    let all: Vec<(bool, [usize; 4])> = with_memory
+        .map(|line| (line.contains("ESTAB"), held(line)))
+        .collect();
+    let waits = |(is_open, [_, _, goes, _]): &&(bool, [usize; 4])| !is_open && *goes > 0;
+    let ended = all.iter().filter(waits).count();
+    let bytes = all
+        .iter()
+        .map(|(_, [came, aside, goes, _])| came + aside + goes);
+    (open, ended, bytes.sum())
+}
+
+/// What the front has ended does not live on in the kernel. A thousand clients ask, are sent
+/// an answer, and never read it: half of them more than the kernel takes, half of them little
+/// enough for the kernel and too much for the client. Whoever is behind the front ends each
+/// connection. A phone says nothing more, because the kernel would let go by itself of a
+/// connection that still hears something after its end. A browser ends as well, because for
+/// pages the place lasts until it does. Of those that the front could tell the end, only so
+/// many are kept at a time, each for a moment. Of the others nothing is kept at all.
+#[test]
+#[ignore = "needs Docker"]
+fn what_the_front_has_ended_does_not_live_on_in_the_kernel() {
+    many_files();
+    // What fits into the kernel on the way to a client that takes next to nothing.
+    let both = [("phones", 6 * 1024), ("web", 16 * 1024)];
+    let mut too_much = Vec::new();
+    for (role, fits) in both {
+        let site = Site::new(role);
+        let kept = Behind::new(&site).takes_all();
+        let front = started(&site);
+        let mut client = Client::of(&site);
+        // The kernel takes very little for these clients.
+        client.keeps = Some(2 * 1024);
+        let config = client.config();
+        // It has looked at its certificates a few times by then.
+        thread::sleep(Duration::from_secs(3));
+        let before = own_memory(&front) + kernel_has(&front).2 / 1024;
+
+        let answer = much(fits);
+        let mut clients = Vec::new();
+        let mut most = 0;
+        for number in 0..1000_usize {
+            // From many addresses, because each has only so many handshakes in store.
+            client.from = address(1 + u16::try_from(number / 40).unwrap());
+            let mut tried = client.try_with(Arc::clone(&config), front.at);
+            assert!(tried.failed.is_none(), "{:?}", tried.failed);
+            tried.send(ASKED);
+            let mut behind = kept.take(tried.local);
+            assert_eq!(behind.receive(ASKED.len()), ASKED);
+            if number % 2 == 0 {
+                behind.stream.set_nonblocking(true).unwrap();
+                pour(&mut behind.stream);
+            } else {
+                behind.send(&answer);
+            }
+            drop(behind);
+            if role == "web" {
+                tried.end();
+            }
+            // It stays as it is until the test is over, and nothing is ever read.
+            clients.push(tried);
+
+            if number % 50 == 49 {
+                until("the front has ended them", || {
+                    (kernel_has(&front).0 == 0).then_some(())
+                });
+                thread::sleep(Duration::from_millis(200));
+                most = most.max(kernel_has(&front).1);
+            }
+        }
+        thread::sleep(Duration::from_secs(3));
+        let still = kernel_has(&front).1;
+        until(
+            "the kernel has let go of all that the front has ended",
+            || (kernel_has(&front).1 == 0).then_some(()),
+        );
+        let after = own_memory(&front) + kernel_has(&front).2 / 1024;
+        eprintln!(
+            "{role}: a thousand clients that never read. Of those that the front had ended, at \
+             most {most} still had bytes waiting at one time, and {still} three seconds after \
+             the last. With the kernel's part for clients it had {before} KB of its own before \
+             them and {after} KB after them"
+        );
+        // All are measured before any can fail.
+        if most > LEAVERS || still > LEAVERS {
+            too_much.push(format!(
+                "{role}: {most} at one time, {still} after three seconds"
+            ));
+        }
+        // Half of them could be told the end, so some of those were there each time.
+        if most == 0 {
+            too_much.push(format!("{role}: none was kept for a moment"));
+        }
+        if after > before + LEFT_BY_WHO_NEVER_READS {
+            too_much.push(format!("{role}: {before} KB before and {after} KB after"));
         }
     }
     assert!(too_much.is_empty(), "{too_much:?}");
