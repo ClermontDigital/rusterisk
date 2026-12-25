@@ -205,6 +205,10 @@ pub enum Entry {
         /// How many of `more` had reached a line.
         #[serde(default)]
         more_tried: u32,
+        /// How many calls were answered whose entry about that was left out. Such a call can have
+        /// an entry for its line, and then it is not in `more`.
+        #[serde(default)]
+        more_connected: u32,
         /// The seconds from when the exchange heard of this until it was written down.
         #[serde(default)]
         waited: u32,

@@ -62,7 +62,8 @@ fi
 clean_up() {
   docker rm --force "$run-engine" "$run-server" "$run-front" "$run-guest" "$run-guest-front" \
     "$run-phones-front" "$run-busy-front" "$run-holder" "$run-memory" "$run-crowd-"{1..4} \
-    "$run-newcomers-"{1..4} "$run-passwords" "$run-phones" >/dev/null 2>&1 || true
+    "$run-newcomers-"{1..4} "$run-leavers-"{1..4} "$run-passwords" "$run-phones" \
+    >/dev/null 2>&1 || true
   docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" "$run-web" \
     "$run-guest-web" "$run-desks" "$run-tls-web" "$run-tls-phones" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
@@ -277,7 +278,8 @@ carry_out() {
     stop) docker stop --timeout 10 "$run-$2" ;;
     start) remember "$2" && docker start "$run-$2" ;;
     state)
-      docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
+      docker inspect "$run-$2" --format \
+        '{{with .State}}{{.Running}} {{.ExitCode}} {{$.RestartCount}} {{.OOMKilled}} {{.StartedAt}}{{end}}'
       ;;
     # No desk phone is gone, and yes. There are no accounts here, so any name will do. The server
     # ends for this, sometimes before the command does, and then Docker calls that a failure. So
@@ -306,7 +308,7 @@ carry_out() {
     clients-go)
       docker logs "$run-busy-front" >>"$scratch/server.log" 2>&1 || true
       docker rm --force "$run-memory" "$run-crowd-"{1..4} "$run-newcomers-"{1..4} \
-        "$run-passwords" "$run-busy-front" || true
+        "$run-leavers-"{1..4} "$run-passwords" "$run-busy-front" || true
       ;;
     # Whether Docker asks it how it is. No other word gets from a test to Docker.
     front)
@@ -419,7 +421,7 @@ watch() {
 }
 
 # So many clients of a front, each with an address of its own, and what they are told. See
-# calltest/crowd.py and calltest/newcomers.py.
+# calltest/crowd.py, calltest/newcomers.py and calltest/leavers.py.
 start_clients() {
   local n
   for n in $(seq "$2"); do
@@ -477,6 +479,10 @@ logs() {
     if [ -f "$scratch/server.log" ]; then cat "$scratch/server.log"; fi
     docker logs "$run-server"
     docker logs "$run-front"
+    # Only one test has it.
+    if docker container inspect "$run-phones-front" >/dev/null 2>&1; then
+      docker logs "$run-phones-front"
+    fi
   fi
 }
 # Tests of the crates that nobody runs yet, so that they are not forgotten.
