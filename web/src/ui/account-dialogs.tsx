@@ -22,7 +22,7 @@ import {
 } from "./form.tsx";
 import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
 import { closeAndFocusTitle } from "./navigation.tsx";
-import { useShowOnce } from "./once.tsx";
+import { useOnce } from "./once.tsx";
 import { RecoveryCodesList } from "./recovery-codes.tsx";
 import { SecretLine, ShownOnce } from "./secret.tsx";
 
@@ -93,10 +93,10 @@ export function ChangePassword({ onClose }: Props) {
 
 export function InvitePerson({ onClose }: Props) {
   const site = useSite();
-  const showOnce = useShowOnce();
+  const once = useOnce();
   const { state, setState, action } = useConfirm(async (confirm) => {
     const invitation = await ifUnanswered("invitation_unanswered", api.invite(confirm));
-    showOnce((close) => <Invited invitation={invitation} onClose={close} />);
+    once.show("Pass this on", (close) => <Invited invitation={invitation} onClose={close} />);
     onClose();
   });
   return (
@@ -122,7 +122,7 @@ export function InvitePerson({ onClose }: Props) {
 function Invited({ invitation, onClose }: { invitation: Invitation; onClose: () => void }) {
   useWarnBeforeLeaving(true);
   return (
-    <Dialog title="Pass this on">
+    <>
       <p>
         Give the person the address and the code. Send the code in a way that only they can read,
         and not together with the address.
@@ -139,7 +139,7 @@ function Invited({ invitation, onClose }: { invitation: Invitation; onClose: () 
           I have passed it on or saved it
         </Button>
       </div>
-    </Dialog>
+    </>
   );
 }
 
@@ -189,7 +189,7 @@ export function RemoveAccount({
 
 export function ReplaceAuthenticator({ onClose }: Props) {
   const site = useSite();
-  const showOnce = useShowOnce();
+  const once = useOnce();
   const [enrolment, setEnrolment] = useState<Enrolment | null>(null);
   const [ended, setEnded] = useState<unknown>(null);
   const { state, setState, action } = useConfirm(async (confirm) => {
@@ -201,20 +201,18 @@ export function ReplaceAuthenticator({ onClose }: Props) {
         key="scan"
         enrolment={enrolment}
         onCodes={(codes) => {
-          showOnce((close) => (
-            <Dialog title="Save your new recovery codes">
-              <RecoveryCodesList
-                account={site.account}
-                codes={codes}
-                onDone={() => {
-                  close();
-                  site.say(
-                    "Your authenticator was replaced. Everywhere else you were signed in, you are " +
-                      "signed out.",
-                  );
-                }}
-              />
-            </Dialog>
+          once.show("Save your new recovery codes", (close) => (
+            <RecoveryCodesList
+              account={site.account}
+              codes={codes}
+              onDone={() => {
+                close();
+                site.say(
+                  "Your authenticator was replaced. Everywhere else you were signed in, you are " +
+                    "signed out.",
+                );
+              }}
+            />
           ));
           onClose();
         }}

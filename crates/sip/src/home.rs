@@ -342,7 +342,9 @@ mod tests {
             }
             let at = THERE.parse().unwrap();
             let digest = digest("ben's");
-            world.homes.was_signed_in(Duration::ZERO, &ben(), &digest, at);
+            world
+                .homes
+                .was_signed_in(Duration::ZERO, &ben(), &digest, at);
             assert!(world.is_home(expected), "{home:?}");
         }
     }
