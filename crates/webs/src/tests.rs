@@ -88,7 +88,8 @@ fn a_message_that_is_too_long() {
     let [first, last] = &browser::in_parts(&[b"ab", b"c"], MASK)[..] else {
         panic!("two parts");
     };
-    let all = [first, &browser::ping(b"four", MASK), last].map(|it| &it[..]);
+    let between = browser::ping(b"four", MASK);
+    let all = [first, &between, last].map(|it| &it[..]);
     assert_eq!(read_in(&mut incoming, &all.concat()).unwrap().len(), 2);
 }
 
