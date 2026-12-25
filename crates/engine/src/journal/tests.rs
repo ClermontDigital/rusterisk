@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
+    net::Ipv4Addr,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use calls::{Earlier, Exchange, Input, Output};
@@ -58,6 +59,50 @@ impl Database {
             self.entries.get_mut(store).push(rang);
         }
         (store, seq)
+    }
+}
+
+/// The first call for help after a start has to wait for this. A thread that takes 5 seconds for
+/// something ends the engine.
+#[test]
+fn the_exchange_soon_knows_as_many_calls_for_help_as_there_can_be() {
+    let count = types::limits::JOURNAL_ENTRIES as u32;
+    let devices = types::limits::DEVICES as u32;
+    let device = |n: u32| types::DeviceId::parse(&format!("d{:016x}", n % devices)).unwrap();
+    let by_device = |n| Caller::Device(device(n));
+    // Each of them has an address of its own.
+    let ways: [(&str, &dyn Fn(u32) -> Caller); 2] =
+        [("devices", &by_device), ("strangers", &|_| Caller::Stranger)];
+    for (who, by) in ways {
+        let earlier = |n: u32| Earlier {
+            at: at(n.into()),
+            entry: Entry::Emergency {
+                record: types::RecordId::generate(&mut Repeatable::new(n.into())),
+                by: by(n),
+                address: Ipv4Addr::from_bits(Ipv4Addr::new(10, 0, 0, 0).to_bits() + n).into(),
+                dialled: Dialled::parse("000").unwrap(),
+                office: None,
+                tried: None,
+                connected: false,
+                more: 0,
+                more_tried: 0,
+                waited: 0,
+            },
+            is_at_home: n.is_multiple_of(2),
+        };
+        let all = (0..count).map(earlier).collect();
+        let site = Arc::new(test_support::site());
+        let random = Box::new(Repeatable::new(1));
+        let mut exchange = Exchange::new(calls::Settings::default(), site, random);
+        let now = Now {
+            since_start: Duration::ZERO,
+            wall: at(count.into()),
+        };
+        let start = Instant::now();
+        exchange.handle(now, Input::Attempts(all), &mut Vec::new());
+        let time = start.elapsed();
+        println!("{count} calls for help of {who}: {time:?}");
+        assert!(time < Duration::from_secs(2), "{who}: {time:?}");
     }
 }
 
