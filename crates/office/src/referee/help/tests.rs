@@ -516,6 +516,7 @@ fn names_whoever_breaks_a_part_of_the_rule() {
                 to,
                 shown: nobody,
                 call: None,
+                may_be_help: false,
                 sdp: sdp(),
             };
             world.help.calls_order(world.now, &call);

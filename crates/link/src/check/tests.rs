@@ -10,7 +10,7 @@ use types::{
 
 use super::*;
 use crate::{
-    Day, Open, Prompt, SpecialDay, Spending, TimeOfDay, TrunkSignIn,
+    Day, Open, Prompt, SpecialDay, Spending, TimeOfDay, TrunkPassword, TrunkSignIn,
     sample::{extension_id, full_number, largest, long_target, random, small},
 };
 
@@ -650,6 +650,22 @@ fn users_of_trunks() {
             from_user(site, user);
         });
     }
+}
+
+/// Without that site there may be no phones and no way to emergency services at all.
+#[test]
+fn a_trunk_without_its_password_breaks_no_rule() {
+    let forget = |site: &mut Site| {
+        site.trunks[0].sign_in.as_mut().unwrap().password = TrunkPassword::Kept;
+        assert!(site.trunks[0].lacks_password());
+    };
+    good(forget);
+    // Everything else about it still counts.
+    let broken = broken(|site| {
+        forget(site);
+        site.trunks[0].sign_in.as_mut().unwrap().user = "a b".into();
+    });
+    assert!(broken[0].1.starts_with("A user name is 1 to 128 letters"));
 }
 
 #[test]
