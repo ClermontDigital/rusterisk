@@ -432,7 +432,7 @@ mod tests {
     /// Otherwise a line could begin at an address that the bridge does not know as ours yet.
     #[test]
     fn it_knows_the_addresses_of_this_machine_before_anything_else() {
-        let mut bench = bench(2, 1);
+        let bench = bench(2, 1);
         bench.found.send([HERE.into()].into()).unwrap();
         bench.thread.bridge.order_itself(7);
         phone()
