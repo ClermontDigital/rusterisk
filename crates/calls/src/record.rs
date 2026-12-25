@@ -5,7 +5,7 @@ use std::{net::IpAddr, time::Duration};
 use link::{Entry, Party, Tried};
 use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, Timestamp, TrunkId};
 
-pub use crowd::Crowd;
+pub use crowd::{Crowd, Whose};
 
 mod crowd;
 
@@ -19,12 +19,14 @@ pub struct Earlier {
 }
 
 /// Apart from the call, so that it can still be written down when the call has broken.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Record {
     /// What the exchange knows the call by.
     pub n: u64,
     /// What everyone else knows it by.
     pub id: RecordId,
+    /// Those have a journal of their own, and what is in there was written at the beginning.
+    pub is_for_help: bool,
     began: Duration,
     answered: Option<Duration>,
 }
@@ -34,8 +36,17 @@ impl Record {
         Self {
             n,
             id,
+            is_for_help: false,
             began,
             answered: None,
+        }
+    }
+
+    /// Of a call to emergency services.
+    pub fn of_help(n: u64, id: RecordId, began: Duration) -> Self {
+        Self {
+            is_for_help: true,
+            ..Self::new(n, id, began)
         }
     }
 
@@ -64,13 +75,23 @@ impl Record {
         }
     }
 
-    pub fn ended(&self, now: Duration, why: Cause) -> Entry {
+    pub fn ended(&self, now: Duration, why: Cause) -> Option<Entry> {
         let rang_until = self.answered.unwrap_or(now);
-        Entry::Ended {
+        (!self.is_for_help).then(|| Entry::Ended {
             record: self.id,
             rang: seconds(self.began, rang_until),
             talked: seconds(rang_until, now),
             why,
+        })
+    }
+
+    /// Why the call ends when something of ours has broken. A phone that has called for help hears
+    /// the same as when there is no line, or it would send us nothing for a while.
+    pub fn broken(&self) -> Cause {
+        if self.is_for_help {
+            Cause::NoTrunk
+        } else {
+            Cause::Broken
         }
     }
 }
