@@ -25,7 +25,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    Caller, Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder,
+    Caller, Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, Where,
     limits::{self, SIP_BYTES_UDP},
 };
 
@@ -100,7 +100,7 @@ pub trait Signalling: Send + 'static {
     /// What an earlier engine has said about its phones.
     fn restore(&mut self, now: Now, kept: Places, out: &mut Out);
     /// Whether the calls for help of this device from this address count as those of its home.
-    fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool;
+    fn is_at_home(&self, device: &DeviceId, address: Where) -> bool;
     /// Who has sent something from where no phone can be, and how often.
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
     /// Whether a phone at this address is signed in, or the other end of an open leg is there.
@@ -165,7 +165,7 @@ impl Signalling for Sip {
         Sip::restore(self, now, kept.phones, out);
     }
 
-    fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+    fn is_at_home(&self, device: &DeviceId, address: Where) -> bool {
         Sip::is_at_home(self, device, address)
     }
 
@@ -785,7 +785,7 @@ mod tests {
             assert!(phones != 2, "on purpose");
         }
 
-        fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+        fn is_at_home(&self, device: &DeviceId, address: Where) -> bool {
             let is_there = |home: &Home| home.device == *device && home.address == address;
             self.homes.iter().any(is_there)
         }
@@ -877,31 +877,38 @@ mod tests {
     fn home(n: u8) -> Home {
         Home {
             device: device(n),
-            address: [192, 168, 1, 5].into(),
+            address: Where::Direct([192, 168, 1, 5].into()),
             missing: Duration::ZERO,
         }
     }
 
     /// A call for help, and how the exchange has to hear of it: from a phone at home, from the same
-    /// one elsewhere, and from somebody who has not signed in.
-    fn attempts() -> [((Timestamp, Entry), Earlier); 3] {
-        let there = [192, 168, 1, 6];
+    /// one elsewhere, also if only its way here is another one, and from somebody who has not signed
+    /// in.
+    fn attempts() -> [((Timestamp, Entry), Earlier); 4] {
+        let there = Where::Direct([192, 168, 1, 6].into());
         let from = [
-            (Caller::Device(device(1)), [192, 168, 1, 5], true),
+            (Caller::Device(device(1)), home(1).address, true),
             (Caller::Device(device(1)), there, false),
+            (
+                Caller::Device(device(1)),
+                Where::Front(home(1).address.ip()),
+                false,
+            ),
             (Caller::Stranger(WayIn::LocalNetwork), there, false),
         ];
         from.map(|(by, address, is_at_home)| {
             let entry = Entry::Emergency {
                 record: record(),
                 by,
-                address: address.into(),
+                address,
                 dialled: Dialled::parse("000").unwrap(),
                 office: None,
                 tried: None,
                 connected: false,
                 more: 0,
                 more_tried: 0,
+                more_connected: 0,
                 waited: 0,
             };
             let at = Timestamp::UNIX_EPOCH;
@@ -1401,7 +1408,7 @@ mod tests {
             leg,
             record: record(),
             from,
-            address: HERE.into(),
+            address: Where::Direct(HERE.into()),
             is_at_home,
             dialled: Dialled::parse("000").unwrap(),
             unknown: None,
@@ -1414,7 +1421,7 @@ mod tests {
         SignalEvent::InVain {
             record: record(),
             from,
-            address: HERE.into(),
+            address: Where::Direct(HERE.into()),
             is_at_home,
             dialled: Dialled::parse("000").unwrap(),
             count,
@@ -1798,7 +1805,8 @@ mod tests {
         };
         let mut sip = new_sip(Arc::new(crate::test_support::site()));
         let (now, mut out) = (Clock::start().now(), Out::default());
-        let [there, at_home] = [[192, 168, 1, 5], [192, 168, 1, 9]].map(IpAddr::from);
+        let [there, at_home] =
+            [[192, 168, 1, 5], [192, 168, 1, 9]].map(|it| Where::Direct(it.into()));
         let kept = Places {
             phones: vec![desk_phone_was_here()],
             homes: vec![Home {

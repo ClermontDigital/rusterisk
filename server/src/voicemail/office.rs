@@ -266,7 +266,7 @@ impl Office {
 
     /// The actions in the record, newest first.
     pub async fn record(&self) -> Vec<String> {
-        let (entries, _) = self.db.audit(None, 100).await.unwrap();
+        let (entries, _) = self.db.audit(None, None, 100).await.unwrap();
         entries.into_iter().map(|entry| entry.action).collect()
     }
 }
