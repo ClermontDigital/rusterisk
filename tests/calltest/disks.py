@@ -12,7 +12,7 @@ from .host import host, kill, start, stop
 from .journal import DATABASE, Callers, Ledger, entries
 from .office import Changes, Office, is_well
 from .results import Failed, check, run, say, wait_until
-from .served import Talkers
+from .served import Talkers, knows_no_phone
 from .site import sip_answers
 
 GOOD_AFTER = 60  # seconds. A site with which the engine has run for so long is good.
@@ -417,7 +417,7 @@ def damaged_files(office, ledger):
         office.agree(AGAIN)
         hears("137", 480)
         begins_with("damage", "sites/*/*.json")
-        refuses(ben, "102")
+        knows_no_phone(ben)
         start("server")
         office.agree(AGAIN)
         hears("137", 480)
@@ -458,7 +458,7 @@ def damaged_files(office, ledger):
         calls_for_help(anna)
         lost.append((began, time.monotonic()))
         begins_with("empty")
-        refuses(ben, "102")
+        knows_no_phone(ben)
         start("server")
         office.agree(AGAIN)
         hears("137", 480)
@@ -556,7 +556,7 @@ def fails_with_its_first_site(office):
     with office.sip("101") as anna, office.sip("105") as other:
         time.sleep(max(killed + 5 - time.monotonic(), 0))
         check(office.status()["set_aside"], "the engine has the site that was set aside")
-        refuses(anna, "101")
+        knows_no_phone(anna)
         changed = time.monotonic()
         check(office.add("149"), "the engine does not use the next change")
         office.agree(AGAIN)

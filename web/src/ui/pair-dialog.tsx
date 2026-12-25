@@ -238,9 +238,10 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
   const found = useEffectEvent(onPaired);
 
   useEffect(() => {
+    // For the server the code may still be good when this page counts down to nothing.
+    const isOver = () => timeLeft(offer.expires_at, serverNow() - MOST_WRONG) === null;
     const looking = keepLooking(async (signal) => {
-      // For the server the code may still be good when this page counts down to nothing.
-      const isOver = timeLeft(offer.expires_at, serverNow() - MOST_WRONG) === null;
+      const wasOver = isOver();
       try {
         const devices = await phonesOf(number, true, signal);
         const device = devices.find(
@@ -250,7 +251,8 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
           if (!signal.aborted) found(device);
           return null;
         }
-        if (isOver) setUnused(true);
+        // Somebody can have set this computer's clock ahead. The answer has put that right.
+        if (wasOver && isOver()) setUnused(true);
       } catch {
         // The next look may work. The page itself says when the server does not answer.
       }
