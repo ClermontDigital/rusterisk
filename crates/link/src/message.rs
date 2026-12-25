@@ -79,9 +79,9 @@ pub enum Event {
         /// after it has run for a minute, also when either of the two programs starts again.
         set_aside: Option<u64>,
         journal: JournalId,
-        /// Whether it makes and takes calls on trunks. An engine that says nothing about it does
-        /// not. This is about the program and not about any trunk, so it stays the same as long as
-        /// the engine runs. How each trunk is comes in `EngineStatus`.
+        /// Whether it can make and take calls on every trunk that `check` accepts. An engine that
+        /// says nothing about it cannot. This is about the program and not about any trunk, so it
+        /// stays the same as long as the engine runs. How each trunk is comes in `EngineStatus`.
         #[serde(default)]
         uses_lines: bool,
     },
@@ -189,6 +189,9 @@ pub enum Entry {
         why: Cause,
         /// The number in the provider's reply if it has refused, such as 403.
         code: Option<u16>,
+        /// Where the line wanted its sound, if that is not in its `networks`. An ordinary call ends
+        /// because of it, and one to emergency services goes on.
+        unlisted: Option<IpAddr>,
     },
     /// Someone tried to reach emergency services. Once for each trunk when it is tried, and again
     /// for the one that has answered. If no trunk could be tried, once.
@@ -393,6 +396,9 @@ pub struct LineStatus {
     pub unlisted: Vec<IpAddr>,
     /// Numbers that were called and are none of the site. The last ones.
     pub unknown: Vec<Dialled>,
+    /// See `Trunk::lacks_password`. The server sends the password once it can read it again.
+    #[serde(default)]
+    pub lacks_password: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
