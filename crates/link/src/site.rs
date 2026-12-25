@@ -187,6 +187,8 @@ pub enum ShownIn {
 pub enum NumberFormat {
     /// `0733334444`
     National,
+    /// `733334444`
+    NationalWithoutZero,
     /// `61733334444`
     International,
     /// `+61733334444`
