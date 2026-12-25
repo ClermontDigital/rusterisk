@@ -504,6 +504,7 @@ mod tests {
         let config = Config {
             warnings: WarningRules {
                 look_every: Duration::from_millis(10),
+                least_free: 0,
                 gone_after: soon,
                 back_after: soon,
                 ..WarningRules::default()
@@ -533,6 +534,7 @@ mod tests {
         let config = Config {
             warnings: WarningRules {
                 look_every: Duration::from_millis(10),
+                least_free: 0,
                 ..WarningRules::default()
             },
             ..config_with_mail(dir.path(), &mails, Duration::from_secs(60))

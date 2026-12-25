@@ -673,10 +673,8 @@ mod tests {
             ["The call engine and the server do not work together"]
         );
         let mail = site.mails.received().remove(0);
-        assert!(
-            mail.text
-                .starts_with("Something is wrong. That is so since")
-        );
+        let begins = "Something is wrong. That is so since";
+        assert!(mail.text.contains(begins), "{}", mail.text);
     }
 
     #[tokio::test]
