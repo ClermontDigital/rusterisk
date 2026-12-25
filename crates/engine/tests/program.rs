@@ -470,7 +470,7 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     // It has not touched a folder of its own.
     assert!(!other.data().join("lock").exists());
     // The first one still has the socket for its server.
-    UnixStream::connect(site.socket()).unwrap();
+    wait_for_socket(&site);
 
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
