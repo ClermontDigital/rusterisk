@@ -2,7 +2,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 
 import { onFailedChange } from "../api.ts";
 import { serverNow } from "../clock.ts";
-import { isBusy, isUnanswered, waitAfter } from "../errors.ts";
+import { loadAgainAfter, waitAfter } from "../errors.ts";
 import { keepLooking } from "../seen.ts";
 
 /** The server's time, again and again, for something that counts down. */
@@ -43,8 +43,6 @@ export interface Loaded<T> {
   reload: () => void;
 }
 
-const TRY_AGAIN = 5_000;
-
 /**
  * Loads something when the page opens, and tries again by itself while the server does not answer
  * or is busy. Others change things too, so it also loads when the person comes back to this tab,
@@ -71,10 +69,10 @@ export function useLoad<T>(
         const data = await load(isBackground, signal);
         if (!signal.aborted) setState({ data, error: null });
       } catch (error) {
-        if (signal.aborted) return TRY_AGAIN;
+        if (signal.aborted) return null;
         // What was there stays, because old data with an error is more use than none.
         setState((before) => ({ data: before.data, error }));
-        if (isUnanswered(error) || isBusy(error)) return Math.max(TRY_AGAIN, waitAfter(error));
+        return loadAgainAfter(error);
       }
       return null;
     });
