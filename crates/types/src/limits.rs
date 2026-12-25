@@ -394,8 +394,9 @@ pub const SECOND_PLACES_TOLD: usize = 20;
 pub const SECOND_PLACE_WITHIN: Duration = DAY;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
 pub const STRANGE_THINGS_TOLD: usize = 10;
-/// The server leaves out what is more than that.
-pub const WARNINGS_TOLD: usize = 20;
+/// The server leaves out what is more than that, and says nothing about it. Each program has the
+/// number that it was built with, so the server gets a larger one before an engine needs it.
+pub const WARNINGS_TOLD: usize = 32;
 
 // The machine.
 
