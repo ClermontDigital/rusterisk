@@ -15,6 +15,7 @@ mod gate;
 mod home;
 mod leg;
 mod legs;
+mod lines;
 mod message;
 mod pace;
 mod places;
@@ -35,7 +36,7 @@ use tracing::{debug, error, field::display, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
     Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent,
-    SignalOrder, WayIn, limits,
+    SignalOrder, ToSend, TrunkId, WayIn, limits,
 };
 
 use crate::{
@@ -48,6 +49,7 @@ use crate::{
     home::Homes,
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
+    lines::Reach,
     message::{
         ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
     },
@@ -68,7 +70,8 @@ const YOUNG: Duration = Duration::from_secs(5);
 /// How a message came, or how one gets back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Path {
-    /// Socket 0 is the one for desk phones.
+    /// Socket 0 is the one for desk phones, 1 the one for the line with the first of
+    /// `limits::TRUNK_PORTS`, 2 for the one after it, and so on.
     Udp {
         socket: u16,
         remote: SocketAddr,
@@ -114,8 +117,8 @@ impl Path {
 pub struct Settings {
     /// The address that phones know. It is written into messages.
     pub office: SocketAddr,
-    /// Where we are reached from outside, if that is another address. For trunks, which do not work
-    /// yet.
+    /// Where we are reached from outside. Lines are told this one, except those that are `inside`.
+    /// `None`: they are told the office address.
     pub public: Option<IpAddr>,
     /// Where desk phones may be.
     pub local: Vec<Net>,
@@ -147,6 +150,7 @@ struct Begun {
 
 pub struct Sip {
     settings: Settings,
+    site: Arc<Site>,
     random: Box<dyn Random>,
     gate: Gate,
     auth: Auth,
@@ -166,6 +170,7 @@ pub struct Sip {
     not_taken: Complaints,
     strangers: Strangers,
     breaks: Complaints,
+    cannot_call: Complaints,
     refuses_ordinary: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
@@ -175,6 +180,7 @@ impl Sip {
     pub fn new(settings: Settings, site: Arc<Site>, mut random: Box<dyn Random>) -> Self {
         let mut gate = Gate::new(settings.local.clone());
         gate.set_trunks(site.trunks.iter().map(|trunk| &*trunk.networks));
+        lines::tell_who_waits(&site.trunks);
         Self {
             gate,
             auth: Auth::new(&site, &mut *random),
@@ -193,9 +199,11 @@ impl Sip {
             not_taken: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             strangers: Strangers::default(),
             breaks: Complaints::default(),
+            cannot_call: Complaints::default(),
             refuses_ordinary: false,
             made: 0,
             settings,
+            site,
             random,
         }
     }
@@ -368,16 +376,16 @@ impl Sip {
                 call,
                 sdp,
             } => match to {
-                Destination::Contact { .. } if self.legs.has(leg) => {
+                _ if self.legs.has(leg) => {
                     error!(?leg, "a leg cannot be called twice");
                 }
                 Destination::Contact { device, .. } => {
                     let call = (record, call);
                     self.call(now, (leg, device), &shown, call, &sdp, out);
                 }
-                Destination::Trunk { .. } => {
-                    error!(?leg, "trunks cannot be called yet");
-                    out.events.push(unavailable(leg));
+                Destination::Trunk { trunk, number } => {
+                    let names = (leg, record);
+                    self.call_line(now, names, (trunk, &number), &shown, &sdp, out);
                 }
             },
             SignalOrder::Progress { leg, early } => {
@@ -467,6 +475,8 @@ impl Sip {
         let devices = self.auth.set_site(&site);
         let trunks = site.trunks.iter().map(|trunk| &*trunk.networks);
         self.gate.set_trunks(trunks);
+        lines::tell_who_waits(&site.trunks);
+        self.site = Arc::clone(&site);
         self.homes
             .set_site(false, |device| self.auth.desk_phone(device));
         for (device, path) in self.registrar.sign_out(&devices) {
@@ -691,7 +701,7 @@ impl Sip {
         self.begin_with(spare.map(|leg| (now, leg)), instead, out);
         let cx = &mut Context {
             now,
-            office: self.settings.office,
+            us: self.settings.us(leg.reach, leg.path),
             random: &mut *self.random,
             out,
         };
@@ -805,8 +815,9 @@ impl Sip {
         let may_ask = request.method == Method::Bye
             || match peer {
                 Caller::Device(device) => self.auth.may_ask(now, &device, wish),
-                Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => self.legs.may_ask(now, id),
-                Caller::Trunk(_) => true,
+                Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
+                    self.legs.may_ask(now, id)
+                }
             };
         if !may_ask {
             self.reply(500, path, request, out);
@@ -1103,6 +1114,7 @@ impl Sip {
             tag: self.new_tag(),
             peer,
             path,
+            reach: Reach::Inside,
         };
         let mut leg = Leg::received(now, party, request, &contact);
         leg.whose = whose;
@@ -1112,7 +1124,7 @@ impl Sip {
         }
         let cx = &mut Context {
             now,
-            office: self.settings.office,
+            us: self.settings.us(leg.reach, path),
             random: &mut *self.random,
             out,
         };
@@ -1212,8 +1224,9 @@ impl Sip {
             return;
         }
         let (target, path) = (contact.uri.clone(), contact.path);
-        let office = self.settings.office;
-        let host = host(office);
+        let reach = Reach::Inside;
+        let us = self.settings.us(reach, path);
+        let host = host(us);
         let to = format!("<sip:{device}@{host}>");
         let party = Party {
             id,
@@ -1221,19 +1234,94 @@ impl Sip {
             tag: self.new_tag(),
             peer: Caller::Device(device),
             path,
+            reach,
         };
+        let expires = limits::PHONE_RINGS_AT_MOST.as_secs().to_string();
+        let mut more = vec![("Expires", expires)];
+        more.extend(call.map(|call| ("X-PBX-Call-ID", call.expose())));
         let call = NewCall {
             party,
             call_id: format!("{}@{host}", self.new_tag()).into(),
             target,
             from: caller(shown, &host),
             to,
-            call: call.map(|call| call.expose()),
+            more,
             sdp,
         };
+        self.begin_call(now, us, call, out);
+    }
+
+    /// A line that is not there or that cannot be called yet refuses at once, so that the next one
+    /// has its turn. The code is 0 then, because the provider has said nothing.
+    fn call_line(
+        &mut self,
+        now: Duration,
+        (id, record): (LegId, RecordId),
+        (trunk, number): (TrunkId, &ToSend),
+        shown: &Shown,
+        sdp: &Sdp,
+        out: &mut Out,
+    ) {
+        self.begin_with(None, only(broken(id)), out);
+        let site = Arc::clone(&self.site);
+        let Some(line) = site.trunks.iter().find(|line| line.id == trunk) else {
+            self.cannot_call(now, trunk, "it is not in the site");
+            out.events.push(unavailable(id));
+            return;
+        };
+        let path = match lines::path(line) {
+            Ok(path) => path,
+            Err(why) => {
+                // `tell_who_waits` has said it to everybody.
+                debug!(%trunk, why, "a line that cannot be called yet");
+                out.events.push(unavailable(id));
+                return;
+            }
+        };
+        let reach = lines::reach(line);
+        let us = self.settings.us(reach, path);
+        let host = host(us);
+        let words = lines::words(line, number, shown, &host);
+        let party = Party {
+            id,
+            record,
+            tag: self.new_tag(),
+            peer: Caller::Trunk(trunk),
+            path,
+            reach,
+        };
+        let mut call = NewCall {
+            party,
+            call_id: format!("{}@{host}", self.new_tag()).into(),
+            target: words.target.into(),
+            from: words.from,
+            to: words.to,
+            more: words.more,
+            sdp,
+        };
+        if call.bytes(us) > limits::OWN_REQUEST_BYTES - limits::SIGNATURE_BYTES {
+            call.from = words.nameless;
+        }
+        // One for help goes out all the same. Most networks carry it, if need be in two pieces.
+        let is_for_help = matches!(number, ToSend::Emergency(_));
+        if !is_for_help && call.bytes(us) > limits::OWN_REQUEST_BYTES {
+            self.cannot_call(now, trunk, "the message would be too long");
+            out.events.push(unavailable(id));
+            return;
+        }
+        self.begin_call(now, us, call, out);
+    }
+
+    fn cannot_call(&mut self, now: Duration, line: TrunkId, why: &str) {
+        if let Some(unsaid) = self.cannot_call.add(now) {
+            error!(unsaid, %line, "a call cannot go out on this phone line: {why}");
+        }
+    }
+
+    fn begin_call(&mut self, now: Duration, us: SocketAddr, call: NewCall<'_>, out: &mut Out) {
         let cx = &mut Context {
             now,
-            office,
+            us,
             random: &mut *self.random,
             out,
         };
