@@ -117,13 +117,31 @@ impl Homes {
         self.0.iter().map(to_keep).collect()
     }
 
-    /// What was kept. Whoever has signed in since then has a home already.
+    /// What was kept is the home, however late it comes and wherever the device has signed in since
+    /// the start.
     pub fn restore(&mut self, now: Duration, kept: Home, digest: Option<&SipDigest>) {
-        if !self.0.contains_key(&kept.device) {
-            self.begin(now, &kept.device, digest, network(kept.address));
-            if let Some(home) = self.0.get_mut(&kept.device) {
-                home.missing = kept.missing;
-            }
+        let address = network(kept.address);
+        let known = self.0.get(&kept.device);
+        if known.is_some_and(|known| known.address == address) {
+            // It has been there since the start, so nothing is missing any more.
+            return;
+        }
+        self.begin(now, &kept.device, digest, address);
+        if let Some(home) = self.0.get_mut(&kept.device) {
+            home.missing = kept.missing;
+        }
+    }
+
+    /// The device was signed in there when we stopped. That is a home for one that has none.
+    pub fn was_signed_in(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        digest: &SipDigest,
+        address: IpAddr,
+    ) {
+        if !self.0.contains_key(device) {
+            self.begin(now, device, Some(digest), network(address));
         }
     }
 
@@ -307,14 +325,42 @@ mod tests {
         world.now += 1;
         world.signs_in(THERE);
         assert!(world.is_home(THERE));
-        // What was kept is older than a sign-in since then.
+    }
+
+    #[test]
+    fn what_was_kept_is_the_home_however_late_it_comes() {
         let kept = Home {
             device: ben(),
             address: HERE.parse().unwrap(),
-            missing: Duration::ZERO,
+            missing: limits::HOME_MISSING,
         };
-        world.homes.restore(Duration::ZERO, kept, None);
-        assert!(world.is_home(THERE));
+        // Where it has signed in since the start, and whether an hour elsewhere moves its home.
+        for (at, moves) in [(None, true), (Some(THERE), true), (Some(HERE), false)] {
+            let mut world = World::default();
+            if let Some(at) = at {
+                world.signs_in(at);
+            }
+            world.now += 60;
+            let now = Duration::from_secs(world.now);
+            world.homes.restore(now, kept.clone(), None);
+            assert!(world.is_home(HERE) && !world.is_home(THERE), "{at:?}");
+            world.stays(FURTHER, HOUR);
+            assert_eq!(world.is_home(FURTHER), moves, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn where_a_device_was_signed_in_is_a_home_for_one_without() {
+        for (home, expected) in [(None, THERE), (Some(HERE), HERE)] {
+            let mut world = World::default();
+            if let Some(home) = home {
+                world.signs_in(home);
+            }
+            let at = THERE.parse().unwrap();
+            let digest = digest("ben's");
+            world.homes.was_signed_in(Duration::ZERO, &ben(), &digest, at);
+            assert!(world.is_home(expected), "{home:?}");
+        }
     }
 
     #[test]
