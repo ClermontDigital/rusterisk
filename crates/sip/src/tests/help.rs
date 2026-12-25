@@ -96,6 +96,55 @@ fn every_address_of_emergency_services() {
     }
 }
 
+/// A phone can dial one form of the number and sign another one.
+#[test]
+fn a_phone_is_signed_in_with_every_address_of_emergency_services() {
+    let more = format!("{CONTACT}{}", with_body(OFFER));
+    let other = "sip:102@192.168.1.2";
+    for (dialled, signed, is_signed_in) in [
+        (NUMBER, "sip:000@192.168.1.2:5060;user=phone", true),
+        (NUMBER, "sip:000#@pbx.example.org;user=phone", true),
+        (NUMBER, "tel:000", true),
+        ("tel:000", NUMBER, true),
+        ("urn:service:sos", NUMBER, true),
+        ("sip:+61000@192.168.1.2?x=y", "urn:service:sos.fire", true),
+        (NUMBER, other, false),
+        (NUMBER, "000", false),
+        // For every other number it has to be the same address.
+        (other, "sip:102@192.168.1.2:5060;user=phone", true),
+        (other, "sip:102@pbx.example.org", false),
+        (other, "tel:102", false),
+        (other, NUMBER, false),
+    ] {
+        let (mut world, mut anna) = (World::new(), Phone::anna());
+        let write = |anna: &mut Phone| {
+            let invite = anna.request("INVITE", signed, TO, &more);
+            invite.replacen(signed, dialled, 1)
+        };
+        world.send(ANNA_AT, &write(&mut anna));
+        anna.take_challenge(&world.got_one(ANNA_AT, "401"));
+        let invite = write(&mut anna);
+        world.send(ANNA_AT, &invite);
+        if !is_signed_in {
+            world.got_one(ANNA_AT, "401");
+            world.no_event();
+            continue;
+        }
+        world.got_one(ANNA_AT, "100");
+        let SignalEvent::Called { from, .. } = world.event() else {
+            panic!("no call");
+        };
+        let anna = DeviceId::parse(ANNA).unwrap();
+        assert_eq!(from, types::Caller::Device(anna));
+        // One signature is good for one call.
+        let again = invite.replacen("branch=z9hG4bK", "branch=z9hG4bKother", 1);
+        world.send(ANNA_AT, &again);
+        let no = world.got_one(ANNA_AT, "401");
+        assert!(no.header("WWW-Authenticate").contains("stale=true"));
+        world.no_event();
+    }
+}
+
 /// `CANCEL` and the `ACK` of a refusal have the address of the `INVITE`.
 #[test]
 fn a_call_for_help_whose_address_has_headers_can_end() {

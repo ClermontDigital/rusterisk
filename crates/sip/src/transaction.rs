@@ -409,6 +409,25 @@ impl RequestSent {
         }
     }
 
+    /// The same for one that has to have its reply sooner.
+    pub fn within(self, give_up: Duration) -> Self {
+        let repeat = Repeat {
+            give_up,
+            ..self.repeat
+        };
+        Self { repeat, ..self }
+    }
+
+    /// So many copies have had no reply that it is not about one that got lost.
+    pub fn is_late(&self) -> bool {
+        self.repeat.waited >= LONGEST_GAP
+    }
+
+    /// Out of its turn.
+    pub fn again(&self, path: Path, out: &mut Out) {
+        out.packets.push((path, self.request.to_vec()));
+    }
+
     pub fn bytes(&self) -> usize {
         size_of::<Self>() + self.branch.len() + self.request.len()
     }
@@ -416,7 +435,7 @@ impl RequestSent {
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
         let step = self.repeat.step(now);
         if step == Step::Again {
-            out.packets.push((path, self.request.to_vec()));
+            self.again(path, out);
         }
         step
     }
