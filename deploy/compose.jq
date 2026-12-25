@@ -41,10 +41,12 @@ def keys_of_the_server: {
   "apns-key": "apns-key.p8", "fcm-key": "fcm-key.json", "smtp-password": "smtp-password", "smtp-ca": "smtp-ca.pem"
 };
 
+# A front. It asks for no name, so it gets no name server.
 def front($name; $user; $files): every + memory(128) + log($files) + {
   image: "${\($name | ascii_upcase)_IMAGE}",
   user: "\($user):\($user)",
   networks: [$name],
+  dns: ["127.0.0.1"],
   pids_limit: 64,
   cpus: 1,
   volumes: (

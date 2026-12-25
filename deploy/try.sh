@@ -219,6 +219,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the server runs in the group of root' $y 's/^    user: "10001:10001"$/    user: "10001:0"/'
   broken 'the engine is on a bridge' $y 's/^    network_mode: host$/    networks: [server]/'
   broken 'a front is on the network of the host' $y 's/^    networks: \[web\]$/    network_mode: host/'
+  broken 'a front has a name server' $y "${web}{/^    dns: /d;}"
   broken 'both fronts share a bridge' $y 's/^    networks: \[phones\]$/    networks: [web]/'
   broken 'the server is on the bridge of a front' $y 's/^    networks: \[server\]$/    networks: [server, web]/'
   broken 'the bridge of a front hides addresses behind the one of the machine' $y 's/enable_ip_masquerade: "false"/enable_ip_masquerade: "true"/'
@@ -700,6 +701,7 @@ want 'the compose file says in its first line that it is not for use yet' "$(sed
 want 'the compose file has four services' "$(sed -n '/^services:$/,/^networks:$/s/^  \([a-z-]*\):$/\1/p' "$f" | tr '\n' ' ')" 'engine phones web server '
 for s in engine phones web server; do want "it takes the image of $s from the line of .env that the scripts change" "$(grep -A1 "^  $s:\$" "$f" | sed -n 2p)" "    image: \${$(echo "$s" | tr '[:lower:]' '[:upper:]')_IMAGE}"; done
 want 'each service starts again unless a person has stopped it' "$(grep -c '^    restart: unless-stopped$' "$f") $(grep -c '^ *restart:' "$f")" '4 4'
+want 'the two fronts ask for no name, so they get no name server' "$(grep -c '^    dns: \["127.0.0.1"\]$' "$f") $(grep -c '^ *dns' "$f") $(sed -n '/^  phones:$/,/^  server:$/p' "$f" | grep -c '^    dns: ')" '2 2 2'
 want 'the name of the site is what .env says or nothing, for the front and for the server' "$(grep -c '^      RUSTERISK_NAME: \${RUSTERISK_NAME:-}$' "$f") $(grep -c 'RUSTERISK_NAME' "$f")" '2 2'
 want 'the one line that .env has to have is the place of the machine' "$(grep -o '\${[A-Z_]*:?[^}]*}' "$f" | tr '\n' ' ')" '${RUSTERISK_PLACE:?office or cloud} '
 # Each bridge has a fixed network that no phone is on. The ranges are read from where the engine has them, so that a new one there is seen here.
