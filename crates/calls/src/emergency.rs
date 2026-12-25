@@ -483,6 +483,7 @@ impl Help {
             SoundEvent::Quiet { .. } => self.listener.falls_quiet(office.now),
             SoundEvent::FirstSound { .. } => self.listener.is_heard(),
             SoundEvent::Agreed { .. }
+            | SoundEvent::Unlisted { .. }
             | SoundEvent::Ready { .. }
             | SoundEvent::Direction { .. }
             | SoundEvent::Played { .. }

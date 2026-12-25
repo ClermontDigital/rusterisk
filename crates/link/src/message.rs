@@ -189,6 +189,9 @@ pub enum Entry {
         why: Cause,
         /// The number in the provider's reply if it has refused, such as 403.
         code: Option<u16>,
+        /// Where the line wanted its sound, if that is not in its `networks`. An ordinary call ends
+        /// because of it, and one to emergency services goes on.
+        unlisted: Option<IpAddr>,
     },
     /// Someone tried to reach emergency services. Once for each trunk when it is tried, and again
     /// for the one that has answered. If no trunk could be tried, once.
