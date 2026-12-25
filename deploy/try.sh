@@ -1,5 +1,5 @@
 #!/bin/bash
-# ./try.sh          Tries the three scripts beside it with stand-ins for docker, sync, ln, cp and sleep, in a new empty folder.
+# ./try.sh          Tries the three scripts beside it with stand-ins for docker, flock, sync, ln, cp and sleep, in a new empty folder.
 #                   All is right here does not mean that they may be used: they have never run with the real server and the real engine.
 # ./try.sh breaks   Takes each rule out once, in a copy, and expects that the same checks notice it.
 # shellcheck disable=SC2012,SC2016
@@ -10,7 +10,7 @@ exec < /dev/null; top=$(mktemp -d "${TMPDIR:-/tmp}/try.XXXXXX") || exit 1; test 
 if [ "${1:-}" = breaks ]; then
   n=0
   broken() {   # WHAT SCRIPT SED
-    n=$((n+1)); c=$top/b$n; mkdir "$c"; cp "$here/update-server" "$here/back-server" "$here/replace" "$c"
+    n=$((n+1)); c=$top/b$n; mkdir -p "$c/real"; cp "$here/update-server" "$here/back-server" "$here/replace" "$c"; cp "$here/real/run.sh" "$c/real"
     sed -e "$3" "$here/$2" > "$c/$2"
     if cmp -s "$here/$2" "$c/$2"; then echo "WRONG  nothing was broken: $1"; bad=1; return; fi
     if ! "$BASH" -n "$c/$2"; then echo "WRONG  does not run: $1"; bad=1; return; fi
@@ -20,7 +20,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'any name counts as an image' update-server '/^\[\[/d'
   broken 'a second trial over the first' update-server '/^test ! -e "\$trial"/d'
   broken 'needs the registry for an image that is here' update-server 's/^docker image inspect.*|| //'
-  broken 'a journal that is not empty' update-server '/rusterisk.db-journal"$/d'
+  broken 'a journal that is not empty' update-server '/^if test -s "\$data\/rusterisk.db-journal"; then/d'
+  broken 'a journal that is not empty stops without a word about it' update-server 's/^\(if test -s "\$data\/rusterisk.db-journal"; then\) echo [^;]*;/\1/'
   broken 'a journal of the other kind' update-server '/db-wal/d'
   broken 'copies of last month stay' update-server 's/ "\${copies:?}"\/{before.db,after.db,after.db-journal,image,trial}$//'
   broken 'the older copies go before the check' update-server 's/^made=yes; rm -f "\${copies:?}\/next.db"/rm -f "${copies:?}"\/{before.db,after.db,after.db-journal,image,trial}; &/'
@@ -53,6 +54,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the server gets less than 30 s to end' update-server 's/^docker compose stop -t 30 /docker compose stop /'
   broken 'the advice gives the server less than 30 s to end' update-server 's/restart --no-deps -t 30 server/restart --no-deps server/'
   broken 'the advice does not wait until the server has ended' update-server '/^made=yes/,$!s/^\(next=.The old server is stopped or is being stopped, its data is as it was. Type: \)docker compose restart --no-deps -t 30 server/\1docker compose start server/'
+  broken 'nobody asks Docker whether the new server is healthy' update-server '/^healthy server || false$/d'
   broken 'the wait for a healthy server has no end' update-server 's/ --wait-timeout 180//'
   broken 'nobody waits for a healthy server' update-server 's/ --wait --wait-timeout/ --wait-timeout/'
   broken 'any trial counts' back-server 's/^ours() .*/ours() { test -e "$trial"; }/'
@@ -70,6 +72,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'a variable of the shell counts' back-server '/^unset/d'
   broken 'the same advice for everything' back-server 's/^next=.*/next="Nothing is lost. Run the same command again."/; s/^gone=.*/gone="Nothing is lost. Run the same command again."/'
   broken 'a copy that no trial was made for' back-server '/^  if grep -qxFf/d'
+  broken 'a copy of an update that never started its server is said to have gone' back-server 's/^\(  if grep -qxFf "\$copies\/image" .env; then\) next=[^;]*;/\1/'
+  broken 'the stop for a trial that update-server did not make names another line' back-server 's/^ours || false$/ours/'
   broken 'nobody looks whether the engine has the site again' back-server '/^test "\$code"/d'
   broken 'the log is not named' back-server 's/   If this comes again: docker compose logs server"$/"/'
   broken 'a server that did not come up gets the advice of the line before' back-server '/^next="The old server did not come up/d'
@@ -79,9 +83,10 @@ if [ "${1:-}" = breaks ]; then
   broken 'a call to 000 stops going back' back-server 's/ || test "\$code" = 9 .*//'
   broken 'calls takes what is typed' back-server 's/ < \/dev\/null || code/ || code/'
   broken 'the language of the machine counts' back-server 's/ export LC_ALL=C;//'
-  broken 'without yes it says that the copy has gone' back-server '/^  next=.Nothing was changed\..$/d'
+  broken 'without yes it says that the copy has gone' back-server 's/^  next=.Nothing was changed\..; when=/  when=/'
   broken 'what it writes is open to others' back-server 's/ umask 077;//'
   broken 'the old server may touch a second service' back-server 's/up -d --no-deps/up -d/'
+  broken 'nobody asks Docker whether the old server is healthy' back-server '/^healthy server || false$/d'
   broken 'the wait for a healthy server has no end' back-server 's/ --wait-timeout 180//'
   broken 'nobody waits for a healthy server' back-server 's/ --wait --wait-timeout/ --wait-timeout/'
   broken 'any service' replace '/^case \$service in engine|phones/d'
@@ -89,19 +94,25 @@ if [ "${1:-}" = breaks ]; then
   broken 'needs the registry for going back' replace 's/^docker image inspect.*|| //'
   broken 'a call to 000 before the question' replace 's/^\(next=.*000 is up\..;\) ! held || false;/\1/'
   broken 'a call to 000 during the question' replace 's/^\(ask; next=.*\); ! held || false$/\1/'
-  broken 'a number of Docker counts as an answer' replace 's/ case \$code in 0|9|10) ;; \*) code=1 ;; esac;//'
-  broken 'nobody knows any more after the question' replace '/^test "\$code" = "\$known"$/d'
-  broken 'somebody knows again after the question' replace 's/^test "\$code" = "\$known"$/test "$code" = 0 || test "$known" != 0/'
-  broken 'the same, and the engine has another site' replace 's/case \$code in 9|10) !/case $code in 9) !/'
-  broken 'the old one comes back during a call to 000' replace '/^  ask; next=/d'
-  broken 'nobody asks anew before the old one comes back' replace 's/^  ask; next=/  next=/'
+  broken 'a number of Docker counts as an answer' replace 's/ \*) code=1; site=1 ;;/ *) site=$code ;;/'
+  broken 'an engine that says that it does not have the site counts as one that nobody knows of' replace 's/ 10|11) site=11 ;;/ 10) site=11 ;;/'
+  broken 'an engine that does not have the site gets the words for one that nobody knows of' replace 's/ 11) echo .The engine does not have the site of this server\.. ;;//'
+  broken 'nobody knows any more after the question' replace '/^test "\$site" = "\$known"$/d'
+  broken 'somebody knows again after the question' replace 's/^test "\$site" = "\$known"$/test "$site" = 0 || test "$known" != 0/'
+  broken 'the same, and the engine has another site' replace 's/case \$code in 9|10) runs/case $code in 9) runs/'
+  broken 'the old one comes back during a call to 000' replace 's/^\(  next="A call to 000 is up, so the new [^;]*\); ! held || false$/\1/'
+  broken 'a new engine that is not healthy is not asked about' replace 's/ || { test "\$ok" = no && runs; }; }/; }/'
+  broken 'calls is asked about an engine of which nothing runs' replace 's/ || { test "\$ok" = no && runs; }; }/ || test "$ok" = no; }/'
+  broken 'calls is asked twice after the swap' replace 's/^  next="Nobody can say/  ask; &/'
+  broken 'calls is asked about the other services after the swap' replace 's/^code=0; if test "\$service" = engine && { { /code=0; if { { /'
+  broken 'a new engine is kept when nobody can say whether it has the site' replace 's/{ test "\$code" = 0 || test "\$code" = 9; }/{ test "$code" != 10 \&\& test "$code" != 11; }/'
   broken 'calls takes what is typed' replace 's/ < \/dev\/null || code/ || code/'
   broken 'the language of the machine counts' replace 's/ export LC_ALL=C;//'
   broken 'goes on without yes' replace 's/; test "\$answer" = yes$//'
   broken 'the question does not name the hour' replace 's/Not within an hour after a call to 000. //'
   broken '.env names an image that has not worked yet' replace 's/^if use/sed -i.b "s|^$name=.*|$name=$new|" .env; if use/'
   broken 'the old one does not come back' replace 's/ use "\$old" || false; echo / echo /'
-  broken 'an engine without a site is good' replace 's/^if use "\$new" && works/if use "$new"/'
+  broken 'an engine without a site is good' replace 's/^code=0; if test "\$service" = engine .*; then ask; fi/code=0/'
   broken 'the way back is not named at the start' replace '/^echo "For going back/d'
   broken 'the way back is not named at a stop' replace '/^next="\$service may/d'
   broken '.env is renamed before it is saved' replace 's/> .env.new; sync; mv/> .env.new; mv/'
@@ -113,17 +124,35 @@ if [ "${1:-}" = breaks ]; then
   broken 'an old one that runs is started anew' replace 's/up -d --no-deps/up --force-recreate -d --no-deps/'
   broken 'the old one comes back when Docker does not answer after the 12 s' replace 's/ ! now=\$(is) || test / now=$(is) \&\& test /'
   broken 'what Docker does not say counts as good' replace 's/ && id=\$(docker compose ps --quiet "\$service") && / \&\& { id=$(docker compose ps --quiet "$service") || id=engine; } \&\& /'
-  broken 'every service gets the words of the engine' replace 's/^case \$service in engine) echo .This ends.*/echo "This ends every call that is up."/'
+  broken 'every service gets the words of the engine' replace 's/^  case \$service in engine) echo .This ends.*/  echo "This ends every call that is up."/'
   broken 'every service gets the test of the engine' replace 's/^case \$service in engine) echo "Let two phones call.*/echo "Let two phones call each other. If they do not hear each other: $back"/'
   broken 'the image that .env names is taken for a new one' replace 's/^  if test "\$new" != "\$old"; then /  if true; then /'
   broken 'the way back ends with a line that says STOPPED' replace 's/ echo .The old one runs again\..; exit 1; fi$/ next="The old one runs again."; false; fi/'
   broken 'a refusal names a command' replace 's/case \$BASH_COMMAND in false) echo "STOPPED at line \$LINENO\." ;; \*) \(echo "STOPPED at line \$LINENO: \$BASH_COMMAND"\) ;; esac/\1/'
+  broken 'nobody looks at the image that Docker has started' replace 's/{ \[\[ "\$was" == \*" \$image" \]\] || /{ true || /'
+  broken 'a good end of certificates says nothing' replace 's/ \*) echo "The new certificates runs[^;]*;;//'
+  broken 'nobody asks Docker whether the new one is healthy' replace 's/ && good && stays; }$/ \&\& stays; }/'
+  broken 'nobody looks at the time of the start' replace 's/{{.State.StartedAt}}/since/'
+  broken 'no health check counts as good for every service' replace 's/== .certificates running none .\* \]\]/== *" running none "* ]]/'
+  broken 'a call to 000 refuses a swap that cuts nothing' replace 's/case \$code in 9|10) runs ;;/case $code in 9|10) ;;/'
   broken 'nobody looks again' replace 's/ && stays; }$/; }/'
   broken 'it looks again at once' replace 's/^stays() { sleep 12; /stays() { /'
+  broken 'the run with the real docker fills a disk without a look at it' real/run.sh 's/^  small "\$c" && dd /  dd /'
+  broken 'it fills a disk without an end' real/run.sh 's/ bs=4k count=16 / bs=4k /'
+  broken 'nobody looks at that disk before the first file is written there' real/run.sh '/^  small "\$c" || {$/,/^  }$/d'
+  broken 'a folder on the disk of its parent counts as a disk of its own' real/run.sh 's/ \[ "\$own" != "\$above" \] &&//'
+  broken 'a large disk counts as a small one' real/run.sh 's/ && \[ "\$kb" -le 1024 \]$//'
+  broken 'it asks only at its top where it is' real/run.sh '/^# The same once more/,/^fi$/d'
+  broken 'the second time it says where it may run, and goes on' real/run.sh '/^# The same once more/,/^fi$/{/^  exit 2$/d;}'
+  broken 'the second time it does not ask who runs it' real/run.sh '/^# The same once more/,/^fi$/s/\[ "\$(id -u)" != 0 \] || //'
+  broken 'it makes a folder before it has asked the second time' real/run.sh 's/^export REAL_DOCKER$/mkdir -p "$told"/'
+  broken 'a part of it does not ask where it is' real/run.sh '/^if \[ "\$part" = docker \]; then$/{n;N;N;N;N;d;}'
+  broken 'a part of it says where it may run, and goes on' real/run.sh '/^  # And once more for this part alone/,/^  fi$/s/^    exit 2$/    :/'
+  broken 'a part of it does not ask who runs it' real/run.sh 's/^\(  if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMENT:-}" != github-hosted \]\) || \[ "\$(id -u)" != 0 \]; then$/\1; then/'
   echo "$n breaks, bash $BASH_VERSION"; exit $bad
 fi
 
-mkdir "$top/bin"; export PATH="$top/bin:$PATH"
+mkdir "$top/bin"; export PATH="$top/bin:$PATH" TRY=$$ TRY_BASH=$BASH
 h() { printf '%064d' "$1"; }
 O=r/s@sha256:$(h 1); N=r/n@sha256:$(h 2); E=r/e@sha256:$(h 3); F=r/f@sha256:$(h 4); L=r/l@sha256:$(h 5); H=r/h@sha256:$(h 6); I=r/i@sha256:$(h 7)
 P=r/p@sha256:$(h 8); Q=r/q@sha256:$(h 9); C=r/c@sha256:$(h 10); D=r/d@sha256:$(h 11)
@@ -131,6 +160,7 @@ cat > "$top/bin/docker" <<'END'
 #!/bin/bash
 echo "docker $*" >> "$W/log"; d=$W/top/server; db=$d/rusterisk.db; j=$db-journal
 if [ -n "${FAIL:-}" ] && [[ "$*" == *$FAIL* ]]; then exit 1; fi
+if [ -n "${MEANWHILE_AT:-}" ] && [[ "$*" == *$MEANWHILE_AT* ]] && [ ! -e "$W/did" ]; then meanwhile; fi   # while this command runs, somebody types in a second window
 named() { local v; v=$(printenv "$1") || v=$(sed -n "s/^$1=//p" "$W/etc/.env"); echo "$v"; }
 # SQLite would roll a journal that belongs to another database into this one.
 roll() { if [ -s "$j" ] && [ "$(cat "$j")" != "of $(tail -1 "$db")" ]; then echo DAMAGED >> "$db"; fi; : > "$j"; }
@@ -147,6 +177,7 @@ case "$*" in
     if [[ $(named SERVER_IMAGE) == r/s* ]] && grep -q changed "$d/before.new"; then exit 1; fi
     [ -s "$d/before.new" ] && ! grep -q BAD "$d/before.new" && echo spoiled >> "$d/before.new" ;;
   *"rusterisk-server calls") cat > /dev/null; echo x >> "$W/asked"   # like the real one, it reads what is typed
+    if [ -n "${RISES:-}" ] && [ "$(wc -l < "$W/asked")" -ge 2 ]; then echo yes > "$W/$RISES.up"; fi   # that service has come up by itself while the question waited
     if [ "$(wc -l < "$W/asked")" -ge "${FROM_ASK:-1}" ]; then exit "${CALLS:-0}"; else exit "${AT_FIRST:-0}"; fi ;;
   "compose up"*server) [ -e "$db" ] || exit 1
     image=$(named SERVER_IMAGE); was=$(cat "$W/image"); runs=$(cat "$W/running")
@@ -156,22 +187,41 @@ case "$*" in
     roll; echo yes > "$W/running"; echo "$image" > "$W/image"
     if [[ $image == r/n* ]]; then echo changed >> "$db"; echo 'of changed' > "$j"; fi ;;
   "compose up"*engine|"compose up"*phones|"compose up"*web|"compose up"*certificates) s=${*: -1}; image=$(named "$(echo "$s" | tr '[:lower:]' '[:upper:]')_IMAGE"); was=$(cat "$W/$s")
+    if [ -n "${FIXED:-}" ]; then image=$was; fi                                                 # a compose file that does not take the image from .env
     if [[ " $* " != *" --force-recreate "* ]] && [ "$image" = "$was" ] && [ "$(cat "$W/$s.up")" != no ]; then exit 0; fi
     if [ -n "${NOT_MADE:-}" ] && [ "$image" != "$was" ]; then exit 1; fi                       # the new container cannot be made, and the old one goes on
     if [ -n "${SLOW:-}" ]; then echo stopping > "$W/$s.up"; kill -TERM "$PPID"; exit 130; fi     # stopped by hand while Docker stops the old one
     echo "$image" > "$W/$s"; echo yes > "$W/$s.up"; echo "$image" >> "$W/$s.starts"
     if [ -n "${DIES:-}" ] && [[ $image == r/[fi]* ]]; then echo dies > "$W/$s.up"; fi            # healthy at first, it ends soon after, and Docker starts it again
-    ! { [[ $image == r/f* ]] && [ -n "${SICK:-}" ]; } ;;
+    [ -n "${QUIET:-}" ] || ! { [[ $image == r/[dfiq]* ]] && [ -n "${SICK:-}" ]; } ;;
   "compose ps --status running --quiet "*) [ "$(cat "$W/$6.up")" = no ] || echo id ;;
   "compose ps --quiet server") [ "$(cat "$W/running")" = no ] || echo server ;;
   "compose ps --quiet "*) [ "$(cat "$W/$4.up")" = no ] || echo "$4" ;;
   "inspect --format "*) [ -n "${4:-}" ] || exit 1; [ -z "${MUTE_LATER:-}" ] || [ ! -s "$W/slept" ] || exit 1   # asked after the 12 s, Docker does not answer
     if [ "$4" = server ]; then up=$(cat "$W/running"); image=$(cat "$W/image"); n=0; else up=$(cat "$W/$4.up"); image=$(cat "$W/$4"); n=$(wc -l < "$W/$4.starts" | tr -d ' '); fi
     status=running; if [ "$up" = no ]; then status=exited; fi
-    health=healthy; if [[ $image == r/f* ]] && [ -n "${SICK:-}" ]; then health=starting; fi
+    health=healthy; if { [[ $image == r/[dfiq]* ]] || [ -n "${ALL_SICK:-}" ]; } && [ -n "${SICK:-}" ]; then health=starting; fi
+    if [ "$4" = server ] && [[ $image == ${HANGS:-none}* ]]; then health=starting; fi
+    if [ "$4" = certificates ] || [ "$4" = "${BARE:-none}" ]; then health=none; fi
     f=$3; f=${f//'{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'/$health}; f=${f//'{{.State.Health.Status}}'/$health}
-    f=${f//'{{.State.Status}}'/$status}; echo "${f//'{{.State.StartedAt}}'/T$n}" ;;   # what was asked for, in its order
+    f=${f//'{{.State.Status}}'/$status}; f=${f//'{{.Config.Image}}'/$image}; echo "${f//'{{.State.StartedAt}}'/T$n}" ;;   # what was asked for, in its order
 esac
+END
+cat > "$top/bin/flock" <<'END'
+#!/bin/bash
+# The lock of the folder, as the scripts ask for it: a file with the number of the script that has it. It is free once that script has ended.
+case $1 in
+  -n) owner=$(cat "$W/lock" 2> /dev/null); if [ -n "$owner" ] && [ "$owner" != "$PPID" ] && kill -0 "$owner" 2> /dev/null; then exit 1; fi; echo "$PPID" > "$W/lock" ;;
+  -u) rm -f "$W/lock"; if [ "${MEANWHILE_AT:-}" = question ] && [ ! -e "$W/did" ]; then meanwhile; fi ;;   # while the question waits, somebody types in a second window
+esac
+END
+cat > "$top/bin/meanwhile" <<'END'
+#!/bin/bash
+# What somebody types in a second window: another of the scripts, which says yes if it is asked. "busy" is one that is still at work there when this one goes on.
+: > "$W/did"
+if [ "$MEANWHILE" = busy ]; then echo "$TRY" > "$W/lock"; exit 0; fi
+read -r script arguments <<< "$MEANWHILE"
+MEANWHILE_AT='' "$TRY_BASH" "$W/$script" $arguments <<< yes > "$W/out2" 2>&1; echo $? > "$W/code2"
 END
 cat > "$top/bin/sync" <<'END'
 #!/bin/bash
@@ -196,11 +246,11 @@ for f in "$W/running" "$W"/*.up; do
   case $(cat "$f") in stopping) echo no > "$f" ;; dies) echo yes > "$f"; echo again >> "${f%.up}.starts" ;; esac; done
 END
 chmod +x "$top/bin/cp" "$top/bin/sleep"
-chmod +x "$top/bin/docker" "$top/bin/sync" "$top/bin/ln"
+chmod +x "$top/bin/docker" "$top/bin/sync" "$top/bin/ln" "$top/bin/flock" "$top/bin/meanwhile"
 again() { unset FAIL STOP_AT CALLS; }
 fresh() {   # an old server that runs, and what an update of last month left behind
   local s; W=$(mktemp -d "$top/w.XXXXXX") || exit 1; export W; mkdir -p "$W/etc" "$W/top/server" "$W/top/copies" "$W/top/trial"
-  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
+  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED RISES QUIET HANGS BARE ALL_SICK MEANWHILE MEANWHILE_AT; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
   printf 'RUSTERISK_NAME=x\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\nWEB_IMAGE=%s\nCERTIFICATES_IMAGE=%s\n' "$O" "$E" "$H" "$P" "$C" > "$W/etc/.env"
   echo old-data > "$d/rusterisk.db"; : > "$d/rusterisk.db-journal"; echo id > "$d/machine"
   echo last-month > "$c/before.db"; echo older > "$c/after.db"; echo "SERVER_IMAGE=$L" > "$c/image"; touch "$c/trial"
@@ -218,7 +268,10 @@ OLD='yes r/s r/s [old-data ] '; NEW='yes r/n r/n [old-data changed ] '
 update() { "$BASH" "$W/update-server" "$N" > "$W/out" 2>&1; }
 back() { "$BASH" "$W/back-server" "$@" <<< "${SAY:-yes}" > "$W/out" 2>&1; }
 swap() { local a=$1; shift; "$BASH" "$W/replace" "$@" <<< "$a" > "$W/out" 2>&1; }
+second() { cat "$W/code2" 2> /dev/null || echo none; }                                  # how the script in the second window ended
+wait_for='Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says.'
 engine() { echo "$(cut -c1-3 "$W/engine") $(sed -n 's/^ENGINE_IMAGE=//p' "$W/etc/.env" | cut -c1-3)"; }
+asks() { wc -l < "$W/asked" | tr -d ' '; }                                              # how often calls was asked
 phones() { echo "$(cut -c1-3 "$W/phones") $(sed -n 's/^PHONES_IMAGE=//p' "$W/etc/.env" | cut -c1-3)"; }
 of() { echo "$(cut -c1-3 "$W/$1") $(sed -n "s/^$(echo "$1" | tr '[:lower:]' '[:upper:]')_IMAGE=//p" "$W/etc/.env" | cut -c1-3)"; }
 later() { sleep later; }                                                                # what Docker was still stopping has ended
@@ -235,13 +288,40 @@ only() { case " $* " in *" ${ONLY:-$1} "*) ;; *) false ;; esac; }               
 
 for s in update-server back-server replace; do
   want "$s saves .env before each rename" "$(grep -c 'mv .env.new .env' "$from/$s") $(grep -c '> .env.new; sync; mv .env.new .env; sync' "$from/$s")" '1 1'
-  want "$s lets no call of docker exec take what is typed" "$(grep -c 'rusterisk-server calls' "$from/$s") $(grep -c 'rusterisk-server calls < /dev/null' "$from/$s")" '1 1'
+  want "$s lets no call of docker exec take what is typed" "$(grep -c 'exec -T server rusterisk-server calls' "$from/$s") $(grep -c 'exec -T server rusterisk-server calls < /dev/null' "$from/$s")" '1 1'
   want "$s says in its second line that it is not for use yet" "$(sed -n 2p "$from/$s" | cut -c1-17)" '# NOT FOR USE YET'
   want "$s does not go by the language of the machine" "$(grep -c '^set .* export LC_ALL=C;' "$from/$s")" 1
   want "$s keeps what it writes from everybody else" "$(grep -c '^set -Eeuo pipefail; umask 077;' "$from/$s")" 1
   want "$s touches no second service" "$(grep -cE 'docker compose (up|run|restart) ' "$from/$s")" "$(grep -cE 'docker compose (up|run|restart) .*--no-deps ' "$from/$s")"
   want "$s waits for health, and not for ever" "$(grep -c 'docker compose up ' "$from/$s")" "$(grep -cE 'docker compose up .*--wait .*--wait-timeout (180|60) ' "$from/$s")"
   want "$s asks Docker itself what it has started" "$(grep -c 'docker compose up ' "$from/$s")" "$(grep -A1 'docker compose up ' "$from/$s" | grep -cE '^healthy server \|\| false$|&& was=\$\(is\) && good && stays; \}$')"; done
+# The run with the real docker fills a disk in one step. These stand-ins say on which disk a folder lies, and how much that disk holds.
+mkdir "$top/disk"; printf '%s\n' '#!/bin/bash' '[ -z "${NO_STAT:-}" ] || exit 1' 'case $3 in */..) echo "$ABOVE" ;; *) echo "$OWN" ;; esac' > "$top/disk/stat"
+printf '%s\n' '#!/bin/bash' '[ "$KB" != none ] || exit 1' 'printf "1K-blocks\n%8s\n" "$KB"' > "$top/disk/df"; chmod +x "$top/disk/stat" "$top/disk/df"
+eval "$(sed -n '/^small() {$/,/^}$/p' "$from/real/run.sh" | head -n 6)"                    # that function and no line more
+disk() { ( export OWN=$1 ABOVE=$2 KB=$3 NO_STAT=${4:-} PATH="$top/disk:$PATH"; if small "$top"; then echo small; else echo no; fi ); }
+want 'the run with the real docker takes a folder for a small disk of its own when it lies on another disk than its parent and holds 1 MiB at most' "$(disk 7 1 64) $(disk 7 1 1024)" 'small small'
+want 'and not when it lies on the disk of its parent, when that disk is larger, or when nobody can say' "$(disk 1 1 64) $(disk 7 1 1025) $(disk 7 1 480000000) $(disk 7 1 64 yes) $(disk 7 1 none)" 'no no no no no'
+want 'it fills a disk only after that look, with no more than a small disk holds, and writes nothing there before' "$(grep -c 'dd if=' "$from/real/run.sh") $(grep -c '^  small "\$c" && dd if=/dev/zero of="\$c/filler" bs=4k count=16 > /dev/null 2>&1$' "$from/real/run.sh") $(grep -A1 '^  mount -t tmpfs -o size=64k,mode=0700 tmpfs "\$c"$' "$from/real/run.sh" | grep -c '^  small "\$c" || {$')" '1 1 1'
+# It changes the machine, so it asks where it is: at its top, once more right before its first command that changes the machine, and in each part.
+# Of that file, only these few lines run here, and only when they are one whole "if". Nothing else of it runs anywhere but on GitHub.
+printf '%s\n' '#!/bin/bash' 'echo "$ID_U"' > "$top/disk/id"; chmod +x "$top/disk/id"
+lines_of() { sed -n "$1,$(($1+$2-1))p" "$from/real/run.sh"; }                                  # LINE LINES: these lines of it
+where() {   # LINE LINES GITHUB_ACTIONS RUNNER_ENVIRONMENT ID: what these lines do on such a machine
+  local text; text=$(lines_of "$1" "$2")
+  case $text in 'if ['*$'\n''fi'|'  if ['*$'\n''  fi') ;; *) echo 'not one if '; return ;; esac
+  ( export GITHUB_ACTIONS=$3 RUNNER_ENVIRONMENT=$4 ID_U=$5 PATH="$top/disk:$PATH"; eval "$text"; echo goes-on ) 2>&1 | tr '\n' ' '
+}
+ask_top='^if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMENT:-}" != github-hosted \] ||$'
+ask_part='^  if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMENT:-}" != github-hosted \] || \[ "\$(id -u)" != 0 \]; then$'
+g1=$(grep -n "$ask_top" "$from/real/run.sh" | sed -n 1p | cut -d : -f 1); g2=$(grep -n "$ask_top" "$from/real/run.sh" | sed -n 2p | cut -d : -f 1); g1=${g1:-1}; g2=${g2:-1}
+no='Only as root on a runner that GitHub hosts, where nothing of an installation is. '
+want 'the run with the real docker asks where it is at its top, and with the same lines once more' "$(grep -c "$ask_top" "$from/real/run.sh") $(lines_of "$g2" 5)" "2 $(lines_of "$g1" 5)"
+want 'nothing before that second time changes the machine, and the first command that does comes right after it' "$(sed -n "1,${g2}p" "$from/real/run.sh" | grep -cE '^((twice|docker|install|mount|umount|rm|dd|systemctl|curl|chown|chmod|mkdir|touch|cp|mv|ln|tee|cd|fresh|start) |[A-Za-z]+=\$\((mktemp|image) )') $(lines_of $((g2+6)) 1)" '0 W=$(mktemp -d) || exit 1'
+want 'the second time it goes on only as root on a runner that GitHub hosts' "$(where "$g2" 5 '' github-hosted 0)$(where "$g2" 5 true self-hosted 0)$(where "$g2" 5 true github-hosted 501)" "$no$no$no"
+want 'each part of it asks once more, as its first step' "$(grep -c "$ask_part" "$from/real/run.sh") $(grep -A2 '^if \[ "\$part" = [a-z-]* \]; then$' "$from/real/run.sh" | grep -c "$ask_part")" '4 4'
+no='Only as root on a runner that GitHub hosts. '; said=; while read -r g; do said="$said$(where "$g" 4 true github-hosted 0)$(where "$g" 4 '' github-hosted 0)$(where "$g" 4 true self-hosted 0)$(where "$g" 4 true github-hosted 501)"; done < <(grep -n "$ask_part" "$from/real/run.sh" | cut -d : -f 1)
+want 'and a part goes on only as root on a runner that GitHub hosts' "$said" "goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no$no"
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then
@@ -249,7 +329,7 @@ for n in $(seq 3 "$(lines update-server)"); do fresh; part "$n" update-server "$
 for f in pull 'compose stop' check-database 'compose up' 'server calls'; do
   fresh; export FAIL=$f; update && want "update when '$f' fails" went-on stopped; again; by_word; want "update when '$f' fails, then what it says" "$(state)" "$OLD"; done
 for n in 1 2 3 4 5; do fresh; export STOP_AT=$n; update && want "update, stop at sync $n" went-on stopped; again; by_word; want "update, stopped by hand at sync $n, then what it says" "$(state)" "$OLD"; done
-fresh; echo 'of old-data' > "$d/rusterisk.db-journal"; update; want 'a journal that is not empty' $? 1; by_word; want 'and then what it says' "$(state)" "$OLD"
+fresh; echo 'of old-data' > "$d/rusterisk.db-journal"; update; want 'a journal that is not empty' $? 1; has 'and it says that the server did not end cleanly' "$W/out" 'The server did not end cleanly: its database has a journal that is not empty.'; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; : > "$d/rusterisk.db-wal"; update; want 'a journal of the other kind' $? 1; has 'and it says that somebody has to be asked' "$W/out" 'ask before you try again'; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; echo BAD > "$d/rusterisk.db"; update; want 'a damaged database' $? 1; want 'and there is no trial' "$(state)" 'no r/s r/s [BAD ] '
 for i in r/n:latest r/n "$N;x" "r/n@sha256:12" ''; do fresh; "$BASH" "$W/update-server" "$i" > "$W/out" 2>&1; want "update to '$i'" $? 1; want 'and nothing happened' "$(state)$(cat "$W/log")" "$OLD"; want 'and the line of the stop names no command' "$(grep -c '^STOPPED at line [0-9]*\.$' "$W/out")" 1; done
@@ -275,6 +355,12 @@ fresh; export SERVER_IMAGE=$L; update; want 'a variable of the shell does not co
 fresh; export CALLS=9; update; want 'a call to 000 does not stop it' $? 0
 fresh; export CALLS=1; update; want 'an engine without a site does' $? 1; has 'and it names the log before the way back' "$W/out" 'is in its log, which going back throws away: docker compose logs server   Then: ./back-server'
 fresh; export CALLS=10; update; want 'the same during a call to 000' $? 1; has 'and it says' "$W/out" ./back-server
+fresh; export CALLS=11; update; want 'and so does an engine that says that it does not have the site' "$? $(state)" "1 ${NEW}trial"; has 'and it says' "$W/out" ./back-server
+fresh; export HANGS=r/n; update; want 'the wait for a new server that is not healthy ends with 0 and without a word: update-server stops' "$? $(state)" "1 ${NEW}trial"; has 'and it says what Docker says' "$W/out" 'Docker does not call the server healthy.'; unset HANGS; by_word; want 'and then what it says' "$(state)" "$OLD"
+fresh; echo "$TRY" > "$W/lock"; update; want 'update-server while another of the three scripts works' "$? $(state)$(cat "$W/log")" "1 $OLD"; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"
+fresh; export MEANWHILE_AT=check-database MEANWHILE="update-server $N"; update; want 'update-server is typed again while the first one checks the database: the first ends as it does alone' "$? $(state) $(cat "$c/before.db")" "0 ${NEW}trial old-data"; want 'and the second one only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; export MEANWHILE_AT=check-database MEANWHILE="replace engine $F"; update; want 'replace is typed while update-server checks the database: the update ends as it does alone, and no engine is replaced' "$? $(state) $(engine)" "0 ${NEW}trial r/e r/e"; want 'and replace only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; export MEANWHILE_AT='compose up' MEANWHILE=back-server; update; want 'back-server is typed while the new server starts: the update ends as it does alone' "$? $(state)" "0 ${NEW}trial"; want 'and back-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
 fresh; export SLOW=1; update && want 'update, stopped by hand while Docker stops the server' went-on stopped; unset SLOW; has 'and it says so' "$W/out" 'STOPPED by hand.'; has 'and that the server may still be at it' "$W/out" 'is stopped or is being stopped'
 by_word; later; want 'then what it says, at once: the old server runs' "$(state)" "$OLD"
 fresh; export SLOW=1; update; unset SLOW; by_file; later; want 'or by the guide, at once' "$(state)" "$OLD"
@@ -295,12 +381,12 @@ for how in '' restore; do
     fresh; update; rm "${W:?}/syncs"; if [ -n "$how" ]; then rm "${t:?}"; fi; export STOP_AT=$n; back $how && want "back $how, stop at sync $n" went-on stopped
     again; if [ -e "$t" ] || [ -n "$how" ]; then by_word; fi; want "back $how, stopped by hand at sync $n, then what it says" "$(state)" "$OLD${how:+waits}"; done; done
 fresh; update; rm "${t:?}"; want 'a good end' "$(state)" "$NEW"
-back; want 'back is refused then' $? 1; want 'and changes nothing' "$(state)" "$NEW"; has 'and names the way' "$W/out" './back-server restore'; want 'and says nothing about calls' "$(grep -c 'Calls to 000' "$W/out")" 0
+back; want 'back is refused then' $? 1; want 'and changes nothing' "$(state)" "$NEW"; has 'and names the way' "$W/out" './back-server restore'; want 'and the stop names the line that looks for the trial' "$(grep -c "^STOPPED at line $(grep -n '^ours || false$' "$from/back-server" | cut -d : -f 1)\.\$" "$W/out")" 1; want 'and says nothing about calls' "$(grep -c 'Calls to 000' "$W/out")" 0
 touch "$t"; back; want 'also with a trial made by hand' $? 1; want 'and changes nothing' "$(state)" "${NEW}trial"; has 'and names the way' "$W/out" './back-server restore'
-SAY=no back restore; want 'restore without yes changes nothing' "$? $(state)" "1 ${NEW}trial"; want 'and it does not say that the copy has gone' "$(tail -1 "$W/out")" 'Nothing was changed.'; back restore; want 'restore' $? 0; want 'and the data waits' "$(state)" "${OLD}waits"; has 'and says what comes next' "$W/out" 'restored ACCOUNT'; want 'and its last line says what the record does not have' "$(tail -1 "$W/out")" 'Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
+SAY=no back restore; want 'restore without yes changes nothing' "$? $(state)" "1 ${NEW}trial"; want 'and it does not say that the copy has gone' "$(tail -1 "$W/out")" 'Nothing was changed.'; back restore; want 'restore' $? 0; want 'and the data waits' "$(state)" "${OLD}waits"; has 'and says what comes next' "$W/out" 'restored ACCOUNT'; want 'and its last line says what that data does not have' "$(tail -1 "$W/out")" 'Calls to 000 since the update are not in the data that is back now. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
 back restore; want 'a second restore is refused' $? 1; want 'and changes nothing' "$(state)" "${OLD}waits"; back; want 'and so is back' $? 1
 fresh; update; back restore; want 'restore during a trial shuts nothing' "$(state)" "$OLD"
-fresh; update; back; want 'back, and its last line says what the record does not have' "$? $(tail -1 "$W/out")" '0 Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
+fresh; update; back; want 'back, and its last line says what the data that is back does not have' "$? $(tail -1 "$W/out")" '0 Calls to 000 since the update are not in the data that is back now. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
 back; want 'a second back is refused' $? 1; want 'and changes nothing' "$(state)" "$OLD"
 fresh; update; export FAIL='compose up'; back; want 'back when the old server does not come up' $? 1; has 'and it names the log' "$W/out" 'The old server did not come up. The reason is in the lines above or in: docker compose logs server'; has 'and the line that failed' "$W/out" 'STOPPED at line'
 fresh; update; rm "${d:?}/rusterisk.db" "${c:?}/before.db"; touch "$c/after.db"; back; want 'back without any database' $? 1; has 'and it names only the restore' "$W/out" 'What is left is a restore from the snapshot'; want 'and no command that does nothing there' "$(grep -c 'docker compose restart' "$W/out")" 0
@@ -313,8 +399,16 @@ fresh; export FAIL=check-database; update; again; by_word; echo since >> "$d/rus
 for n in $(seq 3 "$(lines update-server)"); do   # the same for every power cut before there was a trial, once the copy of last month is gone
   fresh; part "$n" update-server "$N"; if [ -e "$t" ] || [ -e "$c/after.db" ]; then continue; fi; docker compose restart --no-deps -t 30 server; echo since >> "$d/rusterisk.db"
   back restore; want "restore after an update with a power cut after line $n" "$? $(state)" '1 yes r/s r/s [old-data since ] '; done
-for x in 1 10; do fresh; update; export CALLS=$x; back; want "back, and calls says $x" "$? $(state)" "1 ${OLD}trial"; has 'and it says why the pages stay shut' "$W/out" 'The engine is not there or does not have its site yet'; has 'and where to look' "$W/out" 'docker compose logs server'; again; by_word; want 'then what it says' "$(state)" "$OLD"; done
+fresh; part "$(grep -n '^mv "$copies/next.db" "$copies/before.db"' "$from/update-server" | cut -d : -f 1)" update-server "$N"; docker compose restart --no-deps -t 30 server
+back restore; want 'restore after an update that had put its copy away and never started its server' "$? $(state)" "1 $OLD"; has 'and it says so' "$W/out" 'The update never started its server, so there is nothing to put back'; want 'and not that the copy has gone' "$(grep -c 'is not there any more' "$W/out")" 0
+for x in 1 10 11; do fresh; update; export CALLS=$x; back; want "back, and calls says $x" "$? $(state)" "1 ${OLD}trial"; has 'and it says why the pages stay shut' "$W/out" 'The engine is not there or does not have its site yet'; has 'and where to look' "$W/out" 'docker compose logs server'; again; by_word; want 'then what it says' "$(state)" "$OLD"; done
+fresh; update; export HANGS=r/s; back; want 'the wait for an old server that is not healthy ends with 0 and without a word: the pages stay shut' "$? $(state)" "1 ${OLD}trial"; has 'and it says what Docker says' "$W/out" 'Docker does not call the server healthy.'; has 'and where the reason is' "$W/out" 'The old server did not come up.'; unset HANGS; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; update; export CALLS=9; back; want 'back during a call to 000' "$? $(state)" "0 $OLD"
+for how in '' restore; do fresh; update; if [ -n "$how" ]; then rm "${t:?}"; fi; : > "$W/log"; echo "$TRY" > "$W/lock"; back $how; want "back-server $how while another of the three scripts works" "$? $(state)$(cat "$W/log")" "1 $NEW$([ -n "$how" ] || echo trial)"; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"; done
+fresh; update; export MEANWHILE_AT='compose up' MEANWHILE="update-server $L"; back; want 'update-server is typed while the old server starts: back-server ends as it does alone' "$? $(state)" "0 $OLD"; want 'and update-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; update; rm "${t:?}"; export MEANWHILE_AT=question MEANWHILE="replace engine $F"; back restore; want 'while restore waits for its yes, replace works in a second window, and restore goes on after the yes' "$? $(second) $(state) $(engine)" "0 0 ${OLD}waits r/f r/f"
+fresh; update; rm "${t:?}"; : > "$d/rusterisk.db-journal"; export MEANWHILE_AT=question MEANWHILE="update-server $L"; back restore; want 'an update goes on trial while restore waits for its yes: restore puts nothing back' "$? $(second) $(state)" '1 0 yes r/l r/l [old-data changed ] trial'; has 'and it says to begin again' "$W/out" 'The trial or the copy from before the update is not as it was at the question. Begin again'
+fresh; update; rm "${t:?}"; export MEANWHILE_AT=question MEANWHILE=busy; back restore; want 'another script is at work when restore gets its yes: restore puts nothing back' "$? $(state)" "1 $NEW"; want 'and its last line says to wait for that one' "$(tail -1 "$W/out")" "$wait_for"
 fresh; update; for x in restor -h now; do back "$x"; want "back-server $x" $? 1; want 'and nothing happened' "$(state)" "${NEW}trial"; done
 fresh; update; rm "${t:?}"; export SERVER_IMAGE=$L; back restore; want 'a variable of the shell does not count' "$(state)" "${OLD}waits"
 
@@ -322,7 +416,7 @@ fi
 if only replace; then
 for s in nobody server Server SERVER '.*' ''; do fresh; swap yes "$s" "$F"; want "replace $s" $? 1; want 'and nothing happened' "$(engine) $(grep -c compose "$W/log")" 'r/e r/e 0'; want 'and the line of the stop names no command' "$(grep -c '^STOPPED at line [0-9]*\.$' "$W/out")" 1; has 'and it says what there is' "$W/out" ./update-server; done
 for i in r/f:latest r/f 'r/f@sha256:12' ''; do fresh; swap yes engine "$i"; want "replace engine '$i'" $? 1; want 'and nothing happened' "$(engine)" 'r/e r/e'; done
-fresh; swap no engine "$F"; want 'without yes' "$? $(engine)" '1 r/e r/e'; has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"; has 'and the hour in the question' "$from/replace" "read -rp 'Not within an hour after a call to 000."
+fresh; swap no engine "$F"; want 'without yes' "$? $(engine)" '1 r/e r/e'; has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"; has 'and the hour in the question' "$from/replace" "if runs; then cuts=yes; hour='Not within an hour after a call to 000. '"; want 'which asks for a yes' "$(grep -c '^read -rp "${hour}Type yes: " answer; test "$answer" = yes$' "$from/replace")" 1
 fresh; swap yes engine "$F"; want 'with yes' "$? $(engine)" '0 r/f r/f'; has 'the way back is named after' "$W/out" "Let two phones call each other. If they do not hear each other: ./replace engine $E"
 has 'and it says what that ends' "$W/out" 'This ends every call that is up.'; want 'and nothing about desk phones or pages' "$(grep -c 'desk phone\|page' "$W/out")" 0
 export AWAY=1; swap yes engine "$E"; want 'going back without the registry' "$? $(engine)" '0 r/e r/e'
@@ -330,7 +424,21 @@ fresh; export CALLS=9; swap yes engine "$F"; want 'a call to 000 is up' "$? $(en
 fresh; export CALLS=9 FROM_ASK=2; swap yes engine "$F"; want 'a call to 000 comes during the question' "$? $(engine)" '1 r/e r/e'; has 'and it says so' "$W/out" 'while a call to 000 is up'
 fresh; export CALLS=9 FROM_ASK=3; swap yes engine "$F"; want 'a call to 000 comes afterwards' "$? $(engine)" '0 r/f r/f'
 fresh; export CALLS=1; swap yes engine "$F"; want 'nobody knows' "$? $(engine)" '0 r/f r/f'; has 'and it says so' "$W/out" 'Nobody knows'
-fresh; export CALLS=1 FROM_ASK=3; swap yes engine "$F"; want 'the new engine has no site: the old one is back' "$? $(engine)" '1 r/e r/e'
+fresh; export CALLS=11; swap yes engine "$F"; want 'the engine does not have the site of this server: a person decides, and calls is not asked after the swap' "$? $(engine) $(asks)" '0 r/f r/f 2'; has 'and it says so' "$W/out" 'The engine does not have the site of this server.'; want 'and not that nobody knows' "$(grep -c 'Nobody knows' "$W/out")" 0
+fresh; export CALLS=11; swap yes phones "$I"; want 'the same for phones' "$? $(phones)" '0 r/i r/i'; has 'and it says so' "$W/out" 'The engine does not have the site of this server.'
+for x in '1 11' '11 1'; do fresh; export AT_FIRST=${x% *} CALLS=${x#* } FROM_ASK=3; swap yes engine "$F"; want "calls said ${x% *} before the swap: the new engine is kept, and calls is not asked again (it would say ${x#* })" "$? $(engine) $(asks)" '0 r/f r/f 2'; done
+for x in '11 1' '1 11' '11 0' '0 11'; do fresh; export AT_FIRST=${x% *} CALLS=${x#* } FROM_ASK=2; swap yes engine "$F"; want "calls says ${x% *}, and during the question ${x#* }" "$? $(engine) $(grep -c 'compose up' "$W/log")" '1 r/e r/e 0'; has 'and it says so' "$W/out" 'Begin again'; done
+for x in 9 10; do fresh; export AT_FIRST=11 CALLS=$x FROM_ASK=2; swap yes engine "$F"; want "calls says 11, and during the question $x" "$? $(engine) $(grep -c 'compose up' "$W/log")" '1 r/e r/e 0'; has 'and it says so' "$W/out" 'while a call to 000 is up'; done
+fresh; export CALLS=11 FROM_ASK=3; swap yes engine "$F"; want 'the new engine does not get the site: the old one is back, and calls was asked once after the swap' "$? $(engine) $(asks)" '1 r/e r/e 3'; has 'and it says so' "$W/out" 'The old one runs again.'
+fresh; export CALLS=1 FROM_ASK=3; swap yes engine "$F"; want 'nobody can say whether a call to 000 is up on the new engine: it stays, .env names the old one, and calls was asked once' "$? $(engine) $(asks)" '1 r/f r/e 3'; has 'and it says what .env names, where to look, how to keep it and how to go back' "$W/out" "Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $F   It runs already, so that ends no call. To go back: ./replace engine $E"; want 'and it does not say that the old one comes back' "$(grep -c 'The old one' "$W/out")" 0
+again; unset FROM_ASK; export CALLS=1; swap yes engine "$E"; want 'and then the way back that it names' "$? $(engine)" '0 r/e r/e'
+fresh; export CALLS=1 FROM_ASK=3; swap yes engine "$F"; again; unset FROM_ASK; swap yes engine "$F"; want 'or the same command again, once calls says 0: the new one is kept, .env names it, and it was not started again' "$? $(engine) $(wc -l < "$W/engine.starts" | tr -d ' ')" '0 r/f r/f 1'
+for x in 1 10 11; do fresh; export CALLS=$x FROM_ASK=3; swap yes engine "$E"; want "the engine that .env names is healthy, and calls says $x: it stops and starts nothing" "$? $(engine) $(wc -l < "$W/engine.starts" | tr -d ' ')" '1 r/e r/e 0'; has 'and it says so' "$W/out" 'The engine runs, and it is the one that .env names, so there is no other to go back to. It is not started again.'; want 'and its last line names no way back' "$(tail -1 "$W/out" | grep -c './replace')" 0; done
+fresh; export SICK=1 CALLS=9 FROM_ASK=3 FAIL='ps --status running'; swap yes engine "$F"; want 'the new engine is not healthy, Docker does not say whether it runs, and calls says 9: it stays' "$? $(engine) $(asks)" '1 r/f r/e 3'
+for x in 0 11 1; do fresh; export SICK=1 CALLS=$x FROM_ASK=3; swap yes engine "$F"; want "the new engine is not healthy, and calls says $x: the old one is back" "$? $(engine) $(asks)" '1 r/e r/e 3'; done
+fresh; export SICK=1 AT_FIRST=1 CALLS=9 FROM_ASK=3; swap yes engine "$F"; want 'nobody knew, the new engine is not healthy, and calls says 9: it stays' "$? $(engine)" '1 r/f r/e'
+for x in 1 9 10 11; do for s in "phones $I r/i" "web $Q r/q" "certificates $D r/d"; do read -r what image i <<< "$s"; fresh; export CALLS=$x FROM_ASK=3; swap yes "$what" "$image"; want "a new one of $what that Docker calls healthy is kept, and calls is not asked about it (it would say $x)" "$? $(of "$what") $(asks)" "0 $i $i 2"; done; done
+for s in "phones $I r/h" "web $Q r/p" "certificates $D r/c"; do read -r what image i <<< "$s"; fresh; export SICK=1 CALLS=9 FROM_ASK=3; swap yes "$what" "$image"; want "a new one of $what that Docker does not call healthy: the old one is back at once, and calls is not asked" "$? $(of "$what") $(asks)" "1 $i $i 2"; has 'and it says so' "$W/out" 'The old one runs again.'; done
 fresh; export SICK=1; swap yes engine "$F"; want 'the new engine is not healthy: the old one is back' "$? $(engine)" '1 r/e r/e'; has 'and it says so' "$W/out" 'The old one runs again.'; want 'and that is its last line' "$(tail -1 "$W/out") $(grep -c STOPPED "$W/out")" 'The old one runs again. 0'
 fresh; export CALLS=10; swap yes engine "$F"; want 'a call to 000 is up, and the engine has another site' "$? $(engine)" '1 r/e r/e'; has 'and it says so' "$W/out" 'while a call to 000 is up'; want 'without a question' "$(wc -l < "$W/asked" | tr -d ' ')" 1
 fresh; export CALLS=10 FROM_ASK=2; swap yes engine "$F"; want 'the same comes during the question' "$? $(engine)" '1 r/e r/e'; has 'and it says so' "$W/out" 'while a call to 000 is up'
@@ -339,21 +447,45 @@ for x in 137 1; do fresh; export AT_FIRST=$x CALLS=$((138-x)) FROM_ASK=2; swap y
 fresh; export CALLS=1 FROM_ASK=2; swap yes engine "$F"; want 'the engine goes away during the question' "$? $(engine)" '1 r/e r/e'; want 'and nothing was replaced' "$(grep -c 'compose up' "$W/log")" 0; has 'and it says so' "$W/out" 'Begin again'
 fresh; export AT_FIRST=1 CALLS=0 FROM_ASK=2; swap yes engine "$F"; want 'the engine comes back during the question' "$? $(engine) $(grep -c 'compose up' "$W/log")" '1 r/e r/e 0'; has 'and it says so' "$W/out" 'Begin again'
 fresh; export CALLS=1; swap yes engine "$F"; want 'and again, now that the question says so' "$? $(engine)" '0 r/f r/f'
-fresh; export CALLS=10 FROM_ASK=3; swap yes engine "$F"; want 'a call to 000 on the new engine without a site is not ended' "$? $(engine)" '1 r/f r/e'; has 'and it names the way back' "$W/out" "When that call is over, type: ./replace engine $E"
-fresh; export SICK=1 CALLS=9 FROM_ASK=3; swap yes engine "$F"; want 'a call to 000 on a new engine that is not healthy is not ended' "$? $(engine)" '1 r/f r/e'; has 'and it names the way back' "$W/out" "When that call is over, type: ./replace engine $E"
+fresh; export CALLS=10 FROM_ASK=3; swap yes engine "$F"; want 'a call to 000 on the new engine without a site is not ended, and calls was asked once after the swap' "$? $(engine) $(asks)" '1 r/f r/e 3'; has 'and it names the way back' "$W/out" "When that call is over, type: ./replace engine $E"
+for x in 9 10; do fresh; export SICK=1 CALLS=$x FROM_ASK=3; swap yes engine "$F"; want "a call to 000 on a new engine that is not healthy is not ended ($x)" "$? $(engine) $(asks)" '1 r/f r/e 3'; has 'and it names the way back' "$W/out" "When that call is over, type: ./replace engine $E"; done
 again; unset SICK FROM_ASK; swap yes engine "$E"; want 'and then what it says' "$? $(engine)" '0 r/e r/e'
 fresh; export FAIL='compose up'; swap yes engine "$F"; want 'nothing starts' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"
 fresh; export ENGINE_IMAGE=$L; swap yes engine "$F"; want 'a variable of the shell does not count' "$(engine)" 'r/f r/f'
 fresh; swap yes phones "$I"; want 'the same for phones' "$? $(phones) $(engine)" '0 r/i r/i r/e r/e'; want 'it looks once more after 12 s' "$(cat "$W/slept")" 12; has 'and it says what that closes' "$W/out" 'This closes the connection of every desk phone. They connect again by themselves.'; has 'and which phones to try' "$W/out" "Let two phones outside the office call each other. If they do not hear each other: ./replace phones $H"
 swap yes phones "$H"; want 'and back' "$? $(phones)" '0 r/h r/h'
 fresh; swap yes web "$Q"; want 'the same for web' "$? $(of web) $(engine)" '0 r/q r/q r/e r/e'; has 'and it says what that closes' "$W/out" 'This closes every page that is open. It touches no call and no desk phone.'; has 'and what to try' "$W/out" "Open the pages and an app. If one of them does not open: ./replace web $P"
-fresh; swap yes certificates "$D"; want 'the same for certificates' "$? $(of certificates) $(engine)" '0 r/d r/d r/e r/e'; want 'and it says that this touches nothing, and names no test' "$(tail -1 "$W/out")" 'This touches no call, no desk phone and no page.'
+fresh; swap yes certificates "$D"; want 'the same for certificates' "$? $(of certificates) $(engine)" '0 r/d r/d r/e r/e'; has 'and it says that this touches nothing' "$W/out" 'This touches no call, no desk phone and no page.'; want 'and its last line says that it runs, and names the way back' "$(tail -1 "$W/out")" "The new certificates runs. If a mail says that a renewal has failed: ./replace certificates $C"
+fresh; export FIXED=1; swap yes engine "$F"; want 'Docker runs the engine with another image than the one that was typed: .env keeps its name' "$? $(engine)" '1 r/e r/e'; has 'and it says so' "$W/out" 'Docker runs engine with another image. The compose file has to take the image from .env.'; has 'and that the old one runs' "$W/out" 'The old one runs again.'
+fresh; export FIXED=1; swap yes phones "$I"; want 'the same for phones' "$? $(phones)" '1 r/h r/h'; has 'and it says so' "$W/out" 'Docker runs phones with another image.'
 fresh; export MUTE_LATER=1; swap yes engine "$F"; want 'Docker does not answer after the 12 s: nothing is put back for that' "$? $(engine)" '0 r/f r/f'
 fresh; export FAIL='compose ps --quiet'; swap yes engine "$F"; want 'Docker does not say what it has started: that does not count as good' $? 1; has 'and the way back is named' "$W/out" "Type now: ./replace engine $E"
 fresh; export DIES=1; swap yes engine "$F"; want 'a new engine that ends within 12 s: the old one is back' "$? $(engine) $(cat "$W/engine.up")" '1 r/e r/e yes'; has 'and it says so' "$W/out" 'The old one runs again.'
+fresh; echo no > "$W/phones.up"; export CALLS=9; swap yes phones "$I"; want 'phones that do not run are replaced during a call to 000' "$? $(phones)" '0 r/i r/i'; has 'and one sentence says why' "$W/out" 'A call to 000 is up. Nothing of phones runs, so starting it cuts no call and does not have to wait for that call.'; want 'and nothing else about calls, connections or the engine' "$(grep -c 'This closes\|Nobody knows\|does not have the site' "$W/out")" 0
+fresh; echo no > "$W/phones.up"; export CALLS=9 FAIL='ps --status running'; swap yes phones "$I"; want 'but not when Docker does not say whether they run' "$? $(phones)" '1 r/h r/h'; has 'and it says so' "$W/out" 'while a call to 000 is up'
+for x in 0 1 11; do fresh; echo no > "$W/phones.up"; export CALLS=$x; swap yes phones "$I"; want "nothing of phones runs, and calls says $x: they are replaced" "$? $(phones)" '0 r/i r/i'; has 'and one sentence says what that cuts' "$W/out" 'Nothing of phones runs, so starting it cuts no call.'; want 'and nothing else about calls, connections or the engine' "$(grep -c 'This closes\|Nobody knows\|does not have the site\|A call to 000' "$W/out")" 0; done
+fresh; echo no > "$W/engine.up"; export CALLS=1; swap yes engine "$F"; want 'nothing of the engine runs, and nobody knows about calls: it is replaced' "$? $(engine)" '0 r/f r/f'; has 'and one sentence says what that cuts' "$W/out" 'Nothing of engine runs, so starting it cuts no call.'; want 'and nothing else about calls' "$(grep -c 'This ends every call\|Nobody knows' "$W/out")" 0
+want 'the question is bare for one that does not run' "$(grep -c '^else cuts=no; hour= ' "$from/replace")" 1
+for x in '9 0' '0 9' '10 11' '11 10'; do fresh; echo no > "$W/phones.up"; export AT_FIRST=${x% *} CALLS=${x#* } FROM_ASK=2; swap yes phones "$I"; want "nothing of phones runs, calls says ${x% *} and after the question ${x#* }: the new phones run" "$? $(phones)" '0 r/i r/i'; done
+for x in '9 11' '10 0' '9 1' '1 10'; do fresh; echo no > "$W/phones.up"; export AT_FIRST=${x% *} CALLS=${x#* } FROM_ASK=2; swap yes phones "$I"; want "nothing of phones runs, calls says ${x% *} and after the question ${x#* }: nothing is replaced" "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'Begin again'; done
+fresh; echo no > "$W/phones.up"; export RISES=phones; swap yes phones "$I"; want 'something of phones runs after the question, which said that nothing does: nothing is replaced' "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'Something of phones runs now, and the question said that nothing does. Begin again, so that the question says what is so now.'
+fresh; echo no > "$W/phones.up"; export RISES=phones CALLS=9; swap yes phones "$I"; want 'the same during a call to 000' "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'while a call to 000 is up'
+fresh; export SICK=1 QUIET=1; swap yes engine "$F"; want 'the wait for a new engine that is not healthy ends with 0 and without a word: the old one is back' "$? $(engine)" '1 r/e r/e'; has 'and it says what Docker says' "$W/out" 'Docker does not call engine healthy.'
+fresh; export SICK=1 QUIET=1 CALLS=1; swap yes engine "$F"; want 'the same when nobody knew about calls' "$? $(engine)" '1 r/e r/e'
+fresh; export SICK=1 QUIET=1; swap yes phones "$I"; want 'the same for phones' "$? $(phones)" '1 r/h r/h'; has 'and it says what Docker says' "$W/out" 'Docker does not call phones healthy.'
+fresh; export SICK=1 QUIET=1; swap yes web "$Q"; want 'the same for web' "$? $(of web)" '1 r/p r/p'
+fresh; export SICK=1 QUIET=1 ALL_SICK=1; swap yes engine "$F"; want 'and an old engine that is not healthy either does not run again' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"; want 'and the script does not say that it runs' "$(grep -c 'The old one runs again' "$W/out")" 0
+fresh; swap yes certificates "$D"; want 'certificates without a health check is taken' "$? $(of certificates)" '0 r/d r/d'
+fresh; export BARE=web; swap yes web "$Q"; want 'web without a health check is not' $? 1; has 'and it says what Docker says' "$W/out" 'Docker does not call web healthy.'
+fresh; echo "$TRY" > "$W/lock"; swap yes engine "$F"; want 'replace while another of the three scripts works' "$? $(engine)$(cat "$W/log")" '1 r/e r/e'; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"
+fresh; export MEANWHILE_AT='compose up' MEANWHILE="replace engine $E"; swap yes engine "$F"; want 'the way back is typed in a second window while replace waits for the new engine: the first ends as it does alone' "$? $(engine) $(wc -l < "$W/engine.starts" | tr -d ' ')" '0 r/f r/f 1'; want 'and the second only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; export MEANWHILE_AT='compose up' MEANWHILE="update-server $N"; swap yes engine "$F"; want 'update-server is typed while replace waits for the new engine: replace ends as it does alone, and the server is not touched' "$? $(engine) $(state)" "0 r/f r/f $OLD"; want 'and update-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; export MEANWHILE_AT=question MEANWHILE="replace phones $I"; swap yes engine "$F"; want 'while replace waits for its yes, another replace works in a second window, and the first goes on after the yes' "$? $(second) $(engine) $(phones)" '0 0 r/f r/f r/i r/i'
+fresh; export MEANWHILE_AT=question MEANWHILE="replace engine $F"; swap yes engine "$F"; want 'the engine is replaced in a second window while the first replace waits for its yes: the first replaces nothing' "$? $(second) $(engine) $(wc -l < "$W/engine.starts" | tr -d ' ')" '1 0 r/f r/f 1'; has 'and it says to begin again' "$W/out" 'Nothing was changed. .env names another image for engine now than at the question. Begin again, so that the way back is right.'
+fresh; export MEANWHILE_AT=question MEANWHILE=busy; swap yes engine "$F"; want 'another script is at work when replace gets its yes: nothing is replaced' "$? $(engine) $(grep -c 'compose up' "$W/log")" '1 r/e r/e 0'; want 'and its last line says to wait for that one' "$(tail -1 "$W/out")" "$wait_for"
 fresh; export NOT_MADE=1; swap yes engine "$F"; want 'a new engine that cannot be made: the old one runs' "$? $(engine) $(cat "$W/engine.up")" '1 r/e r/e yes'; want 'and was never started anew' "$(wc -l < "$W/engine.starts" | tr -d ' ')" 0; has 'and it says so' "$W/out" 'The old one runs again.'
 fresh; export SLOW=1 CALLS=1; swap yes engine "$F"; want 'replace engine, stopped by hand while Docker stops the old one' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"; unset SLOW
-swap yes engine "$E"; want 'then what it says, at once, while nobody knows about calls: it ends as it does when it is typed late' "$? $(tail -1 "$W/out")" "0 Let two phones call each other. If they do not hear each other: ./replace engine $E"; has 'and it says what it did' "$W/out" 'It does not run yet. It is started once more.'
+swap yes engine "$E"; want 'then what it says, at once, while nobody knows about calls: it ends as it does when it is typed late' "$? $(tail -1 "$W/out")" "0 Let two phones call each other. If they do not hear each other: ./replace engine $E"; has 'and it says what it did' "$W/out" 'It does not run yet. It is started once more.'; want 'and calls was not asked about an engine of which nothing runs' "$(asks)" 4
 later; want 'and the old engine runs' "$(engine) $(cat "$W/engine.up")" 'r/e r/e yes'
 fresh; export SLOW=1; swap yes phones "$I"; want 'replace phones, stopped by hand while Docker stops the old ones' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace phones $H"; unset SLOW
 swap yes phones "$H"; want 'then what it says, at once, with the server there: it ends well' "$? $(grep -c 'It does not run yet. It is started once more.' "$W/out")" '0 1'; later; want 'and the old phones run' "$(phones) $(cat "$W/phones.up")" 'r/h r/h yes'
