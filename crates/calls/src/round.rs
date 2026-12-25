@@ -142,7 +142,7 @@ impl Party {
     /// speaks has its own music, and that is what the other one hears.
     pub fn turned(&mut self, sends: bool, hears: bool) {
         let is_line = matches!(self.end.sound, SoundKind::Trunk { .. });
-        self.holds = !hears && !(is_line && sends);
+        self.holds = !(hears || is_line && sends);
     }
 
     /// Whoever listens while the other one holds the call hears music, and nothing else.
