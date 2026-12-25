@@ -47,6 +47,7 @@ impl Used {
     }
 
     /// How much memory it takes up, apart from itself.
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.answers.capacity() * size_of::<Answer>()
     }
