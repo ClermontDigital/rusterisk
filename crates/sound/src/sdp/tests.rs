@@ -1,6 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
+use crate::g711::Converter;
 
 const PCMA: Codec = Codec::Pcma;
 const PCMU: Codec = Codec::Pcmu;
@@ -310,13 +311,25 @@ fn the_same_characters_are_spaces_everywhere() {
 }
 
 #[test]
-fn offers_have_only_what_the_other_phone_can_do() {
+fn offers_have_both_kinds_of_g711_and_else_only_what_the_other_phone_can_do() {
     let like = |rest: &str| Formats::to_offer(Some(&read(&sound(rest)).unwrap().formats)).0;
-    // With the numbers that we always use.
+    // With the numbers that we always use, and the sound first.
     let digits = "a=rtpmap:96 telephone-event/8000";
     let all = like(&format!("5004 RTP/AVP 96 0 8\n{digits}"));
-    assert_eq!(all, [(101, DIGITS), (0, PCMU), (8, PCMA)]);
-    assert_eq!(like("5004 RTP/AVP 8"), [(8, PCMA)]);
+    assert_eq!(all, [(0, PCMU), (8, PCMA), (101, DIGITS)]);
+    assert_eq!(like("5004 RTP/AVP 8"), [(8, PCMA), (0, PCMU)]);
+    assert_eq!(like("5004 RTP/AVP 0"), [(0, PCMU), (8, PCMA)]);
+}
+
+/// Two codecs count as one only if we can turn each of them into the other.
+#[test]
+fn what_counts_as_one_is_what_we_exchange() {
+    for one in Codec::ALL {
+        for other in Codec::ALL {
+            let is_exchanged = Converter::new(one, other).is_some();
+            assert_eq!(one.counts_as(other), is_exchanged, "{one:?} {other:?}");
+        }
+    }
 }
 
 #[test]
@@ -344,6 +357,10 @@ fn an_answer_has_all_that_both_can_do() {
     // Without another phone, the order of the offer counts.
     let alone = Formats::to_answer(&offered, None, None).unwrap().0;
     assert_eq!(alone, expected);
+    // If each has only one kind of G.711, and not the same one, this phone keeps its own.
+    let offered = known(&[(96, DIGITS), (97, PCMA)]);
+    let answer = Formats::to_answer(&offered, Some(&known(&[(0, PCMU), (101, DIGITS)])), None);
+    assert_eq!(answer, Some(known(&[(97, PCMA), (96, DIGITS)])));
 }
 
 fn words() -> impl Strategy<Value = String> {

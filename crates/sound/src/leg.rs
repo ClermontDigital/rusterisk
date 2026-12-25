@@ -348,7 +348,8 @@ impl Leg {
         };
         let is_waiting = other.round.as_ref().is_some_and(|it| it.ours.is_none());
         let fits = if is_waiting {
-            // Our answer will name no more than this phone has agreed to.
+            // Our answer will name no more than this phone has agreed to, or the other kind of
+            // G.711 in its place.
             answer.is_in(&theirs.formats)
         } else {
             let known = other.takes();
