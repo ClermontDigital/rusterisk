@@ -823,11 +823,6 @@ impl<F: Files> Kept<F> {
         (!is_over).then_some(failed.revision)
     }
 
-    /// Nobody can say which phones are still there, so the site in use has none.
-    pub fn has_no_list(&self) -> bool {
-        self.in_use.as_ref().is_some_and(|it| it.has_no_list)
-    }
-
     /// Who has another number in the site in use than in the one that it was made of.
     pub fn renumbered(&self) -> Arc<[Renumbered]> {
         let in_use = self.in_use.as_ref();
