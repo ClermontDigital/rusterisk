@@ -310,7 +310,7 @@ fn a_place_from_before_a_new_password_does_not_count_with_the_site_that_has_it()
     let password = types::SipDigest::parse(&"0".repeat(32)).ok();
     new.extensions[0].devices[0].digest.clone_from(&password);
     let [old, new] = [old, new].map(Arc::new);
-    // Whether the next start has the new site, and the phones: in the file, and those that it calls.
+    // Whether the next start has the new site, and the phones: in the file, and those it calls.
     let look = |files: &MadeUp| {
         let copy = files.power_cut(&mut types::Repeatable::new(1));
         let mut kept = Kept::open_somewhere(copy);
@@ -355,7 +355,8 @@ fn a_place_from_before_a_new_password_does_not_count_with_the_site_that_has_it()
             seen.push(look(&files));
         }
         assert!(!seen.contains(&(true, 1, 1)), "{seen:?}");
-        // Some of them have the new site beside the old place.
+        // If the disk took nothing of the new site, the next start has the old one with the old
+        // password, until the server sends the new one. Some have the new site beside the old place.
         assert!(seen.contains(&(true, 1, 0)), "{seen:?}");
         assert_eq!(seen[99], (true, 0, 0));
     }
