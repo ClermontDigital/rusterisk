@@ -245,7 +245,8 @@ impl Caretaker {
                  starts anew each time, all calls end each time, also those to emergency services. \
                  In an emergency, call from a mobile phone.\n\n\
                  Somebody on the machine has to find out why. Its log is the first place to \
-                 look. This is over once an hour goes by without it.\n\n"
+                 look. No new mail does not mean that it is over: the engine can be gone by \
+                 now.\n\n"
                     .into(),
             ),
             Warning::Certificate(front, trouble) => return self.certificate(*front, trouble),
@@ -347,8 +348,10 @@ impl Caretaker {
                 ),
             ),
         };
-        text += "This mail comes once a day until that is over, and one more once the server has \
-                 worked with the call engine for ten minutes without a break.\n";
+        text += "This mail comes once a day until that is over. One more says that the engine is \
+                 back, once the server has worked with it for ten minutes without a break. After \
+                 several mails within a day, that one can come up to a day late, and if the engine \
+                 goes again before it, there is no new mail.\n";
         if let Some(url) = &self.url {
             text += &format!("\nHow it is now: {url}\n");
         }
@@ -692,6 +695,7 @@ mod tests {
             assert_eq!(letter.subject, subject, "{kind:?}");
             assert!(text.contains(" on 24 Dec 2026, 09:31."), "{text}");
             assert!(text.contains("for ten minutes without a break"), "{text}");
+            assert!(text.contains("can come up to a day late"), "{text}");
             let has_reason = text.starts_with("Look at the log. ");
             assert_eq!(has_reason, subject != gone, "{text}");
             let goes_on = text.contains("not stop desk phones or calls. To be sure, try a call.");
@@ -704,6 +708,15 @@ mod tests {
         let text = caretaker.engine_is_back(since, back).text;
         assert!(text.contains(" again since 24 Dec 2026, 10:31."), "{text}");
         assert!(text.contains(" began on 24 Dec 2026, 09:31."), "{text}");
+        let text = caretaker.warning(&Warning::EngineComesAndGoes).text;
+        assert!(
+            text.contains("No new mail does not mean that it is over"),
+            "{text}"
+        );
+        assert!(
+            text.contains("emergency, call from a mobile phone"),
+            "{text}"
+        );
     }
 
     /// Whoever reads it has to know what stops, and what to do on the machine.
