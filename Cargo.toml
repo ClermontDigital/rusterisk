@@ -24,6 +24,7 @@ publish = false
 [workspace.dependencies]
 calls = { path = "crates/calls" }
 link = { path = "crates/link" }
+messages = { path = "crates/messages" }
 names = { path = "crates/names" }
 sip = { path = "crates/sip" }
 sound = { path = "crates/sound" }
