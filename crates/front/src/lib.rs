@@ -507,18 +507,39 @@ impl Drop for LastWords {
     }
 }
 
+/// What the first steps of the program have made. When it goes, the last lines get their
+/// moment.
+pub struct Begun {
+    queue: steady::Log,
+    _last_words: LastWords,
+}
+
+/// The first steps of the program, in the order that counts: the thread that writes the log,
+/// the moment that the last lines get, and then the hook, before anything else. From here on
+/// no fault of ours writes for itself, in whatever thread it happens.
+///
+/// It is a function of its own for the one test that holds this, which needs a program of its
+/// own, because a hook is for a whole program. Without the thread that writes there is nothing.
+pub fn begin(output: impl io::Write + Send + 'static) -> Option<Begun> {
+    let queue = steady::Log::default();
+    queue.write_to(output).ok()?;
+    let last_words = LastWords(queue.clone());
+    panics::limit(queue.clone());
+    Some(Begun {
+        queue,
+        _last_words: last_words,
+    })
+}
+
 /// The whole program: reads the environment, runs until it is asked to end, and says why if it
 /// ends for another reason. With the word `healthcheck` it asks the front that runs already
 /// whether it is well, and ends with the answer.
 pub fn main() -> ExitCode {
-    let queue = steady::Log::default();
-    if queue.write_to(io::stderr()).is_err() {
+    let Some(begun) = begin(io::stderr()) else {
         // Without the thread that writes, nothing can be said.
         return ExitCode::FAILURE;
-    }
-    let _last_words = LastWords(queue.clone());
-    // Before anything else, so that no fault of ours ever writes for itself.
-    panics::limit(queue.clone());
+    };
+    let queue = &begun.queue;
 
     let mut words = env::args_os().skip(1);
     let asks = match (words.next(), words.next()) {
@@ -532,13 +553,13 @@ pub fn main() -> ExitCode {
             // The front that runs beside this program has the same environment.
             health::check(&settings).map_err(Failed::NotWell)
         } else {
-            run(settings, &queue)
+            run(settings, queue)
         }
     });
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            log::line(&queue, format_args!("rusterisk-front: {error}"));
+            log::line(queue, format_args!("rusterisk-front: {error}"));
             ExitCode::FAILURE
         }
     }
