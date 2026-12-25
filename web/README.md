@@ -42,10 +42,10 @@ Playwright drives the browser. It is in `browser/` with a lock of its own, so th
 Some things need a person, and nobody has looked at them yet. Somebody has to, before the pages are given to an office:
 
 - **The dialog with the password of a new phone, with a screen reader.** Is what it says about the call engine read out when it changes? The job checks only that the words change in a part of the page that asks for that. The dialog points to the notices at the top of the page, which are behind it and out of reach while it is open. Is that understood?
-- **A notice that comes and goes, with VoiceOver and with NVDA.** Only the new one should be read out, once, and with its button.
+- **A notice that comes and goes, with VoiceOver and with NVDA.** Only the new one should be read out, once: a folded one with its title, and any other with all that it says and its button.
 - **The notice about desk phones in two places, with VoiceOver and with NVDA.** Its title should be read out when it comes, and its list should not be read out again when only the addresses change. When one phone leaves the list and another comes, nothing is read out, because the title has only their number. Is that enough?
 - **A real laptop that wakes from sleep.** The job stops the pages of Chrome for 20 seconds instead, and writes down how long they take then. What was so before should be gone after about 4 seconds, and "The Rusterisk server does not answer" about 3 seconds after the network is back. Is it so on a laptop, and how long does its network take?
-- **The band about emergency services with four notices below it, on a narrow phone.** The pictures `notices-…` show it. The band has the same colour as the notices. Does it stand out all the same, in light and in dark? Is too little of the page left?
+- **The band about emergency services with four notices below it.** The pictures `notices-…` show it, 360 and 1280 wide. Only what is about help in an emergency is yellow. Does the band stand out, in light and in dark? Does everybody see that the other notices open?
 - **Playing a message that somebody has left,** once the call engine takes them. The job plays one that it made itself.
 - **All of it in Safari.** Firefox comes into the job together with calls in the browser, because people will talk in whatever browser they have. It has to be downloaded for that.
 
