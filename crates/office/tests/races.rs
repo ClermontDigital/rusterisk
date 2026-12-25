@@ -7,7 +7,7 @@
 //! | R3 | An answer crosses our `CANCEL` | `office/calls.rs`: `a2f_the_caller_gives_up_as_the_phone_answers`, `a2g_the_answer_comes_as_the_time_runs_out` |
 //! | R4 | Two phones answer | `office/calls.rs`: `a2h_three_phones_and_two_answer_at_once` |
 //! | R5 | The `ACK` or the 200 is lost | `r5_*`, `a_change_right_after_the_answer`, `a_change_right_after_another_one` |
-//! | R6 | Hold and resume, 1,000 times, with another codec now and then | `r6_hold_and_resume_a_thousand_times` |
+//! | R6 | Hold and resume, 1,000 times, with packets of another length now and then | `r6_hold_and_resume_a_thousand_times` |
 //! | R7 | `BYE` from both sides at once | `r7_both_hang_up_a_moment_apart`, `hanging_up_right_after_the_answer` |
 //!
 //! The library rsipstack (MIT) has a long list of races that it once lost. This is what became of
@@ -148,7 +148,7 @@ const YES: [Target; 4] = [
 ];
 
 /// They are lost once, twice or four times, when a call begins and when it changes. A phone that
-/// wants another codec makes the office ask the other one, so each of the four has its turn.
+/// wants longer packets makes the office ask the other one, so each of the four has its turn.
 #[test]
 fn r5_a_message_is_lost_a_few_times() {
     for (n, lost) in YES.into_iter().enumerate() {
@@ -170,7 +170,7 @@ fn r5_a_message_is_lost_a_few_times() {
                 check_sound(&mut office, 0, 1, Weather::Fine);
 
                 let count = lose(&mut office, lost, copies);
-                office.phones[0].habits.codecs = vec![ULAW];
+                office.phones[0].habits.length = 40;
                 wants(&mut office, 0, Change::GoOn);
                 wait_for_replies(&mut office, 0, 16 * SECOND, &[200]);
                 office.run(8 * SECOND);
@@ -198,7 +198,7 @@ fn r5_nobody_ever_confirms() {
             }
             let count = lose(&mut office, lost, u32::MAX);
             if is_change {
-                office.phones[0].habits.codecs = vec![ULAW];
+                office.phones[0].habits.length = 40;
                 wants(&mut office, 0, Change::GoOn);
             } else {
                 office.answer(1);
@@ -237,14 +237,28 @@ fn asked(office: &Office, phone: PhoneId) -> u32 {
     office.call(phone).unwrap().changes
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wish {
+    Hold,
+    /// Only this one of the codecs that the answer has named, as many phones do.
+    Keep(u8),
+    LongerPackets,
+}
+
 /// The call is a few milliseconds old, and one of them asks for something, perhaps before the `ACK`
-/// of the answer has arrived. It wants to hold the call, or to keep only one of the codecs that the
-/// answer has named, as many phones do. Then we have to ask the other phone as well.
+/// of the answer has arrived. Only if it wants longer packets, we have to ask the other phone as
+/// well.
 #[test]
 fn a_change_right_after_the_answer() {
     let losses = [None, Some(YES[1]), Some(YES[3])];
-    let cases = PHONES.map(|who| [None, Some(ALAW), Some(ULAW)].map(|keeps| (who, keeps)));
-    for (who, keeps) in cases.concat() {
+    let wishes = [
+        Wish::Hold,
+        Wish::Keep(ALAW),
+        Wish::Keep(ULAW),
+        Wish::LongerPackets,
+    ];
+    let cases = PHONES.map(|who| wishes.map(|wish| (who, wish)));
+    for (who, wish) in cases.concat() {
         for (n, lost) in (0..13).flat_map(|n| losses.map(|lost| (n, lost))) {
             let mut office = office_with(n);
             office.phones[1].habits.answers_all = true;
@@ -254,15 +268,18 @@ fn a_change_right_after_the_answer() {
             }
             office.answer(1);
             office.run(Duration::from_millis(n));
-            let change = match keeps {
-                None => Change::Hold,
-                Some(codec) => {
-                    office.phones[who].habits.codecs = vec![codec];
-                    Change::GoOn
-                }
+            let habits = &mut office.phones[who].habits;
+            match wish {
+                Wish::Hold => {}
+                Wish::Keep(codec) => habits.codecs = vec![codec],
+                Wish::LongerPackets => habits.length = 40,
+            }
+            let change = match wish {
+                Wish::Hold => Change::Hold,
+                _ => Change::GoOn,
             };
             wants(&mut office, who, change);
-            let what = format!("phone {who} keeps {keeps:?} after {n} ms, {lost:?}");
+            let what = format!("phone {who} wants {wish:?} after {n} ms, {lost:?}");
             // While the other side waits for that `ACK`, it may ask for a little patience.
             office.wait(format!("a yes, {what}"), 16 * SECOND, |o| {
                 o.call(who).unwrap().later_offers.last() == Some(&200)
@@ -271,18 +288,26 @@ fn a_change_right_after_the_answer() {
             let ways = PHONES.map(|phone| office.call(phone).unwrap().terms.way);
             assert_eq!(ways[1 - who], Direction::BOTH, "{what}");
             assert_eq!(office.open_now().rounds, 0, "{what}");
-            let times = u32::from(keeps.is_some());
+            let times = u32::from(wish == Wish::LongerPackets);
             assert_eq!(asked(&office, who), 0, "{what}");
             assert_eq!(asked(&office, 1 - who), times, "{what}");
-            if let Some(codec) = keeps {
-                assert_eq!(codecs(&office), [codec; 2], "{what}");
-                assert_eq!(ways[who], Direction::BOTH, "{what}");
-            } else {
+            if wish == Wish::Hold {
                 assert_eq!(ways[who], Direction::SENDS, "{what}");
                 wants(&mut office, who, Change::GoOn);
                 office.run(2 * SECOND);
+            } else {
+                assert_eq!(ways[who], Direction::BOTH, "{what}");
             }
             check_sound(&mut office, 0, 1, Weather::Fine);
+            if let Wish::Keep(codec) = wish {
+                // The other one goes on with what it has: the caller with the first codec of the
+                // answer, and the phone that has answered with the last.
+                let mut expected = [ALAW, ULAW];
+                expected[who] = codec;
+                assert_eq!(codecs(&office), expected, "{what}");
+            }
+            let heard = &office.call(who).unwrap().ear.heard[&(1 - who as u16)];
+            assert_eq!(heard.length, 20 + 20 * times, "{what}");
             close(office);
         }
     }
@@ -335,8 +360,8 @@ fn a_change_right_after_another_one() {
     }
 }
 
-/// Afterwards there is as much of everything as before. In every third turn, the phone wants another
-/// codec as well. Only then we ask the other phone.
+/// Afterwards there is as much of everything as before. In every third turn, the phone wants packets
+/// of another length as well. Only then we ask the other phone.
 #[test]
 fn r6_hold_and_resume_a_thousand_times() {
     const TIMES: usize = 1000;
@@ -356,8 +381,8 @@ fn r6_hold_and_resume_a_thousand_times() {
         let who = turn % 2;
         let both = turn % 5 == 0;
         if turn % 3 == 0 {
-            let now = codecs(&office)[who];
-            office.phones[who].habits.codecs = vec![if now == ALAW { ULAW } else { ALAW }];
+            let length = &mut office.phones[who].habits.length;
+            *length = 60 - *length;
             times_asked[1 - who] += 1;
         }
         for change in [Change::Hold, Change::GoOn] {
@@ -367,7 +392,6 @@ fn r6_hold_and_resume_a_thousand_times() {
                 office.run(Duration::from_millis(150));
             }
         }
-        office.phones[who].habits.codecs = vec![ALAW, ULAW];
     }
     office.run(2 * SECOND);
     assert_eq!(PHONES.map(|phone| asked(&office, phone)), times_asked);
