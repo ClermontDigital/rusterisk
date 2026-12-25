@@ -10,6 +10,7 @@ top=/var/lib/rusterisk; data=$top/server; copies=$top/copies; trial=$top/trial/t
 next='Nothing was changed. There is only: ./back-server   and   ./back-server restore'
 trap 'case $BASH_COMMAND in false) echo "STOPPED at line $LINENO." ;; *) echo "STOPPED at line $LINENO: $BASH_COMMAND" ;; esac; echo "$next"' ERR
 trap 'echo "STOPPED by hand. $next"; exit 1' INT TERM HUP
+usage=$next; next='Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'; docker compose config --quiet; next=$usage      # before anything is asked or stopped
 healthy() { test "$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps --quiet "$1")")" = healthy || { echo "Docker does not call the $1 healthy."; false; }; }   # compose up --wait can end with 0 when its time is over
 test -z "$how" || test "$how" = restore
 gone="The copy from before the update is not there any more. If the server works: rm -f $trial   If it is only stopped: docker compose restart --no-deps -t 30 server   If neither: a restore from the snapshot, by the guide."

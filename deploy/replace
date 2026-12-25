@@ -7,6 +7,7 @@ lock          # one of the three at a time, by a lock on this folder. It ends wi
 next='Nothing was changed. Type: ./replace engine|phones|web|certificates NAME@sha256:...   For the server there is ./update-server'
 trap 'case $BASH_COMMAND in false) echo "STOPPED at line $LINENO." ;; *) echo "STOPPED at line $LINENO: $BASH_COMMAND" ;; esac; echo "$next"' ERR
 trap 'echo "STOPPED by hand. $next"; exit 1' INT TERM HUP
+usage=$next; next='Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'; docker compose config --quiet; next=$usage      # before anything is asked or stopped
 case $service in engine|phones|web|certificates) ;; *) false ;; esac
 [[ $new =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || false
 name=$(echo "$service" | tr '[:lower:]' '[:upper:]')_IMAGE; old=$(sed -n "s/^$name=//p" .env); test -n "$old"
