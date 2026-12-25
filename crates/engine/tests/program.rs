@@ -206,8 +206,8 @@ fn whatever_takes_a_site_refuses_such_a_line() {
             "sites/1/current.aside.json",
             "sites/1/previous.json",
             "sites/1/previous.aside.json",
-            "emergency.json",
-            "emergency.aside.json",
+            "sites/1/emergency.json",
+            "sites/1/emergency.aside.json",
         ] {
             refuses(file, because, &|| site.has_kept(file, json));
         }
@@ -499,7 +499,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     let small = serde_json::to_string(&small.for_emergency()).unwrap();
     site.has_kept_whole(SITE.as_bytes());
     site.has_kept("sites/1/previous.json", older.as_bytes());
-    site.has_kept("emergency.json", small.as_bytes());
+    site.has_kept("sites/1/emergency.json", small.as_bytes());
     let phones = r#"{"written_at":"2026-01-01T00:00:00Z","phones":[]}"#;
     site.has_kept("registrations.json", phones.as_bytes());
     let mut command = site.command();
@@ -527,7 +527,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     for file in [
         "sites/1/current.aside.json",
         "sites/1/previous.aside.json",
-        "emergency.aside.json",
+        "sites/1/emergency.aside.json",
         "devices.aside.json",
         "registrations.aside.json",
     ] {

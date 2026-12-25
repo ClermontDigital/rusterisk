@@ -44,8 +44,6 @@ const FIRST_TRY: Duration = Duration::from_secs(10 * 60);
 const NEXT_TRIES: Duration = Duration::from_secs(60 * 60);
 
 const SITES: &str = "sites";
-const EMERGENCY: &str = "emergency.json";
-const EMERGENCY_ASIDE: &str = "emergency.aside.json";
 /// The desk phones of the last site that the server has sent.
 const LIST: &str = "devices.json";
 const LIST_ASIDE: &str = "devices.aside.json";
@@ -77,20 +75,15 @@ impl Place {
         }
     }
 
+    /// Each format has its own, so whoever goes back to an older engine finds all three of it.
     fn path(self) -> String {
-        match self {
-            Self::Small => EMERGENCY.into(),
-            _ => format!("{SITES}/{FORMAT}/{}.json", self.name()),
-        }
+        format!("{SITES}/{FORMAT}/{}.json", self.name())
     }
 
     /// For a site that was left out, so that a person can still look at it. There is only the last
     /// one.
     fn aside(self) -> String {
-        match self {
-            Self::Small => EMERGENCY_ASIDE.into(),
-            _ => format!("{SITES}/{FORMAT}/{}.aside.json", self.name()),
-        }
+        format!("{SITES}/{FORMAT}/{}.aside.json", self.name())
     }
 
     /// The one to try when the engine has failed with this one.
@@ -450,7 +443,7 @@ impl<F: Files> Kept<F> {
                 self.set_aside(LIST, LIST_ASIDE);
             } else {
                 warn!("the engine has failed with the small site too, and goes on without any");
-                self.set_aside(EMERGENCY, EMERGENCY_ASIDE);
+                self.set_aside(&Place::Small.path(), &Place::Small.aside());
                 self.record.has_tried_small = false;
             }
         }
@@ -605,7 +598,8 @@ impl<F: Files> Kept<F> {
 
     /// Whether there may be a small site to try again. If it never had a line, there is none.
     fn has_small_again(&self) -> bool {
-        let may_be_there = || self.record.reads_nothing || self.has_file(EMERGENCY_ASIDE);
+        let aside = Place::Small.aside();
+        let may_be_there = || self.record.reads_nothing || self.has_file(&aside);
         self.in_use.is_none() && may_be_there()
     }
 
@@ -995,9 +989,10 @@ impl<F: Files> Kept<F> {
             return Ok(());
         }
         let json = serde_json::to_vec(&in_use.site.for_emergency())?;
-        let old = files::read(&self.files, EMERGENCY, SITE_BYTES);
+        let path = Place::Small.path();
+        let old = files::read(&self.files, &path, SITE_BYTES);
         if !old.is_ok_and(|old| old.as_ref() == Some(&json)) {
-            files::replace(&self.files, EMERGENCY, &json)?;
+            files::replace(&self.files, &path, &json)?;
         }
         if let Some(in_use) = &mut self.in_use {
             in_use.has_small = self.is_good;
