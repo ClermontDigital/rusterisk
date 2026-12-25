@@ -7,8 +7,8 @@ use std::{
 
 use link::{Entry, Event, Site, Store};
 use types::{
-    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, Lane,
-    LegId, Now, OfferId, Random, RecordId, Rejection, SignalEvent, SignalOrder, SipDigest,
+    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, Gone,
+    Lane, LegId, Now, OfferId, Random, RecordId, Rejection, SignalEvent, SignalOrder, SipDigest,
     SoundEvent, SoundOrder, TrunkId, WayIn, Where, limits,
 };
 
@@ -20,6 +20,7 @@ use crate::{
     leg::{End, Leg, Office, Place},
     places::{Listener, New, Room, Stage, Who},
     plan::{OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner, plan},
+    reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
     room::Rooms,
     round::Party,
@@ -110,6 +111,12 @@ struct Faults {
     record_begins_anew: Complaints,
     useless_sound: Complaints,
     help: Reports,
+}
+
+/// Two ends of a call for help that has broken.
+struct Pair {
+    record: Record,
+    reach: Reach,
 }
 
 /// How a step has ended.
@@ -208,8 +215,8 @@ pub struct Exchange {
     /// Calls to emergency services. The two tables share their numbers.
     help: BTreeMap<u64, Help>,
     /// Emergency calls that have broken while two phones talked. Those stay connected until one of
-    /// them hangs up, and nothing else can be done with them.
-    pairs: BTreeMap<u64, Record>,
+    /// them hangs up, or neither can be reached any more, and nothing else can be done with them.
+    pairs: BTreeMap<u64, Pair>,
     /// Every leg that exists. While its call takes a step, it stays here as it was, so that it can
     /// be ended if the call breaks. How many there are is always counted here.
     legs: BTreeMap<LegId, Known>,
@@ -339,6 +346,9 @@ impl Exchange {
         if !self.has_stopped && self.next_check <= now {
             self.next_check = now.saturating_add(CHECK_EVERY);
             self.check(out);
+            let asked = self.pairs.values_mut();
+            let asked = asked.flat_map(|pair| pair.reach.asks(now));
+            out.extend(asked.map(|leg| Output::Signal(SignalOrder::Ask { leg })));
         }
     }
 
@@ -375,8 +385,8 @@ impl Exchange {
         for n in help {
             self.end_help(now, n, Cause::NoTrunk, out);
         }
-        while let Some((_, record)) = self.pairs.pop_first() {
-            self.end(now, &record, Cause::HungUp, out);
+        while let Some((_, pair)) = self.pairs.pop_first() {
+            self.end(now, &pair.record, Cause::HungUp, out);
         }
         self.count(now, out, |crowd, written| crowd.flush(now, written));
     }
@@ -388,6 +398,7 @@ impl Exchange {
         if let Some(help) = leg.and_then(|leg| self.take_help(leg)) {
             return self.step_help(now, help, out, |help, office| help.signal(event, office));
         }
+        self.look_at_pair(now, leg, out, |reach| reach.signal(&event, now));
         match event {
             SignalEvent::Called {
                 leg,
@@ -532,6 +543,7 @@ impl Exchange {
             }
             return self.step_help(now, help, out, |help, office| help.sound(event, office));
         }
+        self.look_at_pair(now, leg, out, |reach| reach.sound(&event, now));
         match event {
             SoundEvent::Ours { leg, id, sdp } => {
                 self.leg(now, leg, out, |call, office| {
@@ -819,6 +831,9 @@ impl Exchange {
             }
         } else if !self.pairs.contains_key(&n) {
             self.rooms.over(now, n);
+        }
+        if report.is_lost {
+            self.log_lost(now, record);
         }
         if is_over && report.entries.is_empty() {
             report.entries.extend(last_entry);
@@ -1150,7 +1165,7 @@ impl Exchange {
 
     /// A phone that was removed is out of its calls at once, except out of an emergency call. So is
     /// one with a new password, because someone else may have the old one, or the phone, and one that
-    /// is of another kind now.
+    /// is of another kind now. A line that was removed is out of them in the same way.
     fn change_site(&mut self, now: Duration, site: Arc<Site>, out: &mut Vec<Output>) {
         let old = std::mem::replace(&mut self.site, Arc::clone(&site));
         let before = sign_ins(&old);
@@ -1171,7 +1186,7 @@ impl Exchange {
         for n in calls {
             if let Some(call) = self.take_out(n) {
                 self.step(now, call, out, |call: &mut Call, office| {
-                    call.keep_only(&devices, office)
+                    call.keep_only(&devices, &lines, office)
                 });
             }
         }
@@ -1320,7 +1335,43 @@ impl Exchange {
                 out.push(Output::Sound(SoundOrder::Withdraw { leg, id }));
             }
         }
-        self.pairs.insert(n, record);
+        let mut reach = Reach::new(now);
+        for known in self.legs.values().filter(|known| known.call == n) {
+            reach.joins(known.leg.id, now);
+        }
+        self.pairs.insert(n, Pair { record, reach });
+    }
+
+    /// Something is known about an end of a call for help that has broken.
+    fn look_at_pair(
+        &mut self,
+        now: Duration,
+        leg: Option<LegId>,
+        out: &mut Vec<Output>,
+        hears: impl FnOnce(&mut Reach),
+    ) {
+        let n = leg.and_then(|leg| self.legs.get(&leg));
+        let n = n.map(|known| known.call);
+        let pair = n.and_then(|n| self.pairs.get_mut(&n));
+        let (Some(leg), Some(pair)) = (leg, pair) else {
+            return;
+        };
+        hears(&mut pair.reach);
+        if pair.reach.is_lost(true, now) {
+            let record = pair.record.id;
+            self.log_lost(now, record);
+            self.end_pair(now, leg, cause_of(Gone::Lost), out);
+        }
+    }
+
+    fn log_lost(&mut self, now: Duration, record: RecordId) {
+        if let Some(left_out) = self.faults.help.add(now) {
+            tracing::warn!(
+                %record,
+                left_out,
+                "a call for help ends, because nobody in it could be reached for a long time"
+            );
+        }
     }
 
     /// What two phones without a call have agreed on stays as it is.
@@ -1337,7 +1388,7 @@ impl Exchange {
     /// Two phones that have outlived their call are over as soon as one of them is.
     fn end_pair(&mut self, now: Duration, leg: LegId, why: Cause, out: &mut Vec<Output>) {
         let n = self.legs.get(&leg).map(|known| known.call);
-        if let Some(record) = n.and_then(|n| self.pairs.remove(&n)) {
+        if let Some(Pair { record, .. }) = n.and_then(|n| self.pairs.remove(&n)) {
             self.rooms.over(now, record.n);
             self.end(now, &record, why, out);
         }
