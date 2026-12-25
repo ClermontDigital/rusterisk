@@ -376,7 +376,7 @@ pub const DROPPED_SENDERS_TOLD: usize = 10;
 pub const SECOND_PLACES_TOLD: usize = 20;
 /// A phone has a second place if it comes back twice within this time to an address that it had
 /// left, with the `Call-ID` that it had there.
-pub const SECOND_PLACE_WITHIN: Duration = HOUR;
+pub const SECOND_PLACE_WITHIN: Duration = DAY;
 /// The status names it until so long after the last time.
 pub const SECOND_PLACE_TOLD_FOR: Duration = DAY;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
