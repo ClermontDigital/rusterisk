@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sip::Home;
-use types::{DeviceId, Now, Registration, Timestamp};
+use types::{DeviceId, DigestSum, Now, Registration, Timestamp};
 
 use crate::files::{self, Files};
 
@@ -175,8 +175,9 @@ impl Found {
     }
 }
 
-fn place(phone: &Registration) -> (&DeviceId, &str, SocketAddr) {
-    (&phone.device, &phone.contact, phone.address)
+fn place(phone: &Registration) -> (&DeviceId, &str, SocketAddr, Option<DigestSum>) {
+    let (device, contact) = (&phone.device, &phone.contact);
+    (device, contact, phone.address, phone.signed_with)
 }
 
 fn address(home: &Home) -> (&DeviceId, IpAddr) {
@@ -193,12 +194,17 @@ fn was_at_home(phone: &Registration) -> Home {
 
 #[cfg(test)]
 mod tests {
-    use types::Repeatable;
+    use types::{Repeatable, SipDigest};
 
     use super::*;
     use crate::files::made_up::MadeUp;
 
     const DAY: u64 = 24 * 60 * 60;
+
+    fn password(n: u8) -> Option<DigestSum> {
+        let digest = SipDigest::parse(&format!("{n:032x}")).unwrap();
+        Some(DigestSum::of(&digest))
+    }
 
     fn phone(n: u8, seconds_left: u32) -> Registration {
         Registration {
@@ -206,6 +212,7 @@ mod tests {
             contact: format!("sip:{n}@192.168.1.{n}").into(),
             address: ([192, 168, 1, n], 5060).into(),
             seconds_left,
+            signed_with: password(n),
         }
     }
 
@@ -296,6 +303,28 @@ mod tests {
         }
     }
 
+    /// Then no place counts, and nothing else is lost.
+    #[test]
+    fn a_file_need_not_say_what_the_phones_have_signed_in_with() {
+        let mut phones = serde_json::to_value([phone(1, 60)]).unwrap();
+        let removed = phones[0].as_object_mut().unwrap().remove("signed_with");
+        assert!(removed.is_some());
+        let files = MadeUp::default();
+        let homes = [home(1, 7), home(2, 0)];
+        let content = Content {
+            written_at: at(0, 1000).wall,
+            phones,
+            homes: Some(homes.iter().map(HomeInFile::from).collect()),
+        };
+        files::replace_json(&files, FILE, &content).unwrap();
+        let found = Phones::read(&files, at(0, 1000).wall).unwrap();
+        assert_eq!(found.homes, homes);
+        let [found] = &found.phones[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!((&found.device, found.signed_with), (&phone(1, 0).device, None));
+    }
+
     #[test]
     fn it_is_written_when_it_is_news() {
         let files = MadeUp::default();
@@ -333,6 +362,13 @@ mod tests {
             false
         ));
         assert!(is_written(at(90, 90), vec![other.clone()], false));
+        // At the same place with a new password.
+        let signed_with = password(9);
+        let other = Registration {
+            signed_with,
+            ..other
+        };
+        assert!(is_written(at(92, 92), vec![other.clone()], false));
         // Somebody has set the clock, one way or the other.
         assert!(is_written(at(95, 5000), vec![other.clone()], false));
         assert!(is_written(at(100, 50), vec![other.clone()], false));

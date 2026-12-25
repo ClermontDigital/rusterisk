@@ -16,7 +16,7 @@ use md5::{Digest, Md5};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tracing::info;
-use types::{DeviceId, DeviceKind, REALM, Random, SipDigest, limits};
+use types::{DeviceId, DeviceKind, DigestSum, REALM, Random, SipDigest, limits};
 
 use crate::{
     complaints::{Complaints, short},
@@ -160,6 +160,12 @@ impl Auth {
     pub fn is_phone(&self, device: &DeviceId) -> bool {
         let device = self.devices.get(device);
         device.is_some_and(|device| device.digest.is_some())
+    }
+
+    /// Which digest a device of the site signs in with. `None`: it cannot sign in.
+    pub fn signs_in_with(&self, device: &DeviceId) -> Option<DigestSum> {
+        let device = self.devices.get(device)?;
+        device.digest.as_ref().map(DigestSum::of)
     }
 
     /// What a desk phone of the site signs in with.
