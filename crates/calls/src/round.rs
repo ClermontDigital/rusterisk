@@ -352,7 +352,7 @@ impl Party {
     }
 
     /// What it says, also if that is not agreed yet.
-    fn now(&self) -> Option<OfferId> {
+    pub fn now(&self) -> Option<OfferId> {
         let has_offered = |round: &&Round| matches!(round.stage, Stage::Asked | Stage::Answering);
         let round = self.round.as_ref().filter(has_offered);
         round.map(|round| round.id).or(self.words)

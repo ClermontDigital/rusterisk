@@ -12,7 +12,7 @@ use types::{
 use crate::{
     leg::{End, Leg, Office},
     plan::{OrdinaryPlan, Step},
-    record::Record,
+    record::{Attempt, Record},
     round::{Party, ROUND_TIME, THEIRS},
 };
 
@@ -20,8 +20,8 @@ use crate::{
 /// legs and writes it down.
 pub type Outcome = Result<(), Cause>;
 
-/// The offer in our first message to a phone.
-const OURS: OfferId = OfferId { by: Side::Us, n: 0 };
+/// The offer in our first message to a phone or a line.
+pub const OURS: OfferId = OfferId { by: Side::Us, n: 0 };
 
 /// What came with a new call.
 #[derive(Debug)]
@@ -34,6 +34,14 @@ pub struct Arrival {
     pub dialled: Dialled,
     pub shown: Option<Shown>,
     pub sdp: Option<Sdp>,
+}
+
+impl Arrival {
+    /// What is written about it if it is a call for help. No line has been tried.
+    pub fn attempt(&self, now: Duration) -> Attempt {
+        let (by, dialled) = (self.from.clone(), self.dialled.clone());
+        Attempt::new(now, self.record, by, self.address, dialled)
+    }
 }
 
 #[derive(Debug)]
