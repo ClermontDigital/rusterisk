@@ -76,13 +76,20 @@ fn use_up(bench: &mut Bench, first: u64, from: &Caller) -> [Short; 1] {
 
 #[test]
 fn whoever_dials_again_and_again_hides_nobody() {
-    let stranger = STRANGER;
     for (floods, calls) in [
         ((phone("101"), AT_HOME), (phone("102"), [192, 168, 1, 2])),
         // Somebody else has the password of this phone.
         ((phone("101"), SOMEWHERE), (phone("101"), AT_HOME)),
-        ((stranger.clone(), AT_HOME), (phone("101"), AT_HOME)),
-        ((stranger.clone(), AT_HOME), (stranger, SOMEWHERE)),
+        ((STRANGER, AT_HOME), (phone("101"), AT_HOME)),
+        ((STRANGER, AT_HOME), (STRANGER, SOMEWHERE)),
+        // Somebody gives the name of this phone from the internet.
+        ((over_tls("101", 1), SOMEWHERE), (phone("101"), AT_HOME)),
+        (
+            (over_tls("101", 1), SOMEWHERE),
+            (over_tls("102", 1), SOMEWHERE),
+        ),
+        ((over_tls("101", 1), SOMEWHERE), (STRANGER, AT_HOME)),
+        ((STRANGER, AT_HOME), (over_tls("101", 1), SOMEWHERE)),
     ] {
         let mut bench = Bench::talking();
         let mut written = Vec::new();
@@ -120,7 +127,12 @@ fn whoever_dials_again_and_again_hides_nobody() {
 /// written at once. The entry about the last call comes later, and says when that call was.
 #[test]
 fn an_entry_that_is_written_later_says_when_the_call_was() {
-    for (from, at_once) in [(phone("101"), WHOLE), (STRANGER, 5)] {
+    let callers = [
+        (phone("101"), WHOLE),
+        (STRANGER, 5),
+        (over_tls("101", 1), 5),
+    ];
+    for (from, at_once) in callers {
         let mut bench = Bench::new();
         let mut written = Vec::new();
         let last = at_once + 2;

@@ -18,7 +18,7 @@ use std::{
 
 use link::Entry;
 use types::{
-    Caller, DeviceId, RecordId, Timestamp, TrunkId,
+    Caller, DeviceId, GivenName, RecordId, Timestamp, TrunkId, WayIn,
     limits::{
         DEVICES, RECORD_A_DAY, RECORD_DAY, RECORD_MOST, RECORD_SELDOM, RECORD_THEN_EVERY,
         RECORD_WHOLE_OF_ADDRESS, RECORD_WHOLE_OF_DEVICE, RECORD_WHOLE_OF_STRANGERS, RECORD_WITHIN,
@@ -36,17 +36,22 @@ pub enum Whose {
     Here(DeviceId),
     /// The same device at all its other addresses.
     Elsewhere(DeviceId),
-    /// An address from which somebody calls who has not signed in.
-    Address(IpAddr),
-    /// The same, when there is no place for one more address.
-    Nobody,
+    /// Somebody on a local network who has not signed in, by the address. `None`: there is no place
+    /// for one more address, so this one counts only together with all others.
+    Local(Option<IpAddr>),
+    /// The same over TLS, by the name that was given. Nobody has proved it, so nothing here counts
+    /// for the phone of that name.
+    OverTls(Option<GivenName>),
 }
 
 /// All that is known about who has called for help, and what waits to be written.
 #[derive(Debug, Default)]
 pub struct Crowd {
     devices: BTreeMap<DeviceId, Device>,
-    strangers: Strangers,
+    /// Those who have not signed in, once for each way in. So however many calls come over the
+    /// internet, those from a local network have all that is there for them.
+    local: Strangers<IpAddr>,
+    over_tls: Strangers<GivenName>,
     /// Nothing that waits can be written before this.
     next: Option<Duration>,
 }
@@ -58,13 +63,22 @@ struct Device {
     elsewhere: Group,
 }
 
-/// Those who have not signed in, on local networks.
-#[derive(Debug, Default)]
-struct Strangers {
+/// Those who have come in by one way, and what tells them apart there.
+#[derive(Debug)]
+struct Strangers<K> {
     /// Whoever has a place keeps it until 24 hours after the last call.
-    addresses: BTreeMap<IpAddr, Count>,
-    /// What the addresses let through, and all from those that have no place.
+    single: BTreeMap<K, Count>,
+    /// What the single ones let through, and all from those that have no place.
     all: Group,
+}
+
+impl<K> Default for Strangers<K> {
+    fn default() -> Self {
+        Self {
+            single: BTreeMap::new(),
+            all: Group::default(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -78,8 +92,8 @@ struct Group {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Device,
-    Address,
-    Strangers,
+    Stranger,
+    AllStrangers,
 }
 
 /// What counts together. All times are those of `clock`.
@@ -132,19 +146,24 @@ impl Crowd {
         address: IpAddr,
         is_at_home: bool,
     ) -> Whose {
-        if let Caller::Device(id) = by
-            && (self.devices.contains_key(id) || self.devices.len() < DEVICES)
-        {
-            if is_at_home {
-                Whose::Here(id.clone())
-            } else {
-                Whose::Elsewhere(id.clone())
+        let now = clock(now);
+        match by {
+            Caller::Device(id) if self.has_place(id) => {
+                if is_at_home {
+                    Whose::Here(id.clone())
+                } else {
+                    Whose::Elsewhere(id.clone())
+                }
             }
-        } else if self.strangers.place(clock(now), address).is_some() {
-            Whose::Address(address)
-        } else {
-            Whose::Nobody
+            Caller::Stranger(WayIn::Tls(given)) => Whose::OverTls(self.over_tls.place(now, given)),
+            Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork) | Caller::Trunk(_) => {
+                Whose::Local(self.local.place(now, &address))
+            }
         }
+    }
+
+    fn has_place(&self, id: &DeviceId) -> bool {
+        self.devices.contains_key(id) || self.devices.len() < DEVICES
     }
 
     /// Something about a call. Gives it back if it is written now. If not, it waits.
@@ -153,8 +172,8 @@ impl Crowd {
         let result = match whose {
             Whose::Here(id) => self.device(id).here.hear(at, Kind::Device, attempt),
             Whose::Elsewhere(id) => self.device(id).elsewhere.hear(at, Kind::Device, attempt),
-            Whose::Address(address) => self.strangers.hear(at, *address, attempt),
-            Whose::Nobody => self.strangers.all.hear(at, Kind::Strangers, attempt),
+            Whose::Local(address) => self.local.hear(at, address.as_ref(), attempt),
+            Whose::OverTls(given) => self.over_tls.hear(at, given.as_ref(), attempt),
         };
         match result {
             Ok(attempt) => Some(attempt.entry(now)),
@@ -170,13 +189,8 @@ impl Crowd {
         match whose {
             Whose::Here(id) => self.device(id).here.count.over(record),
             Whose::Elsewhere(id) => self.device(id).elsewhere.count.over(record),
-            Whose::Address(address) => {
-                if let Some(count) = self.strangers.addresses.get_mut(address) {
-                    count.over(record);
-                }
-                self.strangers.all.count.over(record);
-            }
-            Whose::Nobody => self.strangers.all.count.over(record),
+            Whose::Local(address) => self.local.over(address.as_ref(), record),
+            Whose::OverTls(given) => self.over_tls.over(given.as_ref(), record),
         }
     }
 
@@ -201,35 +215,29 @@ impl Crowd {
 
     fn let_go(&mut self, now: Duration, all_of_it: bool) -> Vec<Entry> {
         let at = clock(now);
-        let mut out = Vec::new();
-        // What an address lets through can still have to wait with the others.
-        let Strangers { addresses, all } = &mut self.strangers;
-        for count in addresses.values_mut() {
-            while let Some((attempt, is_over)) = count.due(at, all_of_it) {
-                let record = attempt.record;
-                let result = all.count.hear(at, Kind::Strangers, false, attempt);
-                out.extend(result.ok().map(|attempt| attempt.entry(now)));
-                if is_over {
-                    all.count.over(record);
-                }
-            }
-        }
+        let mut attempts = self.local.let_go(at, all_of_it);
+        attempts.extend(self.over_tls.let_go(at, all_of_it));
         for group in self.groups() {
             while let Some((attempt, _)) = group.count.due(at, all_of_it) {
-                out.push(attempt.entry(now));
+                attempts.push(attempt);
             }
         }
-        let groups = self.groups().filter_map(|group| group.count.next_due());
-        let groups = groups.min();
-        let addresses = self.strangers.addresses.values();
-        let addresses = addresses.filter_map(Count::next_due).min();
-        self.next = groups.into_iter().chain(addresses).min();
-        out
+        self.look_ahead();
+        let entries = attempts.into_iter().map(|attempt| attempt.entry(now));
+        entries.collect()
     }
 
-    /// Only these devices and lines are in the site, and all others give their places back. What
-    /// waits of such a device is written now. One that calls just now stays until the site changes
-    /// again.
+    fn look_ahead(&mut self) {
+        let groups = self.groups().filter_map(|group| group.count.next_due());
+        let groups = groups.min();
+        let single = [self.local.next_due(), self.over_tls.next_due()];
+        self.next = single.into_iter().flatten().chain(groups).min();
+    }
+
+    /// Only these devices and lines are in the site, and all others give their places back, also the
+    /// names that somebody has given. What waits of such a device is written now, and what waits of
+    /// such a name goes on to all others over TLS. Whoever calls just now stays until the site
+    /// changes again.
     pub fn keep_only(
         &mut self,
         now: Duration,
@@ -255,6 +263,11 @@ impl Crowd {
             let is_there = |line: TrunkId| lines.contains(&line);
             group.lines.retain(|line, _| line.is_none_or(is_there));
         }
+        let names: BTreeSet<_> = devices.iter().map(|id| id.as_str()).collect();
+        let is_there = |given: &GivenName| names.contains(given.as_str());
+        let attempts = self.over_tls.keep_only(at, is_there);
+        out.extend(attempts.into_iter().map(|attempt| attempt.entry(now)));
+        self.look_ahead();
         out
     }
 
@@ -287,8 +300,8 @@ impl Crowd {
             match self.whose(now, &by, address, earlier.is_at_home) {
                 Whose::Here(id) => self.device(&id).here.remember(&past),
                 Whose::Elsewhere(id) => self.device(&id).elsewhere.remember(&past),
-                Whose::Address(address) => self.strangers.remember(Some(address), &past),
-                Whose::Nobody => self.strangers.remember(None, &past),
+                Whose::Local(address) => self.local.remember(address, &past),
+                Whose::OverTls(given) => self.over_tls.remember(given, &past),
             }
         }
     }
@@ -297,48 +310,83 @@ impl Crowd {
         self.devices.entry(id.clone()).or_default()
     }
 
-    /// All but the single addresses.
+    /// All but the single ones of those who have not signed in.
     fn groups(&mut self) -> impl Iterator<Item = &mut Group> {
         let devices = self.devices.values_mut();
         let devices = devices.flat_map(|device| [&mut device.here, &mut device.elsewhere]);
-        devices.chain([&mut self.strangers.all])
+        devices.chain([&mut self.local.all, &mut self.over_tls.all])
     }
 }
 
-impl Strangers {
-    /// `None`: all places are taken. Then this address counts only together with all others.
-    fn place(&mut self, now: Duration, address: IpAddr) -> Option<&mut Count> {
-        let is_there = self.addresses.contains_key(&address);
-        if !is_there && self.addresses.len() >= STRANGERS_COUNTED {
-            self.addresses.retain(|_, count| !count.is_free(now));
+impl<K: Ord + Clone> Strangers<K> {
+    /// Gives back who that is if there is a place.
+    fn place(&mut self, now: Duration, who: &K) -> Option<K> {
+        let is_there = self.single.contains_key(who);
+        if !is_there && self.single.len() >= STRANGERS_COUNTED {
+            self.single.retain(|_, count| !count.is_free(now));
         }
-        if is_there || self.addresses.len() < STRANGERS_COUNTED {
-            Some(self.addresses.entry(address).or_default())
-        } else {
-            None
+        if !is_there && self.single.len() >= STRANGERS_COUNTED {
+            return None;
         }
+        self.single.entry(who.clone()).or_default();
+        Some(who.clone())
     }
 
     fn hear(
         &mut self,
         now: Duration,
-        address: IpAddr,
+        who: Option<&K>,
         attempt: Attempt,
     ) -> Result<Attempt, Duration> {
+        let Some(who) = who else {
+            return self.all.hear(now, Kind::AllStrangers, attempt);
+        };
         let is_first = self.all.is_first(now, attempt.line());
-        let count = self.addresses.entry(address).or_default();
+        let count = self.single.entry(who.clone()).or_default();
         // What the others have heard of once, they hear to its end. So a call without an entry is
         // counted either here or there, and never twice.
         let at_once = is_first || count.has_written(attempt.record);
-        let attempt = count.hear(now, Kind::Address, at_once, attempt)?;
+        let attempt = count.hear(now, Kind::Stranger, at_once, attempt)?;
         let all = &mut self.all.count;
-        all.hear(now, Kind::Strangers, is_first, attempt)
+        all.hear(now, Kind::AllStrangers, is_first, attempt)
     }
 
-    /// `None`: this address has no place.
-    fn remember(&mut self, address: Option<IpAddr>, past: &Past) {
-        if let Some(address) = address {
-            self.addresses.entry(address).or_default().remember(past);
+    fn over(&mut self, who: Option<&K>, record: RecordId) {
+        if let Some(count) = who.and_then(|who| self.single.get_mut(who)) {
+            count.over(record);
+        }
+        self.all.count.over(record);
+    }
+
+    fn let_go(&mut self, now: Duration, all_of_it: bool) -> Vec<Attempt> {
+        let Self { single, all } = self;
+        let counts = single.values_mut();
+        let attempts = counts.map(|count| count.pass_on(now, all_of_it, &mut all.count));
+        attempts.flatten().collect()
+    }
+
+    /// Of the single ones.
+    fn next_due(&self) -> Option<Duration> {
+        self.single.values().filter_map(Count::next_due).min()
+    }
+
+    fn keep_only(&mut self, now: Duration, is_there: impl Fn(&K) -> bool) -> Vec<Attempt> {
+        let Self { single, all } = self;
+        let mut out = Vec::new();
+        single.retain(|who, count| {
+            if !count.open.is_empty() || is_there(who) {
+                return true;
+            }
+            out.extend(count.pass_on(now, true, &mut all.count));
+            false
+        });
+        out
+    }
+
+    /// `None`: there is no place for whoever that was.
+    fn remember(&mut self, who: Option<K>, past: &Past) {
+        if let Some(who) = who {
+            self.single.entry(who).or_default().remember(past);
         }
         self.all.remember(past);
     }
@@ -371,8 +419,8 @@ impl Kind {
     fn whole(self) -> usize {
         match self {
             Self::Device => RECORD_WHOLE_OF_DEVICE,
-            Self::Address => RECORD_WHOLE_OF_ADDRESS,
-            Self::Strangers => RECORD_WHOLE_OF_STRANGERS,
+            Self::Stranger => RECORD_WHOLE_OF_ADDRESS,
+            Self::AllStrangers => RECORD_WHOLE_OF_STRANGERS,
         }
     }
 }
@@ -412,10 +460,10 @@ impl Count {
     /// A call that this has not heard of before.
     fn begin(&mut self, kind: Kind, attempt: &Attempt) -> Open {
         let is_whole = self.calls < kind.whole();
-        // What an address has left out are no calls of the others.
+        // What a single one has left out are no calls of the others.
         let more = match kind {
-            Kind::Device | Kind::Address => attempt.more,
-            Kind::Strangers => 0,
+            Kind::Device | Kind::Stranger => attempt.more,
+            Kind::AllStrangers => 0,
         };
         self.calls = self.calls.saturating_add(1).saturating_add(more as usize);
         Open {
@@ -458,6 +506,20 @@ impl Count {
         call.is_written = true;
         let attempt = call.waits.take()?;
         Some((self.write(now, attempt), false))
+    }
+
+    /// Gives `all` what one of them lets through now, or `any`. Some of it can still have to wait
+    /// there, and the rest is to be written.
+    fn pass_on(&mut self, now: Duration, any: bool, all: &mut Self) -> Vec<Attempt> {
+        let mut out = Vec::new();
+        while let Some((attempt, is_over)) = self.due(now, any) {
+            let record = attempt.record;
+            out.extend(all.hear(now, Kind::AllStrangers, false, attempt).ok());
+            if is_over {
+                all.over(record);
+            }
+        }
+        out
     }
 
     fn next_due(&self) -> Option<Duration> {

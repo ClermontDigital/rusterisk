@@ -5,9 +5,9 @@ use link::{
 };
 use types::{
     Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionId,
-    ExtensionNumber, FullNumber, Gone, GroupId, Lane, Maker, NumberKind, OfferId, OfficeId,
-    Presence, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind,
-    TrunkId, Unusable, WayIn,
+    ExtensionNumber, FullNumber, GivenName, Gone, GroupId, Lane, Maker, NumberKind, OfferId,
+    OfficeId, Presence, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest,
+    SoundKind, TrunkId, Unusable, WayIn,
 };
 
 use super::*;
@@ -125,6 +125,12 @@ fn desk(id: &DeviceId) -> Device {
 /// The phone `n` of an extension, counted from 1.
 fn device(extension: &str, n: u8) -> DeviceId {
     DeviceId::parse(&format!("d{extension:0>14}{n:02}")).unwrap()
+}
+
+/// Somebody who has not signed in and has given the name of this phone.
+fn over_tls(extension: &str, n: u8) -> Caller {
+    let given = GivenName::new(device(extension, n));
+    Caller::Stranger(WayIn::Tls(given))
 }
 
 /// Different for each phone, so that a test notices when two are mixed up.
@@ -939,7 +945,7 @@ fn no_call_is_endless() {
 fn emergency_numbers_come_first() {
     let known = Caller::Device(device("101", 1));
     let removed = Caller::Device(device("999", 9));
-    let callers = [known, removed, STRANGER];
+    let callers = [known, removed, STRANGER, over_tls("101", 1)];
     let leg = LegId {
         lane: Lane::Emergency,
         ..A
@@ -1227,7 +1233,9 @@ fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
 #[test]
 fn only_phones_of_the_office_can_call() {
     let removed = Caller::Device(device("999", 9));
-    for from in [removed, STRANGER, Caller::Trunk(TrunkId(1))] {
+    let strangers = [STRANGER, over_tls("101", 1)];
+    let others = [removed, Caller::Trunk(TrunkId(1))];
+    for from in others.into_iter().chain(strangers) {
         let mut bench = Bench::new();
         let out = bench.call_from(A, from.clone(), "102");
         assert_eq!(orders(out), [end(A, Cause::NotAllowed)], "{from:?}");
@@ -1683,7 +1691,8 @@ fn the_journal_says_who_has_called() {
     for (from, shown, party) in [
         (Caller::Device(device("101", 1)), None, party("101", 1)),
         (Caller::Device(removed), None, stranger.clone()),
-        (STRANGER, None, stranger),
+        (STRANGER, None, stranger.clone()),
+        (over_tls("101", 1), None, stranger),
         (
             Caller::Trunk(trunk),
             shown(Some("+61733334444")),
