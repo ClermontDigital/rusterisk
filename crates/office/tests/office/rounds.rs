@@ -241,9 +241,10 @@ fn both_want_something_at_once() {
             expected[holds] = SENDS;
             assert_eq!(ways(&office), expected);
             is_good = hears(&mut office, weather, [holds != 0, holds != 1]);
-            // Whoever holds the call hears nothing.
-            if let Some(phone) = longer.filter(|phone| is_good && *phone != holds) {
-                assert_eq!(lengths(&office)[phone], 40);
+            // Also if nobody hears that, because the one that wants them holds the call.
+            if let Some(phone) = longer.filter(|_| is_good) {
+                let voice = office.call(1 - phone).unwrap().voice.as_ref();
+                assert_eq!(voice.unwrap().length, 40);
             }
         }
         close(office);
@@ -477,7 +478,9 @@ fn whoever_changes_the_kind_of_g711_does_that_alone() {
 }
 
 /// Some phones leave the keys out of their offer while they hold the call. As long as they do, they
-/// get none. The other phone hears nothing of that, and afterwards both can press them again.
+/// get none, and afterwards both can press them again. That holds also if the other phone agrees to
+/// something meanwhile. It can be asked for longer packets, or begin a round itself, with an offer
+/// or without one, as some do every few minutes.
 #[test]
 fn keys_work_again_after_a_hold_without_them() {
     let heard = |office: &Office, who: PhoneId| {
@@ -485,28 +488,38 @@ fn keys_work_again_after_a_hold_without_them() {
         let keys = ear.heard[&(1 - who as u16)].keys.iter();
         keys.map(|(key, _)| *key).collect::<Vec<_>>()
     };
-    for who in [0, 1] {
+    for n in 0..8 {
+        let (who, is_longer) = (n % 2, n / 2 % 2 == 1);
+        let again = [Change::GoOn, Change::Ask][n / 4];
         let mut office = talking(Setup::default(), |_| {}).unwrap();
         office.run(SECOND);
-        for (count, change, has_keys) in [
-            (1, Change::GoOn, false),
-            (2, Change::Hold, false),
-            (3, Change::GoOn, true),
+        if is_longer {
+            wants_longer_packets(&mut office, who);
+        }
+        for (key, by, change, has_keys) in [
+            (1, who, Change::GoOn, false),
+            (2, who, Change::Hold, false),
+            (3, 1 - who, again, false),
+            (4, who, Change::GoOn, true),
         ] {
             office.phones[who].habits.has_keys = has_keys;
-            wants(&mut office, who, change);
-            settle(&mut office, who, count, Weather::Fine);
-            assert_eq!(replies(&office, who), vec![200; count]);
+            let count = replies(&office, by).len() + 1;
+            wants(&mut office, by, change);
+            settle(&mut office, by, count, Weather::Fine);
+            assert_eq!(replies(&office, by), vec![200; count]);
             let agreed = [who, 1 - who].map(|phone| office.call(phone).unwrap().terms.has_keys());
-            assert_eq!(agreed, [has_keys, true], "{count}");
+            assert_eq!(agreed, [has_keys, true], "{key}, {again:?}");
             for phone in [0, 1] {
-                office.do_with(phone, |phone, _| phone.press(0, count as u8));
+                office.do_with(phone, |phone, _| phone.press(0, key));
             }
             office.run(SECOND);
         }
         // Whatever the other phone has pressed before went to nobody.
-        assert_eq!([0, 1].map(|phone| heard(&office, phone)), [[3], [3]]);
-        assert_eq!(asked(&office), [0, 0]);
+        assert_eq!([0, 1].map(|phone| heard(&office, phone)), [[4], [4]]);
+        // The phone that leaves them out hears of nothing while it holds the call.
+        let mut expected = [0; 2];
+        expected[1 - who] = u32::from(is_longer);
+        assert_eq!(asked(&office), expected);
         assert!(hears(&mut office, Weather::Fine, [true, true]));
         close(office);
     }

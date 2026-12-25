@@ -82,6 +82,13 @@ impl Round {
         }
     }
 
+    /// Whether the phone has said itself that it takes no keys: it could have, and has not.
+    fn leaves_keys_out(&self) -> bool {
+        let has_keys = |formats: Option<&Formats>| formats.is_some_and(|it| it.has(Codec::Digits));
+        let (ours, theirs) = self.formats();
+        !has_keys(theirs) && (self.offer_by == Side::Them || has_keys(ours))
+    }
+
     /// A phone should use the numbers that we gave. Some use their own.
     fn codec_of(&self, number: u8) -> Option<Codec> {
         let (ours, theirs) = self.formats();
@@ -333,18 +340,24 @@ impl Leg {
         if id.by == Side::Us && like.is_some_and(|like| self.suits(like)) {
             return Err(Problem::NoNews);
         }
-        self.say(Formats::to_offer(like.and_then(Self::can)), like)
+        let formats = Formats::to_offer(like.and_then(Self::can), self.agreed_formats());
+        self.say(formats, like)
     }
 
     /// Whether this phone can go on as it does, whatever the other one has said since: it sends no
     /// sound that the other one does not hear, and packets as long as that one wants.
     ///
     /// It keeps its keys if the other one leaves them out, because some phones do that only while
-    /// they hold the call. If it had to give them up, nobody could press one after that.
+    /// they hold the call. If it had to give them up, nobody could press one after that. And one
+    /// that leaves them out itself says so itself when it wants them again. Asked while it holds the
+    /// call, it could end that by its answer, though nobody has pressed anything.
     fn suits(&self, other: &Self) -> bool {
         let agreed = self.current();
         let agreed = agreed.filter(|round| round.is_agreed() && !round.is_left);
-        let Some((ours, answer)) = agreed.and_then(|it| it.ours.as_ref().zip(it.answer())) else {
+        let Some(round) = agreed else {
+            return false;
+        };
+        let (Some(ours), Some(answer)) = (round.ours.as_ref(), round.answer()) else {
             return false;
         };
         let Some(theirs) = other.wants() else {
@@ -356,8 +369,12 @@ impl Leg {
             // G.711 in its place.
             answer.are_heard_by(&theirs.formats)
         } else {
+            let is_all_agreed = |known: &Formats| match round.leaves_keys_out() {
+                true => known.are_heard_by(answer),
+                false => known.is_in(answer),
+            };
             let known = other.takes();
-            known.is_some_and(|known| answer.are_heard_by(known) && known.is_in(answer))
+            known.is_some_and(|known| answer.are_heard_by(known) && is_all_agreed(known))
         };
         fits && ours.length == theirs.length
     }
@@ -550,11 +567,16 @@ impl Leg {
         self.wants().map(|theirs| &theirs.formats)
     }
 
+    /// What this phone and we have agreed on.
+    fn agreed_formats(&self) -> Option<&Formats> {
+        let agreed = self.current().filter(|round| round.is_agreed());
+        agreed.and_then(Round::answer)
+    }
+
     /// What this phone can be sent now. It may have offered more once, but after the answer only
     /// what is in it counts (RFC 3264, 6.1). Before that it is all that it can hear.
     fn takes(&self) -> Option<&Formats> {
-        let agreed = self.current().filter(|round| round.is_agreed());
-        agreed.and_then(Round::answer).or_else(|| self.can())
+        self.agreed_formats().or_else(|| self.can())
     }
 
     fn say(&mut self, formats: Formats, like: Option<&Self>) -> Result<Sdp, Problem> {
