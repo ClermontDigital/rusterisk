@@ -7,7 +7,7 @@ use crate::clip::{bytes, recording, silence};
 
 const SECOND: Duration = Duration::from_secs(1);
 /// After this long without any packet, a line in a call to 000 hears silence.
-const GAP: Duration = Duration::from_millis(200);
+const GAP: Duration = SECOND;
 
 /// Our address outside.
 const PUBLIC: &str = "198.51.100.10";
@@ -416,6 +416,20 @@ fn a_line_gets_reports_before_the_phone_has_said_anything() {
     assert_eq!(to.to_string(), "203.0.113.5:9001");
     // It says how much we have sent.
     assert_eq!(report[1], 200);
+}
+
+/// On Wi-Fi some come like that. The line hears them as they were said, and not behind silence that
+/// we have put there meanwhile.
+#[test]
+fn packets_that_come_late_and_all_at_once_go_out_as_they_are() {
+    let mut call = Outside::new(true, LINE_IP);
+    call.bench.listen(SECOND);
+    let mut heard = vec![call.says()];
+    for _ in 0..10 {
+        assert_eq!(call.bench.listen(Duration::from_millis(300)), []);
+        heard.extend((0..15).map(|_| call.says()));
+    }
+    assert_eq!(in_a_row(&heard).len(), bytes(SECOND * 3 + PACKET));
 }
 
 /// Whoever answers a call to 000 must not think that nobody is there any more.
