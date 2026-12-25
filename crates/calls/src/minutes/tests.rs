@@ -176,6 +176,70 @@ fn a_day_later_they_are_forgotten() {
     assert!(minutes.parts.is_empty() && minutes.used.is_empty());
 }
 
+/// The next engine counts as if there had been no end.
+#[test]
+fn what_is_used_up_goes_on_after_a_start() {
+    let mut first = Minutes::default();
+    assert_eq!(first.for_the_disk(seconds(0)), None);
+    first.begins(seconds(100), leg(1), &[Budget::Site, LINE]);
+    first.ends(leg(1));
+    first.begins(seconds(2000), leg(2), &[Budget::Site]);
+    let part = |left, minutes| UsedUp {
+        left: seconds(left),
+        minutes,
+    };
+    let day = MINUTES_COUNT_FOR.as_secs() + 900;
+    let expected = vec![
+        part(day - 1960, vec![(Budget::Site, 2), (LINE, 2)]),
+        part(day - 60, vec![(Budget::Site, 2)]),
+    ];
+    assert_eq!(first.for_the_disk(seconds(2060)), Some(expected.clone()));
+    // Nothing is new until the next minute begins.
+    assert_eq!(first.for_the_disk(seconds(2061)), None);
+    first.due(seconds(2119));
+    assert_eq!(first.for_the_disk(seconds(2119)), None);
+    first.due(seconds(2120));
+    assert!(first.for_the_disk(seconds(2120)).is_some());
+
+    // It has already counted something before it hears of this.
+    let mut second = Minutes::default();
+    second.begins(seconds(5), leg(1), &[Budget::Site]);
+    second.ends(leg(1));
+    second.go_on(seconds(10), expected);
+    for (now, site, line) in [
+        (10, 6, 2),
+        (day - 1951, 6, 2),
+        (day - 1950, 4, 0),
+        (day - 50, 2, 0),
+        (day + 5, 0, 0),
+    ] {
+        second.forget(seconds(now));
+        let used = [Budget::Site, LINE].map(|budget| second.used(&budget));
+        assert_eq!(used, [site, line], "{now}");
+    }
+    assert!(second.for_the_disk(seconds(day + 5)).is_some());
+}
+
+/// Whatever is in the file, it is over after a day.
+#[test]
+fn nothing_from_before_counts_for_longer_than_what_is_new() {
+    let mut minutes = Minutes::default();
+    let forever = UsedUp {
+        left: Duration::MAX,
+        minutes: vec![(Budget::Site, u32::MAX), (Budget::Site, u32::MAX)],
+    };
+    let over = UsedUp {
+        left: Duration::ZERO,
+        minutes: vec![(LINE, 7)],
+    };
+    minutes.go_on(seconds(50), vec![forever.clone(), over, forever]);
+    assert_eq!(minutes.used(&Budget::Site), u32::MAX);
+    assert_eq!(minutes.used(&LINE), 0);
+    minutes.forget(seconds(50 + 900) + MINUTES_COUNT_FOR);
+    assert_eq!(minutes.used(&Budget::Site), 0);
+    assert!(minutes.parts.is_empty());
+}
+
 #[test]
 fn somebody_is_told_once_for_each_step() {
     let (site, settings) = (site(), wide());

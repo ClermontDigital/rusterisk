@@ -1848,6 +1848,39 @@ fn where_the_phones_are_is_written_when_the_disk_has_room_again() {
     );
 }
 
+/// Whoever makes the engine fail again and again must not have new ones, so also an engine that reads
+/// as little as it can reads these.
+#[test]
+fn the_minutes_of_the_last_day_are_there_after_each_start() {
+    let used = |left| {
+        let minutes = vec![(link::Budget::Site, 9)];
+        let left = Duration::from_secs(left);
+        vec![UsedUp { left, minutes }]
+    };
+    let files = fails_while_it_reads();
+    let (mut kept, _) = start(&files);
+    assert_eq!(kept.read_minutes(now(5).wall), []);
+    files.fail(0..usize::MAX);
+    kept.set_minutes(now(5), used(4000));
+    assert_eq!(kept.next_due(), Some(at(15)));
+    let steps = files.steps();
+    kept.set_minutes(now(10), used(5000));
+    assert_eq!(files.steps(), steps);
+    files.fail(0..0);
+    kept.due(at(15));
+    let (kept, _) = start(&copy(&files));
+    assert_eq!(kept.read_minutes(now(10).wall), used(5001));
+    assert_eq!(kept.read_minutes(now(11).wall), used(5000));
+
+    let damaged = copy(&files);
+    damaged.damage(minutes::FILE, |bytes| bytes.truncate(100));
+    let (mut kept, _) = start(&damaged);
+    assert_eq!(kept.read_minutes(now(10).wall), []);
+    // The next ones take its place.
+    kept.set_minutes(now(20), used(60));
+    assert_eq!(kept.read_minutes(now(20).wall), used(61));
+}
+
 /// The desk phone in each site.
 const STAYS: &str = "d3f9c2a81b7e4d605";
 const REMOVED: &str = "d0000000000000e0e";

@@ -21,6 +21,23 @@ pub fn site_to(target: Target) -> Site {
     site
 }
 
+fn call_in(leg: LegId, trunk: TrunkId, number: Option<&str>) -> SignalEvent {
+    SignalEvent::Called {
+        leg,
+        record: record_of(leg),
+        from: Caller::Trunk(trunk),
+        address: Where::Direct([203, 0, 113, 10].into()),
+        is_at_home: false,
+        dialled: Dialled::parse(OURS).unwrap(),
+        unknown: None,
+        shown: Some(Shown {
+            number: number.map(Into::into),
+            name: None,
+        }),
+        sdp: Some(sdp("offer of the caller")),
+    }
+}
+
 pub fn anna() -> Target {
     Target::Extension(id_of("102"))
 }
@@ -34,20 +51,24 @@ impl Bench {
 
     /// Somebody calls our number on this line.
     pub fn comes_in(&mut self, leg: LegId, trunk: TrunkId, number: Option<&str>) -> Vec<Output> {
-        self.signal(SignalEvent::Called {
-            leg,
-            record: record_of(leg),
-            from: Caller::Trunk(trunk),
-            address: Where::Direct([203, 0, 113, 10].into()),
-            is_at_home: false,
-            dialled: Dialled::parse(OURS).unwrap(),
-            unknown: None,
-            shown: Some(Shown {
-                number: number.map(Into::into),
-                name: None,
-            }),
-            sdp: Some(sdp("offer of the caller")),
-        })
+        self.signal(call_in(leg, trunk, number))
+    }
+
+    /// The provider says that somebody has called this number, and it is none of ours.
+    fn comes_for(&mut self, n: u64, trunk: TrunkId, number: &str) {
+        let mut event = call_in(theirs(n), trunk, None);
+        if let SignalEvent::Called { unknown, .. } = &mut event {
+            *unknown = Dialled::parse(number);
+        }
+        self.signal(event);
+        assert!(!self.phones(theirs(n)).is_empty());
+        self.gone(theirs(n), Gone::Cancelled);
+    }
+
+    fn unknown(&mut self, trunk: TrunkId) -> Vec<String> {
+        let lines = self.exchange.on_lines(self.now).lines;
+        let line = lines.into_iter().find(|line| line.trunk == trunk).unwrap();
+        line.unknown.iter().map(|it| it.as_str().into()).collect()
     }
 
     /// The phones in the call of this leg, without whoever calls.
@@ -207,6 +228,37 @@ fn a_phone_shows_who_calls_and_which_number() {
 }
 
 /// It has its place on the one where it comes, whatever the site says of the number.
+/// A number that nobody has written down rings where the main number of the line does, and whoever
+/// looks after the office sees it.
+#[test]
+fn numbers_that_nobody_knows_are_named() {
+    let mut bench = Bench::outside(site_to(anna()));
+    let numbers: Vec<_> = (0..12).map(|n| format!("61755501{n:03}")).collect();
+    for (n, number) in (1..).zip(&numbers) {
+        bench.comes_for(n, ONE, number);
+    }
+    assert_eq!(bench.unknown(ONE), numbers[2..]);
+    // Each of them is there once.
+    bench.comes_for(20, ONE, &numbers[5]);
+    let expected = [&numbers[2..5], &numbers[6..], &numbers[5..6]].concat();
+    assert_eq!(bench.unknown(ONE), expected);
+
+    // Somebody writes it down now.
+    let mut site = site_to(anna());
+    let mut number = site.numbers[0].clone();
+    number.number = FullNumber::parse(&format!("+{}", numbers[5])).unwrap();
+    site.numbers.push(number);
+    bench.handle(Input::Site(Arc::new(site.clone())));
+    assert_eq!(bench.unknown(ONE), expected[..9]);
+    // The line leaves and comes back.
+    let line = site.trunks.remove(0);
+    bench.handle(Input::Site(Arc::new(site.clone())));
+    assert!(bench.exchange.unknown.is_empty());
+    site.trunks.insert(0, line);
+    bench.handle(Input::Site(Arc::new(site)));
+    assert!(bench.unknown(ONE).is_empty());
+}
+
 #[test]
 fn a_number_can_come_in_on_each_line() {
     let mut site = site_with_lines(2);

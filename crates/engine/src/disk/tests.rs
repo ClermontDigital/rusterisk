@@ -1,6 +1,6 @@
 use std::{thread, time::Instant};
 
-use link::{Entry, Store};
+use link::{Budget, Entry, Store};
 use sip::Home;
 use tokio::runtime::Runtime;
 use types::{Registration, Where};
@@ -339,20 +339,33 @@ fn the_time_of_a_phone_goes_on_while_its_place_waits() {
         lines: Vec::new(),
     };
     let attempts = Vec::new();
+    let minutes = [5, 60].map(|left| UsedUp {
+        left: Duration::from_secs(left),
+        minutes: vec![(Budget::Site, 7)],
+    });
     disk.comes_late(Before {
         places,
         attempts,
+        minutes: minutes.into(),
         may_sign_in: true,
     });
     let waited = Duration::from_secs(10);
     disk.shared.state().late.as_mut().unwrap().0 -= waited;
+    // What the exchange says before it knows of these would take their place.
+    disk.minutes(Clock::start().now(), Vec::new());
+    assert!(disk.shared.state().wanted.minutes.is_none());
+    let Before {
+        places, minutes, ..
+    } = disk.late().unwrap();
     let Places {
         phones, homes: at, ..
-    } = disk.late().unwrap().places;
+    } = places;
     let left: Vec<_> = phones.iter().map(|phone| phone.seconds_left).collect();
     // The test itself can take a while.
     assert!(matches!(left[..], [40..=50]), "{left:?}");
     assert_eq!(at, homes);
+    let left: Vec<_> = minutes.iter().map(|part| part.left.as_secs()).collect();
+    assert!(matches!(left[..], [40..=50]), "{left:?}");
 }
 
 /// Whenever the last engine has ended, and whichever file it could not write.

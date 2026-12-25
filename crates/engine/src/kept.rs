@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use calls::UsedUp;
 use link::{Broken, DeskPhones, FORMAT, KeptSite, Renumbered, Site};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
@@ -20,6 +21,7 @@ use types::{FileSum, Now, Timestamp, limits};
 
 use self::{
     machine::{Past, Whose},
+    minutes::Minutes,
     phones::Phones,
     record::{LeavesOut, Named, Record, Trying},
 };
@@ -29,6 +31,7 @@ use crate::{
 };
 
 mod machine;
+pub mod minutes;
 mod phones;
 mod record;
 
@@ -273,6 +276,7 @@ pub struct Kept<F> {
     can_try: bool,
     whose: Whose,
     phones: Phones,
+    minutes: Minutes,
     /// While the engine does not know which phones there are, that says nothing about where they
     /// are.
     has_phones: bool,
@@ -368,6 +372,7 @@ impl<F: Files> Kept<F> {
             can_try: false,
             whose: Whose::default(),
             phones: Phones::default(),
+            minutes: Minutes::default(),
             has_phones: true,
         }
     }
@@ -841,6 +846,22 @@ impl<F: Files> Kept<F> {
         }
     }
 
+    /// How many minutes to the outside the last engine has counted. Also an engine that reads as
+    /// little as it can reads these, or whoever makes it fail would have new ones.
+    pub fn read_minutes(&self, now: Timestamp) -> Vec<UsedUp> {
+        let read = || minutes::read(&self.files, now).map(Some);
+        let parts = with_care(minutes::FILE, read);
+        parts.ok().flatten().unwrap_or_default()
+    }
+
+    /// How many there are now.
+    pub fn set_minutes(&mut self, now: Now, parts: Vec<UsedUp>) {
+        self.minutes.set(now, parts);
+        if self.again.is_none() {
+            self.catch_up(now.since_start);
+        }
+    }
+
     pub fn end(&mut self, now: Duration) {
         self.is_ending = true;
         if self.counts {
@@ -963,6 +984,7 @@ impl<F: Files> Kept<F> {
                 self.save_record()
             },
             self.phones.save(&self.files),
+            self.minutes.save(&self.files),
         ];
         match results.into_iter().find_map(Result::err) {
             Some(error) => self.falls_behind(now, &error),

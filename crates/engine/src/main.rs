@@ -56,7 +56,7 @@ use crate::{
     hours::Hours,
     journal::{Book, Journal},
     kept::Machine,
-    link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
+    link::{DISK_IS_SLOW, Link, LinkThread, about_minutes, no_site, no_way_in},
     log::{Lines, Log},
     lookups::{Lookups, Ours, named_in},
     memory::{Memory, Meter, Used},
@@ -239,6 +239,7 @@ fn warnings(settings: &Settings) -> impl Iterator<Item = Box<str>> {
     let about_settings = settings.warning();
     about_settings
         .into_iter()
+        .chain(settings.about_numbers())
         .chain(IS_FOR_TESTS.map(Box::from))
 }
 
@@ -510,6 +511,9 @@ impl Engine<Exchange, Sip, Sound> {
         if let Some(warning) = no_way_in(is_shut, Some(site.as_ref())) {
             warn!("{warning}");
         }
+        for warning in about_minutes(&settings.calls, Some(site.as_ref())) {
+            warn!("{warning}");
+        }
         let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
         let sockets = Sockets::new(socket, lines).map_err(StartError::System)?;
@@ -536,6 +540,7 @@ impl Engine<Exchange, Sip, Sound> {
                 is_shut,
                 is_hidden: settings.is_hidden(office.ip()),
                 local: settings.local.clone(),
+                calls: settings.calls.clone(),
             },
             before: found.before,
             journal: Journal::new(book, disk.clone()),
@@ -586,6 +591,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_sound,
             memory: memory.clone(),
             journal: self.journal.clone(),
+            disk: self.disk.clone(),
             hours: Hours::of(self.link.site.clone()),
         };
         let sound = SoundThread {

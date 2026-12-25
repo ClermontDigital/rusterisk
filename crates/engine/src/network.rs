@@ -407,11 +407,16 @@ impl<S: Signalling> NetworkThread<S> {
         let Before {
             places,
             attempts,
+            minutes,
             may_sign_in,
         } = before;
         self.learn(|signalling, now| signalling.may_sign_in(now, may_sign_in));
         if places != Places::default() {
             self.step(|signalling, now, out| signalling.restore(now, places, out));
+        }
+        // Before anybody calls, or they would have minutes that are used up.
+        if !minutes.is_empty() && self.to_exchange.send(Input::UsedUp(minutes)).is_err() {
+            warn!("the minutes from before the start do not count, for want of room");
         }
         // With whom they count goes by the homes, so those have to be there.
         let earlier = |(at, entry)| Earlier {
@@ -773,6 +778,8 @@ mod tests {
         time::Instant,
     };
 
+    use calls::UsedUp;
+    use link::Budget;
     use rustix::net::{RecvFlags, recvfrom};
     use sip::{Home, SeenAt};
     use tokio::io::Interest;
@@ -1972,6 +1979,13 @@ mod tests {
     }
 
     /// Also if the disk was so slow that the engine has begun without them.
+    fn used_up() -> UsedUp {
+        UsedUp {
+            left: Duration::from_secs(4000),
+            minutes: vec![(Budget::Site, 7)],
+        }
+    }
+
     #[tokio::test]
     async fn the_exchange_hears_of_earlier_calls_for_help_and_who_was_at_home() {
         for is_late in [false, true] {
@@ -1982,9 +1996,11 @@ mod tests {
                 homes: vec![home(1); 3],
                 lines: Vec::new(),
             };
+            let minutes = vec![used_up()];
             let before = Before {
                 places,
                 attempts,
+                minutes: minutes.clone(),
                 may_sign_in: true,
             };
             if is_late {
@@ -2009,8 +2025,13 @@ mod tests {
             }
             assert_eq!(bench.told.take()[0], Told::Restored(1, 3));
             let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
-            assert_eq!(events[0], Input::Attempts(expected));
-            assert_eq!(events.len(), if is_late { 1 } else { 2 });
+            let [Input::UsedUp(heard), Input::Attempts(earlier), rest @ ..] = &events[..] else {
+                panic!("{events:?}");
+            };
+            assert_eq!(*earlier, expected);
+            // They have gone on for a moment.
+            assert_eq!(heard[0].minutes, minutes[0].minutes);
+            assert_eq!(rest.len(), if is_late { 0 } else { 1 });
         }
     }
 
@@ -2029,6 +2050,7 @@ mod tests {
             let before = Before {
                 places,
                 attempts,
+                minutes: Vec::new(),
                 may_sign_in: true,
             };
             if is_late {

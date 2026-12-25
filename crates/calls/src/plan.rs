@@ -188,6 +188,15 @@ fn full_number(site: &Site, office: Option<OfficeId>, dialled: &Dialled) -> Opti
     FullNumber::read(dialled, office.map_or("", |office| &office.area_code))
 }
 
+/// Whether what the provider of this line calls is a number of the site.
+pub fn is_ours(site: &Site, line: TrunkId, called: &Dialled) -> bool {
+    let line = site.trunks.iter().find(|trunk| trunk.id == line);
+    let mut offices = site.offices.iter();
+    let office = line.and_then(|line| offices.find(|office| office.id == line.office));
+    let number = FullNumber::from_line(called, office.map_or("", |office| &office.area_code));
+    number.is_some_and(|number| site.numbers.iter().any(|it| it.number == number))
+}
+
 /// What the journal says was dialled. A number of the public network has one form there, however
 /// somebody has written it.
 pub fn written(site: &Site, call: Ordinary<'_>, address: Where) -> Dialled {

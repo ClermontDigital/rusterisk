@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use calls::OnLine;
 use link::{EmergencyRoute, Entry, Office, Renumbered, Store, TrunkPassword};
 use tempfile::TempDir;
 use types::{DeviceId, Lane, Where, limits};
@@ -76,6 +77,16 @@ fn link_at(path: PathBuf, user: u32, site: Option<Arc<Site>>) -> Link {
         is_shut: false,
         is_hidden: false,
         local: vec!["192.168.0.0/16".parse().unwrap()],
+        calls: without_limits(),
+    }
+}
+
+/// Of the engine itself.
+fn without_limits() -> calls::Settings {
+    calls::Settings {
+        most_minutes: u32::MAX,
+        most_overseas_minutes: u32::MAX,
+        ..calls::Settings::default()
     }
 }
 
@@ -611,6 +622,11 @@ fn the_status_says_how_things_are() {
             emergency_legs: 2,
             phones: phones.clone(),
             lines: lines.clone(),
+            on_lines: OnLines {
+                minutes: 90,
+                overseas_minutes: 8,
+                lines: Vec::new(),
+            },
             dropped: dropped.clone(),
             strangers_may_call_anyway: !has_site,
         })
@@ -635,8 +651,8 @@ fn the_status_says_how_things_are() {
                 phones,
                 lines: if has_site { lines } else { vec![] },
                 offices,
-                minutes: 0,
-                overseas_minutes: 0,
+                minutes: 90,
+                overseas_minutes: 8,
                 dropped,
                 warnings,
             }
@@ -662,7 +678,8 @@ fn line(n: u32, state: TrunkState) -> LineStatus {
     }
 }
 
-/// Only signalling knows how a line is, and only the site what it lacks.
+/// Only signalling knows how a line is, only the exchange how much there is on it, and only the site
+/// what it lacks.
 #[test]
 fn the_status_has_the_lines_of_the_site() {
     let mut site = with_three_lines([4; 3], [&[]; 3]);
@@ -670,9 +687,22 @@ fn the_status_has_the_lines_of_the_site() {
     site.trunks[2].sign_in = None;
     // The last one was removed a moment ago.
     let lines = [1, 2, 3, 4].map(|n| line(n, TrunkState::Ready));
-    let of_site = of_site(&site, lines.clone().into());
+    let unknown = vec![types::Dialled::parse("0755501234").unwrap()];
+    let on_line = |n, calls, minutes, unknown: &[_]| OnLine {
+        trunk: TrunkId(n),
+        calls,
+        minutes,
+        unknown: unknown.into(),
+    };
+    let on_lines = OnLines {
+        lines: vec![on_line(4, 9, 9, &[]), on_line(3, 2, 70, &unknown)],
+        ..OnLines::default()
+    };
+    let of_site = of_site(&site, lines.clone().into(), &on_lines);
     let mut expected = lines;
     expected[1].lacks_password = true;
+    (expected[2].calls, expected[2].minutes) = (2, 70);
+    expected[2].unknown = unknown;
     assert_eq!(of_site, expected[..3]);
 }
 
@@ -738,6 +768,33 @@ fn the_status_says_that_this_machine_is_a_copy_if_a_line_signs_in() {
     assert_eq!(*warnings(&site), []);
     site.trunks.clear();
     assert_eq!(*warnings(&site), []);
+}
+
+/// The pages show the limits of the site, and somebody would wonder why nobody can call outside.
+#[test]
+fn a_smaller_limit_of_the_engine_is_told() {
+    let site = site();
+    let told = |most_minutes, most_overseas_minutes, site: &Site| {
+        let settings = calls::Settings {
+            most_minutes,
+            most_overseas_minutes,
+            ..calls::Settings::default()
+        };
+        about_minutes(&settings, Some(site))
+    };
+    assert_eq!(told(1000, 30, &site), [""; 0]);
+    assert_eq!(told(999, 30, &site), [FEWER_MINUTES]);
+    assert_eq!(told(1000, 29, &site), [FEWER_OVERSEAS_MINUTES]);
+    assert_eq!(told(0, 0, &site), [NO_MINUTES, FEWER_OVERSEAS_MINUTES]);
+    let mut at_home = site.clone();
+    at_home.spending.as_mut().unwrap().overseas.clear();
+    assert_eq!(told(0, 0, &at_home), [NO_MINUTES]);
+    let without_lines = Site {
+        trunks: Vec::new(),
+        ..site
+    };
+    assert_eq!(told(0, 0, &without_lines), [""; 0]);
+    assert_eq!(about_minutes(&calls::Settings::default(), None), [""; 0]);
 }
 
 #[test]
@@ -985,6 +1042,13 @@ fn the_status_says_which_desk_phones_are_in_no_office() {
 
 /// There is nothing to warn of but that there is no site.
 fn nothing(disk: &disk::Report) -> Facts<'_> {
+    /// Without any limit of the engine.
+    const FREE: calls::Settings = calls::Settings {
+        ring: None,
+        longest_call: limits::LONGEST_CALL,
+        most_minutes: u32::MAX,
+        most_overseas_minutes: u32::MAX,
+    };
     Facts {
         site: None,
         phones: &[],
@@ -1000,6 +1064,7 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
         is_shut: false,
         is_hidden: false,
         local: &[],
+        calls: &FREE,
         strangers_may_call_anyway: false,
         now: Timestamp::UNIX_EPOCH,
     }
@@ -1058,9 +1123,9 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_slow: true,
         about_machine: Some("This is a copy."),
     };
-    // Two about tests, one about the list of networks and one about the room for what waits to
-    // leave. A list cannot hold this machine and be missing as well.
-    let settings: [Box<str>; 4] = [longest.as_str(); 4].map(Box::from);
+    // Two about tests, two about numbers that are none, one about the list of networks and one about
+    // the room for what waits to leave. A list cannot hold this machine and be missing as well.
+    let settings: [Box<str>; 6] = [longest.as_str(); 6].map(Box::from);
     let with_list = Facts {
         site: Some(&site),
         phones: &phones,
@@ -1080,18 +1145,19 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_shut: false,
         is_hidden: true,
         local: &everywhere,
+        calls: &calls::Settings::default(),
         strangers_may_call_anyway: true,
         now: Timestamp::UNIX_EPOCH,
     };
     // Everything but that there is no site, or one in which nobody can sign in.
-    assert_eq!(with_list.warnings().len(), 23);
+    assert_eq!(with_list.warnings().len(), 27);
     let without_list = Facts {
-        settings: &settings[..3],
+        settings: &settings[..5],
         is_shut: true,
         ..with_list
     };
     let warnings = without_list.warnings();
-    assert_eq!(warnings.len(), 23);
+    assert_eq!(warnings.len(), 27);
     assert!(warnings.len() <= limits::WARNINGS_TOLD);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
@@ -1106,6 +1172,8 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         SERVER_IS_WRONG,
         ONLY_IN_MEMORY,
         LEAVES_SOME,
+        NO_MINUTES,
+        FEWER_OVERSEAS_MINUTES,
         "This is a copy.",
     ] {
         assert!(warnings.contains(&whole.into()), "{whole}");

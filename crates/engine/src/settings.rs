@@ -32,6 +32,8 @@ const LOCAL_NETS: &str = "RUSTERISK_LOCAL_NETS";
 const EXTERNAL_ADDRESS: &str = "RUSTERISK_EXTERNAL_ADDRESS";
 const PLACE: &str = "RUSTERISK_PLACE";
 const EMERGENCY_WITHOUT_SIGN_IN: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN";
+const MOST_MINUTES: &str = "RUSTERISK_MOST_MINUTES_A_DAY";
+const MOST_OVERSEAS_MINUTES: &str = "RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY";
 const MACHINE: &str = "RUSTERISK_MACHINE";
 const LOG: &str = "RUSTERISK_LOG";
 // Only for tests.
@@ -180,6 +182,9 @@ pub struct Settings {
     pub socket: PathBuf,
     pub data: PathBuf,
     pub calls: calls::Settings,
+    /// Which of the limits for minutes are no whole number, so that they count as 0. The engine
+    /// runs all the same, because without it nobody can call for help.
+    pub no_numbers: Vec<&'static str>,
     /// Whether whoever calls for help in vain hears notes, as long as there is no recording of the
     /// sentence. For trying real phones, see `has_sentence` in `main.rs`.
     pub wants_notes: bool,
@@ -223,6 +228,7 @@ impl Settings {
             socket: SERVER_SOCKET.into(),
             data: DATA_FOLDER.into(),
             calls: calls::Settings::default(),
+            no_numbers: Vec::new(),
             wants_notes: false,
             for_tests: Vec::new(),
         };
@@ -254,6 +260,20 @@ impl Settings {
                 "no" => false,
                 _ => return Err(wrong(EMERGENCY_WITHOUT_SIGN_IN, "has to be yes or no")),
             };
+        }
+        for (name, most) in [
+            (MOST_MINUTES, &mut settings.calls.most_minutes),
+            (
+                MOST_OVERSEAS_MINUTES,
+                &mut settings.calls.most_overseas_minutes,
+            ),
+        ] {
+            let number = get(name).map(|value| value.map(|value| value.parse().ok()));
+            match number {
+                Ok(None) => {}
+                Ok(Some(Some(number))) => *most = number,
+                Ok(Some(None)) | Err(_) => settings.no_numbers.push(name),
+            }
         }
         if let Some(value) = get(MACHINE)? {
             let id = Id::parse(&value);
@@ -306,6 +326,12 @@ impl Settings {
         let start = format!("Settings are used that are only for tests{ports}, and an office");
         let names = self.for_tests.join(", ");
         (!names.is_empty()).then(|| format!("{start} must not have them: {names}").into())
+    }
+
+    /// What is wrong with the limits for minutes.
+    pub fn about_numbers(&self) -> impl Iterator<Item = Box<str>> {
+        let names = self.no_numbers.iter();
+        names.map(|name| format!("{name} is no whole number of minutes, so it counts as 0.").into())
     }
 
     /// One for each leg. The port after it is for its reports.
@@ -608,6 +634,8 @@ mod tests {
             (PLACE, "cloud"),
             (LOCAL_NETS, "192.168.1.0/24, 127.0.0.1"),
             (EMERGENCY_WITHOUT_SIGN_IN, "no"),
+            (MOST_MINUTES, "3000"),
+            (MOST_OVERSEAS_MINUTES, "60"),
             (MACHINE, "4c4c4544-0042"),
             (LOG, "info,sip=debug"),
             (PHONE_PORT, "5070"),
@@ -639,7 +667,10 @@ mod tests {
             calls: calls::Settings {
                 ring: Some(Duration::from_secs(3)),
                 longest_call: Duration::from_secs(15),
+                most_minutes: 3000,
+                most_overseas_minutes: 60,
             },
+            no_numbers: Vec::new(),
             wants_notes: true,
             for_tests: FOR_TESTS.into(),
         };
@@ -788,6 +819,8 @@ mod tests {
             PLACE,
             LOCAL_NETS,
             EMERGENCY_WITHOUT_SIGN_IN,
+            MOST_MINUTES,
+            MOST_OVERSEAS_MINUTES,
             MACHINE,
             LOG,
             PHONE_PORT,
@@ -850,6 +883,26 @@ mod tests {
             let error = settings(&[(name, value)]).unwrap_err();
             assert!(error.starts_with(&format!("{name}: has to ")), "{error}");
         }
+    }
+
+    /// An engine that did not begin would be worse, because then nobody could call for help.
+    #[test]
+    fn a_wrong_limit_for_minutes_counts_as_none() {
+        for value in ["-1", "2.5", "1e3", "a lot", "300 ", "4294967296"] {
+            let set = [(MOST_MINUTES, value), (MOST_OVERSEAS_MINUTES, "7")];
+            let settings = settings(&set).unwrap();
+            assert_eq!(settings.calls.most_minutes, 0, "{value}");
+            assert_eq!(settings.calls.most_overseas_minutes, 7);
+            let said: Vec<_> = settings.about_numbers().collect();
+            let expected = "RUSTERISK_MOST_MINUTES_A_DAY is no whole number of minutes, so it \
+                            counts as 0.";
+            assert_eq!(said, [expected.into()]);
+        }
+        let not_text = Settings::from_lookup(|name| match name {
+            MOST_OVERSEAS_MINUTES => Err(wrong(name, "is not UTF-8")),
+            _ => Ok(None),
+        });
+        assert_eq!(not_text.unwrap().no_numbers, [MOST_OVERSEAS_MINUTES]);
     }
 
     fn read(json: &str) -> Result<Site, String> {
