@@ -1,11 +1,11 @@
 //! `rusterisk-engine healthcheck`: whether the engine that is process 1 of this container works.
 //!
-//! The engine opens all its ports, waits a while for its disk, and only then starts its threads. When
-//! one of them stands still, the watchdog ends the program. So it works if all of them have been
-//! running for a while, and the kernel knows since when. An open port alone says nothing. The engine
-//! writes nothing for this, so nothing can be left from the one before it. It does not see a disk
-//! that hangs, because calls go on without one, nor a main thread that stands still, because that one
-//! is the watchdog.
+//! The engine opens all its ports, waits a while for its disk, and only then starts its threads.
+//! When one of them stands still, the watchdog ends the program. So it works if all of them have
+//! been running for a while, and the kernel knows since when. An open port alone says nothing. The
+//! engine writes nothing for this, so nothing can be left from the one before it. It does not see a
+//! disk that hangs, because calls go on without one, nor a main thread that stands still, because
+//! that one is the watchdog.
 
 use std::{fs, path::Path, time::Duration};
 
