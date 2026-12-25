@@ -539,7 +539,7 @@ fn domain(length: usize) -> Box<str> {
 
 #[test]
 fn what_does_not_fit_loses_the_name_of_the_caller_first() {
-    let most = limits::LINE_REQUEST_BYTES - limits::SIGNATURE_BYTES;
+    let most = limits::OWN_REQUEST_BYTES - limits::SIGNATURE_BYTES;
     let name = format!("\"{NAME}\" ");
     let mut seen = [0; 2];
     for length in 1..=253 {
@@ -555,7 +555,7 @@ fn what_does_not_fit_loses_the_name_of_the_caller_first() {
             true => assert!(bytes <= most, "{bytes}"),
             false => assert!(bytes + name.len() > most, "{bytes}"),
         }
-        assert!(bytes <= limits::LINE_REQUEST_BYTES, "{bytes}");
+        assert!(bytes <= limits::OWN_REQUEST_BYTES, "{bytes}");
         assert_eq!(invite.body(), OFFER_TO_A_LINE);
         seen[usize::from(has_name)] += 1;
     }
@@ -579,7 +579,7 @@ fn a_call_for_help_goes_out_however_long_it_is() {
     world.sip.public(Some("198.51.100.107".parse().unwrap()));
     offered(&mut world, urgent(1), 1, help("000"), OFFER_TO_A_LINE);
     let invite = world.got_one(PROVIDER, "INVITE");
-    assert!(invite.text.len() > limits::LINE_REQUEST_BYTES);
+    assert!(invite.text.len() > limits::OWN_REQUEST_BYTES);
     assert!(!invite.text.contains(NAME));
     assert_eq!(invite.body(), OFFER_TO_A_LINE);
     world.end(urgent(1), Cause::HungUp);
