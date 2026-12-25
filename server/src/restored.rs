@@ -100,8 +100,8 @@ async fn take_out(
     let mail = which(&mut ask, question, recipients.collect()).ok_or(RestoredError::NotSure)?;
     let question = format!(
         "This removes {} desk phones and {} addresses for good, and all {apps} apps. Every session, \
-         link and code ends. No account has a password or an authenticator after that. Calls carry \
-         on.\nType yes to go on: ",
+         link and code ends. No account has a password or an authenticator after that. This does \
+         not stop calls.\nType yes to go on: ",
         phones.len(),
         mail.len(),
     );
@@ -290,7 +290,12 @@ mod tests {
         let mut answers = answers.iter();
         let mut said = String::new();
         let ask = |_: &str| answers.next().map(ToString::to_string);
-        let done = restored(config, "nobody", ask, |text| said = text.into()).await;
+        let say = |text: &str| {
+            // Once this file is there, the server ends, and the command in its container with it.
+            assert!(!config.data_dir.join("machine").exists());
+            said = text.into();
+        };
+        let done = restored(config, "nobody", ask, say).await;
         (done.map(|()| said), answers.len())
     }
 

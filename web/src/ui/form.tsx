@@ -242,8 +242,9 @@ export function secondFactor({ recovery, text }: SecondFactorState): SecondFacto
  */
 export function isStillGood({ recovery }: SecondFactorState, error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
+  const soon = [NOT_BEGUN, "too_many_sign_ins"];
   const later = ["too_many_attempts", "database_held", "update_on_trial"];
-  return error.code === NOT_BEGUN || (recovery && later.includes(error.code));
+  return soon.includes(error.code) || (recovery && later.includes(error.code));
 }
 
 interface SecondFactorProps {
