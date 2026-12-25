@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     net::Ipv4Addr,
+    ops::Range,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
@@ -644,8 +645,100 @@ fn a_store_that_is_full_loses_its_oldest_and_counts_them() {
 
     // The next loss begins another count.
     let mut book = open(&world.book);
-    book.count_loss(CALLS, a_day_later);
+    book.count_losses(CALLS, 1, a_day_later);
     assert_eq!(book.report(a_day_later).lost, of_calls(1));
+}
+
+/// How many of this store the next engine counts as lost if this one is killed now.
+fn lost_after_a_crash(files: &MadeUp, store: Store) -> u64 {
+    let copy = files.power_cut(&mut Repeatable::new(1));
+    let (_, book) = start(&copy);
+    let report = open(&book).report(at(0));
+    *report.lost.get(store)
+}
+
+/// The disk hears only now and then how many are lost. What it has not heard, the next engine counts
+/// in the files, and those stay until the disk has heard it.
+#[test]
+fn an_engine_that_was_killed_does_not_forget_how_many_are_lost() {
+    // How many there are when the store is full. Among the calls are also the starts of two engines.
+    for (store, mut made) in [(Store::Emergency, 10_000), (CALLS, 10_002)] {
+        let mut world = World::new();
+        for _ in 0..25 {
+            world.add(store, 400);
+            world.catch_up();
+        }
+        // There are passes that write the names, one in which a file goes, and some with neither.
+        for count in [200, 400, 200, 200, 200] {
+            world.add(store, count);
+            world.catch_up();
+            made += count;
+            let lost = (made - JOURNAL_ENTRIES) as u64;
+            assert_eq!(lost_after_a_crash(&world.files, store), lost, "{store:?}");
+        }
+        // Also if the next one counts them and is killed at once.
+        let lost = (made - JOURNAL_ENTRIES) as u64;
+        world.power_cut(&mut Repeatable::new(1));
+        assert_eq!(lost_after_a_crash(&world.files, store), lost, "{store:?}");
+        // Or if the server takes all others from it, and their files go.
+        world.talk_to_the_end();
+        world.catch_up();
+        assert_eq!(lost_after_a_crash(&world.files, store), lost, "{store:?}");
+    }
+}
+
+/// Before the first file goes, the disk hears how many are lost. Each step of that fails once.
+#[test]
+fn a_file_stays_as_long_as_the_disk_does_not_know_what_is_lost_with_it() {
+    let store = Store::Emergency;
+    let mut world = World::new();
+    for _ in 0..27 {
+        world.add(store, 400);
+        world.catch_up();
+    }
+    let before = world.files;
+    // Gives how many steps the pass has in which the file goes.
+    let pass = |fails: Range<usize>| {
+        let mut world = World::new();
+        world.restart_on(before.power_cut(&mut Repeatable::new(1)));
+        assert_eq!(world.files_of("emergency"), 11);
+        world.add(store, 200);
+        let steps = world.files.steps();
+        world.files.fail(fails.clone());
+        world.catch_up();
+        let steps = world.files.steps() - steps;
+        world.files.fail(0..0);
+        world.catch_up();
+        // This run has a new one.
+        assert_eq!(world.files_of("emergency"), 11);
+        let lost = lost_after_a_crash(&world.files, store);
+        assert_eq!(lost, 1_000, "{fails:?}");
+        steps
+    };
+    let all = pass(0..0);
+    for n in all - 8..all {
+        pass(n..n + 1);
+    }
+}
+
+/// Something else has filled it, and our own files have the last room there is. The server has them
+/// already, so they go first, and then the disk hears how many are lost.
+#[test]
+fn a_full_disk_gets_the_room_of_old_files_for_a_call_for_help() {
+    let mut world = World::new();
+    for count in [400; 25].into_iter().chain([200, 200]) {
+        world.add(CALLS, count);
+        world.catch_up();
+    }
+    world.talk_to_the_end();
+    world.files.limit(world.files.used());
+    world.add(Store::Emergency, 1);
+    for _ in 0..2 {
+        world.catch_up();
+    }
+    assert_eq!(world.files_of("emergency"), 1);
+    // With the entry that says that the engine has started.
+    assert_eq!(lost_after_a_crash(&world.files, CALLS), 401);
 }
 
 #[test]
