@@ -312,7 +312,7 @@ fn owner(phone: &DeviceId) -> ExtensionId {
 
 fn anyone(who: Index) -> Caller {
     match who.index(20) {
-        0 => Caller::Stranger,
+        0 => STRANGER,
         1 => Caller::Trunk(TrunkId(1)),
         n => {
             let (extension, n) = PHONES[(n - 2) % PHONES.len()];
@@ -833,7 +833,7 @@ impl Town {
             }) => {
                 return match from {
                     Caller::Trunk(_) => Must::Nothing,
-                    Caller::Device(_) | Caller::Stranger => Must::WriteDown {
+                    Caller::Device(_) | Caller::Stranger(_) => Must::WriteDown {
                         count: *count,
                         is_first: self.asks_for_help(from, *address, *count),
                     },
@@ -902,7 +902,7 @@ impl Town {
                 let is_here = place.is_some_and(|place| place.address == address);
                 (Some(id.clone()), is_here)
             }
-            Caller::Stranger | Caller::Trunk(_) => (None, false),
+            Caller::Stranger(_) | Caller::Trunk(_) => (None, false),
         };
         self.have_called.insert(who)
     }

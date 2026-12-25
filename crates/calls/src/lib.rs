@@ -8,6 +8,7 @@
 //! and want to hold the call or change its sound.
 
 mod call;
+mod complaints;
 mod exchange;
 mod leg;
 mod plan;
