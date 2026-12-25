@@ -4,8 +4,8 @@
         handshake> <my number> <how many we are>
 
 On most of its connections it asks for more than it takes, until nothing more goes either way. The
-others never finish their handshake. When the front lets one go, the next one comes, but not while
-newcomers do. Several times a second, it writes down how many it has. See the tests b14 and b16.
+others never finish their handshake. When one has gone, the next one comes, but not while newcomers
+do. Several times a second, it writes down how many it has. See the tests b14 and b16.
 """
 
 import json
@@ -21,8 +21,8 @@ from .results import WORK
 # As in src/limits.rs of crates/front: the places after a handshake and those before it, and what one
 # may send before it has finished.
 PLACES, UNFINISHED, HANDSHAKE_BYTES = 256, 100, 16 * 1024
-# There is not nearly as much room for what waits on one connection.
-FAR_TOO_MUCH = 4_000_000
+# A browser that has sent this much goes. Far less waits on a connection that nobody takes from.
+ENOUGH = 4_000_000
 TOGETHER = 6  # seconds
 BURST = f"{WORK}/burst"  # is there while newcomers come. See newcomers.py
 ESTABLISHED = 1  # as Linux counts, see tcp(7)
@@ -39,7 +39,9 @@ def connect(front, port=8443):
 
 
 def is_open(connection):
-    """Whether the front has not let it go. Nothing is read for that."""
+    """Whether neither side has let it go. Nothing is read for that."""
+    if connection.fileno() < 0:
+        return False
     return connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == ESTABLISHED
 
 
@@ -54,16 +56,19 @@ class Browser:
         self.sent, self.went_at = 0, time.monotonic()
 
     def ask(self):
-        """Sends as much as goes. Returns whether nothing has gone for a second."""
+        """Sends as much as goes, and goes itself once that was enough. Returns whether nothing has
+        been sent for a second.
+        """
         try:
-            while self.sent < FAR_TOO_MUCH:
+            while self.sent < ENOUGH:
                 self.left = self.left or self.requests
                 went = self.connection.send(self.left)
                 self.left, self.sent = self.left[went:], self.sent + went
                 self.went_at = time.monotonic()
+            self.connection.close()
         except OSError:
             pass  # there is no room, or the front has let it go, and is_open sees that
-        return self.sent < FAR_TOO_MUCH and time.monotonic() - self.went_at > 1
+        return time.monotonic() - self.went_at > 1
 
 
 class Stranger:
