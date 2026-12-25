@@ -39,14 +39,17 @@ impl<'a> Challenge<'a> {
         for part in split(rest, ',')? {
             let (name, value) = part.split_once('=')?;
             let name = name.trim_end();
+            let value = without_quotes(value.trim_start())?;
             // A second challenge in the same line would mix with the first.
             let is_new = !params
                 .iter()
                 .any(|(known, _)| known.eq_ignore_ascii_case(name));
-            if !is_new || name.contains([' ', '\t']) {
+            // What we send back must not be able to end the line that it stands in.
+            let is_clean = !value.contains(|c: char| c.is_ascii_control());
+            if !is_new || !is_clean || name.contains([' ', '\t']) {
                 return None;
             }
-            params.push((name, without_quotes(value.trim_start())?));
+            params.push((name, value));
         }
         let get = |name: &str| {
             let mut params = params.iter();
@@ -88,12 +91,12 @@ fn without_quotes(value: &str) -> Option<&str> {
 }
 
 /// What the 200 to a `REGISTER` says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedIn {
     /// For how long. `None` if it does not say so.
     pub seconds: Option<u32>,
-    /// At how many addresses beside ours somebody is signed in.
-    pub others: usize,
+    /// Where somebody is signed in as well. That can be a line of ours from before.
+    pub others: Vec<Uri>,
 }
 
 /// `contact` is the address that we have given.
@@ -104,16 +107,20 @@ pub fn signed_in(headers: &Headers, contact: &Uri) -> SignedIn {
         Some((Uri::read(address.uri)?, address))
     });
     let contacts: Vec<(Uri, Address<'_>)> = contacts.collect();
-    let same = contacts.iter().find(|(uri, _)| uri.is_same_place(contact));
+    let same = contacts
+        .iter()
+        .position(|(uri, _)| uri.is_same_place(contact));
     // Some providers write the address that they see in place of the one that we have given.
-    let ours = same.or(match &*contacts {
-        [only] => Some(only),
-        _ => None,
+    let ours = same.or((contacts.len() == 1).then_some(0));
+    let own = ours.and_then(|ours| {
+        let (_, address) = contacts.get(ours)?;
+        seconds(address.param("expires")?.trim_matches('"'))
     });
-    let own = ours.and_then(|(_, address)| seconds(address.param("expires")?.trim_matches('"')));
+    let others = contacts.into_iter().enumerate();
+    let others = others.filter(|(n, _)| Some(*n) != ours);
     SignedIn {
         seconds: own.or_else(|| headers.expires()),
-        others: contacts.len().saturating_sub(usize::from(ours.is_some())),
+        others: others.map(|(_, (uri, _))| uri).collect(),
     }
 }
 
@@ -128,18 +135,26 @@ pub fn retry_after(headers: &Headers) -> Option<u32> {
     seconds(value.split([';', '(']).next()?.trim_end())
 }
 
-/// From which address our request came (RFC 3261, 18.2.1, and RFC 3581). `None` if its reply does
-/// not say so.
-pub fn seen_at(headers: &Headers) -> Option<IpAddr> {
-    let via = Via::read(headers.all(Name::Via).next()?)?;
-    match via.param("received") {
+/// Where our request came from, as its reply says. A router in front of us can change both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeenAt {
+    pub address: Option<IpAddr>,
+    pub port: Option<u16>,
+}
+
+/// RFC 3261, 18.2.1, and RFC 3581.
+pub fn seen_at(headers: &Headers) -> SeenAt {
+    let Some(via) = headers.all(Name::Via).next().and_then(Via::read) else {
+        return SeenAt::default();
+    };
+    // Without a value, it is as we have written it, so nobody has looked.
+    let port = via.param("rport").and_then(|port| port.parse().ok());
+    let address = match via.param("received") {
         Some(address) => address.trim_matches(['[', ']']).parse().ok(),
         // With only the port, it is the address that we have named.
-        None => via
-            .param("rport")
-            .filter(|port| !port.is_empty())
-            .and(via.address),
-    }
+        None => port.and(via.address),
+    };
+    SeenAt { address, port }
 }
 
 /// Who calls, the most reliable first: `P-Asserted-Identity`, `Remote-Party-ID`, `From`. Not each

@@ -118,6 +118,12 @@ fn a_challenge_that_makes_no_sense() {
         // Two of them in one line.
         "Digest realm=\"a\", nonce=\"b\", Digest realm=\"c\"",
         "Digest realm=\"a\", nonce=\"b\", nonce=\"c\"",
+        // It would come back in a header of ours.
+        "Digest realm=\"a\rb\", nonce=\"b\"",
+        "Digest realm=\"a\", nonce=\"b\tc\"",
+        "Digest realm=\"a\", nonce=\"b\", opaque=\"\u{1f}\"",
+        "Digest realm=\"a\", nonce=\"b\", opaque=\"\\\u{7f}\"",
+        "Digest realm=\"a\", nonce=\"b\", algorithm=\"MD5\0\"",
     ] {
         assert_eq!(Challenge::read(value), None, "{value}");
     }
@@ -196,8 +202,13 @@ fn for_how_long_a_line_is_signed_in() {
         ("", None, 0),
     ] {
         let reply = reply("200 OK", more);
-        let expected = SignedIn { seconds, others };
-        assert_eq!(signed_in(&reply.headers, &own), expected, "{more}");
+        let found = signed_in(&reply.headers, &own);
+        assert_eq!(
+            (found.seconds, found.others.len()),
+            (seconds, others),
+            "{more}"
+        );
+        assert!(!found.others.contains(&own), "{more}");
     }
 }
 
@@ -232,21 +243,35 @@ fn times_that_a_provider_wants() {
 
 #[test]
 fn where_a_provider_sees_us() {
-    for (params, seen) in [
-        (";received=203.0.113.9;rport=1024", Some("203.0.113.9")),
-        (";rport=1024;Received=203.0.113.9", Some("203.0.113.9")),
-        (";received=203.0.113.9", Some("203.0.113.9")),
-        (";received=[2001:db8::1];rport=1", Some("2001:db8::1")),
-        (";rport=5062", Some("198.51.100.7")),
+    for (params, seen, port) in [
+        (
+            ";received=203.0.113.9;rport=1024",
+            Some("203.0.113.9"),
+            Some(1024),
+        ),
+        (
+            ";rport=1024;Received=203.0.113.9",
+            Some("203.0.113.9"),
+            Some(1024),
+        ),
+        (";received=203.0.113.9", Some("203.0.113.9"), None),
+        (
+            ";received=[2001:db8::1];rport=1",
+            Some("2001:db8::1"),
+            Some(1),
+        ),
+        (";rport=5062", Some("198.51.100.7"), Some(5062)),
         // As we have written it, so nobody has looked.
-        (";rport", None),
-        ("", None),
-        (";received=there;rport=5062", None),
-        (";received;rport=5062", None),
+        (";rport", None, None),
+        ("", None, None),
+        (";rport=65536", None, None),
+        (";received=there;rport=5062", None, Some(5062)),
+        (";received;rport=5062", None, Some(5062)),
     ] {
         let via = format!("Via: SIP/2.0/UDP 198.51.100.7:5062{params};branch=z9hG4bK1\r\n");
         let reply = whole_reply("200 OK", &via);
-        let expected = seen.map(|address| address.parse().unwrap());
+        let address = seen.map(|address| address.parse().unwrap());
+        let expected = SeenAt { address, port };
         assert_eq!(seen_at(&reply.headers), expected, "{params}");
     }
 }

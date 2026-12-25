@@ -1,4 +1,8 @@
 //! Signs what a provider wants to have signed, as in RFC 3261, 22, with MD5 or SHA-256.
+//!
+//! A machine at the edge can ask for one signature and the one behind it for another. So all that a
+//! request was asked for goes with it. But nothing that a provider says makes us repeat a request
+//! without end.
 
 use std::fmt;
 
@@ -13,6 +17,12 @@ use crate::{
     provider::{Challenge, challenges},
 };
 
+/// How often one request goes out with a signature. Together with the first time, without one, that
+/// is three times.
+const MOST_SIGNED: u32 = 2;
+/// Of so many nonces it is known how often they were signed.
+const NONCES: usize = 4;
+
 /// What a line signs with. Whoever may still have to sign when the line has left the site keeps one
 /// of its own.
 #[derive(Debug, Clone)]
@@ -20,8 +30,29 @@ pub struct Signer {
     user: Box<str>,
     password: Secret,
     /// What was signed last, and how often. A provider can send the same one again.
+    nonces: Vec<(Box<str>, u32)>,
+}
+
+/// What one request was asked for so far. A new request begins with an empty one.
+#[derive(Debug, Clone, Default)]
+pub struct Asked {
+    /// One for each kind of header and each realm.
+    all: Vec<Wish>,
+    /// How often it has gone out with a signature.
+    signed: u32,
+    was_stale: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Wish {
+    header: &'static str,
+    /// The parts of the challenge, as they came.
+    realm: Box<str>,
     nonce: Box<str>,
-    count: u32,
+    opaque: Option<Box<str>>,
+    algorithm: Option<Box<str>>,
+    hash: Hash,
+    has_qop: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,57 +108,62 @@ impl Signer {
         Self {
             user: sign_in.user.clone(),
             password: sign_in.password.clone(),
-            nonce: "".into(),
-            count: 0,
+            nonces: Vec::new(),
         }
     }
 
-    /// `reply` is the 401 or 407 to a request for `uri`, and `before` says how often that request
-    /// has gone out with a signature already.
+    /// `reply` is the 401 or 407 to a request for `uri`, and `asked` is that of the same request.
+    /// It goes out again with all of these.
     pub fn sign(
         &mut self,
+        asked: &mut Asked,
         reply: &Response,
         uri: &str,
-        before: u32,
         random: &mut dyn Random,
-    ) -> Result<Signature, NotSigned> {
-        let (theirs, name) = match reply.code {
+    ) -> Result<Vec<Signature>, NotSigned> {
+        let (theirs, header) = match reply.code {
             407 => (Name::ProxyAuthenticate, "Proxy-Authorization"),
             _ => (Name::WwwAuthenticate, "Authorization"),
         };
         let mut why = "it wants a signature and does not say which";
         let known = challenges(&reply.headers, theirs).find_map(|challenge| {
             why = "it wants a kind of signature that we do not have";
-            let hash = Hash::named(challenge.algorithm.unwrap_or("MD5"))?;
-            Some((challenge, hash, has_qop(&challenge)?))
+            Some((Wish::new(header, &challenge)?, challenge.is_stale))
         });
-        let (challenge, hash, has_qop) = known.ok_or(NotSigned::Impossible(why))?;
-        // RFC 3261, 22.1: never again with what was just refused.
-        if before > 1 || (before == 1 && !challenge.is_stale) {
-            return Err(NotSigned::Refused);
+        let (wish, is_stale) = known.ok_or(NotSigned::Impossible(why))?;
+        asked.add(wish, is_stale)?;
+        let request = [reply.method.as_str(), uri];
+        let signed = asked.all.iter().map(|wish| {
+            let once = wish.has_qop.then(|| {
+                let mut own = [0; 8];
+                random.fill(&mut own);
+                (format!("{:08x}", self.count(&wish.nonce)), hex(&own))
+            });
+            Signature {
+                name: wish.header,
+                value: self.value(wish, once, request),
+            }
+        });
+        Ok(signed.collect())
+    }
+
+    /// How often this one is signed now.
+    fn count(&mut self, nonce: &str) -> u32 {
+        let known = self.nonces.iter().position(|(known, _)| **known == *nonce);
+        let before = known.map_or(0, |n| self.nonces.remove(n).1);
+        if self.nonces.len() >= NONCES {
+            self.nonces.remove(0);
         }
-        self.count = match *self.nonce == *challenge.nonce {
-            true => self.count.saturating_add(1),
-            false => 1,
-        };
-        self.nonce = challenge.nonce.into();
-        let mut own = [0; 8];
-        random.fill(&mut own);
-        let once = has_qop.then(|| (format!("{:08x}", self.count), hex(&own)));
-        let method = reply.method.as_str();
-        let value = self.value(&challenge, hash, once, [method, uri]);
-        Ok(Signature { name, value })
+        let count = before.saturating_add(1);
+        self.nonces.push((nonce.into(), count));
+        count
     }
 
     /// `once`: the counter and a word of ours, if the challenge has a `qop`.
-    fn value(
-        &self,
-        challenge: &Challenge<'_>,
-        hash: Hash,
-        once: Option<(String, String)>,
-        request: [&str; 2],
-    ) -> String {
-        let Challenge { realm, nonce, .. } = challenge;
+    fn value(&self, wish: &Wish, once: Option<(String, String)>, request: [&str; 2]) -> String {
+        let Wish {
+            realm, nonce, hash, ..
+        } = wish;
         let (user, [_, uri]) = (&*self.user, request);
         let secret = hash.of(&[user, &without_slashes(realm), self.password.expose()]);
         let (what, plain_nonce) = (hash.of(&request), without_slashes(nonce));
@@ -140,16 +176,52 @@ impl Signer {
             "Digest username=\"{user}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", \
              response=\"{response}\""
         );
-        if let Some(algorithm) = challenge.algorithm {
+        if let Some(algorithm) = &wish.algorithm {
             value += &format!(", algorithm={algorithm}");
         }
         if let Some((count, own)) = once {
             value += &format!(", qop=auth, nc={count}, cnonce=\"{own}\"");
         }
-        if let Some(opaque) = challenge.opaque {
+        if let Some(opaque) = &wish.opaque {
             value += &format!(", opaque=\"{opaque}\"");
         }
         value
+    }
+}
+
+impl Asked {
+    /// RFC 3261, 22.1: never again with what was just refused. If only the nonce was too old, once.
+    fn add(&mut self, wish: Wish, is_stale: bool) -> Result<(), NotSigned> {
+        let mut all = self.all.iter_mut();
+        let known = all.find(|it| it.header == wish.header && it.realm == wish.realm);
+        let is_refused = known.is_some() && (!is_stale || self.was_stale);
+        if is_refused || self.signed >= MOST_SIGNED {
+            return Err(NotSigned::Refused);
+        }
+        self.signed += 1;
+        match known {
+            Some(known) => {
+                self.was_stale = true;
+                *known = wish;
+            }
+            None => self.all.push(wish),
+        }
+        Ok(())
+    }
+}
+
+impl Wish {
+    /// `None`: we cannot sign that.
+    fn new(header: &'static str, challenge: &Challenge<'_>) -> Option<Self> {
+        Some(Self {
+            header,
+            realm: challenge.realm.into(),
+            nonce: challenge.nonce.into(),
+            opaque: challenge.opaque.map(Into::into),
+            algorithm: challenge.algorithm.map(Into::into),
+            hash: Hash::named(challenge.algorithm.unwrap_or("MD5"))?,
+            has_qop: has_qop(challenge)?,
+        })
     }
 }
 

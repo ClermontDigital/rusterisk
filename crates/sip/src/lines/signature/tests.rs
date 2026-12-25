@@ -38,6 +38,13 @@ fn asks(challenge: &str) -> Response {
     reply(401, &[&format!("WWW-Authenticate: Digest {challenge}")])
 }
 
+/// The signature of a request that was not signed before.
+fn first(signer: &mut Signer, reply: &Response) -> Result<Signature, NotSigned> {
+    let mut all = signer.sign(&mut Asked::default(), reply, URI, &mut random())?;
+    assert_eq!(all.len(), 1);
+    Ok(all.remove(0))
+}
+
 /// What one part of a signature says. `None` if it is not there.
 fn part<'a>(value: &'a str, name: &str) -> Option<&'a str> {
     let rest = value.strip_prefix("Digest ").unwrap();
@@ -103,7 +110,11 @@ fn the_examples_of_the_rfcs() {
     ] {
         let once = word.map(|word| ("00000001".to_owned(), word.to_owned()));
         let signer = signer("Mufasa", password);
-        let value = signer.value(&challenge, hash, once, ["GET", "/dir/index.html"]);
+        let wish = Wish {
+            hash,
+            ..Wish::new("Authorization", &challenge).unwrap()
+        };
+        let value = signer.value(&wish, once, ["GET", "/dir/index.html"]);
         let quoted = format!("\"{response}\"");
         assert_eq!(part(&value, "response"), Some(&*quoted), "{password}");
     }
@@ -120,8 +131,7 @@ fn a_whole_signature() {
              qop=\"auth\""
         );
         let mut signer = signer("line@7", "secret");
-        let signed = signer.sign(&reply(code, &[&more]), URI, 0, &mut random());
-        let signed = signed.unwrap();
+        let signed = first(&mut signer, &reply(code, &[&more])).unwrap();
         assert_eq!(signed.name, header);
         let word = part(&signed.value, "cnonce").unwrap();
         assert_eq!(word.len(), 18, "{word}");
@@ -145,7 +155,7 @@ fn only_what_was_asked_for_stands_in_it() {
         "realm=\"a\", nonce=\"b\"",
         "realm=\"a\", nonce=\"b\", qop=\"\"",
     ] {
-        let signed = signer("c", "d").sign(&asks(challenge), URI, 0, &mut random());
+        let signed = first(&mut signer("c", "d"), &asks(challenge));
         let (secret, what) = (md5("c:a:d"), md5(&format!("INVITE:{URI}")));
         let response = md5(&format!("{secret}:b:{what}"));
         assert_eq!(
@@ -177,7 +187,7 @@ fn the_first_that_we_can_sign_counts() {
         (vec![plain, &*sha], "plain", 32),
         ([&others[..], &[&*sha, &*md5]].concat(), "SHA-256", 64),
     ] {
-        let signed = signer("c", "d").sign(&reply(401, &headers), URI, 0, &mut random());
+        let signed = first(&mut signer("c", "d"), &reply(401, &headers));
         let value = signed.unwrap().value;
         let expected = format!("\"{nonce}\"");
         assert_eq!(part(&value, "nonce"), Some(&*expected), "{headers:?}");
@@ -191,63 +201,149 @@ fn the_first_that_we_can_sign_counts() {
         .into_iter()
         .zip([unsaid, unknown, unknown, unknown, unsaid])
     {
-        let signed = signer("c", "d").sign(&reply(401, &[header]), URI, 0, &mut random());
+        let signed = first(&mut signer("c", "d"), &reply(401, &[header]));
         assert_eq!(signed, Err(why), "{header}");
     }
-    let signed = signer("c", "d").sign(&reply(407, &[]), URI, 0, &mut random());
+    let signed = first(&mut signer("c", "d"), &reply(407, &[]));
     assert_eq!(signed, Err(unsaid));
 }
 
+/// Each round is what comes back to the same request: the code, the realm, the nonce, and whether it
+/// says that the nonce before was too old. The last one gets no signature, and each before it gets
+/// those of these nonces.
 #[test]
-fn a_request_is_signed_again_only_if_its_nonce_was_too_old() {
-    let fresh = asks("realm=\"a\", nonce=\"b\", qop=\"auth\"");
-    let stale = asks("realm=\"a\", nonce=\"b\", qop=\"auth\", stale=true");
-    for (reply, before, is_signed) in [
-        (&fresh, 0, true),
-        (&stale, 0, true),
-        (&fresh, 1, false),
-        (&stale, 1, true),
-        (&stale, 2, false),
-    ] {
-        let signed = signer("c", "d").sign(reply, URI, before, &mut random());
-        match is_signed {
-            true => assert_eq!(signed.unwrap().name, "Authorization"),
-            false => assert_eq!(signed, Err(NotSigned::Refused), "{before}"),
+fn a_request_goes_out_three_times_at_most() {
+    type Round = (u16, &'static str, &'static str, bool);
+    const FIRST: Round = (407, "edge", "a", false);
+    const SECOND: Round = (401, "behind", "b", false);
+    let cases: [(&[Round], &[&[&str]]); 9] = [
+        // The same password again could shut us out.
+        (&[FIRST, FIRST], &[&["a"]]),
+        (&[FIRST, (407, "edge", "c", false)], &[&["a"]]),
+        // Only the nonce was too old, and that counts once.
+        (
+            &[FIRST, (407, "edge", "c", true), (407, "edge", "d", true)],
+            &[&["a"], &["c"]],
+        ),
+        // A first one that says so has not had anything of ours.
+        (
+            &[
+                (407, "edge", "a", true),
+                (407, "edge", "c", true),
+                (407, "edge", "d", true),
+            ],
+            &[&["a"], &["c"]],
+        ),
+        // Whoever stands behind the edge asks as well, and the edge still needs its own.
+        (&[FIRST, SECOND, FIRST], &[&["a"], &["a", "b"]]),
+        (
+            &[FIRST, SECOND, (407, "edge", "c", true)],
+            &[&["a"], &["a", "b"]],
+        ),
+        (
+            &[FIRST, SECOND, (401, "third", "c", false)],
+            &[&["a"], &["a", "b"]],
+        ),
+        // The realm and the kind of header say together who asks.
+        (
+            &[FIRST, (401, "edge", "b", false), SECOND],
+            &[&["a"], &["a", "b"]],
+        ),
+        (
+            &[SECOND, (401, "third", "c", false), SECOND],
+            &[&["b"], &["b", "c"]],
+        ),
+    ];
+    for (rounds, expected) in cases {
+        let (mut signer, mut asked) = (signer("c", "d"), Asked::default());
+        let mut random = random();
+        let mut all = rounds.iter().map(|(code, realm, nonce, is_stale)| {
+            let name = match code {
+                401 => "WWW-Authenticate",
+                _ => "Proxy-Authenticate",
+            };
+            let header = format!(
+                "{name}: Digest realm=\"{realm}\", nonce=\"{nonce}\", qop=\"auth\", \
+                 stale={is_stale}"
+            );
+            let reply = reply(*code, &[&header]);
+            let signed = signer.sign(&mut asked, &reply, URI, &mut random)?;
+            for one in &signed {
+                let is_edge = part(&one.value, "realm") == Some("\"edge\"");
+                if rounds[0] == FIRST && rounds[1] == SECOND {
+                    let expected = ["Authorization", "Proxy-Authorization"];
+                    assert_eq!(one.name, expected[usize::from(is_edge)]);
+                }
+            }
+            let nonce = |one: &Signature| part(&one.value, "nonce").unwrap().replace('"', "");
+            Ok(signed.iter().map(nonce).collect::<Vec<_>>())
+        });
+        for nonces in expected {
+            assert_eq!(all.next().unwrap().unwrap(), *nonces, "{rounds:?}");
         }
+        assert_eq!(all.next(), Some(Err(NotSigned::Refused)), "{rounds:?}");
+        assert_eq!(all.next(), None, "{rounds:?}");
     }
+}
+
+/// With every one of them, the counter goes on and the word is new.
+#[test]
+fn what_was_asked_first_is_signed_anew() {
+    let (mut signer, mut asked) = (signer("c", "d"), Asked::default());
+    let mut random = random();
+    let edge = reply(
+        407,
+        &["Proxy-Authenticate: Digest realm=\"a\", nonce=\"b\", qop=\"auth\""],
+    );
+    let behind = asks("realm=\"c\", nonce=\"e\", qop=\"auth\"");
+    let one = signer.sign(&mut asked, &edge, URI, &mut random).unwrap();
+    let both = signer.sign(&mut asked, &behind, URI, &mut random).unwrap();
+    let all: Vec<_> = one.iter().chain(&both).collect();
+    let counts: Vec<_> = all.iter().map(|it| part(&it.value, "nc")).collect();
+    assert_eq!(counts, ["00000001", "00000002", "00000001"].map(Some));
+    let mut words: Vec<_> = all.iter().map(|it| part(&it.value, "cnonce")).collect();
+    words.sort();
+    words.dedup();
+    assert_eq!(words.len(), 3, "a word came twice");
 }
 
 #[test]
 fn the_same_nonce_is_counted() {
     let (mut signer, mut random) = (signer("c", "d"), random());
     let mut words = Vec::new();
-    for (nonce, before, count) in [
-        ("b", 0, Some("00000001")),
-        ("b", 0, Some("00000002")),
-        // Nothing was signed, so nothing counts.
-        ("b", 1, None),
-        ("b", 0, Some("00000003")),
-        ("e", 0, Some("00000001")),
-        ("b", 0, Some("00000001")),
+    // Only so many are kept: "b" is the oldest when "h" comes.
+    for (nonce, count) in [
+        ("b", "00000001"),
+        ("b", "00000002"),
+        ("e", "00000001"),
+        ("b", "00000003"),
+        ("e", "00000002"),
+        ("f", "00000001"),
+        ("g", "00000001"),
+        ("h", "00000001"),
+        ("e", "00000003"),
+        ("b", "00000001"),
     ] {
         let reply = asks(&format!("realm=\"a\", nonce=\"{nonce}\", qop=\"auth\""));
-        let signed = signer.sign(&reply, URI, before, &mut random).ok();
-        let value = signed.map(|signed| signed.value);
-        let part = |name| part(value.as_deref()?, name);
-        assert_eq!(part("nc"), count, "{nonce}");
-        words.extend(part("cnonce").map(str::to_owned));
+        let mut asked = Asked::default();
+        let signed = signer.sign(&mut asked, &reply, URI, &mut random).unwrap();
+        assert_eq!(part(&signed[0].value, "nc"), Some(count), "{nonce}");
+        words.extend(part(&signed[0].value, "cnonce").map(str::to_owned));
+        // Nothing was signed, so nothing counts.
+        let refused = signer.sign(&mut asked, &reply, URI, &mut random);
+        assert_eq!(refused, Err(NotSigned::Refused));
     }
-    assert_eq!(words.len(), 5);
+    assert_eq!(words.len(), 10);
     words.sort();
     words.dedup();
-    assert_eq!(words.len(), 5, "a word came twice");
+    assert_eq!(words.len(), 10, "a word came twice");
 }
 
 /// The signature is made without the slashes, and the parts go back with them.
 #[test]
 fn quotes_within_a_part() {
     let reply = asks("realm=\"a \\\"b\\\\\", nonce=\"\\n\", opaque=\"\\\"\"");
-    let signed = signer("c", "d").sign(&reply, URI, 0, &mut random());
+    let signed = first(&mut signer("c", "d"), &reply);
     let (secret, what) = (md5("c:a \"b\\:d"), md5(&format!("INVITE:{URI}")));
     let response = md5(&format!("{secret}:n:{what}"));
     assert_eq!(
@@ -263,10 +359,13 @@ fn quotes_within_a_part() {
 fn nobody_can_print_what_it_is_made_with() {
     let mut signer = signer("c", "example-secret");
     let reply = asks("realm=\"a\", nonce=\"b\"");
-    let signed = signer.sign(&reply, URI, 0, &mut random()).unwrap();
-    let refused = signer.sign(&reply, URI, 1, &mut random());
-    let printed = format!("{signer:?} {signed:?} {refused:?}");
-    let response = part(&signed.value, "response").unwrap().trim_matches('"');
+    let mut asked = Asked::default();
+    let signed = signer.sign(&mut asked, &reply, URI, &mut random()).unwrap();
+    let refused = signer.sign(&mut asked, &reply, URI, &mut random());
+    assert_eq!(refused, Err(NotSigned::Refused));
+    let printed = format!("{signer:?} {asked:?} {signed:?} {refused:?}");
+    let response = part(&signed[0].value, "response").unwrap();
+    let response = response.trim_matches('"');
     assert!(!printed.contains("example-secret"), "{printed}");
     assert!(!printed.contains(response), "{printed}");
 }
@@ -282,7 +381,7 @@ proptest! {
     fn any_challenge(parts in [quoted(), quoted(), quoted()]) {
         let [realm, nonce, opaque] = &parts;
         let text = format!("realm=\"{realm}\", nonce=\"{nonce}\", opaque=\"{opaque}\", qop=auth");
-        let signed = signer("c", "d").sign(&asks(&text), URI, 0, &mut random());
+        let signed = first(&mut signer("c", "d"), &asks(&text));
         let header = format!("WWW-Authenticate: {}", signed.unwrap().value);
         let again = reply(401, &[&header]);
         let again: Vec<_> = challenges(&again.headers, Name::WwwAuthenticate).collect();
