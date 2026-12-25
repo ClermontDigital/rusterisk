@@ -356,6 +356,12 @@ impl Leg {
         (!self.is_open()).then_some(self.keep_until)
     }
 
+    /// Whether everything is said: nothing of ours is without its reply or its `ACK`, and no late
+    /// reply can come to an `INVITE` of ours. Only after its end.
+    pub fn owes_nothing(&self) -> bool {
+        self.next_repeat().is_none() && !self.is_unanswered()
+    }
+
     /// How much memory it takes up, with its places in `Legs`.
     pub fn bytes(&self) -> usize {
         let invite = match &self.invite {

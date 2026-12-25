@@ -371,6 +371,50 @@ fn a_line_that_replies_late_is_told_that_the_call_is_over() {
     }
 }
 
+/// Whoever refuses call after call pushes out none that still waits for something, its own or that
+/// of a phone.
+#[test]
+fn of_what_is_left_of_calls_those_go_first_in_which_everything_is_said() {
+    let mut world = world(vec![line()]);
+    let hung_up = urgent(1);
+    call_out(&mut world, hung_up, 1, help("000"));
+    let invite = world.got_one(PROVIDER, "INVITE");
+    world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
+    world.got_one(PROVIDER, "ACK");
+    assert!(matches!(world.event(), SignalEvent::Answered { .. }));
+    world.end(hung_up, Cause::HungUp);
+    let bye = world.got_one(PROVIDER, "BYE");
+
+    let given_up = urgent(2);
+    call_out(&mut world, given_up, 1, help("000"));
+    let unanswered = world.got_one(PROVIDER, "INVITE");
+    world.end(given_up, Cause::HungUp);
+
+    let phone = Caller::calls(&mut world, "000");
+    world.end(phone.leg, Cause::NoTrunk);
+    let refused = world.got_one(ANNA_AT, "503");
+
+    for n in 0..600 {
+        call_out(&mut world, urgent(1000 + n), 1, help("000"));
+        let invite = world.got_one(PROVIDER, "INVITE");
+        world.send(PROVIDER, &invite.reply("486 Busy Here", "p", ""));
+        world.got_one(PROVIDER, "ACK");
+        assert!(matches!(world.event(), SignalEvent::Refused { .. }));
+    }
+    assert_eq!(world.sip.legs.iter().count(), limits::ENDED_CALLS);
+    world.no_event();
+
+    // Each of the three gets what it still needs.
+    world.wait(0.5);
+    let sent = Vec::from_iter(world.packets.drain(..));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for again in [(path(PROVIDER), bye), (path(ANNA_AT), refused)] {
+        assert!(sent.contains(&again), "{again:?}");
+    }
+    world.send(PROVIDER, &unanswered.reply("180 Ringing", "p", ""));
+    world.got_one(PROVIDER, "CANCEL");
+}
+
 /// Everybody can say that it rings as often as they like. It counts once, and again with another
 /// sound.
 #[test]

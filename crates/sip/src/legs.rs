@@ -138,24 +138,29 @@ impl Legs {
     /// Which one has to go, if too many of this lane have ended. Calls for help and all others have
     /// room of their own, so none of them ever gives way to one of the others.
     ///
-    /// It is the oldest one of whoever has the most. So the last messages of a call never give way
-    /// to another phone that calls again and again. Among calls for help, those on a line go last:
-    /// if 000 answers one that has ended, it has to hear that nobody is there any more.
+    /// Those in which everything is said go first. Of them, and then of the others, it is the
+    /// oldest one of whoever has the most. So the last messages of a call never give way to another
+    /// phone that calls again and again. Among calls for help, those on a line go last: if 000
+    /// answers one that has ended, it has to hear that nobody is there any more.
     fn gives_way(&self, lane: Lane) -> Option<LegId> {
         let ended = self.ended.get(&lane)?;
         if ended.len() <= limits::ENDED_CALLS {
             return None;
         }
-        let mut peers = BTreeMap::new();
+        let mut shares = BTreeMap::new();
         for ended in ended {
             let (_, id) = ended;
-            let peer = &self.legs.get(id)?.peer;
-            let (count, _) = peers.entry(peer).or_insert((0_usize, Reverse(ended)));
+            let leg = self.legs.get(id)?;
+            let share = shares.entry((leg.owes_nothing(), &leg.peer));
+            let (count, _) = share.or_insert((0_usize, Reverse(ended)));
             *count += 1;
         }
         let goes_last = |peer: &Caller| lane == Lane::Emergency && matches!(peer, Caller::Trunk(_));
-        let shares = peers.into_iter();
-        let shares = shares.map(|(peer, share)| (!goes_last(peer), share));
+        let shares = shares.into_iter();
+        let shares = shares.map(|((owes_nothing, peer), share)| {
+            let comes_first = (owes_nothing, !goes_last(peer));
+            (comes_first, share)
+        });
         let (_, (_, Reverse((_, id)))) = shares.max()?;
         Some(*id)
     }
