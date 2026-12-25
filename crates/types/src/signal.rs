@@ -303,8 +303,9 @@ pub enum SignalOrder {
         id: OfferId,
         why: Rejection,
     },
-    /// Whether this phone is still there. Gives `Asked`. Nothing comes back if the call is not
-    /// connected, or ends before that.
+    /// Whether this phone is still there. Gives `Asked`. Before a call is answered, only whoever has
+    /// called emergency services is asked, outside of the call. For everybody else nothing comes
+    /// back then, and neither does it if the call ends before that.
     Ask {
         leg: LegId,
     },
