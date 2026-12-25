@@ -444,7 +444,9 @@ impl Sip {
             return;
         };
         let legs = self.legs.iter().filter(|leg| leg.path == path);
-        let legs: Vec<_> = legs.filter(|leg| leg.is_open()).map(|leg| leg.id).collect();
+        // Whoever has left does not hear the rest of a call that has ended either.
+        let legs = legs.filter(|leg| has_left || leg.is_open());
+        let legs: Vec<_> = legs.map(|leg| leg.id).collect();
         if let Some(contact) = self.registrar.find(&device).filter(|it| it.path == path) {
             if !legs.is_empty() && !has_left {
                 let call_id = contact.call_id.clone();

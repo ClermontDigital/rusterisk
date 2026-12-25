@@ -429,13 +429,33 @@ fn a_page_that_is_cut_off_is_asked_when_it_is_back() {
 #[test]
 fn a_page_that_is_closed_hangs_up() {
     let (mut world, _, leg) = page_talks();
+    world.packets.clear();
     world.closes(9, true);
     world.events(&[unregistered(PAGE), gone(leg, Gone::HungUp)]);
+    // Nobody is there to hear anything more of it.
+    world.wait(60.0);
+    world.no_event();
+    world.nothing_went_out();
 
     let (mut world, mut page, _) = page_is_here();
     let (leg, _) = page.calls(&mut world);
+    world.packets.clear();
     world.closes(9, true);
     world.events(&[unregistered(PAGE), gone(leg, Gone::HungUp)]);
+    world.wait(60.0);
+    world.no_event();
+    world.nothing_went_out();
+
+    // Neither of a call that we have ended a moment before.
+    let (mut world, _, leg) = page_talks();
+    world.packets.clear();
+    world.end(leg, Cause::HungUp);
+    world.got_one(FIRST, "BYE");
+    world.closes(9, true);
+    world.events(&[unregistered(PAGE)]);
+    world.wait(60.0);
+    world.no_event();
+    world.nothing_went_out();
 }
 
 #[test]

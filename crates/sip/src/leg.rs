@@ -617,13 +617,27 @@ impl Leg {
         });
         let is_called = matches!(self.invite, Invite::Sent(_));
         if has_left {
-            self.end_by_ourselves(Gone::HungUp, Cause::HungUp, cx);
+            self.has_left(cx);
         } else if self.state == State::Ringing && is_called {
             let (leg, code, why) = (self.id, 0, Refusal::Unavailable);
             self.close(Some(SignalEvent::Refused { leg, code, why }), cx);
             // If it is back soon, it hears that it need not ring any more.
             self.take_back(Cause::Offline, cx);
         }
+    }
+
+    /// Nobody is left who could hear anything of this call. It ends as if the page had hung up,
+    /// and nothing more goes out for it, also if it had ended before.
+    fn has_left(&mut self, cx: &mut Context<'_>) {
+        // Or a transfer that waits for its reply would get one now.
+        self.transfers = Transfers::default();
+        self.gone(Gone::HungUp, cx);
+        self.state = State::Ended { owes_bye: false };
+        match &mut self.invite {
+            Invite::Received(invite) => invite.finish(),
+            Invite::Sent(invite) => invite.finish(),
+        }
+        self.requests.clear();
     }
 
     /// A caller who is still cut off after that time does not wait any more. Whoever talks may
