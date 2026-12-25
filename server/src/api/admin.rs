@@ -193,7 +193,7 @@ async fn second_places(status: &EngineStatus, db: &Db) -> Result<Vec<SecondPlace
         Some(SecondPlaceView {
             username: phone.device.to_string(),
             extension: numbers.get(&phone.device)?.to_string(),
-            address: phone.address.to_string(),
+            address: phone.address.ip().to_string(),
             also_at: also_at.to_string(),
         })
     });

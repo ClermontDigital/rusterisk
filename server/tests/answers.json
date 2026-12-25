@@ -19,9 +19,11 @@
         "action": "emergency_call_unread",
         "address": null,
         "at": "2026-01-31T09:30:00Z",
+        "call": null,
+        "clock_wrong": false,
         "device": null,
         "extension": null,
-        "id": 5,
+        "id": 6,
         "number": null,
         "refused": false,
         "who": {
@@ -34,6 +36,35 @@
         "action": "emergency_call_failed",
         "address": "192.0.2.7",
         "at": "2026-01-31T09:30:00Z",
+        "call": {
+          "at": "2026-01-31T09:30:00Z",
+          "more": 0,
+          "more_connected": 0,
+          "more_tried": 0
+        },
+        "clock_wrong": true,
+        "device": null,
+        "extension": null,
+        "id": 5,
+        "number": "000",
+        "refused": false,
+        "who": {
+          "kind": "unknown",
+          "name": null
+        }
+      },
+      {
+        "account": null,
+        "action": "emergency_call_failed",
+        "address": "192.0.2.7",
+        "at": "2026-01-31T09:30:00Z",
+        "call": {
+          "at": "2026-01-31T09:30:00Z",
+          "more": 0,
+          "more_connected": 0,
+          "more_tried": 0
+        },
+        "clock_wrong": false,
         "device": null,
         "extension": null,
         "id": 4,
@@ -49,6 +80,13 @@
         "action": "emergency_call",
         "address": "192.0.2.7",
         "at": "2026-01-31T09:30:00Z",
+        "call": {
+          "at": "2026-01-31T09:30:00Z",
+          "more": 0,
+          "more_connected": 1,
+          "more_tried": 0
+        },
+        "clock_wrong": false,
         "device": "d1",
         "extension": "101",
         "id": 3,
@@ -64,6 +102,13 @@
         "action": "emergency_call_tried",
         "address": "192.0.2.7",
         "at": "2026-01-31T09:30:00Z",
+        "call": {
+          "at": "2026-01-31T09:30:00Z",
+          "more": 3,
+          "more_connected": 0,
+          "more_tried": 1
+        },
+        "clock_wrong": false,
         "device": "d1",
         "extension": "101",
         "id": 2,
@@ -79,6 +124,8 @@
         "action": "create_extension",
         "address": "127.0.0.1",
         "at": "2026-01-31T09:30:00Z",
+        "call": null,
+        "clock_wrong": false,
         "device": "d1",
         "extension": "101",
         "id": 1,

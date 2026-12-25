@@ -16,7 +16,8 @@ use types::{
 };
 
 use crate::{
-    clip::{self, Convert, Playing},
+    clip::{self, Playing},
+    g711::Converter,
     rtcp,
     rtp::{Frame, HEADER, Header, Incoming, Outgoing},
     sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
@@ -81,6 +82,13 @@ impl Round {
         }
     }
 
+    /// Whether the phone has said itself that it takes no keys: it could have, and has not.
+    fn leaves_keys_out(&self) -> bool {
+        let has_keys = |formats: Option<&Formats>| formats.is_some_and(|it| it.has(Codec::Digits));
+        let (ours, theirs) = self.formats();
+        !has_keys(theirs) && (self.offer_by == Side::Them || has_keys(ours))
+    }
+
     /// A phone should use the numbers that we gave. Some use their own.
     fn codec_of(&self, number: u8) -> Option<Codec> {
         let (ours, theirs) = self.formats();
@@ -117,8 +125,9 @@ pub struct Leg {
     silence: usize,
     /// Nothing has come yet, or not since the exchange was told that it is quiet.
     pub is_quiet: bool,
-    /// When the last packet of sound came, or when both had agreed if that was later.
-    sound_at: Duration,
+    /// When the last packet of sound or the last report came, or when both had agreed if that was
+    /// later.
+    heard_at: Duration,
     /// When to look whether it is quiet. `None` until both have agreed.
     listen_at: Option<Duration>,
     /// A test sets it, and then no report can be made.
@@ -179,7 +188,7 @@ impl Leg {
             is_ready: false,
             silence: clip::first_silence(),
             is_quiet: true,
-            sound_at: now,
+            heard_at: now,
             listen_at: None,
             #[cfg(test)]
             is_faulty: false,
@@ -229,7 +238,7 @@ impl Leg {
     /// From the moment when both have agreed, sound should come.
     pub fn begins_to_listen(&mut self, now: Duration) {
         if self.listen_at.is_none() && self.has_agreed() {
-            self.sound_at = now;
+            self.heard_at = now;
             self.listen_at = Some(now + self.patience());
         }
     }
@@ -244,11 +253,11 @@ impl Leg {
     /// Since when it is quiet, if that is long enough. As long as it stays so, this comes again
     /// after the same time.
     pub fn listen(&mut self, now: Duration) -> Option<Duration> {
-        let is_quiet = self.sound_at + self.patience() <= now;
-        let from = if is_quiet { now } else { self.sound_at };
+        let is_quiet = self.heard_at + self.patience() <= now;
+        let from = if is_quiet { now } else { self.heard_at };
         self.listen_at = Some(from + self.patience());
         self.is_quiet |= is_quiet;
-        is_quiet.then_some(self.sound_at)
+        is_quiet.then_some(self.heard_at)
     }
 
     /// In place of the clip that it hears now, if there is one, and of the other phone.
@@ -289,7 +298,7 @@ impl Leg {
         let due = if due + CATCH_UP < now { now } else { due };
         self.play_at = Some(due + length);
         match playing.sound(clip::bytes(length), &mut self.silence) {
-            Some(sound) => (self.packet(due, &sound), false),
+            Some(sound) => (self.packet(due, sound), false),
             None => {
                 self.stop_playing();
                 (None, true)
@@ -298,10 +307,11 @@ impl Leg {
     }
 
     /// Lets this phone hear sound in A-law.
-    fn packet(&mut self, due: Duration, sound: &[u8]) -> Option<Packet> {
-        let (to, (number, convert)) = (self.hears_at()?, self.clip_format()?);
+    fn packet(&mut self, due: Duration, mut sound: Vec<u8>) -> Option<Packet> {
+        let (to, (number, converter)) = (self.hears_at()?, self.clip_format()?);
+        converter.convert(&mut sound);
         let mut packet = vec![0; HEADER];
-        packet.extend(sound.iter().map(|byte| convert(*byte)));
+        packet.append(&mut sound);
         let sound = HEADER..packet.len();
         let header = self.outgoing.play(due, number, sound.len());
         Some((self.port, to, header.write(&mut packet, &sound)?))
@@ -309,10 +319,19 @@ impl Leg {
 
     /// The number and the converter of the first codec that both have agreed on and that clips can
     /// be heard in.
-    fn clip_format(&self) -> Option<(u8, Convert)> {
+    fn clip_format(&self) -> Option<(u8, Converter)> {
         let agreed = self.current().filter(|round| round.is_agreed())?;
         let mut sounds = agreed.answer()?.sounds();
-        sounds.find_map(|(number, codec)| Some((number, clip::converter(codec)?)))
+        sounds.find_map(|(number, codec)| Some((number, Converter::new(Codec::Pcma, codec)?)))
+    }
+
+    /// The number and the converter for what the other phone says in this codec. As it is, if this
+    /// one takes that.
+    fn format(&self, codec: Codec) -> Option<(u8, Converter)> {
+        let takes = self.takes()?;
+        let same = takes.number_of(codec).map(|number| (number, codec));
+        let (number, heard) = same.or_else(|| takes.sounds().next())?;
+        Some((number, Converter::new(codec, heard)?))
     }
 
     pub fn make_offer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
@@ -321,15 +340,24 @@ impl Leg {
         if id.by == Side::Us && like.is_some_and(|like| self.suits(like)) {
             return Err(Problem::NoNews);
         }
-        self.say(Formats::to_offer(like.and_then(Self::can)), like)
+        let formats = Formats::to_offer(like.and_then(Self::can), self.agreed_formats());
+        self.say(formats, like)
     }
 
-    /// Whether this phone can go on as it does, whatever the other one has said since: it sends
-    /// nothing that the other one does not hear, and packets as long as that one wants.
+    /// Whether this phone can go on as it does, whatever the other one has said since: it sends no
+    /// sound that the other one does not hear, and packets as long as that one wants.
+    ///
+    /// It keeps its keys if the other one leaves them out, because some phones do that only while
+    /// they hold the call. If it had to give them up, nobody could press one after that. And one
+    /// that leaves them out itself says so itself when it wants them again. Asked while it holds the
+    /// call, it could end that by its answer, though nobody has pressed anything.
     fn suits(&self, other: &Self) -> bool {
         let agreed = self.current();
         let agreed = agreed.filter(|round| round.is_agreed() && !round.is_left);
-        let Some((ours, answer)) = agreed.and_then(|it| it.ours.as_ref().zip(it.answer())) else {
+        let Some(round) = agreed else {
+            return false;
+        };
+        let (Some(ours), Some(answer)) = (round.ours.as_ref(), round.answer()) else {
             return false;
         };
         let Some(theirs) = other.wants() else {
@@ -337,11 +365,16 @@ impl Leg {
         };
         let is_waiting = other.round.as_ref().is_some_and(|it| it.ours.is_none());
         let fits = if is_waiting {
-            // Our answer will name no more than this phone has agreed to.
-            answer.is_in(&theirs.formats)
+            // Our answer will name no more than this phone has agreed to, or the other kind of
+            // G.711 in its place.
+            answer.are_heard_by(&theirs.formats)
         } else {
+            let is_all_agreed = |known: &Formats| match round.leaves_keys_out() {
+                true => known.are_heard_by(answer),
+                false => known.is_in(answer),
+            };
             let known = other.takes();
-            known.is_some_and(|known| answer.is_in(known) && known.is_in(answer))
+            known.is_some_and(|known| answer.are_heard_by(known) && is_all_agreed(known))
         };
         fits && ours.length == theirs.length
     }
@@ -534,11 +567,16 @@ impl Leg {
         self.wants().map(|theirs| &theirs.formats)
     }
 
+    /// What this phone and we have agreed on.
+    fn agreed_formats(&self) -> Option<&Formats> {
+        let agreed = self.current().filter(|round| round.is_agreed());
+        agreed.and_then(Round::answer)
+    }
+
     /// What this phone can be sent now. It may have offered more once, but after the answer only
     /// what is in it counts (RFC 3264, 6.1). Before that it is all that it can hear.
     fn takes(&self) -> Option<&Formats> {
-        let agreed = self.current().filter(|round| round.is_agreed());
-        agreed.and_then(Round::answer).or_else(|| self.can())
+        self.agreed_formats().or_else(|| self.can())
     }
 
     fn say(&mut self, formats: Formats, like: Option<&Self>) -> Result<Sdp, Problem> {
@@ -587,7 +625,7 @@ impl Leg {
             return None;
         }
         // Whatever is in it, the phone is there.
-        (self.is_quiet, self.sound_at) = (false, now);
+        (self.is_quiet, self.heard_at) = (false, now);
         let codec = self.codec_of(header.number)?;
         let is_silent = self.theirs().is_some_and(|it| !it.direction.sends);
         if is_silent || sound.is_empty() {
@@ -630,21 +668,25 @@ impl Leg {
             return None;
         }
         let to = self.hears_at()?;
-        let number = self.takes()?.number_of(frame.codec)?;
+        let (number, converter) = self.format(frame.codec)?;
         let header = self.outgoing.pass(now, frame, number)?;
-        let packet = header.write(packet, &frame.sound)?;
+        let mut packet = header.write(packet, &frame.sound)?;
+        converter.convert(packet.get_mut(HEADER..)?);
         self.silence = 0;
         Some((self.port, to, packet))
     }
 
-    /// Takes a report from the network. It came to the port after ours.
+    /// Takes a report from the network. It came to the port after ours. On hold or with the
+    /// microphone off, some phones send nothing else, and so this shows as well that one is there.
     pub fn take_report(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) {
         if let Some(from) = self.sender(from, packet)
             && let Some(clock) = rtcp::read(packet)
             && self.reports.takes(now, from)
-            && let Some(clock) = clock
         {
-            self.incoming.take_clock(now, clock);
+            self.heard_at = now;
+            if let Some(clock) = clock {
+                self.incoming.take_clock(now, clock);
+            }
         }
     }
 

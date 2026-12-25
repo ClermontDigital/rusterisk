@@ -80,8 +80,9 @@ pub const PHONE_RINGS_AT_MOST: Duration =
     Duration::from_secs(RINGS_WITHIN.as_secs() + *RING_SECONDS.end() as u64 + 5);
 pub const CALLS_STARTED_PER_DEVICE: usize = 4;
 pub const LONGEST_CALL: Duration = Duration::from_secs(4 * 60 * 60);
-/// After this long without sound, the engine asks the phone whether it is still there, and again
-/// each time that it has been quiet for as long. Not measured, the phone decides.
+/// After this long without sound and without a report (RTCP), the engine asks the phone whether it
+/// is still there, and again each time that it has been quiet for as long. Not measured, the phone
+/// decides.
 pub const QUIET_BEFORE_ASKING: Duration = MINUTE;
 /// An emergency call ends by itself only when neither end could be reached for this long.
 pub const EMERGENCY_UNREACHABLE: Duration = Duration::from_secs(10 * 60);
@@ -103,8 +104,8 @@ pub const CALLS_PER_STRANGER: usize = 1;
 pub const STRANGER_CALLS: usize = 4;
 /// The same on local networks while the engine has no list of phones, so that nobody can sign in.
 pub const STRANGER_CALLS_WITHOUT_LIST: usize = EMERGENCY_CALLS;
-/// The engine asks a phone in such a call after this long without sound. Not measured, the phone
-/// decides.
+/// The engine asks a phone in such a call after this long without sound and without a report. Not
+/// measured, the phone decides.
 pub const EMERGENCY_QUIET_BEFORE_ASKING: Duration = Duration::from_secs(10);
 /// After this long, a question in such a call counts as one without a reply. Not measured, the
 /// phone decides.
@@ -128,7 +129,9 @@ pub const DIALS_PER_SECOND_OF_STRANGER: usize = 2;
 /// How many strangers are counted one by one, on local networks and over TLS each. The exchange and
 /// signalling both have such a table. If it is full, whoever has a place keeps it, a new one counts
 /// only together with all others, and nobody loses a call. Estimated, not measured: about 0.7 KB
-/// for each in the exchange, and 0.3 in signalling. That is 2 MB when all these tables are full.
+/// for each in the exchange, and 0.3 in signalling. That is 2 MB when all these tables are full. If
+/// all strangers and all devices have hung up on a call within a minute, `Redials` in the exchange
+/// takes up to 1.4 MB more.
 pub const STRANGERS_COUNTED: usize = DEVICES;
 /// How often the exchange hears of calls that could not be taken: for a device, twice, for each
 /// stranger with a place in the table, and once for all strangers together.
@@ -275,10 +278,11 @@ pub const OUTSIDE_RINGS: Duration = Duration::from_secs(2 * 60);
 /// What an answered call counts at least, however short it is. A call to a 13 number costs the same
 /// after a second.
 pub const LEAST_MINUTES: u32 = 2;
-/// A request of ours that is larger would arrive in pieces, and some networks lose those. A call to
-/// emergency services goes out all the same. Not measured, the network decides.
+/// Of a call that we begin on a line. A larger one would arrive in pieces, and some networks lose
+/// those. A call to emergency services goes out all the same, and nothing holds our later requests
+/// in a call to this. Not measured, the network decides.
 pub const OWN_REQUEST_BYTES: usize = 1300;
-/// What a request to a line needs for its signature. One without a signature is shorter by this.
+/// What is kept free in it for its signature: the name of the caller goes first.
 pub const SIGNATURE_BYTES: usize = 300;
 /// The longest ordinary call to the outside in a build for trials, which can call one number.
 pub const TRIAL_CALL: Duration = Duration::from_secs(10 * 60);

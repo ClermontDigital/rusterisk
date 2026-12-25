@@ -8,8 +8,8 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
-    JournalId, KeyHash, OfficeId, PhoneModel, RecordId, RequestId, Timestamp, TrunkId, TrunkState,
-    UseId, limits,
+    GivenName, JournalId, KeyHash, OfficeId, PhoneModel, RecordId, RequestId, Timestamp, TrunkId,
+    TrunkState, UseId, WayIn, Where, limits,
 };
 
 use crate::{Broken, Site};
@@ -190,7 +190,9 @@ pub enum Entry {
     Emergency {
         record: RecordId,
         by: Caller,
-        address: IpAddr,
+        /// In JSON it is `address` and `encrypted`.
+        #[serde(flatten)]
+        address: Where,
         dialled: Dialled,
         /// Where the phone was. `None`: the engine has no site, or the search for the office broke.
         office: Option<OfficeId>,
@@ -203,6 +205,10 @@ pub enum Entry {
         /// How many of `more` had reached a line.
         #[serde(default)]
         more_tried: u32,
+        /// How many calls were answered whose entry about that was left out. Such a call can have
+        /// an entry for its line, and then it is not in `more`.
+        #[serde(default)]
+        more_connected: u32,
         /// The seconds from when the exchange heard of this until it was written down.
         #[serde(default)]
         waited: u32,
@@ -229,6 +235,7 @@ pub enum Entry {
 
 /// One end of a call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
 pub enum Party {
     /// `number` is the one of that moment, because it can change.
     Extension {
@@ -241,8 +248,48 @@ pub enum Party {
         trunk: TrunkId,
         number: Option<Dialled>,
     },
-    /// Someone who has not signed in, or whose phone was removed a moment before.
+    /// Someone who has not signed in, or whose phone was removed a moment before. With a name, this
+    /// is no call of the phone of that name, and a search for the calls of that phone leaves it out.
+    Stranger(WayIn),
+}
+
+/// A `Party` as the journal has it. A stranger is written as in a `Caller`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "Party")]
+enum Written {
+    Extension {
+        id: ExtensionId,
+        number: ExtensionNumber,
+        device: DeviceId,
+    },
+    Line {
+        trunk: TrunkId,
+        number: Option<Dialled>,
+    },
     Stranger,
+    StrangerOverTls(GivenName),
+}
+
+impl From<Written> for Party {
+    fn from(written: Written) -> Self {
+        match written {
+            Written::Extension { id, number, device } => Self::Extension { id, number, device },
+            Written::Line { trunk, number } => Self::Line { trunk, number },
+            Written::Stranger => Self::Stranger(WayIn::LocalNetwork),
+            Written::StrangerOverTls(given) => Self::Stranger(WayIn::Tls(given)),
+        }
+    }
+}
+
+impl From<Party> for Written {
+    fn from(party: Party) -> Self {
+        match party {
+            Party::Extension { id, number, device } => Self::Extension { id, number, device },
+            Party::Line { trunk, number } => Self::Line { trunk, number },
+            Party::Stranger(WayIn::LocalNetwork) => Self::Stranger,
+            Party::Stranger(WayIn::Tls(given)) => Self::StrangerOverTls(given),
+        }
+    }
 }
 
 /// The trunk that a call to emergency services went to, and the number that it showed. For 24 hours,
@@ -301,7 +348,10 @@ pub struct EngineStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneStatus {
     pub device: DeviceId,
-    pub address: IpAddr,
+    /// In JSON it is `address` and `encrypted`, whether what it sends and gets on its way to us is
+    /// encrypted.
+    #[serde(flatten)]
+    pub address: Where,
     /// For desk phones only: the other address, once the phone has come back twice within
     /// `limits::SECOND_PLACE_WITHIN` to one that it had left, with the `Call-ID` that it had there
     /// and with another one in between at the other address. The same `Call-ID` counts as another
@@ -316,8 +366,6 @@ pub struct PhoneStatus {
     pub also_at: Option<IpAddr>,
     /// When it came to this place. Signing in again there changes nothing.
     pub since: Timestamp,
-    /// What it sends and gets on its way to us.
-    pub encrypted: bool,
     pub model: Option<PhoneModel>,
     /// Whether it still replies when the engine asks. `None`: it has not replied yet, or not since
     /// it was silent. Some phones never do, and work all the same.

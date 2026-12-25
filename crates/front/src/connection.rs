@@ -178,6 +178,8 @@ pub struct Visit {
     end: End,
     /// It is the question whether the front is well, which comes from its own address.
     own: bool,
+    /// What is left of a connection that has ended in the ordinary way.
+    left: Option<std::net::TcpStream>,
 }
 
 impl Visit {
@@ -198,7 +200,16 @@ impl Visit {
             // What it is, unless the connection gets as far as saying something else.
             end: End::Fault,
             own: health::own(peer),
+            left: None,
         }
+    }
+
+    /// The connection has ended in the ordinary way: its client has been told that this is the
+    /// end, and the kernel has everything that was for it. So it is not let go of yet. What
+    /// the client has not confirmed has a moment more, outside the places.
+    fn told(&mut self, client: Client) {
+        let (counted, _) = client.into_inner();
+        self.left = counted.tcp.into_std().ok();
     }
 }
 
@@ -206,6 +217,9 @@ impl Drop for Visit {
     fn drop(&mut self) {
         let front = &self.front;
         front.places.leave(self.place);
+        if let Some(left) = self.left.take() {
+            front.leaving.keep(left, Instant::now());
+        }
         if front.leaves() || self.own {
             // The front ends, and says once how many connections end with it. And the question
             // whether it is well comes all the time, so it has no line.
@@ -359,7 +373,9 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
     if answer == Answer::Proof || visit.own {
         // The authority has seen what it came for, and so has the question whether the front is
         // well. Nothing is passed on behind a proof, and nothing from the front's own address.
-        let _ = timeout_at(until, client.shutdown()).await;
+        if let Ok(Ok(())) = timeout_at(until, client.shutdown()).await {
+            visit.told(client);
+        }
         return End::Closed;
     }
 
@@ -381,7 +397,11 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
     if backend.write_all(line.as_bytes()).await.is_err() {
         return End::Away;
     }
-    pass(&front, &visit.mark, client, backend).await
+    let (end, told) = pass(&front, &visit.mark, client, backend).await;
+    if let Some(client) = told {
+        visit.told(client);
+    }
+    end
 }
 
 #[cfg(test)]
