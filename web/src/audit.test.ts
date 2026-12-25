@@ -110,15 +110,21 @@ test("an emergency call says whether it connected", () => {
     "An unknown phone called 000. No phone line was tried, so the call did not reach emergency " +
       "services",
   );
-  // The server could not read it, or is newer than this page. It is still one.
-  for (const action of ["emergency_call_unread", "emergency_call_new"]) {
-    const line = describe({ ...ENTRY, action, extension: null });
-    assert.equal(line.kind, "emergency");
-    assert.equal(
-      line.text,
-      "An unknown phone called an emergency number. It is not known here if the call connected",
-    );
-  }
+  // The phone can be one that has signed in, so it is not called unknown.
+  const unread = describe({ ...ENTRY, action: "emergency_call_unread", extension: null });
+  assert.equal(unread.kind, "emergency");
+  assert.equal(
+    unread.text,
+    "Somebody called an emergency number. The server could not read who it was, or whether the " +
+      "call connected",
+  );
+  // The server is newer than this page. It is still one.
+  const other = describe({ ...ENTRY, action: "emergency_call_new", extension: null });
+  assert.equal(other.kind, "emergency");
+  assert.equal(
+    other.text,
+    "An unknown phone called an emergency number. It is not known here if the call connected",
+  );
 });
 
 const PHONE = { kind: "device", name: "d1" };
@@ -144,6 +150,10 @@ test("calls that have no entry of their own are counted, for a phone or for all 
   assert.deepEqual(added(6, 0), ["6 more calls from this phone have no entry of their own."]);
   assert.deepEqual(added(6, 2), [
     "6 more calls from this phone have no entry of their own. For 2 of them a phone line was " +
+      "tried.",
+  ]);
+  assert.deepEqual(added(6, 6), [
+    "6 more calls from this phone have no entry of their own. For 6 of them a phone line was " +
       "tried.",
   ]);
   assert.deepEqual(added(1, 0, NOBODY), [
