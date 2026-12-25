@@ -62,7 +62,7 @@ fn describe(text: &str, input: &mut Unstructured<'_>) -> Result<()> {
     };
     assert_ne!(theirs.port, 0, "no sound can go there");
     assert_ne!(theirs.reports_port, Some(0), "no report can go there");
-    let offer = Formats::to_offer(Some(&theirs.formats), None);
+    let offer = Formats::to_offer(Some(&theirs.formats), false);
     let answer = Formats::to_answer(&theirs.formats, None, None).expect("it has a codec");
     let origin = Origin {
         address: *input.choose(&[

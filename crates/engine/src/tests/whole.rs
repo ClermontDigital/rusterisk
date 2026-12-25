@@ -196,6 +196,7 @@ impl Office {
                 disk: engine.disk,
                 journal: engine.journal,
                 used: engine.used,
+                lookout: engine.lookout,
             };
             let work = engine.start(threads, runtime, GOODBYE)?;
             new_runtime()?.block_on(work.watch(asked, PATIENCE))
