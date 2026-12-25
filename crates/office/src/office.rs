@@ -58,6 +58,7 @@ pub struct Open {
 }
 
 type Loses = Box<dyn FnMut(Way, &Message) -> bool>;
+type Changes = Box<dyn FnOnce(Site) -> Site>;
 
 pub struct Setup {
     /// Numbers, and how many phones each of them has.
@@ -69,7 +70,7 @@ pub struct Setup {
     /// How many legs can have sound at the same time.
     pub sound_legs: u16,
     /// Whatever a test wants otherwise in the site.
-    pub change: fn(Site) -> Site,
+    pub change: Changes,
 }
 
 impl Default for Setup {
@@ -80,7 +81,7 @@ impl Default for Setup {
             seed: 1,
             luck: 0,
             sound_legs: 20,
-            change: |site| site,
+            change: Box::new(|site| site),
         }
     }
 }
