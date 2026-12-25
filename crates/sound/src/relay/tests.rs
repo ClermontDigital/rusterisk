@@ -933,7 +933,6 @@ fn orders_that_cannot_be_done_end_the_leg() {
         (vec![], play(&[Clip::Hold])),
         (vec![], play(&[Clip::Ringing, Clip::Hold])),
         (vec![], SoundOrder::Apart { leg: A }),
-        (vec![], SoundOrder::Start { leg: A }),
         // The same one again.
         (vec![], open(A, A_IP)),
     ] {
@@ -959,20 +958,10 @@ fn orders_that_cannot_be_done_end_the_leg() {
 }
 
 #[test]
-fn apps_and_calls_from_lines_do_not_work_yet() {
-    let signed_in_from = ip(A_IP);
-    let trunk = SoundKind::Trunk {
-        networks: vec!["192.168.0.0/16".parse().unwrap()],
-        emergency: true,
-        inside: false,
-    };
-    let browser_at = Some(signed_in_from);
-    for (kind, wait) in [
-        (SoundKind::App { browser_at: None }, false),
-        (SoundKind::App { browser_at }, false),
-        (trunk, true),
-        (SoundKind::Desk { signed_in_from }, true),
-    ] {
+fn apps_do_not_work_yet() {
+    let addresses = [None, Some(ip(A_IP))];
+    let kinds = addresses.map(|browser_at| SoundKind::App { browser_at });
+    for (kind, wait) in kinds.into_iter().zip([false, true]) {
         let mut bench = Bench::new([10000]);
         let events = bench.order(SoundOrder::Open { leg: A, kind, wait });
         assert_eq!(events, [SoundEvent::Failed { leg: A }]);

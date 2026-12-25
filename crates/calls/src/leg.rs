@@ -1,7 +1,7 @@
 //! One end of a call, and what a call can see and do while it takes a step.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::IpAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     time::Duration,
@@ -9,8 +9,8 @@ use std::{
 
 use link::{Entry, Site, Store};
 use types::{
-    Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, SignalOrder, SoundKind,
-    SoundOrder,
+    Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, ScheduleId, SignalOrder,
+    SoundKind, SoundOrder,
 };
 
 use crate::{Output, Settings};
@@ -30,6 +30,8 @@ pub struct Office<'a> {
     pub now: Duration,
     pub settings: &'a Settings,
     pub site: &'a Site,
+    /// The schedules that are closed now.
+    pub closed: &'a BTreeSet<ScheduleId>,
     pub places: &'a BTreeMap<DeviceId, Place>,
     pub random: &'a mut dyn Random,
     /// How many more legs there can be.
@@ -113,17 +115,22 @@ pub struct End {
     pub sound: SoundKind,
 }
 
+/// The sound of a device that has signed in from there.
+pub fn sound_of(kind: DeviceKind, address: IpAddr) -> SoundKind {
+    match kind {
+        DeviceKind::Desk => SoundKind::Desk {
+            signed_in_from: address,
+        },
+        DeviceKind::App => SoundKind::App { browser_at: None },
+        DeviceKind::Browser => SoundKind::App {
+            browser_at: Some(address),
+        },
+    }
+}
+
 impl End {
     pub fn of_device(who: link::Party, kind: DeviceKind, address: IpAddr) -> Self {
-        let sound = match kind {
-            DeviceKind::Desk => SoundKind::Desk {
-                signed_in_from: address,
-            },
-            DeviceKind::App => SoundKind::App { browser_at: None },
-            DeviceKind::Browser => SoundKind::App {
-                browser_at: Some(address),
-            },
-        };
+        let sound = sound_of(kind, address);
         Self { who, sound }
     }
 
@@ -171,13 +178,11 @@ impl Leg {
         }
     }
 
-    pub fn open(&mut self, kind: SoundKind, office: &mut Office) {
+    /// With `wait`, it hears nothing before `Start`.
+    pub fn open(&mut self, kind: SoundKind, wait: bool, office: &mut Office) {
         self.in_sound = true;
-        office.sound(SoundOrder::Open {
-            leg: self.id,
-            kind,
-            wait: false,
-        });
+        let leg = self.id;
+        office.sound(SoundOrder::Open { leg, kind, wait });
     }
 
     /// Tells everyone who has it that it is over. It takes the leg, so nothing can end twice or be

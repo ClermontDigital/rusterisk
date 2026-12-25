@@ -322,19 +322,79 @@ fn why_nobody_on_the_whole_way_has_answered() {
     assert_eq!(end_of_wait(&mut bench, within), Cause::Busy);
 }
 
-/// Nothing can speak, take a message or look at the hours yet. Until then the caller neither waits
-/// without an end nor in silence.
+fn by_hours(schedule: u32, open: Target, closed: Target) -> Target {
+    Target::ByHours {
+        schedule: ScheduleId(schedule),
+        open: Box::new(open),
+        closed: Box::new(closed),
+    }
+}
+
+/// Which schedules are closed is said from outside, because there is no clock of the world here.
+#[test]
+fn a_call_goes_by_the_hours_when_it_gets_there() {
+    let mut bench = with(|site| {
+        let hours = by_hours(1, to_extension("102"), to_extension("911"));
+        find(site, "104").then = Some(hours);
+    });
+    let is_closed = |bench: &mut Bench, closed: &[u32]| {
+        let closed = closed.iter().map(|id| ScheduleId(*id)).collect();
+        assert_eq!(bench.handle(Input::Closed(closed)), []);
+    };
+    // Each list takes the place of the one before it. What is not in it is open, also what nobody
+    // has said anything about yet.
+    for (closed, there) in [
+        (None, "102"),
+        (Some(&[1, 2][..]), "911"),
+        (Some(&[2]), "102"),
+        (Some(&[1]), "911"),
+        (Some(&[]), "102"),
+    ] {
+        if let Some(closed) = closed {
+            is_closed(&mut bench, closed);
+        }
+        bench.call("104");
+        assert_eq!(ring(&mut bench)[0].0, device(there, 1), "{closed:?}");
+        // The hour strikes, and whoever rings goes on.
+        is_closed(&mut bench, &[1]);
+        assert_eq!(bench.wait(29), []);
+        is_closed(&mut bench, &[]);
+        assert_eq!(end_of_wait(&mut bench, 1), Cause::NoAnswer);
+        assert!(bench.is_empty());
+    }
+}
+
+/// It counts as one of the steps that a call can take, as it does in `link::check`.
+#[test]
+fn the_hours_are_a_step_on_the_way() {
+    let way = |hours: usize| {
+        let mut target = to_extension("102");
+        for n in 0..hours {
+            let id = n.try_into().unwrap();
+            target = by_hours(id, target, Target::Say(Prompt::Closed));
+        }
+        target
+    };
+    // The extension that is dialled is a step as well, and so is the one at the end.
+    let most = limits::TARGET_STEPS - 2;
+    for (hours, rings) in [(most, true), (most + 1, false)] {
+        let mut bench = with(|site| find(site, "104").then = Some(way(hours)));
+        let out = bench.call("104");
+        match rings {
+            true => assert_eq!(who_rings(&mut bench), [device("102", 1)]),
+            false => assert_eq!(end_of(&bench, &out), Cause::Offline),
+        }
+    }
+}
+
+/// Nothing can speak or take a message yet. Until then the caller neither waits without an end nor
+/// in silence.
 #[test]
 fn what_cannot_be_done_yet_ends_the_call() {
-    let hours = Target::ByHours {
-        schedule: types::ScheduleId(1),
-        open: Box::new(to_extension("103")),
-        closed: Box::new(to_extension("103")),
-    };
     for target in [
         Target::Say(Prompt::Closed),
         Target::Messages(id_of("102")),
-        hours,
+        by_hours(1, Target::Say(Prompt::Closed), to_extension("103")),
         outside(None),
         outside(Some(Target::Say(Prompt::NotInUse))),
     ] {
