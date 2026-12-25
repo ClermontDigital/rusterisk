@@ -63,6 +63,9 @@ fn missing(world: &mut World) -> f64 {
 fn a_phone_is_at_home_where_it_has_signed_in_first() {
     let mut world = World::new();
     is_at_home(&world, "nowhere");
+    // Whoever only signs out is nowhere.
+    signs(&mut world, "192.168.1.12:5060", BEN, LEAVES, "200");
+    is_at_home(&world, "nowhere");
     signs_in(&mut world, "192.168.1.12:5060");
     is_at_home(&world, HOME);
     // Another port is no other address, and it stays at home while it is signed in elsewhere.
@@ -193,9 +196,8 @@ fn a_home_that_was_kept_may_come_after_the_first_sign_in() {
     is_at_home(&world, "nowhere");
 }
 
-/// Whoever reads that has to look for a move of long ago, and not for one of today.
-#[test]
-fn the_log_says_why_a_home_has_moved() {
+/// Ben's phone has a home, and was not there for so long that it can move.
+fn away_for_long() -> World {
     let mut world = World::new();
     let home = Home {
         device: DeviceId::parse(BEN).unwrap(),
@@ -203,18 +205,49 @@ fn the_log_says_why_a_home_has_moved() {
         missing: limits::HOME_MISSING,
     };
     world.act(|sip, now, _| sip.restore_homes(now, vec![home]));
+    world
+}
+
+/// The hour has to be one in which it was signed in there all the time.
+#[test]
+fn a_phone_that_was_signed_out_in_between_has_not_stayed() {
+    for how in ["its time runs out", "a site lacks it", "it signs out"] {
+        let mut world = away_for_long();
+        signs_in(&mut world, "192.168.1.99:5060");
+        match how {
+            "its time runs out" => world.phones_say_yes = false,
+            "a site lacks it" => {
+                world.act(|sip, now, out| sip.site(now, site(&PEOPLE[..1]), out));
+                world.act(|sip, now, out| sip.site_from_server(now, site(PEOPLE), out));
+            }
+            _ => signs(&mut world, "192.168.1.99:5060", BEN, LEAVES, "200"),
+        }
+        world.wait(2.0 * limits::HOME_STAYS.as_secs_f64());
+        assert_eq!(world.phones(), [], "{how}");
+        world.packets.clear();
+        world.events.clear();
+        signs_in(&mut world, "192.168.1.99:5060");
+        is_at_home(&world, HOME);
+    }
+}
+
+/// Whoever reads that has to look for a move of long ago, and not for one of today.
+#[test]
+fn the_log_says_why_a_home_has_moved() {
+    let mut world = away_for_long();
+    let start = world.now;
     let lines = Lines::default();
     let mut moved = Vec::new();
     with_log(&lines, || {
-        while moved.is_empty() && world.now < 2 * limits::HOME_STAYS {
+        while moved.is_empty() && world.now - start < 2 * limits::HOME_STAYS {
+            world.wait(200.0);
             signs_in(&mut world, "192.168.1.99:5060");
             moved = std::mem::take(&mut *lines.lock().unwrap());
             moved.retain(|line| line.contains("home"));
             is_at_home(&world, if moved.is_empty() { HOME } else { THERE });
-            world.wait(200.0);
-            world.packets.clear();
         }
     });
+    assert!(world.now - start > limits::HOME_STAYS);
     let [line] = &moved[..] else {
         panic!("not one: {moved:?}");
     };
