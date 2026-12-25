@@ -15,6 +15,7 @@ mod early;
 mod exchange;
 mod files;
 mod health;
+mod hours;
 mod journal;
 mod kept;
 mod link;
@@ -52,6 +53,7 @@ use crate::{
     early::Early,
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse, lock_beside},
+    hours::Hours,
     journal::{Book, Journal},
     kept::Machine,
     link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
@@ -584,6 +586,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_sound,
             memory: memory.clone(),
             journal: self.journal.clone(),
+            hours: Hours::of(self.link.site.clone()),
         };
         let sound = SoundThread {
             bridge: self.bridge,
