@@ -115,6 +115,7 @@ export function notices(
     ...settings(known),
     ...waking(known, paired),
     ...voicemail(known),
+    ...secondPlaces(known),
   ];
 }
 
@@ -582,4 +583,43 @@ function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice
     });
   }
   return list;
+}
+
+/** The engine names no more than this at a time, so there can be others. */
+const MOST_SECOND_PLACES = 20;
+
+/**
+ * A hint, because only the office can know the other phone. The words and their order stay the same
+ * while the two addresses change places, or a screen reader would read all of it again each time.
+ */
+function secondPlaces({ second_places: places }: Status): Notice[] {
+  const phones = [...(places ?? [])].sort(
+    (a, b) => Number(a.extension) - Number(b.extension) || (a.username < b.username ? -1 : 1),
+  );
+  if (phones.length === 0) return [];
+  const between = new Map<string, string[]>();
+  for (const { username, extension, address, also_at } of phones) {
+    const both = sentenceList([address, also_at].sort());
+    between.set(both, [...(between.get(both) ?? []), `${username} of extension ${extension}`]);
+  }
+  const atLeast = phones.length < MOST_SECOND_PLACES ? "" : "At least ";
+  return [
+    {
+      id: "second-places",
+      title:
+        phones.length === 1
+          ? "A desk phone signs in from two places"
+          : `${atLeast}${phones.length} desk phones sign in from two places`,
+      text:
+        "A password in two phones lets only one of them ring at a time. If you do not know the " +
+        "other phone, give the one that is named here a new password: add a desk phone to its " +
+        "extension, enter the new username and password in your phone, and then remove the old " +
+        "one.",
+      items: [...between].map(([both, names]) =>
+        names.length === 1
+          ? `The phone ${sentenceList(names)}, from ${both}`
+          : `${names.length} phones, all from ${both}: ${sentenceList(names)}`,
+      ),
+    },
+  ];
 }
