@@ -21,6 +21,8 @@ fuzz = []
 # Each name here is a decision, and crates.txt lists what comes with it. tokio is named without
 # its macros, and nothing here brings tracing or a crate of ours that has others behind it.
 [dependencies]
+# The one hash that the answer to a WebSocket wants. `rustls` brings it in any case.
+aws-lc-rs = { version = "1", default-features = false }
 preface = { path = "../preface" }
 # `event` is the one question to the kernel whether the other end of a socket has closed it.
 rustix = { workspace = true, features = ["event"] }
@@ -29,6 +31,8 @@ steady.workspace = true
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio = { version = "1.55", features = ["io-util", "net", "rt", "signal", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
+# How an app or a page asks to be a phone, and what it is answered. Behind it is only `preface`.
+webs = { path = "../webs" }
 # Wipes the buffer that the file of a key was read into. `rustls` brings it in any case.
 zeroize = { version = "1", default-features = false }
 

@@ -103,12 +103,14 @@ struct Passing<'a> {
 }
 
 /// Passes bytes on both ways until the connection ends, and says how it ended. Gives the
-/// client back if it has ended in the ordinary way.
+/// client back if it has ended in the ordinary way. `heard`: the client has said something
+/// already, which the front has taken.
 pub async fn pass(
     front: &Front,
     mark: &Mark,
     client: Client,
     backend: UnixStream,
+    heard: bool,
 ) -> (End, Option<Client>) {
     let now = Instant::now();
     let mut passing = Passing {
@@ -118,7 +120,7 @@ pub async fn pass(
         backend,
         up: Up::Open,
         down: Down::Open,
-        heard: false,
+        heard,
         last: now,
         until: None,
         waits: None,
@@ -440,7 +442,7 @@ impl Passing<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::{
         io::{Read, Write},
         net::{Ipv4Addr, SocketAddr, TcpStream},
@@ -460,7 +462,7 @@ mod tests {
     use crate::{connection::greet, health, log::Log, tls::testing};
 
     /// Far longer than anything here takes. Reached only when a test fails.
-    const LONG: Duration = Duration::from_secs(10);
+    pub const LONG: Duration = Duration::from_secs(10);
 
     /// Everything that has arrived behind the front, without waiting for more.
     fn arrived(behind: &mut Behind) -> usize {
@@ -526,10 +528,10 @@ mod tests {
     }
 
     /// What a client of these tests speaks through.
-    type Speaks<'a> = Stream<'a, ClientConnection, TcpStream>;
+    pub type Speaks<'a> = Stream<'a, ClientConnection, TcpStream>;
 
     /// A front that leads nowhere.
-    fn a_front(role: Role) -> Front {
+    pub fn a_front(role: Role) -> Front {
         let tls = testing::tls(role, true, false);
         let log = Log::new(steady::Log::default());
         Front::new(role, PathBuf::from("/nowhere"), tls, log)
@@ -538,7 +540,7 @@ mod tests {
     /// A client connects to the front and asks for the name of that front. After the handshake
     /// it does what it is told, in a thread of its own. Gives the front's end of the connection
     /// and that thread. The kernel keeps so much for the connection each way, if that is said.
-    async fn greeted<T: Send + 'static>(
+    pub async fn greeted<T: Send + 'static>(
         front: &Front,
         keeps: Option<u32>,
         does: impl FnOnce(&mut Speaks<'_>) -> T + Send + 'static,
@@ -571,7 +573,7 @@ mod tests {
     }
 
     /// A place for a connection from this machine.
-    fn place(front: &Front) -> Arc<Mark> {
+    pub fn place(front: &Front) -> Arc<Mark> {
         let entered = front
             .places
             .enter(Ipv4Addr::LOCALHOST, std::time::Instant::now());
@@ -609,7 +611,7 @@ mod tests {
                 // It ends here.
                 asked
             });
-            let (end, told) = pass(&front, &mark, client, backend).await;
+            let (end, told) = pass(&front, &mark, client, backend, false).await;
             assert_eq!(end, End::Closed);
             assert!(told.is_some());
             assert_eq!(engine.join().unwrap(), question);
@@ -650,7 +652,7 @@ mod tests {
             has_said.recv_timeout(LONG).unwrap();
             sleep(Duration::from_millis(300)).await;
 
-            let (end, told) = pass(&front, &mark, client, backend).await;
+            let (end, told) = pass(&front, &mark, client, backend, false).await;
             let told = told.is_some();
             (end, told, phone.join().unwrap())
         })
