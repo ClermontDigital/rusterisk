@@ -8,6 +8,9 @@
   "DELETE groups/1": {
     "applied": true
   },
+  "DELETE hours/1": {
+    "applied": true
+  },
   "DELETE lines/1/emergency": {
     "applied": true,
     "lines": "not_used_yet"
@@ -41,6 +44,8 @@
         "extension": null,
         "group": null,
         "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 6,
         "line": null,
         "line_id": null,
@@ -71,6 +76,8 @@
         "extension": null,
         "group": null,
         "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 5,
         "line": null,
         "line_id": null,
@@ -101,6 +108,8 @@
         "extension": null,
         "group": null,
         "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 4,
         "line": null,
         "line_id": null,
@@ -131,6 +140,8 @@
         "extension": "101",
         "group": null,
         "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 3,
         "line": null,
         "line_id": null,
@@ -161,6 +172,8 @@
         "extension": "101",
         "group": null,
         "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 2,
         "line": null,
         "line_id": null,
@@ -186,6 +199,8 @@
         "extension": "101",
         "group": null,
         "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 1,
         "line": null,
         "line_id": null,
@@ -392,6 +407,66 @@
       "seconds": 20
     }
   ],
+  "GET hours": {
+    "items": [
+      {
+        "id": 1,
+        "is_open": true,
+        "name": "Office",
+        "special": [
+          {
+            "date": "2026-01-26",
+            "name": "Australia Day",
+            "open": [
+              {
+                "from": "09:00",
+                "to": "12:00"
+              }
+            ]
+          }
+        ],
+        "week": [
+          {
+            "day": "monday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "tuesday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "wednesday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "thursday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "friday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "saturday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "sunday",
+            "from": "00:00",
+            "to": "24:00"
+          }
+        ],
+        "zone": null
+      }
+    ],
+    "zone": "UTC"
+  },
   "GET limits": {
     "allowed": [
       "landline",
@@ -769,7 +844,8 @@
       "shown_by": [],
       "target": {
         "kind": "closed"
-      }
+      },
+      "when_closed": null
     },
     {
       "is_main": true,
@@ -780,7 +856,8 @@
       "target": {
         "extension": "101",
         "kind": "extension"
-      }
+      },
+      "when_closed": null
     },
     {
       "is_main": false,
@@ -791,7 +868,8 @@
       "target": {
         "extension": "102",
         "kind": "messages"
-      }
+      },
+      "when_closed": null
     }
   ],
   "GET numbers, one is shown": [
@@ -804,7 +882,8 @@
       "target": {
         "extension": "101",
         "kind": "extension"
-      }
+      },
+      "when_closed": null
     },
     {
       "is_main": false,
@@ -817,6 +896,27 @@
       "target": {
         "extension": "101",
         "kind": "extension"
+      },
+      "when_closed": null
+    }
+  ],
+  "GET numbers, one with hours": [
+    {
+      "is_main": true,
+      "line": 1,
+      "name": null,
+      "number": "+61755501234",
+      "shown_by": [],
+      "target": {
+        "extension": "101",
+        "kind": "extension"
+      },
+      "when_closed": {
+        "hours": 1,
+        "target": {
+          "extension": "102",
+          "kind": "messages"
+        }
       }
     }
   ],
@@ -2333,6 +2433,10 @@
     "applied": true,
     "id": 1
   },
+  "POST hours": {
+    "applied": true,
+    "id": 1
+  },
   "POST lines": {
     "applied": true,
     "id": 1,
@@ -2357,6 +2461,9 @@
     "lines": "not_used_yet"
   },
   "PUT extensions/101/unanswered": {
+    "applied": true
+  },
+  "PUT hours/1": {
     "applied": true
   },
   "PUT lines/1/emergency": {
@@ -2394,6 +2501,8 @@
       "extension": "101",
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 10,
       "line": null,
       "line_id": null,
@@ -2430,7 +2539,125 @@
       "extension": "101",
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 11,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entries of hours": [
+    {
+      "account": null,
+      "action": "add_hours",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": "Office",
+      "hours_id": 1,
+      "id": 5,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "change_hours",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": "Office",
+      "hours_id": 1,
+      "id": 6,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "change_numbers",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "voicemail of extension 102, by the hours Office",
+          "what": "when_closed"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 7,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": "+61755501234",
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "remove_hours",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": "Office",
+      "hours_id": 1,
+      "id": 9,
       "line": null,
       "line_id": null,
       "number": null,
@@ -2463,6 +2690,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 5,
       "line": "Reception",
       "line_id": 1,
@@ -2494,6 +2723,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 6,
       "line": "Reception",
       "line_id": 1,
@@ -2519,6 +2750,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 7,
       "line": null,
       "line_id": null,
@@ -2555,6 +2788,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 8,
       "line": "Reception",
       "line_id": 1,
@@ -2593,6 +2828,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 6,
       "line": null,
       "line_id": null,
@@ -2629,6 +2866,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 8,
       "line": null,
       "line_id": null,
@@ -2662,6 +2901,8 @@
       "extension": "103",
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 12,
       "line": null,
       "line_id": null,
@@ -2687,6 +2928,8 @@
       "extension": "103",
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 13,
       "line": null,
       "line_id": null,
@@ -2714,6 +2957,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 5,
       "line": "Reception",
       "line_id": 1,
@@ -2739,6 +2984,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 6,
       "line": "Reception",
       "line_id": 1,
@@ -2772,6 +3019,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 5,
       "line": "Reception",
       "line_id": 1,
@@ -2808,6 +3057,8 @@
       "extension": null,
       "group": null,
       "group_id": null,
+      "hours": null,
+      "hours_id": null,
       "id": 7,
       "line": "Reception",
       "line_id": 1,
@@ -2834,6 +3085,8 @@
     "extension": null,
     "group": "Orders",
     "group_id": 1,
+    "hours": null,
+    "hours_id": null,
     "id": 7,
     "line": null,
     "line_id": null,
@@ -2865,6 +3118,8 @@
     "extension": null,
     "group": null,
     "group_id": null,
+    "hours": null,
+    "hours_id": null,
     "id": 5,
     "line": "Reception",
     "line_id": 1,
@@ -2901,6 +3156,8 @@
     "extension": null,
     "group": null,
     "group_id": null,
+    "hours": null,
+    "hours_id": null,
     "id": 6,
     "line": "Reception",
     "line_id": 1,
@@ -2937,6 +3194,8 @@
     "extension": null,
     "group": null,
     "group_id": null,
+    "hours": null,
+    "hours_id": null,
     "id": 7,
     "line": "Reception",
     "line_id": 1,
@@ -2968,6 +3227,8 @@
     "extension": null,
     "group": null,
     "group_id": null,
+    "hours": null,
+    "hours_id": null,
     "id": 2,
     "line": null,
     "line_id": null,
@@ -3092,6 +3353,46 @@
             "kind": "group",
             "name": "Orders",
             "why": "next"
+          }
+        ]
+      }
+    }
+  ],
+  "errors about hours": [
+    {
+      "error": {
+        "code": "name_exists",
+        "field": "name",
+        "message": "There already are hours with this name."
+      }
+    },
+    {
+      "error": {
+        "at": 7,
+        "code": "invalid_opening",
+        "field": "week",
+        "message": "An opening ends after it has begun, on the same day, and no two of a day overlap. Past midnight it needs two: until 24:00, and from 00:00 on the next day."
+      }
+    },
+    {
+      "error": {
+        "at": 1,
+        "code": "day_twice",
+        "field": "special",
+        "message": "The request has this day more than once."
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": "+61755501234",
+            "kind": "number",
+            "name": "+61755501234",
+            "why": "hours"
           }
         ]
       }

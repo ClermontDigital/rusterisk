@@ -3,8 +3,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { DayName, Hours, HoursPlan, OurNumber } from "../src/api.ts";
+import {
+  ApiError,
+  type AuditEntry,
+  type DayName,
+  type Hours,
+  type HoursPlan,
+  type OurNumber,
+} from "../src/api.ts";
 import { describe } from "../src/audit.ts";
+import { explain } from "../src/errors.ts";
+import { REAL } from "./answers.ts";
 import { LINE, list } from "./line.ts";
 import { open, RECEPTION, Refused, type Server, server, until, words } from "./page.ts";
 
@@ -292,26 +301,40 @@ test("without hours, the form for a number says where they are made", async () =
   await page.sees("To send calls somewhere else while you are closed, add opening hours first.");
 });
 
-test("the record says what was done with hours", () => {
-  const entry = {
-    id: 1,
-    at: "2026-01-31T09:30:00Z",
-    refused: false,
-    who: { kind: "account", name: "anna" },
-    address: null,
-    extension: null,
-    device: null,
-    account: null,
-    number: null,
-    hours: "Office",
-    hours_id: 4,
-  };
-  const said = ["add_hours", "change_hours", "remove_hours"].map((action) =>
-    words({ textContent: describe({ ...entry, action }).text } as Element),
+test("the pages read what the server really answers about hours", async () => {
+  const page = open(
+    "/hours",
+    site([], {
+      "GET hours": () => REAL["GET hours"],
+      "GET numbers": () => REAL["GET numbers, one with hours"],
+    }),
   );
+  await page.sees("07 5550 1234 goes by them.");
+  assert.ok(page.says("Open now."));
+
+  const said = [];
+  for (const { error } of REAL["errors about hours"]) {
+    const { code, message, ...details } = error;
+    const text = explain(new ApiError(code, message, 409, null, details));
+    said.push(words({ textContent: text } as Element));
+  }
   assert.deepEqual(said, [
+    "Something else has this name already. Choose a different one.",
+    "One of these times ends before it begins, or is in there twice. Enter it anew.",
+    "This day is in there already. Remove it first if it has to change.",
+    "This is still needed: calls to 07 5550 1234 go by them. Change that first, then try again.",
+  ]);
+
+  const entries = REAL["audit entries of hours"] as AuditEntry[];
+  const record = entries.map((entry) => {
+    const { text, notes } = describe(entry);
+    return words({ textContent: [text, ...notes].join(" ") } as Element);
+  });
+  assert.deepEqual(record, [
     "anna added the hours Office",
     "anna changed the hours Office",
+    "anna changed 07 5550 1234 Where they go while closed: the same way, " +
+      "now voicemail of extension 102, by the hours Office.",
     "anna removed the hours Office",
   ]);
 });
