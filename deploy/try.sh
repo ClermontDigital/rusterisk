@@ -22,6 +22,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'needs the registry for an image that is here' update-server 's/^docker image inspect.*|| //'
   broken 'a journal that is not empty' update-server '/^if test -s "\$data\/rusterisk.db-journal"; then/d'
   broken 'a journal that is not empty stops without a word about it' update-server 's/^\(if test -s "\$data\/rusterisk.db-journal"; then\) echo [^;]*;/\1/'
+  broken 'a journal that comes again has no log to look at' update-server 's/ next="\$next   If this comes again: docker compose logs server";//'
   broken 'a journal of the other kind' update-server '/db-wal/d'
   broken 'copies of last month stay' update-server 's/ "\${copies:?}"\/{before.db,after.db,after.db-journal,image,trial}$//'
   broken 'the older copies go before the check' update-server 's/^made=yes; rm -f "\${copies:?}\/next.db"/rm -f "${copies:?}"\/{before.db,after.db,after.db-journal,image,trial}; &/'
@@ -338,7 +339,7 @@ for n in $(seq 3 "$(lines update-server)"); do fresh; part "$n" update-server "$
 for f in pull 'compose stop' check-database 'compose up' 'server calls'; do
   fresh; export FAIL=$f; update && want "update when '$f' fails" went-on stopped; again; by_word; want "update when '$f' fails, then what it says" "$(state)" "$OLD"; done
 for n in 1 2 3 4 5; do fresh; export STOP_AT=$n; update && want "update, stop at sync $n" went-on stopped; again; by_word; want "update, stopped by hand at sync $n, then what it says" "$(state)" "$OLD"; done
-fresh; echo 'of old-data' > "$d/rusterisk.db-journal"; update; want 'a journal that is not empty' $? 1; has 'and it says that the server did not end cleanly' "$W/out" 'The server did not end cleanly: its database has a journal that is not empty.'; by_word; want 'and then what it says' "$(state)" "$OLD"
+fresh; echo 'of old-data' > "$d/rusterisk.db-journal"; update; want 'a journal that is not empty' $? 1; has 'and it says that the server did not end cleanly' "$W/out" 'The server did not end cleanly: its database has a journal that is not empty.'; want 'and its last line names the command, and the log if this comes again' "$(tail -1 "$W/out")" 'The old server is stopped or is being stopped, its data is as it was. Type: docker compose restart --no-deps -t 30 server   Then begin again.   If this comes again: docker compose logs server'; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; : > "$d/rusterisk.db-wal"; update; want 'a journal of the other kind' $? 1; has 'and it says that somebody has to be asked' "$W/out" 'ask before you try again'; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; echo BAD > "$d/rusterisk.db"; update; want 'a damaged database' $? 1; want 'and there is no trial' "$(state)" 'no r/s r/s [BAD ] '
 for i in r/n:latest r/n "$N;x" "r/n@sha256:12" ''; do fresh; "$BASH" "$W/update-server" "$i" > "$W/out" 2>&1; want "update to '$i'" $? 1; want 'and nothing happened' "$(state)$(cat "$W/log")" "$OLD"; want 'and the line of the stop names no command' "$(grep -c '^STOPPED at line [0-9]*\.$' "$W/out")" 1; done
