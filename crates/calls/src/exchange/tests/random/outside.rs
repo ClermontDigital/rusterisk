@@ -389,10 +389,13 @@ impl Village {
                         assert!(seen.in_sound && !seen.in_signalling);
                         (seen.in_signalling, seen.line) = (true, line);
                     }
-                    SignalOrder::End { leg, .. } => {
+                    SignalOrder::End { leg, why } => {
                         let seen = self.legs.get_mut(leg).unwrap();
                         assert!(seen.in_signalling, "{leg:?} has ended before");
                         seen.in_signalling = false;
+                        if *why == Cause::MadeRoom {
+                            self.sip.has_to_make_room(*leg);
+                        }
                     }
                     SignalOrder::Check { lane, .. } => self.sip.is_checked(*lane),
                     order => {
