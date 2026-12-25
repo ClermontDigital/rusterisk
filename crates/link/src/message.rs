@@ -302,10 +302,12 @@ pub struct EngineStatus {
 pub struct PhoneStatus {
     pub device: DeviceId,
     pub address: IpAddr,
-    /// For desk phones only: the other address, once the phone has gone back twice within
-    /// `limits::SECOND_PLACE_WITHIN` to one that it had left, until `limits::SECOND_PLACE_TOLD_FOR`
-    /// has passed without that or the phone has a new password. A call that it signs counts like a
-    /// sign-in. An engine that does not count this says nothing.
+    /// For desk phones only: the other address, once the phone has come back twice within
+    /// `limits::SECOND_PLACE_WITHIN` to one that it had left, with the `Call-ID` that it had there
+    /// and with another one in between at the other address. It stays until
+    /// `limits::SECOND_PLACE_TOLD_FOR` has passed without that or the phone has a new password. A
+    /// call from an address where it has not signed in counts like a sign-in with another
+    /// `Call-ID`. An engine that does not count this says nothing.
     ///
     /// At most `limits::SECOND_PLACES_TOLD` phones have one, and the others have no word about it,
     /// or the longest status would not fit into a message.

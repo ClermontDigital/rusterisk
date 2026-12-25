@@ -14,7 +14,8 @@ use types::{
 
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
-    leg::{Leg, Office, Place},
+    complaints::Complaints,
+    leg::{End, Leg, Office, Place},
     plan::{OrdinaryPlan, emergency, office, owner, plan},
     record::{Attempt, Crowd, Record},
     round::Party,
@@ -87,6 +88,14 @@ impl Known {
     }
 }
 
+/// One phone can cause each of these again and again, and the log has to have room for the rest.
+#[derive(Default)]
+struct Faults {
+    no_answer: Complaints,
+    call_ends: Complaints,
+    record_begins_anew: Complaints,
+}
+
 /// Every call is in `calls`, except while it takes a step. Then it is taken out with its timer, and
 /// put back when the step is finished. A step that breaks ends its call and no other.
 pub struct Exchange {
@@ -109,6 +118,7 @@ pub struct Exchange {
     crowd: Crowd,
     has_stopped: bool,
     caught: u64,
+    faults: Faults,
     /// Numbers are not used again.
     last_call: u64,
     last_leg: u64,
@@ -141,6 +151,7 @@ impl Exchange {
             crowd: Crowd::default(),
             has_stopped: false,
             caught: 0,
+            faults: Faults::default(),
             last_call: 0,
             last_leg: 0,
             #[cfg(any(test, feature = "faults"))]
@@ -408,7 +419,7 @@ impl Exchange {
             self.breaks_an_office = true;
         }
         let mut from = party(&arrival, None);
-        let plan = self.ask(arrival.record, "where it goes", |site| {
+        let plan = self.ask(now, arrival.record, "where it goes", |site| {
             from = party(&arrival, Some(site));
             plan(site, ordinary)
         });
@@ -424,6 +435,7 @@ impl Exchange {
     /// the answer.
     fn ask<T>(
         &mut self,
+        now: Duration,
         record: RecordId,
         what: &str,
         question: impl FnOnce(&Site) -> T,
@@ -439,7 +451,14 @@ impl Exchange {
         let answer = catch_unwind(AssertUnwindSafe(ask)).ok();
         if answer.is_none() {
             self.caught += 1;
-            tracing::error!(%record, what, "a fault: the site gives no answer about a call");
+            if let Some(left_out) = self.faults.no_answer.add(now) {
+                tracing::error!(
+                    %record,
+                    what,
+                    left_out,
+                    "a fault: the site gives no answer about a call"
+                );
+            }
         }
         answer
     }
@@ -468,7 +487,7 @@ impl Exchange {
         #[cfg(any(test, feature = "faults"))]
         let breaks = std::mem::take(&mut self.breaks_an_office);
         // If this breaks, nobody knows the office, and the call goes on all the same.
-        let office = self.ask(attempt.record, "from which office", |site| {
+        let office = self.ask(now, attempt.record, "from which office", |site| {
             #[cfg(any(test, feature = "faults"))]
             assert!(!breaks, "the fault that someone has dialled");
             office(site, &attempt.by, attempt.address)
@@ -520,10 +539,13 @@ impl Exchange {
             };
             let rest = catch_unwind(AssertUnwindSafe(rest));
             let what_waited_is_lost = rest.is_err();
-            tracing::error!(
-                what_waited_is_lost,
-                "a fault: the record of calls for help begins anew"
-            );
+            if let Some(left_out) = self.faults.record_begins_anew.add(now) {
+                tracing::error!(
+                    what_waited_is_lost,
+                    left_out,
+                    "a fault: the record of calls for help begins anew"
+                );
+            }
             rest.unwrap_or_default()
         });
         write_down(entries, out);
@@ -541,7 +563,7 @@ impl Exchange {
     ) {
         let leg = arrival.leg;
         out.push(Output::Signal(SignalOrder::End { leg, why }));
-        let record = Record::new(self.new_call(), arrival.record, arrival.from, now);
+        let record = Record::new(self.new_call(), arrival.record, now);
         for entry in [record.began(from, arrival.dialled), record.ended(now, why)] {
             out.push(Output::Journal(Store::Calls, entry));
         }
@@ -563,14 +585,14 @@ impl Exchange {
             sdp,
             ..
         } = arrival;
-        let record = Record::new(self.new_call(), record, arrival.from, now);
-        out.push(Output::Journal(Store::Calls, record.began(from, dialled)));
-        let sound = (plan.kind, address);
-        let call = Call::new(record, Leg::of_caller(leg), plan);
+        let record = Record::new(self.new_call(), record, now);
+        let began = record.began(from.clone(), dialled);
+        out.push(Output::Journal(Store::Calls, began));
+        let caller = End::of_device(from, plan.kind, address);
+        let caller = Party::new(Leg::of_caller(leg), caller, 0);
+        let call = Call::new(record, caller, plan);
         self.know(&call);
-        self.step(now, call, out, |call, office| {
-            call.begin(sound, sdp, office)
-        });
+        self.step(now, call, out, |call, office| call.begin(sdp, office));
     }
 
     fn new_call(&mut self) -> u64 {
@@ -723,7 +745,9 @@ impl Exchange {
         let mut legs = self.legs.values().filter(|known| known.call == n);
         let is_emergency = |leg: &Leg| leg.id.lane == Lane::Emergency && leg.in_signalling;
         if !was_joined || !legs.all(|known| is_emergency(&known.leg)) {
-            tracing::error!(call = n, "a fault: the call ends");
+            if let Some(left_out) = self.faults.call_ends.add(now) {
+                tracing::error!(call = n, left_out, "a fault: the call ends");
+            }
             return self.end(now, &record, Cause::Broken, out);
         }
         tracing::error!(
