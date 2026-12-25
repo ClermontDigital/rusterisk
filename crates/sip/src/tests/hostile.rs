@@ -289,7 +289,7 @@ impl Office {
                 // It must not say anything about its own end.
                 assert!(self.world.events.is_empty());
             }
-            (13, _) => self.a_line_is_called(which % 2 == 0),
+            (13, _) => self.a_line_is_called(which.is_multiple_of(2)),
             (14, _) => self.the_site_changes(),
             (_, _) => self.wait([0.1, 0.5, 5.0, 33.0][which % 4]),
         }
