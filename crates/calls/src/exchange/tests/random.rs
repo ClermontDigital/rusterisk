@@ -461,6 +461,7 @@ impl Town {
                     record: record_of(theirs(self.last_leg)),
                     from: anyone(who),
                     address: place("101", 1).address,
+                    is_at_home: true,
                     dialled: Dialled::parse(number).unwrap(),
                     count,
                 };

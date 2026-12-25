@@ -546,6 +546,7 @@ mod tests {
             record: RecordId::generate(&mut types::Repeatable::new(leg.n)),
             from: Caller::Stranger,
             address: [192, 168, 1, 7].into(),
+            is_at_home: false,
             dialled: Dialled::parse(number).unwrap(),
             unknown: None,
             shown: None,

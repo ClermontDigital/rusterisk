@@ -4,6 +4,7 @@
 mod asking;
 mod calls;
 mod help;
+mod home;
 mod hostile;
 mod log;
 mod odd;
