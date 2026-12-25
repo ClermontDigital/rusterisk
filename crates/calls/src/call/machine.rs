@@ -153,7 +153,7 @@ impl Call {
     fn reaches(&mut self, office: &mut Office) -> Outcome {
         // Signalling gives up much sooner if the answer never gets there.
         self.is_at(Stage::Reaches, ROUND_TIME, office);
-        if self.is_reached {
+        if self.hears_us {
             self.greets(office);
         }
         self.agree(office)
