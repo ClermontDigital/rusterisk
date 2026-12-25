@@ -39,27 +39,36 @@ pub async fn read(
             let is_local = local.iter().any(|net| net.contains(from.ip()));
             if is_local && length <= SIP_BYTES_UDP {
                 let packet = bytes.get(..length).unwrap_or_default();
-                keep(&mut calls, (from, packet.into()));
+                keep(&mut calls, from, packet);
             }
         }
     }
     calls
 }
 
-/// `None`: it does not wait. Phones may send blank lines in front.
-fn kind(packet: &[u8]) -> Option<&'static [u8]> {
-    let packet = packet.trim_ascii_start();
-    KEPT.into_iter().find(|kind| packet.starts_with(kind))
+/// `None`: it does not wait.
+fn kind(message: &[u8]) -> Option<&'static [u8]> {
+    KEPT.into_iter().find(|kind| message.starts_with(kind))
+}
+
+/// Phones may send blank lines in front.
+fn without_blank_lines(mut packet: &[u8]) -> &[u8] {
+    while let [b'\r' | b'\n', rest @ ..] = packet {
+        packet = rest;
+    }
+    packet
 }
 
 /// A phone repeats a message as it was, so the same one is there once.
-fn keep(calls: &mut Vec<Early>, new: Early) {
-    let Some(its_kind) = kind(&new.1) else {
+fn keep(calls: &mut Vec<Early>, from: SocketAddr, packet: &[u8]) {
+    let message = without_blank_lines(packet);
+    let Some(its_kind) = kind(message) else {
         return;
     };
     let same = || calls.iter().filter(|(_, old)| kind(old) == Some(its_kind));
-    let of_one = same().filter(|(from, _)| from.ip() == new.0.ip());
+    let of_one = same().filter(|(other, _)| other.ip() == from.ip());
     let has_room = same().count() < MOST && of_one.count() < MOST_OF_ONE;
+    let new = (from, message.into());
     if has_room && !calls.contains(&new) {
         calls.push(new);
     }
@@ -123,33 +132,42 @@ mod tests {
     fn a_call_waits_and_so_does_its_end() {
         let from = SocketAddr::from(([192, 168, 1, 5], 5060));
         let mut calls = Vec::new();
-        let kept = ["\r\n\r\nINVITE sip:1", "CANCEL sip:1", "INVITE sip:2"];
-        let others = ["", "\r\n\r\n", "\r\nREGISTER sip:a", "BYE sip:1", "INVITE"];
-        for packet in kept.iter().chain(&others).chain(&kept) {
-            keep(&mut calls, (from, packet.as_bytes().into()));
+        let kept = ["INVITE sip:1", "CANCEL sip:1", "INVITE sip:2"];
+        // Blank lines in front do not count, and make no other call of it.
+        let again = ["\n\nINVITE sip:1", "\nCANCEL sip:3", "\r\nINVITE sip:4"];
+        let others = ["", "\r\n", "\nBYE sip:1", " INVITE sip:5", "INVITE"];
+        for packet in kept.iter().chain(&again).chain(&others).chain(&kept) {
+            keep(&mut calls, from, packet.as_bytes());
         }
-        assert_eq!(calls, kept.map(|packet| (from, packet.as_bytes().into())));
+        let more = ["CANCEL sip:3", "INVITE sip:4"];
+        let expected = kept.into_iter().chain(more);
+        let expected: Vec<Early> = expected.map(|it| (from, it.as_bytes().into())).collect();
+        assert_eq!(calls, expected);
     }
 
     #[test]
     fn nobody_takes_the_room_of_all_others() {
-        let mut calls = Vec::new();
-        let call = |of: u8, n: u16| {
-            let from = SocketAddr::from(([192, 168, 1, of], 5060 + n));
-            (from, format!("INVITE sip:{n}").into_bytes().into())
-        };
-        for of in 0..30 {
-            for n in 0..20 {
-                keep(&mut calls, call(of, n));
+        // Neither do ends take the room of calls, nor calls the room of ends.
+        for [many, other] in [["INVITE", "CANCEL"], ["CANCEL", "INVITE"]] {
+            let message = |of: u8, n: u16| -> Early {
+                let from = SocketAddr::from(([192, 168, 1, of], 5060 + n));
+                (from, format!("{many} sip:{n}").into_bytes().into())
+            };
+            let mut kept = Vec::new();
+            for of in 0..30 {
+                for n in 0..20 {
+                    let (from, packet) = message(of, n);
+                    keep(&mut kept, from, &packet);
+                }
             }
+            let first = (0..30).flat_map(|of| (0..8).map(move |n| (of, n)));
+            let mut first: Vec<_> = first.map(|(of, n)| message(of, n)).take(100).collect();
+            assert_eq!(kept, first);
+            let (from, _) = message(0, 0);
+            let packet = format!("{other} sip:0").into_bytes();
+            keep(&mut kept, from, &packet);
+            first.push((from, packet.into()));
+            assert_eq!(kept, first);
         }
-        let first = (0..30).flat_map(|of| (0..8).map(move |n| (of, n)));
-        let mut first: Vec<_> = first.map(|(of, n)| call(of, n)).take(100).collect();
-        assert_eq!(calls, first);
-        // However many calls there are, the end of one of them has room.
-        let end = (call(0, 0).0, b"CANCEL sip:0".as_slice().into());
-        first.push(end);
-        keep(&mut calls, first[100].clone());
-        assert_eq!(calls, first);
     }
 }
