@@ -2,8 +2,8 @@
 # NOT FOR USE YET: this has never run with the real server and the real engine.
 # ./update-server NAME@sha256:...   As root. Replaces the server and nothing else.
 set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; new=${1:-}
-lock() { if ! { exec 9< . && flock -n 9; }; then echo 'Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says.'; exit 1; fi; }
-lock          # one of the three at a time, by a lock on this folder. It ends with this script and with the docker command that it has started. So after a KILL of the script alone it lasts until that command is over: 3 minutes at most for up
+lock() { if ! { exec 9< . && flock -n 9; }; then echo 'Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine, or a docker command that one of them has started. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says. If that window is gone, its docker command is over within 3 minutes as a rule: then type this again.'; exit 1; fi; }
+lock          # one of the three at a time, by a lock on this folder. It ends with this script and with the docker command that it has started. So after a KILL of the script alone it lasts until that command is over: 3 minutes for up. docker pull and the check of the database have no end of their own
 unset ENGINE_IMAGE PHONES_IMAGE WEB_IMAGE SERVER_IMAGE CERTIFICATES_IMAGE     # they would beat .env
 top=/var/lib/rusterisk; data=$top/server; copies=$top/copies; trial=$top/trial/trial
 next='Nothing was changed. An image is a name with its digest: NAME@sha256:...'

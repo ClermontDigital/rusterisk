@@ -2,8 +2,8 @@
 # NOT FOR USE YET: this has never run with the real server and the real engine.
 # ./replace engine|phones|web|certificates NAME@sha256:...   As root. Going back is the same with the old image.
 set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; service=${1:-}; new=${2:-}
-lock() { if ! { exec 9< . && flock -n 9; }; then echo 'Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says.'; exit 1; fi; }
-lock          # one of the three at a time, by a lock on this folder. It ends with this script and with the docker command that it has started. So after a KILL of the script alone it lasts until that command is over: 60 s at most for up
+lock() { if ! { exec 9< . && flock -n 9; }; then echo 'Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine, or a docker command that one of them has started. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says. If that window is gone, its docker command is over within 3 minutes as a rule: then type this again.'; exit 1; fi; }
+lock          # one of the three at a time, by a lock on this folder. It ends with this script and with the docker command that it has started. So after a KILL of the script alone it lasts until that command is over: for up, 60 s and the time that the old one takes to end. docker pull has no end of its own
 next='Nothing was changed. Type: ./replace engine|phones|web|certificates NAME@sha256:...   For the server there is ./update-server'
 trap 'case $BASH_COMMAND in false) echo "STOPPED at line $LINENO." ;; *) echo "STOPPED at line $LINENO: $BASH_COMMAND" ;; esac; echo "$next"' ERR
 trap 'echo "STOPPED by hand. $next"; exit 1' INT TERM HUP

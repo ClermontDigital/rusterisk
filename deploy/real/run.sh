@@ -367,7 +367,7 @@ beside() {
   wait "$pid"
   first=$?
 }
-wait_for='Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says.'
+wait_for='Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine, or a docker command that one of them has started. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says. If that window is gone, its docker command is over within 3 minutes as a rule: then type this again.'
 # SIGNAL WHEN COMMAND...: runs the command in a session of its own, as a terminal gives it, and
 # sends the signal to all of it once WHEN is so, as Ctrl-C and a lost connection do. It leaves
 # behind whether WHEN came, how the command ended, and after how many tenths of a second.
