@@ -6,6 +6,7 @@ mod calls;
 mod help;
 mod home;
 mod hostile;
+mod lines;
 mod log;
 mod no_list;
 mod odd;
@@ -45,9 +46,13 @@ const BEN_AT: &str = "192.168.1.12:5060";
 const OFFER: &str = "v=0\r\no=anna 1 1 IN IP4 192.168.1.11\r\n";
 const ANSWER: &str = "v=0\r\no=ben 1 1 IN IP4 192.168.1.12\r\n";
 
+/// Such as `192.168.1.11:5060`, or `1/203.0.113.10:5060` for the other end of the first line.
 fn path(address: &str) -> Path {
-    let remote = address.parse().unwrap();
-    Path::Udp { socket: 0, remote }
+    let (socket, remote) = address.split_once('/').unwrap_or(("0", address));
+    Path::Udp {
+        socket: socket.parse().unwrap(),
+        remote: remote.parse().unwrap(),
+    }
 }
 
 fn sdp(text: &str) -> Sdp {
