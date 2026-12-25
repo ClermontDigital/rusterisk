@@ -929,6 +929,11 @@ async fn the_record_says_who_changed_what() {
         "?limit=x",
         "?before=x",
         "?limit=-1",
+        // Otherwise somebody would take everything for what they have asked for.
+        "?only=calls",
+        "?only=Emergencies",
+        "?only=",
+        "?only=emergencies&only=emergencies",
     ] {
         let refused = page(&mut alice, bad).await;
         assert_eq!(
