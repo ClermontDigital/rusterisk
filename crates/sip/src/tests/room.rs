@@ -7,6 +7,7 @@ use types::{GivenName, OfferId, Rejection, Side, TrunkId, WayIn, limits};
 use super::*;
 use crate::{
     leg::{Leg, Party},
+    lines::Reach,
     message::{Parsed, parse},
     whose::Whose,
 };
@@ -31,6 +32,7 @@ fn is_calling(world: &mut World, n: usize, whose: Option<Whose>) {
         tag: n.to_string().into(),
         peer: types::Caller::Stranger(WayIn::LocalNetwork),
         path: path(at),
+        reach: Reach::Inside,
     };
     let mut leg = Leg::received(world.now, party, &request, "sip:a@b");
     leg.whose = whose;
