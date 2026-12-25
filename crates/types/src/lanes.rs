@@ -240,6 +240,7 @@ mod tests {
                     name: None,
                 },
                 call: None,
+                may_be_help: true,
                 sdp: sdp.clone(),
             },
             SignalOrder::Progress { leg, early: None },

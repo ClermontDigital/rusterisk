@@ -441,6 +441,7 @@ impl Sip {
                 to,
                 shown,
                 call,
+                may_be_help: _,
                 sdp,
             } => match to {
                 _ if self.legs.has(leg) => {
