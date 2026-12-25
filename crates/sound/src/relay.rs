@@ -216,7 +216,8 @@ impl Sound {
                 ?leg,
                 %address,
                 is_used,
-                "a line wants its sound at an address that is not in its networks"
+                "a line wants its sound at an address that is not in its networks, or that no line \
+                 can have"
             );
         }
     }
