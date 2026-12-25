@@ -376,6 +376,7 @@ write, in the order of the file:
 | `ENGINE_IMAGE`, `PHONES_IMAGE`, `WEB_IMAGE`, `SERVER_IMAGE` | For each a name with its digest, `NAME@sha256:...`, without a tag and without a port, or the scripts refuse it later. **Planned:** you read them on the page of the release job, and never take one from a mail. After the first start only the scripts change these lines |
 | `RUSTERISK_PLACE` | `cloud` |
 | `RUSTERISK_LOCAL_NETS` | Nothing. Only if desk phones reach this machine through a VPN that ends on it: the network of that VPN, such as `10.8.0.0/24`, and what [part 13](#13-to-look-things-up) says about it. Never a network inside `198.18.0.0/15` |
+| `RUSTERISK_EXTERNAL_ADDRESS` | Nothing. **Planned:** once a release has lines, the address of 3.2, which the console shows as `Static` |
 | `RUSTERISK_NAME` | The name of the pages: `pbx.example.com` |
 | `RUSTERISK_URL` | `https://pbx.example.com` |
 | `RUSTERISK_WS_URL` | `wss://pbx.example.com/ws` |
@@ -583,8 +584,11 @@ anew once, in the same way.
 4. **Rusterisk itself.** **Planned:** the page of this repository sends you a mail about each
    release, and its notes say what it repairs. One that repairs security is installed within a
    week, as 8.2 and 8.3 say. If its notes name a file of `deploy/`, take that commit as in 4.4,
-   install that one file as in 4.6, 4.7 or 5.1, never `.env`, and make anew the service that the
-   notes name. Until there are releases, nothing tells you of a repair.
+   install that one file as in 4.5 to 4.8 or 5.1, never `.env`, and make anew the service that the
+   notes name. `daemon.json` changes only while no container runs, as 4.5 says. An engine that
+   runs asks for the buffer only at its start: after 4.8 on a machine in use, it is made anew with
+   the command of the row "Docker was stopped" in part 9, when nobody is on a call and not within
+   an hour after a call to 000. Until there are releases, nothing tells you of a repair.
 5. **Who can get in.** The list of 3.5, and the rules of 3.3. In an office, that is
    `~/.ssh/authorized_keys` of each user of the machine, and what the router forwards. **Look:**
    both are as you left them, and nobody is on the list who has left.
@@ -698,7 +702,7 @@ The same guide, with these differences:
 | 3.3 | There is no firewall of Google, and today the router forwards nothing to the machine. **Planned:** it forwards TCP 443 and UDP 3478, and only TCP 443, for the certificates, if no app is used outside the office, or none at all then if the certificates are your own. For desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. The router forwards nothing else to it, and above all never UDP 5060 and never TCP 22: desk phones do not come over the internet on 5060. If the office has IPv6, the router lets nothing in to this machine that way. A router or firewall of the office must never drop anything on 5061 without a word: it refuses, so that a phone knows at once that its connection is dead. **Look:** the page of the router lists the ports of this row and no other |
 | 3.5 | The step about SSH counts here as well, and more: a new Debian lets people in with a password. The `gcloud` command and the fourth look are only for Google |
 | 4.7 | A machine without an ID in its firmware shows `none`, and so does one whose ID is nothing but `0` and `F`, which is printed on more than one machine of its kind. Then nothing notices data that has come from another machine, and after a restore a person runs `restored` by hand: [part 10](#10-data-that-comes-back) |
-| 5.2 | `RUSTERISK_PLACE` is `office`. `RUSTERISK_LOCAL_NETS` names the networks that desk phones are on, such as `192.168.20.0/24`. If it stays empty, every private network counts as one. A phone in a network that is not named gets no answer. |
+| 5.2 | `RUSTERISK_PLACE` is `office`. `RUSTERISK_LOCAL_NETS` names the networks that desk phones are on, such as `192.168.20.0/24`. If it stays empty, every private network counts as one. A phone in a network that is not named gets no answer. **Planned:** once a release has lines, `RUSTERISK_EXTERNAL_ADDRESS` is the public address of the office |
 
 ## 12. Never
 
@@ -747,7 +751,7 @@ Nothing in this part is done today. **Planned:** marks where the parts above com
 | Not built yet | Named in |
 |---|---|
 | A release job that publishes the images, and whose page names their digests and their commit | 4.4, 5.2, 6, 8.1, 8.5 |
-| Lines to a provider, calls in apps and browsers, voicemail | 2, 9 |
+| Lines to a provider, calls in apps and browsers, voicemail | 2, 5.2, 9, 11 |
 | The lines for 443 and 5061 in the compose file. Until then nothing answers on these two | 3.3, 7, 11 |
 | The front for desk phones on 5061, with its name | 3.3, 5.2, 6, 8.4, 9, 11 |
 | Certificates, from a program of ours or by hand | 3.4, 6, 9 |
