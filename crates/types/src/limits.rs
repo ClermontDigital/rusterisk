@@ -349,8 +349,11 @@ pub const LINE_WAITS_WHILE_SILENT: [Duration; 5] = seconds([5, 10, 20, 40, 60]);
 pub const LINE_WAITS_AFTER_A_NO: [Duration; 5] = seconds([60, 120, 240, 480, 600]);
 /// Of what a provider asks for that has no time for us.
 pub const LINE_WAITS_AT_MOST: Duration = Duration::from_secs(10 * 60);
-/// On the port of a line, to whatever belongs to no call there.
+/// On the port of a line, to whatever belongs to no call there and begins none.
 pub const LINE_REPLIES_PER_SECOND: usize = 100;
+/// How many calls can begin within a second on one line. An office does not have so many, and a
+/// provider sends a call again that gets no reply.
+pub const LINE_CALLS_PER_SECOND: usize = 10;
 /// The longest ordinary call to the outside in a build for trials, which can call one number.
 pub const TRIAL_CALL: Duration = Duration::from_secs(10 * 60);
 /// Of a number that is sent to a trunk. A `+` in front is not counted.

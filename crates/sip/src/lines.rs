@@ -2,15 +2,14 @@
 //! written. `docs/ARCHITECTURE.md` has the table, see "How a line talks to its provider".
 
 mod address;
-#[cfg_attr(not(test), expect(dead_code, reason = "no call comes in yet"))]
-pub mod calls_in;
+mod calls_in;
 mod sign_in;
 pub mod signature;
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use link::{NumberFormat, ShownIn, Trunk};
-use tracing::info;
+use tracing::{info, warn};
 use types::{FullNumber, Lane, Shown, ToSend, limits};
 
 pub use self::{
@@ -88,24 +87,40 @@ pub fn tell_who_waits(lines: &[Trunk], places: &Places) {
 #[derive(Debug, Default)]
 pub struct BesideCalls(BTreeMap<u16, Port>);
 
+/// What one of them wants. Calls have a pace of their own, so nothing else can keep them out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    Call,
+    SignIn,
+    Other,
+}
+
 #[derive(Debug)]
 struct Port {
+    calls: Pace,
     replies: Pace,
+    calls_without_reply: Complaints,
     without_reply: Complaints,
 }
 
 impl Default for Port {
     fn default() -> Self {
+        let complaints = || Complaints::every(limits::EMERGENCY_LOG_EVERY);
         Self {
+            calls: Pace::default(),
             replies: Pace::default(),
-            without_reply: Complaints::every(limits::EMERGENCY_LOG_EVERY),
+            calls_without_reply: complaints(),
+            without_reply: complaints(),
         }
     }
 }
 
 impl BesideCalls {
     /// Whether one more gets a reply. No provider signs in with us, so a `REGISTER` never does.
-    pub fn may_reply(&mut self, now: Duration, path: Path, is_register: bool) -> bool {
+    ///
+    /// Nobody hears "busy" only because many call at once: a provider sends a call again that gets
+    /// no reply, and then it has its turn.
+    pub fn may_reply(&mut self, now: Duration, path: Path, what: Beside) -> bool {
         let Path::Udp { socket, .. } = path else {
             return true;
         };
@@ -113,10 +128,24 @@ impl BesideCalls {
             return true;
         };
         let own = self.0.entry(port).or_default();
-        if !is_register && own.replies.take(now, limits::LINE_REPLIES_PER_SECOND) {
+        let may = match what {
+            Beside::Call => own.calls.take(now, limits::LINE_CALLS_PER_SECOND),
+            Beside::SignIn => false,
+            Beside::Other => own.replies.take(now, limits::LINE_REPLIES_PER_SECOND),
+        };
+        if may {
             return true;
         }
-        if let Some(unsaid) = own.without_reply.add(now) {
+        if what == Beside::Call {
+            if let Some(unsaid) = own.calls_without_reply.add(now) {
+                warn!(
+                    unsaid,
+                    port,
+                    "a new call on a phone line gets no reply yet: there are too many within a \
+                     second"
+                );
+            }
+        } else if let Some(unsaid) = own.without_reply.add(now) {
             info!(
                 unsaid,
                 port,

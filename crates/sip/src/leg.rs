@@ -309,6 +309,27 @@ impl Leg {
         }
     }
 
+    /// Who reads our refusals.
+    fn whom(&self) -> Whom {
+        Whom::new(self.id.lane, &self.peer)
+    }
+
+    /// The code for a request that comes too early or too late in this call.
+    pub fn not_now(&self) -> u16 {
+        match self.whom() {
+            Whom::Provider => 491,
+            Whom::Phone | Whom::ForHelp => 500,
+        }
+    }
+
+    /// Whether the other end has begun it with this request, by whichever way that came (RFC 3261,
+    /// 8.2.2.2).
+    pub fn has_begun_with(&self, request: &Request) -> bool {
+        matches!(&self.invite, Invite::Received(invite) if invite.cseq == request.cseq)
+            && self.dialog.call_id == request.call_id
+            && self.dialog.their_tag == request.from_tag
+    }
+
     pub fn is_open(&self) -> bool {
         !matches!(self.state, State::Ended { .. })
     }
@@ -475,7 +496,7 @@ impl Leg {
         self.close(None, cx);
         match before {
             State::Ringing => match &self.invite {
-                Invite::Received(_) => self.say_no(code_for(why, self.id.lane), cx),
+                Invite::Received(_) => self.say_no(code_for(why, self.whom()), cx),
                 Invite::Sent(_) => self.take_back(why, cx),
             },
             State::Talking => self.end_talk(cx),
@@ -1157,18 +1178,55 @@ fn shows(draft: Draft, shown: Option<&Shown>, us: SocketAddr) -> Draft {
         .header("Remote-Party-ID", format_args!("{who};{more}"))
 }
 
-/// What a caller is told whom nobody has answered. Whoever calls for help always gets 503, and can
-/// try another way then. Other codes say that it is no use, or when to try again, and a phone may
-/// hold back the next call for help until then.
-pub fn code_for(why: Cause, lane: Lane) -> u16 {
-    if lane == Lane::Emergency {
+/// Who reads a refusal of ours, because each of them does something else with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whom {
+    Phone,
+    /// A phone that calls for help.
+    ForHelp,
+    /// Whoever sends us calls on a line.
+    Provider,
+}
+
+impl Whom {
+    pub fn new(lane: Lane, peer: &Caller) -> Self {
+        match (peer, lane) {
+            (Caller::Trunk(_), _) => Self::Provider,
+            (_, Lane::Emergency) => Self::ForHelp,
+            (_, Lane::Ordinary) => Self::Phone,
+        }
+    }
+}
+
+/// What a caller is told whom nobody has answered.
+///
+/// Whoever calls for help always gets 503, and can try another way then. Other codes say that it is
+/// no use, or when to try again, and a phone may hold back the next call for help until then.
+///
+/// A provider never gets a code from 500 on. It may take that for a line that does not work, and
+/// send no call for a while. What is our own fault is for whoever calls like an office in which
+/// everybody talks.
+pub fn code_for(why: Cause, whom: Whom) -> u16 {
+    if whom == Whom::ForHelp {
         return 503;
     }
+    let is_provider = whom == Whom::Provider;
     match why {
         Cause::NotFound => 404,
         Cause::Busy => 486,
-        Cause::NotAllowed | Cause::DeviceRemoved => 403,
         Cause::NoCodec => 488,
+        Cause::NotAllowed | Cause::DeviceRemoved if is_provider => 480,
+        Cause::NotAllowed | Cause::DeviceRemoved => 403,
+        Cause::Full
+        | Cause::DeviceFull
+        | Cause::NoTrunk
+        | Cause::LimitReached
+        | Cause::MadeRoom
+        | Cause::Broken
+            if is_provider =>
+        {
+            486
+        }
         Cause::Full
         | Cause::DeviceFull
         | Cause::NoTrunk

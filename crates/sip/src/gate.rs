@@ -154,14 +154,20 @@ impl Gate {
         door.is_open_to(socket, remote.ip()) || (door.lets_in(socket, remote.ip()) && is_there())
     }
 
+    /// The line of the site on which somebody there can call us.
+    pub fn line_at(&self, path: Path) -> Option<TrunkId> {
+        let Path::Udp { socket, remote } = path else {
+            return None;
+        };
+        let mut doors = self.doors.iter();
+        let door = doors.find(|door| door.is_open_to(socket, remote.ip()))?;
+        Some(door.line)
+    }
+
     /// Whether no line of the site is open to anybody there, so that only what belongs to a call
     /// counts.
     pub fn is_only_for_calls(&self, path: Path) -> bool {
-        let Path::Udp { socket, remote } = path else {
-            return false;
-        };
-        let is_open = |door: &Arc<Door>| door.is_open_to(socket, remote.ip());
-        path.is_of_a_line() && !self.doors.iter().any(is_open)
+        path.is_of_a_line() && self.line_at(path).is_none()
     }
 
     /// Whether a desk phone can be there.
