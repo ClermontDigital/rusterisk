@@ -111,13 +111,6 @@ impl Bench {
         ends(&self.wait(0))
     }
 
-    /// Whoever this is hears so much of it and hangs up.
-    fn listen(&mut self, n: u64, one: &One, time: Duration) {
-        assert_eq!(self.dial(n, one), []);
-        assert_eq!(self.pass(time), []);
-        self.gone(urgent(n), Gone::HungUp);
-    }
-
     /// The engine has neither a list from the server nor one on the disk.
     fn without_a_list() -> Self {
         let mut bench = Self::empty();
