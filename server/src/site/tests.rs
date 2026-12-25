@@ -961,9 +961,16 @@ fn a_number_that_nobody_can_see_is_left_out_alone() {
     nowhere.lines[0].provider.shown_in = ShownIn::Nowhere;
     let mut no_line = both();
     no_line.numbers[2].line = TrunkId(9);
-    for office in [gone, nowhere, no_line] {
+    let row = "shown by extension 101";
+    // A number without a line is left out as well, in two steps.
+    let number = "number +61755501235";
+    for (office, expected) in [
+        (gone, vec![row]),
+        (nowhere, vec![row]),
+        (no_line, vec![number, number, row]),
+    ] {
         let described = describe(database(), office, &facts());
-        assert_eq!(rows(&described.left_out), ["shown by extension 101"]);
+        assert_eq!(rows(&described.left_out), expected);
         assert_eq!(described.unusable, []);
         assert_eq!(shown(&described), [None, Some(OTHER.into())]);
     }

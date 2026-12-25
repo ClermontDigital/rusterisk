@@ -411,11 +411,14 @@ async fn an_extension_calls_outside_as_somebody_has_said() {
     let done = confirmed(&test, &mut alice, "PUT", path, &shows).await;
     assert_eq!((done.status, done.json()), (200, changed()));
     assert_eq!(now(&mut alice).await, [shows, as_everybody.clone()]);
-    let shown_by: Vec<_> = list(&test, &mut alice).await.as_array().unwrap()[..2]
-        .iter()
-        .map(|it| it["shown_by"].clone())
-        .collect();
-    assert_eq!(shown_by, [json!([]), json!(["101"])]);
+    for number in list(&test, &mut alice).await.as_array().unwrap() {
+        let expected = if number["number"] == repairs {
+            json!(["101"])
+        } else {
+            json!([])
+        };
+        assert_eq!(number["shown_by"], expected, "{number}");
+    }
 
     let body = json!({"numbers": [repairs]});
     let refused = alice.call(&test, "DELETE", NUMBERS, body).await;

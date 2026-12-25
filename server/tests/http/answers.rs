@@ -535,7 +535,19 @@ async fn about_numbers() -> Answers {
     )
     .await;
     calls_outside.push(newest_entry(&test, &mut anna).await);
+    // A new one, which can call outside as long as everybody, and a phone for it.
+    let new = json!({"number": "103", "name": "Kitchen", "minutes_a_day": null});
+    let kitchen = confirmed(&test, &mut anna, "POST", "/api/v1/extensions", new).await;
+    let mut newcomers = vec![newest_entry(&test, &mut anna).await];
+    let devices = "/api/v1/extensions/103/devices";
+    confirmed(&test, &mut anna, "POST", devices, json!({})).await;
+    newcomers.push(newest_entry(&test, &mut anna).await);
     vec![
+        ("POST extensions, one that calls outside", kitchen),
+        (
+            "audit entries of phones that call outside",
+            newcomers.into(),
+        ),
         ("PUT extensions/101/outside", put),
         ("GET numbers, one is shown", shown_by),
         ("GET extensions, one shows a number", extensions),

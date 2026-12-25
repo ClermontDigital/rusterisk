@@ -216,11 +216,13 @@
           "username": "d3"
         }
       ],
+      "minutes_a_day": null,
       "name": "Reception",
       "nearly_full": false,
       "next": null,
       "number": "101",
-      "seconds": 30
+      "seconds": 30,
+      "shows": null
     }
   ],
   "GET extensions, one goes to a group": [
@@ -234,6 +236,7 @@
           "username": "d4"
         }
       ],
+      "minutes_a_day": null,
       "name": "Reception",
       "nearly_full": false,
       "next": {
@@ -241,7 +244,8 @@
         "kind": "group"
       },
       "number": "101",
-      "seconds": 25
+      "seconds": 25,
+      "shows": null
     },
     {
       "devices": [
@@ -253,11 +257,51 @@
           "username": "d5"
         }
       ],
+      "minutes_a_day": null,
       "name": "Reception",
       "nearly_full": false,
       "next": null,
       "number": "102",
-      "seconds": 30
+      "seconds": 30,
+      "shows": null
+    }
+  ],
+  "GET extensions, one shows a number": [
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "platform": null,
+          "username": "d6"
+        }
+      ],
+      "minutes_a_day": 0,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "101",
+      "seconds": 30,
+      "shows": "+61755501235"
+    },
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "platform": null,
+          "username": "d7"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "102",
+      "seconds": 30,
+      "shows": null
     }
   ],
   "GET extensions/101/voicemail": {
@@ -541,6 +585,7 @@
       "line": 1,
       "name": null,
       "number": "+611300975707",
+      "shown_by": [],
       "target": {
         "kind": "closed"
       }
@@ -550,6 +595,7 @@
       "line": 1,
       "name": null,
       "number": "+61755501234",
+      "shown_by": [],
       "target": {
         "extension": "101",
         "kind": "extension"
@@ -560,9 +606,36 @@
       "line": 1,
       "name": "Repairs",
       "number": "+61755501235",
+      "shown_by": [],
       "target": {
         "extension": "102",
         "kind": "messages"
+      }
+    }
+  ],
+  "GET numbers, one is shown": [
+    {
+      "is_main": true,
+      "line": 1,
+      "name": null,
+      "number": "+61755501234",
+      "shown_by": [],
+      "target": {
+        "extension": "101",
+        "kind": "extension"
+      }
+    },
+    {
+      "is_main": false,
+      "line": 1,
+      "name": null,
+      "number": "+61755501235",
+      "shown_by": [
+        "101"
+      ],
+      "target": {
+        "extension": "101",
+        "kind": "extension"
       }
     }
   ],
@@ -1497,11 +1570,11 @@
       "removed_phones": [
         {
           "extension": "102",
-          "username": "d6"
+          "username": "d8"
         },
         {
           "extension": null,
-          "username": "d7"
+          "username": "d9"
         }
       ],
       "second_places": [],
@@ -1563,19 +1636,19 @@
           "address": "203.0.113.9",
           "also_at": "198.51.100.7",
           "extension": "101",
-          "username": "d8"
+          "username": "d10"
         },
         {
           "address": "198.51.100.7",
           "also_at": "203.0.113.9",
           "extension": "102",
-          "username": "d9"
+          "username": "d11"
         },
         {
           "address": "192.0.2.20",
           "also_at": "2001:db8::7",
           "extension": "103",
-          "username": "d10"
+          "username": "d12"
         }
       ],
       "set_aside": null,
@@ -1883,7 +1956,7 @@
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d11"
+      "username": "d13"
     }
   },
   "POST extensions/101/new-person": {
@@ -1907,6 +1980,10 @@
     "applied": true,
     "lines": "not_used_yet"
   },
+  "PUT extensions/101/outside": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
   "PUT extensions/101/unanswered": {
     "applied": true
   },
@@ -1917,6 +1994,80 @@
   "PUT numbers/+61755501235/name": {
     "applied": true
   },
+  "audit entries of calls to the outside": [
+    {
+      "account": null,
+      "action": "change_outside",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "+61755501235",
+          "what": "shows"
+        },
+        {
+          "from": null,
+          "to": "0",
+          "what": "own_minutes_a_day"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": "101",
+      "group": null,
+      "group_id": null,
+      "id": 10,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "change_outside",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "+61755501235",
+          "to": null,
+          "what": "shows"
+        },
+        {
+          "from": "0",
+          "to": null,
+          "what": "own_minutes_a_day"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": "101",
+      "group": null,
+      "group_id": null,
+      "id": 11,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
   "audit entries of numbers": [
     {
       "account": null,
@@ -2276,6 +2427,48 @@
       "message": "There is no such thing here."
     }
   },
+  "errors about calls to the outside": [
+    {
+      "error": {
+        "code": "number_not_found",
+        "field": "shows",
+        "message": "This number is on none of the lines."
+      }
+    },
+    {
+      "error": {
+        "code": "too_many_minutes",
+        "field": "minutes_a_day",
+        "message": "This is more than RUSTERISK_MOST_MINUTES_A_DAY allows on this machine.",
+        "most": 2000
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": "101",
+            "kind": "extension",
+            "name": "Reception",
+            "why": "shown"
+          }
+        ]
+      }
+    },
+    {
+      "error": {
+        "can_call_outside": {
+          "extensions": 1,
+          "phones": 1
+        },
+        "code": "confirm_needed",
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    }
+  ],
   "errors about groups": [
     {
       "error": {
