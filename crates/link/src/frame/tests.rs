@@ -286,9 +286,11 @@ fn events() -> Vec<Event> {
 fn status(phones: usize) -> EngineStatus {
     let mut random = Repeatable::new(4);
     // As long as each part can be.
+    let address: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
     let phone = |n| PhoneStatus {
         device: DeviceId::generate(&mut random),
-        address: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap(),
+        address,
+        also_at: (n < limits::SECOND_PLACES_TOLD).then_some(address),
         since: at(0) + jiff::SignedDuration::from_nanos(123_456_789),
         encrypted: false,
         model: PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
@@ -394,9 +396,10 @@ fn how_messages_look() {
         "0f".repeat(32)
     );
     assert_eq!(json(&ticket), expected);
-    let phone = PhoneStatus {
+    let mut phone = PhoneStatus {
         device: device(),
         address: "192.168.1.20".parse().unwrap(),
+        also_at: None,
         since: at(0),
         encrypted: false,
         model: PhoneModel::of("Example T1 2.0"),
@@ -410,6 +413,10 @@ fn how_messages_look() {
             r#""replies":true}"#
         )
     );
+    phone.also_at = Some("203.0.113.9".parse().unwrap());
+    let said = r#""address":"192.168.1.20","also_at":"203.0.113.9","since":"#;
+    let phone = serde_json::to_string(&phone).unwrap();
+    assert!(phone.contains(said), "{phone}");
     // The file says exactly what a site looks like.
     let site: serde_json::Value = serde_json::from_str(SMALL).unwrap();
     assert_eq!(serde_json::to_value(small()).unwrap(), site);
@@ -766,6 +773,18 @@ fn an_older_and_a_newer_status_are_understood() {
     assert_eq!(read(&older), expected);
     let newer = json.replacen('{', r#"{"later":[1],"#, 1);
     assert_eq!(read(&newer), status(0));
+
+    // The same for each phone.
+    let json = serde_json::to_string(&status(1)).unwrap();
+    let also_at = r#""also_at":"2001:db8:ffff:ffff:ffff:ffff:ffff:ffff","#;
+    let older = json.replace(also_at, "");
+    assert_ne!(older, json);
+    let mut expected = status(1);
+    expected.phones[0].also_at = None;
+    assert_eq!(read(&older), expected);
+    let newer = json.replace(also_at, &format!(r#"{also_at}"later":[1],"#));
+    assert_ne!(newer, json);
+    assert_eq!(read(&newer), status(1));
 }
 
 /// Engines before this one wrote each attempt at once, and said nothing of others or of waiting.

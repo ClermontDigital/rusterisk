@@ -782,6 +782,7 @@ pub fn phone(device: &DeviceId) -> PhoneStatus {
     PhoneStatus {
         device: device.clone(),
         address: [203, 0, 113, 9].into(),
+        also_at: None,
         since: Timestamp::UNIX_EPOCH,
         encrypted: false,
         model: PhoneModel::of("Desk phone 5"),
