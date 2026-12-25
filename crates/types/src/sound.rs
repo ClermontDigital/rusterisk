@@ -34,7 +34,8 @@ pub enum SoundOrder {
         wait: bool,
     },
     /// This and `MakeAnswer` give `Ours`, or `NoNews` for an offer that nobody needs. `like` limits
-    /// it to what that leg can do, so that nothing has to be converted.
+    /// it to what that leg can do, so that nothing has to be converted except one kind of G.711
+    /// into the other.
     MakeOffer {
         leg: LegId,
         id: OfferId,
@@ -107,6 +108,13 @@ pub enum SoundEvent {
         leg: LegId,
         id: OfferId,
         why: Unusable,
+    },
+    /// What a line has answered can be used. Each `TakeAnswer` for the leg of a line gives this or
+    /// `Unusable`, in the order in which they were sent, unless the leg fails. No other leg gives
+    /// it.
+    Agreed {
+        leg: LegId,
+        id: OfferId,
     },
     Failed {
         leg: LegId,

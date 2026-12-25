@@ -1,9 +1,10 @@
-use types::{Dialled, FullNumber, OfferId, Refusal, Rejection, Side, ToSend, TrunkId};
+use types::{FullNumber, OfferId, Refusal, Rejection, Side, ToSend, TrunkId};
 
-use super::*;
+use super::{lines::urgent, *};
 use crate::{
     asking::Outside,
     leg::{Context, Leg, NewCall, Party},
+    lines::Reach,
     message::{Parsed, parse},
 };
 
@@ -32,7 +33,7 @@ fn a_whole_call() {
         panic!("no call");
     };
     assert_eq!(from, types::Caller::Device(DeviceId::parse(ANNA).unwrap()));
-    assert_eq!(address.to_string(), "192.168.1.11");
+    assert_eq!(address, direct(ANNA_AT));
     // It has not signed in anywhere.
     assert!(!is_at_home);
     assert_eq!(dialled.as_str(), "102");
@@ -77,6 +78,7 @@ fn a_whole_call() {
     assert_eq!(ack.tag("To"), "ben");
     world.order(SignalOrder::Answer {
         leg: a,
+        shown: None,
         sdp: sdp(ANSWER),
     });
     let ok = world.got_one(ANNA_AT, "200");
@@ -474,15 +476,15 @@ fn a_phone_that_says_nothing() {
     let (code, why) = (0, Refusal::NoReply);
     assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
     // It wakes up after all.
+    world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+    let cancel = world.got_one(BEN_AT, "CANCEL");
+    assert!(cancel.all("Reason").is_empty());
+    world.send(BEN_AT, &cancel.reply("200 OK", "ben", ""));
+    // Somebody has picked up at the same moment.
     world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
-    let got = world.got(BEN_AT);
-    let got: Vec<&str> = got.iter().map(Got::what).collect();
-    assert_eq!(got, ["ACK", "BYE"]);
+    world.got_all(BEN_AT, &["ACK", "BYE"]);
     world.no_event();
 }
-
-/// When a call goes out again to a phone that has said only 100, counted from that reply.
-const TRYING: [f64; 4] = [1.0, 3.0, 7.0, 11.0];
 
 #[test]
 fn a_phone_that_has_said_only_100_is_called_again() {
@@ -567,24 +569,27 @@ fn after_a_cancel_a_phone_is_not_called_again() {
     world.no_leg_is_left();
 }
 
+/// On a line, only a call for help is worth it.
 #[test]
-fn only_a_phone_over_udp_is_called_again_after_a_100() {
+fn who_is_called_again_after_a_100() {
     let phone = types::Caller::Device(DeviceId::parse(BEN).unwrap());
     let trunk = types::Caller::Trunk(TrunkId(1));
     let connection = Path::App { connection: 1 };
-    for (peer, path, times) in [
-        (phone.clone(), path(BEN_AT), 4),
-        (phone, connection, 0),
-        (trunk, path(BEN_AT), 0),
+    let (ordinary, help) = (Lane::Ordinary, Lane::Emergency);
+    for (peer, lane, path, times) in [
+        (phone.clone(), ordinary, path(BEN_AT), 4),
+        (phone, ordinary, connection, 0),
+        (trunk.clone(), ordinary, path(BEN_AT), 0),
+        (trunk, help, path(BEN_AT), 4),
     ] {
         let mut out = Out::default();
         let mut context = Context {
             now: Duration::ZERO,
-            office: OFFICE.parse().unwrap(),
+            us: OFFICE.parse().unwrap(),
             random: &mut Repeatable::new(1),
             out: &mut out,
         };
-        let mut leg = call_from_a_leg(peer, path, &mut context);
+        let mut leg = call_from_a_leg(peer, lane, path, &mut context);
         let (_, invite) = context.out.packets.remove(0);
         let text = String::from_utf8(invite.clone()).unwrap();
         let trying = Got { text }.reply("100 Trying", "", "");
@@ -681,35 +686,15 @@ fn what_a_called_phone_is_sent() {
     assert!(invite.all("Evil").is_empty());
 }
 
-#[test]
-fn a_trunk_is_told_less_than_a_phone() {
-    let phone = types::Caller::Device(DeviceId::parse(BEN).unwrap());
-    let trunk = types::Caller::Trunk(TrunkId(1));
-    let name = record().to_string();
-    for (peer, rings, names) in [(phone, vec!["140"], vec![&*name]), (trunk, vec![], vec![])] {
-        let mut out = Out::default();
-        let mut context = Context {
-            now: Duration::ZERO,
-            office: OFFICE.parse().unwrap(),
-            random: &mut Repeatable::new(1),
-            out: &mut out,
-        };
-        call_from_a_leg(peer, path(BEN_AT), &mut context);
-        let text = String::from_utf8(out.packets.remove(0).1).unwrap();
-        let got = Got { text };
-        assert_eq!(got.all("Expires"), rings);
-        assert_eq!(got.all("X-Rusterisk-Call"), names);
-    }
-}
-
 /// For someone who cannot sign in yet.
-fn call_from_a_leg(peer: types::Caller, path: Path, context: &mut Context<'_>) -> Leg {
+fn call_from_a_leg(peer: types::Caller, lane: Lane, path: Path, context: &mut Context<'_>) -> Leg {
     let party = Party {
-        id: leg(1),
+        id: LegId { lane, ..leg(1) },
         record: record(),
         tag: "tag".into(),
         peer,
         path,
+        reach: Reach::Inside,
     };
     let call = NewCall {
         party,
@@ -717,7 +702,7 @@ fn call_from_a_leg(peer: types::Caller, path: Path, context: &mut Context<'_>) -
         target: "sip:0400000000@192.168.1.12".into(),
         from: "<sip:101@192.168.1.2>".into(),
         to: "<sip:0400000000@192.168.1.12>".into(),
-        call: None,
+        more: Vec::new(),
         sdp: &sdp(OFFER),
     };
     Leg::call(call, context)
@@ -745,28 +730,9 @@ fn a_hidden_caller() {
 }
 
 #[test]
-fn orders_for_later_stages_harm_no_call() {
+fn an_order_for_a_later_stage_harms_no_call() {
     let mut world = World::new();
-    let number = FullNumber::parse("+61733334444").unwrap();
-    let help = Dialled::parse("000").unwrap().emergency().unwrap();
-    for number in [ToSend::Number(number.clone()), ToSend::Emergency(help)] {
-        let trunk = TrunkId(1);
-        world.order(SignalOrder::Call {
-            leg: leg(1),
-            record: record(),
-            to: Destination::Trunk { trunk, number },
-            shown: Shown {
-                number: None,
-                name: None,
-            },
-            call: None,
-            sdp: sdp(OFFER),
-        });
-        let (leg, code, why) = (leg(1), 0, Refusal::Unavailable);
-        assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
-        world.no_leg_is_left();
-    }
-    let numbers = vec![number];
+    let numbers = vec![FullNumber::parse("+61733334444").unwrap()];
     world.order(SignalOrder::LetThrough { numbers });
     let (leg, _) = talk_to_ben(&mut world, 1);
     world.nothing_went_out();
@@ -1635,8 +1601,9 @@ fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
     world.end(bens, Cause::HungUp);
     world.got_one(BEN_AT, "BYE");
     let mut anna = Phone::anna();
-    for n in 0..=types::limits::ENDED_CALLS {
-        // Calls for help have places of their own only while they last.
+    let most = types::limits::ENDED_CALLS;
+    // One more of each kind than there is room for.
+    for n in 0..2 * most + 2 {
         let invite = anna.invite(&mut world, if n % 2 == 0 { "000" } else { "102" });
         world.got_one(ANNA_AT, "100");
         let SignalEvent::Called { leg, .. } = world.event() else {
@@ -1652,7 +1619,7 @@ fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
         // Ben's phone does not answer, so our BYE goes out again.
         world.packets.clear();
     }
-    assert_eq!(world.sip.legs.iter().count(), types::limits::ENDED_CALLS);
+    assert_eq!(world.sip.legs.iter().count(), 2 * most);
     assert!(world.sip.legs.has(bens));
     assert!(!world.repeats(4.0, BEN_AT).is_empty());
 }
@@ -1667,11 +1634,11 @@ fn calls_of_strangers_and_of_a_line_take_no_room_from_others() {
         let (bens, _) = talk_to_ben(&mut world, 1);
         world.end(bens, Cause::HungUp);
         world.got_one(BEN_AT, "BYE");
-        ends_a_call(&mut world, 2, line(2));
+        ends_a_call(&mut world, leg(2), line(2));
         let most = types::limits::ENDED_CALLS;
         for n in 0..=u64::try_from(most).unwrap() {
             world.now += Duration::from_micros(500);
-            ends_a_call(&mut world, 10 + n, peer.clone());
+            ends_a_call(&mut world, leg(10 + n), peer.clone());
         }
         assert_eq!(world.sip.legs.iter().count(), most);
         assert!(world.sip.legs.has(bens));
@@ -1683,18 +1650,68 @@ fn calls_of_strangers_and_of_a_line_take_no_room_from_others() {
     }
 }
 
+/// What gives a leg its name, in the lane for emergencies or in the other one.
+type Named = fn(u64) -> LegId;
+
+/// Not even those of one phone, or of one line, on which all phones call.
+#[test]
+fn calls_for_help_and_all_others_take_no_room_from_each_other() {
+    let most = types::limits::ENDED_CALLS;
+    let line = types::Caller::Trunk(TrunkId(1));
+    for peer in [line, types::Caller::Device(DeviceId::parse(ANNA).unwrap())] {
+        let ways: [(LegId, Named); 2] = [(urgent(1), leg), (leg(1), urgent)];
+        for (kept, others) in ways {
+            let mut world = World::new();
+            ends_a_call(&mut world, kept, peer.clone());
+            for n in 0..=u64::try_from(most).unwrap() {
+                world.now += Duration::from_micros(500);
+                ends_a_call(&mut world, others(10 + n), peer.clone());
+            }
+            assert_eq!(world.sip.legs.iter().count(), most + 1);
+            assert!(world.sip.legs.has(kept));
+        }
+    }
+}
+
+/// If it answers after all, 000 has to hear that nobody is there any more.
+#[test]
+fn what_is_left_of_a_call_for_help_on_a_line_goes_last() {
+    let most = u64::try_from(types::limits::ENDED_CALLS).unwrap();
+    let line = types::Caller::Trunk(TrunkId(1));
+    let phone = types::Caller::Device(DeviceId::parse(ANNA).unwrap());
+    let mut world = World::new();
+    // The line has four times as many as the phone, and older ones.
+    for n in 0..most {
+        world.now += Duration::from_micros(500);
+        let peer = if n % 5 == 4 { &phone } else { &line };
+        ends_a_call(&mut world, urgent(n), peer.clone());
+    }
+    let left = |world: &World, n| world.sip.legs.has(urgent(n));
+    for n in 0..=most / 5 {
+        assert!(left(&world, 0));
+        assert_eq!(left(&world, 4), n == 0);
+        world.now += Duration::from_micros(500);
+        ends_a_call(&mut world, urgent(most + n), line.clone());
+    }
+    // Only the line has some now, and more than there is room for.
+    assert!(!left(&world, 0));
+    assert!(left(&world, 1));
+    assert_eq!(world.sip.legs.iter().count(), types::limits::ENDED_CALLS);
+}
+
 /// What is left of a call to someone at an address of their own.
-fn ends_a_call(world: &mut World, n: u64, peer: types::Caller) {
+fn ends_a_call(world: &mut World, id: LegId, peer: types::Caller) {
     let mut out = Out::default();
     let mut context = Context {
         now: world.now,
-        office: OFFICE.parse().unwrap(),
+        us: OFFICE.parse().unwrap(),
         random: &mut Repeatable::new(1),
         out: &mut out,
     };
+    let n = id.n;
     let address = format!("192.168.{}.{}:5060", 20 + n / 200, 1 + n % 200);
-    let mut ended = call_from_a_leg(peer, path(&address), &mut context);
-    ended.id = leg(n);
+    let mut ended = call_from_a_leg(peer, id.lane, path(&address), &mut context);
+    ended.id = id;
     ended.tag = n.to_string().into();
     ended.end(Cause::HungUp, &mut context);
     world.sip.legs.put(world.now, ended);

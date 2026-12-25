@@ -53,7 +53,11 @@ fn reject(leg: LegId, id: OfferId, why: Rejection) -> Output {
 
 fn answer(leg: LegId) -> Output {
     let sdp = sdp("ours");
-    Output::Signal(SignalOrder::Answer { leg, sdp })
+    Output::Signal(SignalOrder::Answer {
+        leg,
+        shown: None,
+        sdp,
+    })
 }
 
 fn join(a: LegId, b: LegId) -> Output {
@@ -83,7 +87,7 @@ impl Bench {
         self.signal(SignalEvent::Rejected { leg, id, why })
     }
 
-    fn unusable(&mut self, leg: LegId, id: OfferId) -> Vec<Output> {
+    pub(super) fn unusable(&mut self, leg: LegId, id: OfferId) -> Vec<Output> {
         let why = Unusable::NoCommonCodec;
         self.sound(SoundEvent::Unusable { leg, id, why })
     }
@@ -673,7 +677,7 @@ fn late(number: &str) -> Bench {
         leg: A,
         record: record_of(A),
         from: Caller::Device(device("101", 1)),
-        address: place("101", 1).address,
+        address: Where::Direct(place("101", 1).address),
         is_at_home: true,
         dialled: Dialled::parse(number).unwrap(),
         unknown: None,

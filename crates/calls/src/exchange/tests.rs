@@ -7,7 +7,7 @@ use types::{
     Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionId,
     ExtensionNumber, FullNumber, GivenName, Gone, GroupId, Lane, Maker, NumberKind, OfferId,
     OfficeId, Presence, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest,
-    SoundKind, Timestamp, TrunkId, Unusable, WayIn,
+    SoundKind, Timestamp, TrunkId, Unusable, WayIn, Where,
 };
 
 use super::*;
@@ -15,8 +15,10 @@ use super::*;
 mod crowd;
 mod emergency;
 mod faults;
+mod lines;
 mod places;
 mod random;
+mod room;
 mod rounds;
 mod ways;
 
@@ -133,6 +135,14 @@ fn device(extension: &str, n: u8) -> DeviceId {
 fn over_tls(extension: &str, n: u8) -> Caller {
     let given = GivenName::new(device(extension, n));
     Caller::Stranger(WayIn::Tls(given))
+}
+
+/// Whoever comes over TLS says so. Everybody else here is on a local network.
+fn whence(from: &Caller, address: impl Into<IpAddr>) -> Where {
+    match from {
+        Caller::Stranger(WayIn::Tls(_)) => Where::Front(address.into()),
+        _ => Where::Direct(address.into()),
+    }
 }
 
 /// Different for each phone, so that a test notices when two are mixed up.
@@ -309,8 +319,8 @@ impl Bench {
         self.signal(SignalEvent::Called {
             leg,
             record: record_of(leg),
+            address: whence(&from, place("101", 1).address),
             from,
-            address: place("101", 1).address,
             is_at_home: true,
             dialled: Dialled::parse(number).unwrap(),
             unknown: None,
@@ -515,6 +525,7 @@ fn one_call() {
         Output::Sound(SoundOrder::Join { a: A, b: B }),
         Output::Signal(SignalOrder::Answer {
             leg: A,
+            shown: None,
             sdp: sdp("our answer"),
         }),
     ];
@@ -999,7 +1010,7 @@ fn emergency_numbers_come_first() {
                 let entry = Entry::Emergency {
                     record: record_of(leg),
                     by: from.clone(),
-                    address: place("101", 1).address,
+                    address: whence(from, place("101", 1).address),
                     dialled: Dialled::parse(form).unwrap(),
                     office: Some(OfficeId(1)),
                     tried: None,
@@ -1025,33 +1036,37 @@ fn emergency_numbers_come_first() {
     }
 }
 
-/// Someone calls for help from a text phone, so that the call is over at once. The journal names
-/// this office.
-fn office_of_help(bench: &mut Bench, from: Caller, address: [u8; 4]) -> Option<OfficeId> {
+/// Someone calls for help from a text phone, and hangs up if the call is not over at once. The
+/// journal names this office.
+fn office_of_help(bench: &mut Bench, from: Caller, address: Where) -> Option<OfficeId> {
     let leg = LegId {
         lane: Lane::Emergency,
         ..A
     };
-    let out = bench.signal(SignalEvent::Called {
+    let mut out = bench.signal(SignalEvent::Called {
         leg,
         record: record_of(leg),
         from,
-        address: address.into(),
+        address,
         is_at_home: true,
         dialled: Dialled::parse("106").unwrap(),
         unknown: None,
         shown: None,
         sdp: None,
     });
-    let [
-        ended,
-        Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
-    ] = &out[..]
-    else {
+    let has_line = !bench.exchange.site.trunks.is_empty();
+    assert_eq!(out[0] == end(leg, Cause::NoTrunk), !has_line, "{out:?}");
+    out.extend(bench.gone(leg, Gone::Cancelled));
+    assert!(bench.exchange.help.is_empty());
+    let offices = out.iter().filter_map(|output| match output {
+        Output::Journal(Store::Emergency, Entry::Emergency { office, .. }) => Some(*office),
+        _ => None,
+    });
+    let offices: Vec<_> = offices.collect();
+    let [office] = offices[..] else {
         panic!("{out:?}");
     };
-    assert_eq!(*ended, end(leg, Cause::NoTrunk));
-    *office
+    office
 }
 
 /// Whoever comes to help has to know where that is.
@@ -1067,13 +1082,19 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
     site.extensions[2].devices[0].office = Some(OfficeId(9));
     bench.handle(Input::Site(Arc::new(site)));
     let phone = |extension| Caller::Device(device(extension, 1));
-    let elsewhere = [203, 0, 113, 9];
+    let direct = |address: [u8; 4]| Where::Direct(address.into());
+    let front = |address: [u8; 4]| Where::Front(address.into());
+    let elsewhere = direct([203, 0, 113, 9]);
     for (from, address, expected) in [
         // The network decides, whoever it is.
-        (phone("101"), [192, 168, 2, 9], 2),
-        (phone("102"), [192, 168, 2, 9], 2),
-        (STRANGER, [192, 168, 3, 9], 3),
-        (Caller::Device(device("102", 2)), [192, 168, 1, 9], 1),
+        (phone("101"), direct([192, 168, 2, 9]), 2),
+        (phone("102"), direct([192, 168, 2, 9]), 2),
+        (STRANGER, direct([192, 168, 3, 9]), 3),
+        (
+            Caller::Device(device("102", 2)),
+            direct([192, 168, 1, 9]),
+            1,
+        ),
         // From somewhere else, what the phone says.
         (Caller::Device(device("102", 2)), elsewhere, 2),
         // Or else the number that this person shows.
@@ -1083,13 +1104,18 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
         (phone("103"), elsewhere, 1),
         (phone("999"), elsewhere, 1),
         (STRANGER, elsewhere, 1),
-        // Over TLS the address says nothing, wherever it is. The phone of the given name does.
-        (over_tls("102", 2), [192, 168, 1, 9], 2),
-        (over_tls("102", 2), elsewhere, 2),
-        (over_tls("102", 1), [192, 168, 1, 9], 3),
-        (over_tls("101", 1), [192, 168, 2, 9], 1),
-        (over_tls("103", 1), [192, 168, 2, 9], 1),
-        (over_tls("999", 1), [192, 168, 2, 9], 1),
+        // Over TLS the address says nothing, whatever it looks like. The phone does.
+        (phone("101"), front([192, 168, 2, 9]), 1),
+        (phone("102"), front([192, 168, 2, 9]), 3),
+        (Caller::Device(device("102", 2)), front([192, 168, 1, 9]), 2),
+        (phone("999"), front([192, 168, 2, 9]), 1),
+        // And without a sign-in the phone of the given name.
+        (over_tls("102", 2), front([192, 168, 1, 9]), 2),
+        (over_tls("102", 2), front([203, 0, 113, 9]), 2),
+        (over_tls("102", 1), front([192, 168, 1, 9]), 3),
+        (over_tls("101", 1), front([192, 168, 2, 9]), 1),
+        (over_tls("103", 1), front([192, 168, 2, 9]), 1),
+        (over_tls("999", 1), front([192, 168, 2, 9]), 1),
     ] {
         let office = office_of_help(&mut bench, from.clone(), address);
         assert_eq!(office, Some(OfficeId(expected)), "{from:?} {address:?}");
@@ -1114,7 +1140,7 @@ fn in_vain(from: &Caller, number: &str, count: u32) -> SignalEvent {
     SignalEvent::InVain {
         record: record_of(A),
         from: from.clone(),
-        address: place("101", 1).address,
+        address: whence(from, place("101", 1).address),
         is_at_home: matches!(from, Caller::Device(_)),
         dialled: Dialled::parse(number).unwrap(),
         count,
@@ -1139,7 +1165,7 @@ fn a_call_for_help_that_was_not_taken_has_its_entry_and_nothing_else() {
                 let entry = Entry::Emergency {
                     record: record_of(A),
                     by: from.clone(),
-                    address: place("101", 1).address,
+                    address: whence(from, place("101", 1).address),
                     dialled: Dialled::parse("000").unwrap(),
                     office: Some(OfficeId(1)),
                     tried: None,
@@ -1262,7 +1288,7 @@ fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
         leg,
         record: record_of(leg),
         from: STRANGER,
-        address: place("101", 1).address,
+        address: Where::Direct(place("101", 1).address),
         is_at_home: false,
         dialled: Dialled::parse("000").unwrap(),
         unknown: None,
@@ -1795,7 +1821,14 @@ fn the_journal_has_the_beginning_and_the_end() {
 #[test]
 fn the_journal_says_who_has_called() {
     let removed = device("999", 9);
-    let (trunk, stranger) = (TrunkId(1), link::Party::Stranger);
+    let trunk = TrunkId(1);
+    let stranger = link::Party::Stranger(WayIn::LocalNetwork);
+    let named = |extension, n| {
+        let given = GivenName::new(device(extension, n));
+        link::Party::Stranger(WayIn::Tls(given))
+    };
+    let home = place("101", 1).address;
+    let (direct, front) = (Where::Direct(home), Where::Front(home));
     let shown = |number: Option<&str>| {
         let number = number.map(Into::into);
         Some(Shown { number, name: None })
@@ -1804,25 +1837,50 @@ fn the_journal_says_who_has_called() {
         trunk,
         number: number.map(|number| Dialled::parse(number).unwrap()),
     };
-    for (from, shown, party) in [
-        (Caller::Device(device("101", 1)), None, party("101", 1)),
-        (Caller::Device(removed), None, stranger.clone()),
-        (STRANGER, None, stranger.clone()),
-        (over_tls("101", 1), None, stranger),
+    for (from, address, shown, party) in [
+        (
+            Caller::Device(device("101", 1)),
+            direct,
+            None,
+            party("101", 1),
+        ),
+        (
+            Caller::Device(device("101", 1)),
+            front,
+            None,
+            party("101", 1),
+        ),
+        (
+            Caller::Device(removed.clone()),
+            direct,
+            None,
+            stranger.clone(),
+        ),
+        // Even then it is known whose name it gave.
+        (Caller::Device(removed), front, None, named("999", 9)),
+        (STRANGER, direct, None, stranger),
+        // Not as a call of 101.
+        (over_tls("101", 1), front, None, named("101", 1)),
         (
             Caller::Trunk(trunk),
+            direct,
             shown(Some("+61733334444")),
             line(Some("+61733334444")),
         ),
-        (Caller::Trunk(trunk), shown(None), line(None)),
-        (Caller::Trunk(trunk), shown(Some("Anna")), line(None)),
+        (Caller::Trunk(trunk), direct, shown(None), line(None)),
+        (
+            Caller::Trunk(trunk),
+            direct,
+            shown(Some("Anna")),
+            line(None),
+        ),
     ] {
         let dialled = Dialled::parse("555").unwrap();
         let out = Bench::new().signal(SignalEvent::Called {
             leg: A,
             record: record_of(A),
+            address,
             from,
-            address: place("101", 1).address,
             is_at_home: true,
             dialled: dialled.clone(),
             unknown: None,
@@ -1841,7 +1899,12 @@ fn the_journal_says_who_has_called() {
 #[test]
 fn news_for_later_stages_disturbs_no_call() {
     let mut bench = Bench::talking();
-    let asked = [Presence::Replied, Presence::Gone, Presence::Mute];
+    let asked = [
+        Presence::Replied,
+        Presence::Gone,
+        Presence::Outside,
+        Presence::Mute,
+    ];
     let asked = asked.map(|phone| SignalEvent::Asked { leg: B, phone });
     let trying = SignalEvent::Trying { leg: B };
     for event in asked.into_iter().chain([trying]) {

@@ -2,11 +2,11 @@
 
 use std::{
     io::{self, ErrorKind, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
-    ops::{Range, RangeInclusive},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    ops::RangeInclusive,
     os::unix::net::UnixStream,
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -15,7 +15,7 @@ use sip::Sip;
 use tracing::Level;
 use types::{
     DeviceId, DigestSum, JournalId, Lane, LegId, Maker, RecordId, Registration, Repeatable,
-    SipDigest, Timestamp,
+    SipDigest, Timestamp, Where,
 };
 
 use crate::{
@@ -24,6 +24,8 @@ use crate::{
     kept::Chosen,
     sound::Ports,
 };
+
+mod claims;
 
 pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Far longer than anything here takes. Reached only when a test fails.
@@ -107,10 +109,9 @@ pub fn record() -> RecordId {
 pub fn signed_in(device: DeviceId) -> PhoneStatus {
     PhoneStatus {
         device,
-        address: HERE.into(),
+        address: Where::Direct(HERE.into()),
         also_at: None,
         since: Timestamp::UNIX_EPOCH,
-        encrypted: false,
         model: None,
         replies: None,
     }
@@ -172,26 +173,9 @@ pub fn hear(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
 
 /// Ports that nobody else on this machine is given, also once the test has closed them and before it
 /// opens them again. The first one is even.
-///
-/// They are below those that the system gives to whoever asks for any. Each process has blocks of
-/// its own: it listens at the first TCP port of each until it ends.
 pub fn free_ports(count: u16) -> (Ports, RangeInclusive<u16>) {
-    const BLOCK: u16 = 128;
-    static OURS: Mutex<(Range<u16>, Vec<TcpListener>)> = Mutex::new((0..0, Vec::new()));
-    let mut ours = OURS.lock().unwrap_or_else(PoisonError::into_inner);
-    let (left, claims) = &mut *ours;
-    let takes = count.next_multiple_of(2);
-    assert!(takes <= BLOCK);
     loop {
-        if left.len() < usize::from(takes) {
-            let mut blocks = (20_000..32_000).step_by(BLOCK.into());
-            let claim = |first: u16| Some((first, TcpListener::bind((HERE, first)).ok()?));
-            let (first, claim) = blocks.find_map(claim).unwrap();
-            claims.push(claim);
-            *left = first..first + BLOCK;
-        }
-        let first = left.start;
-        left.start += takes;
+        let first = claims::claim(count);
         let ports = first..=first + (count - 1);
         if let Ok(open) = Ports::open(HERE, ports.clone()) {
             return (open, ports);

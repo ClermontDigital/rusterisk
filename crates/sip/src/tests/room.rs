@@ -1,12 +1,11 @@
 //! How many calls for help there can be at once, and what becomes of one more.
 
-use std::net::IpAddr;
+use types::{GivenName, OfferId, Presence, Rejection, Side, TrunkId, limits};
 
-use types::{GivenName, OfferId, Rejection, Side, TrunkId, WayIn, limits};
-
-use super::*;
+use super::{registering::with_a_trunk, *};
 use crate::{
     leg::{Leg, Party},
+    lines::Reach,
     message::{Parsed, parse},
     whose::Whose,
 };
@@ -31,6 +30,7 @@ fn is_calling(world: &mut World, n: usize, whose: Option<Whose>) {
         tag: n.to_string().into(),
         peer: types::Caller::Stranger(WayIn::LocalNetwork),
         path: path(at),
+        reach: Reach::Inside,
     };
     let mut leg = Leg::received(world.now, party, &request, "sip:a@b");
     leg.whose = whose;
@@ -52,7 +52,7 @@ fn is_in_vain(world: &mut World, at: &str, is_home: bool) {
     else {
         panic!("{event:?}");
     };
-    assert_eq!(*address, path(at).remote().unwrap().ip());
+    assert_eq!(*address, direct(at));
     assert_eq!((*is_at_home, dialled.as_str()), (is_home, "000"));
 }
 
@@ -151,12 +151,13 @@ fn stranger(over_tls: bool, n: usize, address: usize) -> Whose {
             _ => format!("d{n:016x}"),
         };
         let name = GivenName::new(DeviceId::parse(&name).unwrap());
-        (WayIn::Tls(name), format!("203.0.{n}.{address}"))
+        let address = format!("203.0.{n}.{address}").parse().unwrap();
+        (WayIn::Tls(name), Where::Front(address))
     } else {
         let how = ["", "::ffff:"][address % 2];
-        (WayIn::LocalNetwork, format!("{how}192.168.7.{n}"))
+        let address = format!("{how}192.168.7.{n}").parse().unwrap();
+        (WayIn::LocalNetwork, Where::Direct(address))
     };
-    let address: IpAddr = address.parse().unwrap();
     Whose::new(&types::Caller::Stranger(way_in), address, false).unwrap()
 }
 
@@ -235,7 +236,7 @@ fn calls_of_phones_take_no_room_from_strangers() {
 
 /// How many calls the exchange has heard of that nobody took, in how many events.
 #[track_caller]
-fn counts_in_vain(world: &mut World) -> (u32, usize) {
+pub fn counts_in_vain(world: &mut World) -> (u32, usize) {
     let counts = world.events.drain(..).filter_map(|event| match event {
         SignalEvent::InVain { count, .. } => Some(count),
         SignalEvent::Called { .. } => None,
@@ -301,7 +302,7 @@ fn a_call_for_help_that_the_exchange_has_not_heard_is_told_a_second_later() {
             ["100", "503"]
         );
         assert!(got[1].all("Retry-After").is_empty());
-        let address = path(&phone.at).remote().unwrap().ip();
+        let address = direct(&phone.at);
         expected.push((address, phone.at == BEN_AT, "000".to_owned(), 1));
     }
     expected.sort();
@@ -337,9 +338,9 @@ fn a_call_for_help_that_the_exchange_has_not_heard_is_told_a_second_later() {
 /// What the exchange would have heard of a call of somebody on this address who has not signed in.
 fn call_of_stranger(world: &mut World, address: &str) -> SignalEvent {
     let from = types::Caller::Stranger(WayIn::LocalNetwork);
-    let address = address.parse().unwrap();
+    let address = Where::Direct(address.parse().unwrap());
     let whose = Whose::new(&from, address, false).unwrap();
-    world.sip.dials.take(world.now, &whose);
+    world.sip.dials.take(world.now, &whose, None);
     SignalEvent::Called {
         leg: LegId {
             lane: Lane::Emergency,
@@ -366,7 +367,7 @@ fn strangers_whom_the_exchange_has_not_heard_are_told_one_by_one() {
     }
     world.wait(1.0);
     let told = world.events.drain(..).map(|event| match event {
-        SignalEvent::InVain { address, count, .. } => (address.to_string(), count),
+        SignalEvent::InVain { address, count, .. } => (address.ip().to_string(), count),
         other => panic!("{other:?}"),
     });
     let mut told: Vec<_> = told.collect();
@@ -432,68 +433,119 @@ fn before_a_stop_the_exchange_hears_of_everything_that_waits() {
 
 /// So nobody takes up memory who only sends something, and no phone that signs in.
 #[test]
-fn only_a_call_for_help_with_a_good_signature_is_counted() {
+fn only_a_call_for_help_that_answers_a_challenge_is_counted() {
     let mut world = World::new();
     let counts = |world: &World| format!("{:?}", world.sip.dials);
     let nobody = counts(&world);
     let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
-    for n in 10..40 {
+    let mut anna = Phone::anna();
+    anna.invite(&mut world, "102");
+    world.got_one(ANNA_AT, "100");
+    world.event();
+    for n in 20..50 {
         let at = format!("192.168.1.{n}:5060");
         let mut phone = Phone::new(ANNA, "not hers", &at);
+        for (method, uri) in [
+            ("INVITE", "sip:102@192.168.1.2"),
+            ("REGISTER", "sip:192.168.1.2"),
+        ] {
+            phone.signed(&mut world, method, uri, "<sip:a@a>", &more);
+            world.got_one(&at, "401");
+        }
+        // The challenge of somebody else.
+        phone.nonce.clone_from(&anna.nonce);
         phone.signed(&mut world, "INVITE", NUMBER, "<sip:000@a>", &more);
         world.got_one(&at, "401");
     }
     Phone::ben().register(&mut world);
-    let mut anna = Phone::anna();
-    anna.invite(&mut world, "102");
     assert_eq!(counts(&world), nobody);
-    anna.invite(&mut world, "000");
-    assert_ne!(counts(&world), nobody);
+    for phone in [&mut anna, &mut Phone::new(ANNA, "not hers", BEN_AT)] {
+        let before = counts(&world);
+        phone.invite(&mut world, "000");
+        world.got_one(&phone.at, "100");
+        assert_ne!(counts(&world), before);
+    }
+}
+
+/// A call for help that is connected, as if this one had made it. With our yes.
+fn talks(world: &mut World, n: usize, peer: &types::Caller, at: &str) -> (Caller, Got) {
+    is_calling(world, n, None);
+    let id = LegId {
+        lane: Lane::Emergency,
+        ..leg(u64::try_from(n).unwrap())
+    };
+    let mut leg = world.sip.legs.take(id).unwrap();
+    leg.peer = peer.clone();
+    (leg.path, leg.invited_from) = (path(at), path(at));
+    world.sip.legs.put(world.now, leg);
+    let phone = Caller {
+        phone: Phone::anna(),
+        invite: String::new(),
+        leg: id,
+    };
+    answer(world, id);
+    let ok = world.got_one(at, "200");
+    world.send(at, &phone.within("ACK", &ok, ""));
+    // It wanted our offer and has not answered it. Nobody acts on that here.
+    let (leg, by) = (id, Side::Them);
+    let (id, why) = (OfferId { by, n: 0 }, Rejection::NotAcceptable);
+    let rejected = SignalEvent::Rejected { leg, id, why };
+    world.events(&[SignalEvent::Confirmed { leg }, rejected]);
+    (phone, ok)
+}
+
+/// Nobody can see whether the phone of a stranger has begun anew, or the machine of a provider.
+#[test]
+fn whoever_has_no_sign_in_is_gone_with_a_481_alone() {
+    use types::Caller::{Device, Stranger, Trunk};
+    let phone = "192.168.1.77:5060";
+    let anna = DeviceId::parse(ANNA).unwrap();
+    for (peer, at, presence) in [
+        (Stranger(WayIn::LocalNetwork), phone, Presence::Gone),
+        (
+            Stranger(WayIn::Tls(GivenName::new(anna.clone()))),
+            phone,
+            Presence::Gone,
+        ),
+        (Device(anna), phone, Presence::Replied),
+        (Trunk(TrunkId(1)), "1/192.168.1.77:5060", Presence::Gone),
+    ] {
+        let mut world = World::with(with_a_trunk("192.168.1.77"));
+        let (Caller { leg, .. }, _) = talks(&mut world, 1, &peer, at);
+        world.order(SignalOrder::Ask { leg });
+        let question = world.got_one(at, "OPTIONS");
+        world.send(at, &question.reply("481 Unknown", "", ""));
+        let asked = SignalEvent::Asked {
+            leg,
+            phone: presence,
+        };
+        assert_eq!(world.event(), asked, "{peer:?}");
+        // That alone ends no call.
+        world.nothing_went_out();
+        world.no_event();
+        assert_eq!(world.sip.open(), [leg]);
+    }
 }
 
 #[test]
-fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
+fn whoever_is_no_device_asks_twenty_times_a_second_in_each_call() {
     use types::Caller::{Stranger, Trunk};
-    let at = "192.168.1.77:5060";
+    let phone = "192.168.1.77:5060";
     let given = GivenName::new(DeviceId::parse(ANNA).unwrap());
-    for (peer, has_limit) in [
-        (Stranger(WayIn::LocalNetwork), true),
-        (Stranger(WayIn::Tls(given)), true),
-        // A provider sends what all of its calls need.
-        (Trunk(TrunkId(1)), false),
+    for (peer, at) in [
+        (Stranger(WayIn::LocalNetwork), phone),
+        (Stranger(WayIn::Tls(given)), phone),
+        (Trunk(TrunkId(1)), "1/192.168.1.77:5060"),
     ] {
-        let mut world = World::new();
-        let phone = Caller {
-            phone: Phone::anna(),
-            invite: String::new(),
-            leg: leg(1),
-        };
-        let calls = [1, 2].map(|n| {
-            is_calling(&mut world, n, None);
-            let id = LegId {
-                lane: Lane::Emergency,
-                ..leg(u64::try_from(n).unwrap())
-            };
-            let mut leg = world.sip.legs.take(id).unwrap();
-            leg.peer = peer.clone();
-            world.sip.legs.put(world.now, leg);
-            answer(&mut world, id);
-            let ok = world.got_one(at, "200");
-            world.send(at, &phone.within("ACK", &ok, ""));
-            // It wanted our offer and has not answered it. Nobody acts on that here.
-            let (leg, by) = (id, Side::Them);
-            let (id, why) = (OfferId { by, n: 0 }, Rejection::NotAcceptable);
-            let rejected = SignalEvent::Rejected { leg, id, why };
-            world.events(&[SignalEvent::Confirmed { leg }, rejected]);
-            ok
-        });
-        let ask = |world: &mut World, ok: &Got, method: &str, code: &str| {
+        let mut world = World::with(with_a_trunk("192.168.1.77"));
+        let calls = [1, 2].map(|n| talks(&mut world, n, &peer, at));
+        let ask = |world: &mut World, (phone, ok): &(Caller, Got), method: &str, code: &str| {
             world.packets.clear();
             world.send(at, &phone.within(method, ok, ""));
             world.got_one(at, code);
         };
         for n in 0..30 {
-            let is_too_much = has_limit && n >= limits::REQUESTS_PER_SECOND;
+            let is_too_much = n >= limits::REQUESTS_PER_SECOND;
             let code = if is_too_much { "500" } else { "200" };
             ask(&mut world, &calls[0], "OPTIONS", code);
         }

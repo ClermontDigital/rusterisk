@@ -250,10 +250,9 @@ fn what_the_status_says_of_a_phone() {
     let at_second = |second| Timestamp::from_second(second).unwrap();
     let mut expected = PhoneStatus {
         device: DeviceId::parse(BEN).unwrap(),
-        address: "192.168.1.12".parse().unwrap(),
+        address: direct(BEN_AT),
         also_at: None,
         since: at_second(1000),
-        encrypted: false,
         model: PhoneModel::of("Example T1 2.0"),
         replies: None,
     };
@@ -273,7 +272,7 @@ fn what_the_status_says_of_a_phone() {
     world.wait(50.0);
     let mut ben = Phone::new(BEN, "ben's", "192.168.1.99:5060");
     register(&mut world, &mut ben, &here);
-    expected.address = "192.168.1.99".parse().unwrap();
+    expected.address = direct("192.168.1.99:5060");
     expected.since = at_second(1150);
     (expected.model, expected.replies) = (None, None);
     assert_eq!(world.phones(), [expected]);
@@ -965,19 +964,25 @@ fn nothing_can_be_signed_in_the_name_of_a_page() {
                 page.invite(&mut world, number);
                 answers.push(world.got(BEN_AT));
             }
-            world.no_event();
-            answers
+            (answers, world.event())
         });
         let lines = lines.lock().unwrap().clone();
         (answers, lines)
     };
     // An empty password, an empty digest, and the digest of an empty text.
     for digest in [None, Some(""), Some("d41d8cd98f00b204e9800998ecf8427e")] {
-        let (answers, lines) = tries(with_a_page(), digest);
+        let ((answers, event), lines) = tries(with_a_page(), digest);
         let codes: Vec<&str> = answers.iter().flatten().map(Got::what).collect();
-        // Ten before the brake, one after it, and the one for the call for help.
-        assert_eq!(codes, ["401"; 12]);
+        // Ten before the brake, and one after it. The call for help is one of a stranger.
+        assert_eq!(codes[..11], ["401"; 11]);
+        assert_eq!(codes[11..], ["100"]);
+        let SignalEvent::Called { from, .. } = &event else {
+            panic!("{event:?}");
+        };
+        let nobody = types::Caller::Stranger(types::WayIn::LocalNetwork);
+        assert_eq!(*from, nobody);
         assert_eq!(lines.len(), 1, "{lines:?}");
+        let answers = (answers, event);
         // A device that does not exist gets the same, byte for byte, and the log calls it the same.
         assert_eq!(tries(site(PEOPLE), digest), (answers, lines));
     }
@@ -1064,7 +1069,7 @@ fn a_page_is_not_kept_for_a_restart() {
 // Trunks on local networks.
 
 /// The site of all these tests, with a trunk that names this network.
-fn with_a_trunk(network: &str) -> Arc<Site> {
+pub fn with_a_trunk(network: &str) -> Arc<Site> {
     let mut site = Site::clone(&site(PEOPLE));
     site.trunks.push(Trunk {
         id: TrunkId(1),

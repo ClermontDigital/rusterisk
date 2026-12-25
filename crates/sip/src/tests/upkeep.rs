@@ -333,6 +333,7 @@ fn a_fault_ends_one_leg_and_leaves_nothing_of_it() {
         let order = match answers {
             true => SignalOrder::Answer {
                 leg,
+                shown: None,
                 sdp: sdp(ANSWER),
             },
             false => SignalOrder::End {
@@ -504,6 +505,7 @@ fn a_leg_that_breaks_again_is_dropped() {
         });
         assert_eq!(out, expected);
     }
+    world.knows_whoever_is_there();
     world.no_leg_is_left();
     // The phone asks again, and nobody lets it wait.
     world.send(ANNA_AT, &caller.invite);
@@ -519,6 +521,7 @@ fn a_leg_that_breaks_again_is_dropped() {
     world.got_one(ANNA_AT, "500");
     next_steps_break(&mut world, leg, 1);
     assert_eq!(a_timer_breaks(&mut world), Out::default());
+    world.knows_whoever_is_there();
     world.no_leg_is_left();
     assert_eq!(world.sip.next_due(), None);
 }

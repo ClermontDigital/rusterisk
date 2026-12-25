@@ -3,7 +3,7 @@ use std::{thread, time::Instant};
 use link::{Entry, Store};
 use sip::Home;
 use tokio::runtime::Runtime;
-use types::Registration;
+use types::{Registration, Where};
 
 use super::*;
 use crate::{
@@ -236,7 +236,7 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
     let files = with_reserve();
     let homes = vec![Home {
         device: types::DeviceId::parse("d3f9c2a81b7e4d605").unwrap(),
-        address: [192, 168, 1, 5].into(),
+        address: Where::Direct([192, 168, 1, 5].into()),
         missing: Duration::from_secs(7),
     }];
     let now = Clock::start().now();
@@ -305,7 +305,7 @@ fn the_time_of_a_phone_goes_on_while_its_place_waits() {
     });
     let homes = vec![Home {
         device: phones[0].device.clone(),
-        address: phones[0].address.ip(),
+        address: Where::Direct(phones[0].address.ip()),
         missing: Duration::from_secs(7),
     }];
     let places = Places {

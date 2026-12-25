@@ -76,6 +76,37 @@ fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
     assert_eq!(count("network"), 1, "{said}");
 }
 
+/// For somebody who tries real phones, as long as there is no recording of the sentence.
+#[test]
+fn whoever_calls_for_help_in_vain_can_hear_notes() {
+    let site = small_site();
+    let mut command = site.command();
+    let running = Running::start_with(command.env("RUSTERISK_TEST_SENTENCE", "notes"));
+    let mut phone = phone(&site, "101");
+    let mut call = phone.call("000");
+    // It is told what to show in both of them, because phones differ in where they read it.
+    let rings = phone.expect("SIP/2.0 180");
+    let answer = phone.expect("SIP/2.0 200");
+    for message in [&rings, &answer] {
+        let shown = message.header("p-asserted-identity");
+        assert!(shown.contains("NOT CONNECTED"), "{shown}");
+    }
+    phone.confirm(&mut call, &answer);
+    // There is silence for half a second first, and all of it has one value.
+    let has_a_note = |_: &usize| {
+        let mut packet = [0; 2000];
+        let (length, from) = phone.sound.recv_from(&mut packet).unwrap();
+        assert_eq!(from, answer.sound());
+        packet[13..length].iter().any(|value| *value != packet[12])
+    };
+    assert_eq!((0..75).filter(has_a_note).count(), 50);
+    phone.hang_up(&mut call);
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    let tells = |line: &&str| line.contains(" WARN ") && line.contains("hears notes in place");
+    assert_eq!(said.lines().filter(tells).count(), 1, "{said}");
+}
+
 /// Docker starts it again then. Together, that may take 10 seconds.
 #[test]
 fn a_thread_that_stalls_ends_the_program_soon() {

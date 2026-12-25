@@ -8,12 +8,11 @@ use std::{
     cmp::Reverse,
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
-    net::IpAddr,
     time::Duration,
 };
 
 use link::PhoneStatus;
-use types::limits;
+use types::{Where, limits};
 
 /// Where a device has signed lately.
 #[derive(Debug, Default)]
@@ -23,12 +22,12 @@ pub struct Places {
     /// When a phone has come back the last time, to an address that another one had left.
     came_back: Option<Duration>,
     /// Where it came back to then, and where the other phone was, if that was the second time.
-    second: Option<[IpAddr; 2]>,
+    second: Option<[Where; 2]>,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Place {
-    address: IpAddr,
+    address: Where,
     /// Of the last sign-in from here. `None`: there were only calls.
     call_id: Option<u64>,
     cseq: u32,
@@ -37,7 +36,7 @@ struct Place {
     /// It has the Call-ID of a phone at another address, and is not that phone.
     is_another: bool,
     /// Where another phone has signed since the last sign-in from here.
-    other: Option<IpAddr>,
+    other: Option<Where>,
 }
 
 impl Places {
@@ -46,8 +45,8 @@ impl Places {
     pub fn signed(
         &mut self,
         now: Duration,
-        home: IpAddr,
-        address: IpAddr,
+        home: Where,
+        address: Where,
         sign_in: Option<(&str, u32)>,
     ) {
         let (here, others) = self.at(home, address);
@@ -73,7 +72,7 @@ impl Places {
     }
 
     /// A `REGISTER` from this address has got a challenge.
-    pub fn asked(&mut self, address: IpAddr, call_id: &str, cseq: u32) {
+    pub fn asked(&mut self, address: Where, call_id: &str, cseq: u32) {
         let mut places = self.lately.iter_mut().flatten();
         let is_from_here = |place: &&mut Place| {
             place.address == address && place.call_id == Some(hash(call_id)) && cseq > place.cseq
@@ -85,9 +84,9 @@ impl Places {
 
     /// The place with this address, and the others. The home always stays, and of the others the
     /// last ones do.
-    fn at(&mut self, home: IpAddr, address: IpAddr) -> (&mut Place, &mut [Option<Place>]) {
+    fn at(&mut self, home: Where, address: Where) -> (&mut Place, &mut [Option<Place>]) {
         let is_at =
-            |place: &Option<Place>, at: IpAddr| place.is_some_and(|place| place.address == at);
+            |place: &Option<Place>, at: Where| place.is_some_and(|place| place.address == at);
         let known = self.lately.iter().position(|place| is_at(place, address));
         let oldest = || self.lately.iter().rposition(|place| !is_at(place, home));
         let slot = known.or_else(oldest);
@@ -100,7 +99,7 @@ impl Places {
     }
 
     /// The other place of a phone that is signed in at this address, and when it was seen last.
-    pub fn second(&self, now: Duration, address: IpAddr) -> Option<(Duration, IpAddr)> {
+    pub fn second(&self, now: Duration, address: Where) -> Option<(Duration, Where)> {
         let (seen, [one, other]) = self.came_back.zip(self.second)?;
         let other = if one == address { other } else { one };
         is_recent(now, seen).then_some((seen, other))
@@ -112,7 +111,7 @@ fn is_recent(now: Duration, at: Duration) -> bool {
 }
 
 impl Place {
-    fn new(address: IpAddr) -> Self {
+    fn new(address: Where) -> Self {
         Self {
             address,
             call_id: None,
@@ -162,7 +161,7 @@ fn hash(call_id: &str) -> u64 {
 /// phone in it before any have a second one, and the last ones come first.
 pub fn tell(
     phones: &mut [PhoneStatus],
-    second: impl Fn(&PhoneStatus) -> Option<(Duration, IpAddr)>,
+    second: impl Fn(&PhoneStatus) -> Option<(Duration, Where)>,
 ) {
     let found = phones.iter_mut().filter_map(|phone| {
         let (seen, other) = second(phone)?;
@@ -181,7 +180,7 @@ pub fn tell(
     // Those with the same number stay as they are.
     in_turn.sort_by_key(|(count, ..)| *count);
     for (_, other, phone) in in_turn.into_iter().take(limits::SECOND_PLACES_TOLD) {
-        phone.also_at = Some(other);
+        phone.also_at = Some(other.ip());
     }
 }
 
@@ -204,18 +203,18 @@ mod tests {
     /// In which minute, from where, and with which Call-ID.
     type Signed<'a> = (u32, &'a str, &'a str);
 
-    fn ip(text: &str) -> IpAddr {
-        text.parse().unwrap()
+    fn direct(text: &str) -> Where {
+        Where::Direct(text.parse().unwrap())
     }
 
     fn sign(places: &mut Places, (minute, at, call_id): Signed, cseq: u32) {
         let sign_in = Some((call_id, cseq)).filter(|_| call_id != CALL);
-        places.signed(minute * MINUTE, ip(HOME), ip(at), sign_in);
+        places.signed(minute * MINUTE, direct(HOME), direct(at), sign_in);
     }
 
     /// The other place of a phone that is there in this minute.
-    fn other(places: &Places, minute: u32, at: &str) -> Option<IpAddr> {
-        let second = places.second(minute * MINUTE, ip(at));
+    fn other(places: &Places, minute: u32, at: &str) -> Option<Where> {
+        let second = places.second(minute * MINUTE, direct(at));
         second.map(|(_, other)| other)
     }
 
@@ -227,7 +226,7 @@ mod tests {
             sign(&mut places, *signed, signed.0);
         }
         let (minute, at, _) = all.last().unwrap();
-        assert_eq!(other(&places, *minute, at), expected.map(ip), "{all:?}");
+        assert_eq!(other(&places, *minute, at), expected.map(direct), "{all:?}");
     }
 
     #[test]
@@ -314,13 +313,13 @@ mod tests {
                 let id = if at < "a" { "a" } else { "b" };
                 let at = if matches!(at, "H" | "h") { HOME } else { THERE };
                 if let Some(cseq) = cseq.strip_suffix('?') {
-                    places.asked(ip(at), id, cseq.parse().unwrap());
+                    places.asked(direct(at), id, cseq.parse().unwrap());
                     continue;
                 }
                 let call_id = if cseq.is_empty() { CALL } else { id };
                 sign(&mut places, (1, at, call_id), cseq.parse().unwrap_or(0));
             }
-            let expected = is_two.then(|| ip(THERE));
+            let expected = is_two.then(|| direct(THERE));
             assert_eq!(other(&places, 1, HOME), expected, "{all}");
         }
     }
@@ -355,18 +354,18 @@ mod tests {
         for signed in all {
             sign(&mut places, signed, signed.0);
         }
-        assert_eq!(other(&places, 7 + DAY, THERE), Some(ip(HOME)));
+        assert_eq!(other(&places, 7 + DAY, THERE), Some(direct(HOME)));
         assert_eq!(other(&places, 8 + DAY, THERE), None);
         // It comes back once more. The other place is always the one where it is not.
         sign(&mut places, (20, HOME, "a"), 20);
-        assert_eq!(other(&places, 20 + DAY, HOME), Some(ip(THERE)));
-        assert_eq!(other(&places, 20 + DAY, THERE), Some(ip(HOME)));
+        assert_eq!(other(&places, 20 + DAY, HOME), Some(direct(THERE)));
+        assert_eq!(other(&places, 20 + DAY, THERE), Some(direct(HOME)));
         assert_eq!(other(&places, 21 + DAY, HOME), None);
         // After that it begins again.
         sign(&mut places, (30 + DAY, THERE, "b"), 30);
         assert_eq!(other(&places, 30 + DAY, THERE), None);
         sign(&mut places, (31 + DAY, HOME, "a"), 31);
-        assert_eq!(other(&places, 31 + DAY, HOME), Some(ip(THERE)));
+        assert_eq!(other(&places, 31 + DAY, HOME), Some(direct(THERE)));
     }
 
     /// Gives which of these phones have a second place in the status. Each is signed in at the
@@ -375,10 +374,9 @@ mod tests {
         let id = |n: usize| DeviceId::parse(&format!("d{n:016x}")).unwrap();
         let status = |(n, (here, _)): (usize, &(&str, &str))| PhoneStatus {
             device: id(n),
-            address: ip(here),
+            address: direct(here),
             also_at: None,
             since: Timestamp::UNIX_EPOCH,
-            encrypted: false,
             model: None,
             replies: None,
         };
@@ -386,12 +384,12 @@ mod tests {
         tell(&mut all, |phone| {
             let n = (0..phones.len()).find(|n| id(*n) == phone.device)?;
             let seen = Duration::from_secs(u64::try_from(n).unwrap());
-            Some((seen, ip(phones[n].1)))
+            Some((seen, direct(phones[n].1)))
         });
         let mut told = Vec::new();
         for (n, (phone, (_, other))) in all.iter().zip(phones).enumerate() {
             if let Some(also_at) = phone.also_at {
-                assert_eq!(also_at, ip(other));
+                assert_eq!(also_at, direct(other).ip());
                 told.push(n);
             }
         }

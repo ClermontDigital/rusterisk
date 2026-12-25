@@ -38,7 +38,7 @@ flowchart LR
     server -->|"engine.sock, only the server"| engine
 ```
 
-For apps, the office router forwards two ports to the machine, and none at all if no app is used outside. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. Do not open any of these ports before what is behind them is built.
+For apps, the office router forwards two ports to the machine. If no app is used outside the office, it forwards only TCP 443, for the certificates from Let's Encrypt, and none with certificates of one's own. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. Do not open any of these ports before what is behind them is built.
 
 ## Each door, and who stands in it
 
@@ -99,7 +99,7 @@ Every container runs without root and without extra rights, on a read-only file 
 
 ## Emergency calls are the exception
 
-000 has to work even when something is wrong with a phone. **Planned:** so a desk phone may call it even if its sign-in fails. On a **local network** it has to answer one challenge, which proves its address. Over TLS an address proves nothing. There it also has to give the name of a desk phone of the site, which is long and random. The number of such calls is limited, for each of the two ways by itself, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off, for both ways at once. While the engine knows no phone that may sign in, for example because it cannot read its list of them, phones on local networks always can. In that state a phone from another network cannot call 000 at all, not even one with an encrypted connection: the engine cannot tell it from a stranger.
+000 has to work even when something is wrong with a phone. So a desk phone may call it even if its sign-in fails. On a **local network** it has to answer one challenge, which proves its address. **Planned:** over TLS an address proves nothing, so there it also has to give the name of a desk phone of the site, which is long and random. The number of such calls is limited, for each of the two ways by itself, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off, for both ways at once. On local networks that holds only once the engine has the whole last site. In what is left of one phones can be missing, so until then every phone there can call. While the engine knows no phone that may sign in, for example because it cannot read its list of them, a phone from another network cannot call 000 at all, not even one with an encrypted connection: the engine cannot tell it from a stranger.
 
 **Every office needs a mobile phone for 000, charged and within reach.** Until emergency calls have been proven, use only that or another phone that does not depend on Rusterisk. After that it is still needed: without power, or without the internet that the lines need, no desk phone can call 000. A desk phone that connects over the internet can also take minutes to notice that its connection is dead, and looks as always until then. If 000 does not ring within 10 seconds, hang up and use the mobile.
 

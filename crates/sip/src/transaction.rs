@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    net::SocketAddr,
     time::Duration,
 };
 
@@ -16,8 +17,8 @@ use crate::{
 
 /// How long a reply takes at most when nothing is lost (T1).
 const ROUND_TRIP: Duration = Duration::from_millis(500);
-/// The longest wait before a message is sent again (T2). Until its first reply, a call to a phone
-/// has no such limit.
+/// The longest wait before a message is sent again (T2). Until its first reply, a call has no such
+/// limit, unless it is one for help on a line.
 const LONGEST_GAP: Duration = Duration::from_secs(4);
 /// 64 times T1. Nobody waits longer than this.
 pub const GIVE_UP: Duration = Duration::from_secs(32);
@@ -257,6 +258,9 @@ impl InviteReceived {
 pub struct InviteSent {
     pub branch: Box<str>,
     pub cseq: u32,
+    /// Our address in it. Whatever is about this request has to name the same one, also if we have
+    /// another one by then (RFC 3261, 9.1 and 17.1.1.3).
+    pub us: SocketAddr,
     request: Box<[u8]>,
     /// Only an offer during a call has to be answered by then. Someone has to come to the phone to
     /// answer a call.
@@ -274,6 +278,10 @@ enum Sent {
     /// By 17.1.1.2 we should not repeat the request any more. We do it on purpose, because the
     /// phone cannot tell that from the case that its 100 was lost.
     Trying(Repeat),
+    /// Nothing has come back, and nobody wants the call any more, or it has waited for long enough.
+    /// So the request does not go out again. One that is on its way can still arrive, and then its
+    /// replies count.
+    Stopped,
     /// Something has come back, and the answer is still missing.
     Ringing,
     Done,
@@ -284,6 +292,7 @@ impl InviteSent {
         now: Duration,
         branch: Box<str>,
         cseq: u32,
+        us: SocketAddr,
         path: Path,
         request: Vec<u8>,
         out: &mut Out,
@@ -293,6 +302,7 @@ impl InviteSent {
         Self {
             branch,
             cseq,
+            us,
             request: kept,
             until: None,
             state: Sent::Calling(Repeat::new(now, GIVE_UP)),
@@ -310,13 +320,23 @@ impl InviteSent {
         }
     }
 
+    /// The same for a call for help on a line, where a wait never gets longer than `LONGEST_GAP`.
+    /// By 17.1.1.2 each wait has to be twice as long as the one before. We leave that on purpose,
+    /// so that a line that comes back hears of the call soon.
+    pub fn often(self, now: Duration) -> Self {
+        Self {
+            state: Sent::Calling(Repeat::new(now, LONGEST_GAP)),
+            ..self
+        }
+    }
+
     pub fn bytes(&self) -> usize {
         self.branch.len() + self.request.len()
     }
 
     /// Before the first reply, nothing may be sent that is about this request.
     pub fn is_calling(&self) -> bool {
-        matches!(self.state, Sent::Calling(_))
+        matches!(self.state, Sent::Calling(_) | Sent::Stopped)
     }
 
     pub fn is_done(&self) -> bool {
@@ -341,6 +361,14 @@ impl InviteSent {
         }
     }
 
+    /// Nobody wants the call any more. Changes nothing once something has come back.
+    pub fn stop(&mut self) {
+        if self.is_calling() {
+            self.state = Sent::Stopped;
+            self.request = Box::default();
+        }
+    }
+
     /// From now on the request does not go out again.
     pub fn rings(&mut self) {
         if !self.is_done() {
@@ -358,11 +386,13 @@ impl InviteSent {
         let step = match &mut self.state {
             Sent::Calling(repeat) | Sent::Trying(repeat) => repeat.step(now),
             Sent::Ringing if self.until.is_some_and(|until| until <= now) => Step::GiveUp,
-            Sent::Ringing | Sent::Done => Step::Wait,
+            Sent::Stopped | Sent::Ringing | Sent::Done => Step::Wait,
         };
         match step {
             Step::Wait => {}
             Step::Again => out.packets.push((path, self.request.to_vec())),
+            // Whoever rings after that has to be told to stop.
+            Step::GiveUp if self.until.is_none() => self.stop(),
             Step::GiveUp => self.finish(),
         }
         // That was the last one. The phone may still ring for as long as the exchange lets it.
@@ -376,7 +406,7 @@ impl InviteSent {
         match &self.state {
             Sent::Calling(repeat) | Sent::Trying(repeat) => Some(repeat.next),
             Sent::Ringing => self.until,
-            Sent::Done => None,
+            Sent::Stopped | Sent::Done => None,
         }
     }
 }
@@ -534,7 +564,8 @@ mod tests {
         let (now, mut out) = (Duration::ZERO, Out::default());
         let remote = "192.168.1.12:5060".parse().unwrap();
         let path = Path::Udp { socket: 0, remote };
-        let invite = InviteSent::new(now, "b".into(), 1, path, b"INVITE".to_vec(), &mut out);
+        let (branch, request) = ("b".into(), b"INVITE".to_vec());
+        let invite = InviteSent::new(now, branch, 1, remote, path, request, &mut out);
         let mut offer = invite.after(now, GIVE_UP);
         offer.trying(now);
         // Now it can be taken back.
