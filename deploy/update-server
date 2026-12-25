@@ -16,6 +16,7 @@ advice() {   # a stop leaves no copy of ours behind, or a full disk stays full
 }
 trap 'case $BASH_COMMAND in false) echo "STOPPED at line $LINENO." ;; *) echo "STOPPED at line $LINENO: $BASH_COMMAND" ;; esac; advice' ERR
 trap 'echo "STOPPED by hand."; advice; exit 1' INT TERM HUP
+usage=$next; next='Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'; docker compose config --quiet; next=$usage      # before anything is asked or stopped
 healthy() { test "$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps --quiet "$1")")" = healthy || { echo "Docker does not call the $1 healthy."; false; }; }   # compose up --wait can end with 0 when its time is over
 [[ $new =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || false
 next='Nothing was changed.'

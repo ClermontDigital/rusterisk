@@ -8,7 +8,8 @@ lie in `/etc/rusterisk` beside `compose.yaml` and `.env`, and root types them.
     ./back-server restore              the same, after the pages were open
     ./replace engine|phones|web|certificates NAME@sha256:...
 
-Each stops at the first line that fails, says which line that was, and what to type next. An image
+Each stops at the first line that fails, says which line that was, and what to type next. Each asks
+Docker first whether `compose.yaml` and `.env` are right, before it asks or stops anything. An image
 is always a name with its digest, without a port in the name. Each waits until Docker calls the new
 container healthy, and then asks Docker itself whether it is. So the images of the server, `engine`,
 `phones` and `web` need a health check.

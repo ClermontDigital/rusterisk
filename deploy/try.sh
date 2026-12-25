@@ -17,6 +17,7 @@ if [ "${1:-}" = breaks ]; then
     if first=$(FROM=$c QUICK=1 ONLY=$2 "$BASH" "$here/try.sh"); then echo "WRONG  not noticed: $2: $1"; bad=1
     else echo "noticed  $2: $1   <- $(echo "$first" | sed -n 's/^WRONG *//p' | head -1 | cut -c1-90)"; fi
   }
+  broken 'nobody looks at compose.yaml and .env before the server is stopped' update-server '/^usage=\$next; next=.Nothing was changed. compose.yaml or .env is not right/d'
   broken 'any name counts as an image' update-server '/^\[\[/d'
   broken 'a second trial over the first' update-server '/^test ! -e "\$trial"/d'
   broken 'needs the registry for an image that is here' update-server 's/^docker image inspect.*|| //'
@@ -92,6 +93,9 @@ if [ "${1:-}" = breaks ]; then
   broken 'nobody asks Docker whether the old server is healthy' back-server '/^healthy server || false$/d'
   broken 'the wait for a healthy server has no end' back-server 's/ --wait-timeout 180//'
   broken 'nobody waits for a healthy server' back-server 's/ --wait --wait-timeout/ --wait-timeout/'
+  broken 'nobody looks at compose.yaml and .env before the new server is removed' back-server '/^usage=\$next; next=.Nothing was changed. compose.yaml or .env is not right/d'
+  broken 'nobody looks at compose.yaml and .env before the question' replace '/^usage=\$next; next=.Nothing was changed. compose.yaml or .env is not right/d'
+  broken 'it goes on with a compose.yaml or .env that is not right' replace 's/; docker compose config --quiet; next=\$usage /; docker compose config --quiet || true; next=$usage /'
   broken 'any service' replace '/^case \$service in engine|phones/d'
   broken 'any name counts as an image' replace '/^\[\[/d'
   broken 'needs the registry for going back' replace 's/^docker image inspect.*|| //'
@@ -171,7 +175,9 @@ O=r/s@sha256:$(h 1); N=r/n@sha256:$(h 2); E=r/e@sha256:$(h 3); F=r/f@sha256:$(h 
 P=r/p@sha256:$(h 8); Q=r/q@sha256:$(h 9); C=r/c@sha256:$(h 10); D=r/d@sha256:$(h 11)
 cat > "$top/bin/docker" <<'END'
 #!/bin/bash
+if [ "$*" = 'compose config --quiet' ] && [ -z "${BAD_FILE:-}" ]; then exit 0; fi   # it only reads, and what it reads is right
 echo "docker $*" >> "$W/log"; d=$W/top/server; db=$d/rusterisk.db; j=$db-journal
+if [ -n "${BAD_FILE:-}" ] && [[ "$*" == compose* ]]; then echo 'required variable RUSTERISK_PLACE is missing a value' >&2; exit 1; fi   # with such a file no compose command works
 if [ -n "${FAIL:-}" ] && [[ "$*" == *$FAIL* ]]; then exit 1; fi
 if [ -n "${MEANWHILE_AT:-}" ] && [[ "$*" == *$MEANWHILE_AT* ]] && [ ! -e "$W/did" ]; then meanwhile; fi   # while this command runs, somebody types in a second window
 named() { local v; v=$(printenv "$1") || v=$(sed -n "s/^$1=//p" "$W/etc/.env"); echo "$v"; }
@@ -263,7 +269,7 @@ chmod +x "$top/bin/docker" "$top/bin/sync" "$top/bin/ln" "$top/bin/flock" "$top/
 again() { unset FAIL STOP_AT CALLS; }
 fresh() {   # an old server that runs, and what an update of last month left behind
   local s; W=$(mktemp -d "$top/w.XXXXXX") || exit 1; export W; mkdir -p "$W/etc" "$W/top/server" "$W/top/copies" "$W/top/trial"
-  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED RISES QUIET HANGS BARE ALL_SICK MEANWHILE MEANWHILE_AT; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
+  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED RISES QUIET HANGS BARE ALL_SICK MEANWHILE MEANWHILE_AT BAD_FILE; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
   printf 'RUSTERISK_NAME=x\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\nWEB_IMAGE=%s\nCERTIFICATES_IMAGE=%s\n' "$O" "$E" "$H" "$P" "$C" > "$W/etc/.env"
   echo old-data > "$d/rusterisk.db"; : > "$d/rusterisk.db-journal"; echo id > "$d/machine"
   echo last-month > "$c/before.db"; echo older > "$c/after.db"; echo "SERVER_IMAGE=$L" > "$c/image"; touch "$c/trial"
@@ -311,6 +317,7 @@ for s in update-server back-server replace; do
   want "$s keeps what it writes from everybody else" "$(grep -c '^set -Eeuo pipefail; umask 077;' "$from/$s")" 1
   want "$s touches no second service" "$(grep -cE 'docker compose (up|run|restart) ' "$from/$s")" "$(grep -cE 'docker compose (up|run|restart) .*--no-deps ' "$from/$s")"
   want "$s waits for health, and not for ever" "$(grep -c 'docker compose up ' "$from/$s")" "$(grep -cE 'docker compose up .*--wait .*--wait-timeout (180|60) ' "$from/$s")"
+  want "$s asks Docker whether compose.yaml and .env are right, before it asks or stops anything" "$(grep -A1 "^trap 'echo \"STOPPED by hand" "$from/$s" | grep -c '^usage=$next; next=.Nothing was changed\. compose\.yaml or \.env is not right, and the lines above say where\..; docker compose config --quiet; next=$usage ')" 1
   want "$s asks Docker itself what it has started" "$(grep -c 'docker compose up ' "$from/$s")" "$(grep -A1 'docker compose up ' "$from/$s" | grep -cE '^healthy server \|\| false$|&& was=\$\(is\) && good && stays; \}$')"; done
 # The run with the real docker fills a disk in one step. These stand-ins say on which disk a folder lies, and how much that disk holds.
 mkdir "$top/disk"; printf '%s\n' '#!/bin/bash' '[ -z "${NO_STAT:-}" ] || exit 1' 'case $3 in */..) echo "$ABOVE" ;; *) echo "$OWN" ;; esac' > "$top/disk/stat"
@@ -375,6 +382,7 @@ fresh; export CALLS=1; update; want 'an engine without a site does' $? 1; has 'a
 fresh; export CALLS=10; update; want 'the same during a call to 000' $? 1; has 'and it says' "$W/out" ./back-server
 fresh; export CALLS=11; update; want 'and so does an engine that says that it does not have the site' "$? $(state)" "1 ${NEW}trial"; has 'and it says' "$W/out" ./back-server
 fresh; export HANGS=r/n; update; want 'the wait for a new server that is not healthy ends with 0 and without a word: update-server stops' "$? $(state)" "1 ${NEW}trial"; has 'and it says what Docker says' "$W/out" 'Docker does not call the server healthy.'; unset HANGS; by_word; want 'and then what it says' "$(state)" "$OLD"
+fresh; export BAD_FILE=1; update; want 'compose.yaml or .env is not right: update-server stops before it asks or stops anything' "$? $(state)$(cat "$W/log")" "1 ${OLD}docker compose config --quiet"; want 'and its last lines say where, which command that was, and that nothing was changed' "$(tail -3 "$W/out" | tr '\n' '|')" 'required variable RUSTERISK_PLACE is missing a value|STOPPED at line 19: docker compose config --quiet|Nothing was changed. compose.yaml or .env is not right, and the lines above say where.|'
 fresh; echo "$TRY" > "$W/lock"; update; want 'update-server while another of the three scripts works' "$? $(state)$(cat "$W/log")" "1 $OLD"; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"
 fresh; export MEANWHILE_AT=check-database MEANWHILE="update-server $N"; update; want 'update-server is typed again while the first one checks the database: the first ends as it does alone' "$? $(state) $(cat "$c/before.db")" "0 ${NEW}trial old-data"; want 'and the second one only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
 fresh; export MEANWHILE_AT=check-database MEANWHILE="replace engine $F"; update; want 'replace is typed while update-server checks the database: the update ends as it does alone, and no engine is replaced' "$? $(state) $(engine)" "0 ${NEW}trial r/e r/e"; want 'and replace only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
@@ -424,6 +432,7 @@ fresh; update; export HANGS=r/s; back; want 'the wait for an old server that is 
 fresh; update; export CALLS=9; back; want 'back during a call to 000' "$? $(state)" "0 $OLD"
 want 'restore waits 5 minutes for its yes' "$(grep -c '^  began=$SECONDS; read -t 300 -rp "This puts back the data of $when, .* Type yes: " answer || { test $((SECONDS - began)) -lt 300 || next=.*; false; }; test "$answer" = yes$' "$from/back-server")" 1
 fresh; update; rm "${t:?}"; late back-server restore; want 'a yes that comes after the time of the question of restore: nothing is put back, and the lock is free' "$? $(state) $(cat "$W/lock" 2> /dev/null)" "1 $NEW"; want 'and its last line says how long the question waits' "$(tail -1 "$W/out")" 'Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'
+fresh; update; : > "$W/log"; export BAD_FILE=1; back; want 'compose.yaml or .env is not right while a trial is on: back-server stops before it removes the new server' "$? $(state)$(cat "$W/log")" "1 ${NEW}trialdocker compose config --quiet"; has 'and it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'; unset BAD_FILE; back; want 'and once they are right, the same command goes back' "$? $(state)" "0 $OLD"
 for how in '' restore; do fresh; update; if [ -n "$how" ]; then rm "${t:?}"; fi; : > "$W/log"; echo "$TRY" > "$W/lock"; back $how; want "back-server $how while another of the three scripts works" "$? $(state)$(cat "$W/log")" "1 $NEW$([ -n "$how" ] || echo trial)"; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"; done
 fresh; update; export MEANWHILE_AT='compose up' MEANWHILE="update-server $L"; back; want 'update-server is typed while the old server starts: back-server ends as it does alone' "$? $(state)" "0 $OLD"; want 'and update-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
 fresh; update; rm "${t:?}"; export MEANWHILE_AT=question MEANWHILE="replace engine $F"; back restore; want 'while restore waits for its yes, replace works in a second window, and restore goes on after the yes' "$? $(second) $(state) $(engine)" "0 0 ${OLD}waits r/f r/f"
@@ -512,6 +521,7 @@ fresh; echo no > "$W/engine.up"; export SICK=1 QUIET=1 ALL_SICK=1; swap yes engi
 fresh; swap yes engine "$E"; want 'the engine that .env names, typed while it runs: the last line names the log, since the way back would be the same command' "$? $(tail -1 "$W/out")" '0 Let two phones call each other. If they do not hear each other: docker compose logs engine'
 fresh; swap yes certificates "$D"; want 'certificates without a health check is taken' "$? $(of certificates)" '0 r/d r/d'
 fresh; export BARE=web; swap yes web "$Q"; want 'web without a health check is not' $? 1; has 'and it says what Docker says' "$W/out" 'Docker does not call web healthy.'
+fresh; export BAD_FILE=1; swap yes engine "$F"; want 'compose.yaml or .env is not right: replace stops before it asks about calls or for a yes' "$? $(engine) $(cat "$W/log")" '1 r/e r/e docker compose config --quiet'; has 'and it says so' "$W/out" 'Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'; want 'and nothing about a way back or an engine that may be down' "$(grep -c 'For going back\|may be down\|Nobody knows' "$W/out")" 0
 fresh; echo "$TRY" > "$W/lock"; swap yes engine "$F"; want 'replace while another of the three scripts works' "$? $(engine)$(cat "$W/log")" '1 r/e r/e'; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"
 fresh; export MEANWHILE_AT='compose up' MEANWHILE="replace engine $E"; swap yes engine "$F"; want 'the way back is typed in a second window while replace waits for the new engine: the first ends as it does alone' "$? $(engine) $(wc -l < "$W/engine.starts" | tr -d ' ')" '0 r/f r/f 1'; want 'and the second only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
 fresh; export MEANWHILE_AT='compose up' MEANWHILE="update-server $N"; swap yes engine "$F"; want 'update-server is typed while replace waits for the new engine: replace ends as it does alone, and the server is not touched' "$? $(engine) $(state)" "0 r/f r/f $OLD"; want 'and update-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
