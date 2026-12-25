@@ -574,6 +574,7 @@ mod tests {
                 "CLOCK",
                 "DESCRIPTION",
                 "EVERY",
+                "GAP",
                 "GOODBYE",
                 "HEADER",
                 "KNOWN_AFTER",
