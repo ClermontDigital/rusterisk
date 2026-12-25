@@ -58,6 +58,17 @@ jobs:
               exit 1
             fi
           done
+      # The guard for a release and the warning of the engine both ask `types`.
+      - name: Every feature "faults" switches on the one of types
+        run: |
+          for crate in crates/*/Cargo.toml; do
+            grep -q '^faults = ' "$crate" || continue
+            if ! cargo tree --locked --manifest-path "$crate" --features faults --edges normal \
+              --prefix none --format '{lib} {f}' | grep -E '^types (.*,)?faults\b'; then
+              echo "::error::the feature faults of $crate does not switch on types/faults"
+              exit 1
+            fi
+          done
       # Nothing in the engine builds C, and no feature that is only for tests is on. So every crate
       # that goes into it is listed, for every system, and ours with their features. A new name is
       # a decision: say in the commit what it is for, and look at how it is built.
