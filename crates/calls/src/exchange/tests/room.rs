@@ -177,10 +177,13 @@ fn whoever_dials_again_and_again_ends_one_call() {
             let (ends, rings) = bench.dials(n, &caller, 10);
             assert!(rings, "{most}: call {n}");
             ended.extend(ends);
-            assert!(!bench.has_room(ONE), "{most}: call {n}");
+            // Whoever dials more often than every 11 seconds has to wait. What was guessed after
+            // the first call holds for ten minutes after it, and our own count for as long as
+            // anybody dials.
+            let has_room = most > 10 && 11 * (n - 1) >= limits::ROOM_KEPT.as_secs();
+            assert_eq!(bench.has_room(ONE), has_room, "{most}: call {n}");
             bench.gone(urgent(n), Gone::Cancelled);
-            assert!(!bench.has_room(ONE), "{most}: call {n}");
-            // Whoever dials more often than this has to wait.
+            assert_eq!(bench.has_room(ONE), has_room, "{most}: call {n}");
             bench.wait(11);
         }
         assert_eq!(ended, [(1010, Cause::MadeRoom)], "{most}");
