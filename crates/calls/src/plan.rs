@@ -167,6 +167,7 @@ pub struct ForHelp {
     pub room: Room,
     pub can_guess: bool,
     pub has_just_ended: bool,
+    pub is_silent: bool,
 }
 
 /// All lines, in the order of the site, for a call for help.
@@ -177,6 +178,7 @@ pub fn lines(site: &Site, has: impl Fn(&Trunk) -> ForHelp) -> Vec<Line> {
             room,
             can_guess,
             has_just_ended,
+            is_silent,
         } = has(trunk);
         Line {
             trunk: trunk.id,
@@ -185,6 +187,7 @@ pub fn lines(site: &Site, has: impl Fn(&Trunk) -> ForHelp) -> Vec<Line> {
             room,
             can_guess,
             has_just_ended,
+            is_silent,
         }
     });
     lines.collect()

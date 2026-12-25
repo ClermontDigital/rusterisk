@@ -33,6 +33,8 @@ pub struct Line {
     pub can_guess: bool,
     /// One of our calls has ended there a moment ago, and the provider may still count it.
     pub has_just_ended: bool,
+    /// It has replied before, and does not any more.
+    pub is_silent: bool,
 }
 
 /// By our own count. The provider can see that in another way.
@@ -594,7 +596,14 @@ impl Search {
         let next = left.min_by_key(|line| {
             let rang = self.caller.rang == Some(line.trunk);
             let is_full = line.room != Room::Free;
-            (!self.is_own(line), rang, !line.has_route, is_full)
+            let is_silent = line.is_silent;
+            (
+                !self.is_own(line),
+                rang,
+                !line.has_route,
+                is_full,
+                is_silent,
+            )
         });
         next.filter(|_| self.has_place).copied()
     }

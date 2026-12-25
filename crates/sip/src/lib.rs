@@ -39,9 +39,9 @@ use std::{
 use link::{PhoneStatus, Site};
 use tracing::{debug, error, field::display, info};
 use types::{
-    CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
-    Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent,
-    SignalOrder, ToSend, TrunkId, WayIn, Where, limits,
+    CallId, Caller, Cause, Destination, DeviceId, Dialled, FullNumber, Gone, Lane, LegId, Maker,
+    Net, Now, Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown,
+    SignalEvent, SignalOrder, ToSend, TrunkId, WayIn, Where, limits,
 };
 
 use crate::{

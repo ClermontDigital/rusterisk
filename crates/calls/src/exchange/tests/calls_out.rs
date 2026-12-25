@@ -1003,6 +1003,7 @@ fn minutes_from_before_the_start_count() {
         calls,
         minutes,
         unknown: Vec::new(),
+        unlisted: Vec::new(),
     };
     let expected = OnLines {
         minutes: 2,

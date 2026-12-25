@@ -36,7 +36,7 @@ use tracing::{error, info, warn};
 use types::{
     DeviceId, DeviceKind, DisplayName, ExtensionNumber, JournalId, Lane, LegId, Net, OfficeId,
     Timestamp, TrunkId, TrunkState,
-    limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER},
+    limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER, STRANGE_THINGS_TOLD},
 };
 
 use crate::{
@@ -814,6 +814,14 @@ fn of_site(site: &Site, lines: Vec<LineStatus>, on_lines: &OnLines) -> Vec<LineS
             status.calls = on_line.calls.try_into().unwrap_or(u16::MAX);
             status.minutes = on_line.minutes;
             status.unknown.clone_from(&on_line.unknown);
+            // Where its messages come from matters more than where it wants its sound, because
+            // without that no call comes in. So those stand at the end.
+            let for_calls = std::mem::take(&mut status.unlisted);
+            let for_sound = on_line.unlisted.iter().copied();
+            let for_sound = for_sound.filter(|address| !for_calls.contains(address));
+            let all: Vec<_> = for_sound.chain(for_calls.iter().copied()).collect();
+            let too_many = all.len().saturating_sub(STRANGE_THINGS_TOLD);
+            status.unlisted = all.into_iter().skip(too_many).collect();
         }
         Some(status)
     };

@@ -685,14 +685,17 @@ fn the_status_has_the_lines_of_the_site() {
     let mut site = with_three_lines([4; 3], [&[]; 3]);
     site.trunks[1].sign_in.as_mut().unwrap().password = TrunkPassword::Kept;
     site.trunks[2].sign_in = None;
+    let address = |n: u8| std::net::IpAddr::from([203, 0, 113, n]);
     // The last one was removed a moment ago.
-    let lines = [1, 2, 3, 4].map(|n| line(n, TrunkState::Ready));
+    let mut lines = [1, 2, 3, 4].map(|n| line(n, TrunkState::Ready));
+    lines[2].unlisted = [30, 9, 31].map(address).into();
     let unknown = vec![types::Dialled::parse("0755501234").unwrap()];
     let on_line = |n, calls, minutes, unknown: &[_]| OnLine {
         trunk: TrunkId(n),
         calls,
         minutes,
         unknown: unknown.into(),
+        unlisted: (1..=9).map(address).collect(),
     };
     let on_lines = OnLines {
         lines: vec![on_line(4, 9, 9, &[]), on_line(3, 2, 70, &unknown)],
@@ -703,6 +706,9 @@ fn the_status_has_the_lines_of_the_site() {
     expected[1].lacks_password = true;
     (expected[2].calls, expected[2].minutes) = (2, 70);
     expected[2].unknown = unknown;
+    // The last ones, and first of all those from which calls would come.
+    let unlisted = [2, 3, 4, 5, 6, 7, 8, 30, 9, 31];
+    expected[2].unlisted = unlisted.map(address).into();
     assert_eq!(of_site, expected[..3]);
 }
 

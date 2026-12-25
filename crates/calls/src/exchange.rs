@@ -1,5 +1,6 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     time::Duration,
@@ -23,14 +24,15 @@ use crate::{
     minutes::{Minutes, OnLine, OnLines, UsedUp},
     places::{Listener, New, Room, Stage, Who},
     plan::{
-        ForHelp, OrdinaryPlan, can_hear, emergency, is_ours, kind_of, lines, not_connected, office,
-        owner, plan, written,
+        ForHelp, OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner,
+        plan, written,
     },
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
     redials::Redials,
     room::{Made, Rooms},
     round::Party,
+    strange::Strange,
     uses::{Begins, Uses},
 };
 
@@ -135,6 +137,13 @@ impl Known {
     fn is_on_its_own(&self) -> bool {
         self.leg.id.lane == Lane::Emergency && self.leg.in_signalling && self.has_agreed
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LineState {
+    state: TrunkState,
+    /// Now, or at any time before.
+    was_ready: bool,
 }
 
 /// Each of these can come again and again, and the log has to have room for the rest.
@@ -274,12 +283,11 @@ pub struct Exchange {
     random: Box<dyn Random>,
     /// The phones that have signed in.
     places: BTreeMap<DeviceId, Place>,
-    /// The lines that are out of order, as far as signalling knows.
-    down: BTreeSet<TrunkId>,
+    /// How the lines are, as far as signalling knows.
+    states: BTreeMap<TrunkId, LineState>,
     minutes: Minutes,
     uses: Uses,
-    /// The last numbers that somebody has called on a line and that are none of the site.
-    unknown: BTreeMap<TrunkId, VecDeque<Dialled>>,
+    strange: Strange,
     /// What the clock of the world said when the last input came. Only for the journal.
     wall: Timestamp,
     calls: BTreeMap<u64, Call>,
@@ -336,10 +344,10 @@ impl Exchange {
             closed: BTreeSet::new(),
             random,
             places: BTreeMap::new(),
-            down: BTreeSet::new(),
+            states: BTreeMap::new(),
             minutes: Minutes::default(),
             uses: Uses::default(),
-            unknown: BTreeMap::new(),
+            strange: Strange::default(),
             wall: Timestamp::UNIX_EPOCH,
             calls: BTreeMap::new(),
             help: BTreeMap::new(),
@@ -428,17 +436,15 @@ impl Exchange {
     /// How much there is on the lines of the site.
     pub fn on_lines(&mut self, now: Duration) -> OnLines {
         self.minutes.forget(now);
-        let lines = self.site.trunks.iter().map(|line| OnLine {
-            trunk: line.id,
-            calls: self.calls_on(line.id).count(),
-            minutes: self.minutes.used(&Budget::Line(line.id)),
-            unknown: self
-                .unknown
-                .get(&line.id)
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect(),
+        let lines = self.site.trunks.iter().map(|line| {
+            let (unknown, unlisted) = self.strange.of(line.id);
+            OnLine {
+                trunk: line.id,
+                calls: self.calls_on(line.id).count(),
+                minutes: self.minutes.used(&Budget::Line(line.id)),
+                unknown,
+                unlisted,
+            }
         });
         OnLines {
             minutes: self.minutes.used(&Budget::Site),
@@ -553,7 +559,7 @@ impl Exchange {
                 sdp,
             } => {
                 if let (Caller::Trunk(trunk), Some(number)) = (&from, unknown) {
-                    self.is_unknown(*trunk, number);
+                    self.strange.number(*trunk, number);
                 }
                 let arrival = Arrival {
                     leg,
@@ -584,12 +590,10 @@ impl Exchange {
                 self.leg(now, leg, out, |call, office| call.trying(leg, office));
             }
             SignalEvent::Trunk { trunk, state } => {
-                match state {
-                    TrunkState::Ready => self.down.remove(&trunk),
-                    TrunkState::SignInFailed | TrunkState::NoReply | TrunkState::NoAddress => {
-                        self.down.insert(trunk)
-                    }
-                };
+                let before = self.states.get(&trunk);
+                let was_ready = before.is_some_and(|it| it.was_ready);
+                let was_ready = was_ready || state == TrunkState::Ready;
+                self.states.insert(trunk, LineState { state, was_ready });
             }
             SignalEvent::Gone { leg, why } => {
                 self.leg(now, leg, out, |call, office| call.gone(leg, why, office));
@@ -720,7 +724,10 @@ impl Exchange {
                 leg,
                 why: Unusable::Unlisted(address),
                 ..
-            } => self.uses.is_unlisted(*leg, *address),
+            } => {
+                self.uses.is_unlisted(*leg, *address);
+                self.is_unlisted(*leg, *address);
+            }
             _ => {}
         }
         let leg = event.leg();
@@ -1148,6 +1155,10 @@ impl Exchange {
                     room,
                     can_guess: can_make,
                     has_just_ended: exchange.rooms.has_just_ended(now, trunk.id),
+                    is_silent: exchange
+                        .states
+                        .get(&trunk.id)
+                        .is_some_and(|it| it.was_ready && it.state == TrunkState::NoReply),
                 }
             })
         });
@@ -1253,13 +1264,13 @@ impl Exchange {
         self.rooms.is_open(now, trunk, calls, is_there)
     }
 
-    /// Somebody has called this number there. The status names the last ones, each of them once.
-    fn is_unknown(&mut self, trunk: TrunkId, number: Dialled) {
-        let numbers = self.unknown.entry(trunk).or_default();
-        numbers.retain(|it| *it != number);
-        numbers.push_back(number);
-        if numbers.len() > limits::STRANGE_THINGS_TOLD {
-            numbers.pop_front();
+    /// A line wants its sound at an address that the site does not have. Whoever has called us and
+    /// has not confirmed our answer can be anybody, so what they say does not count.
+    fn is_unlisted(&mut self, leg: LegId, address: IpAddr) {
+        let known = self.legs.get(&leg);
+        let known = known.filter(|it| it.is_confirmed || leg.maker == Maker::Exchange);
+        if let Some(trunk) = known.and_then(|known| known.line) {
+            self.strange.address(trunk, address);
         }
     }
 
@@ -1268,7 +1279,10 @@ impl Exchange {
         let lines = self.site.trunks.iter().map(|line| {
             let line_now = LineNow {
                 has_room: self.has_room(now, line.id),
-                is_down: self.down.contains(&line.id),
+                is_down: self
+                    .states
+                    .get(&line.id)
+                    .is_some_and(|it| it.state != TrunkState::Ready),
             };
             (line.id, line_now)
         });
@@ -1590,11 +1604,8 @@ impl Exchange {
         self.called_for_help.keep_only(&lines, &all);
         self.lets_through(now, false, out);
         self.rooms.keep_only(&lines);
-        self.down.retain(|line| lines.contains(line));
-        self.unknown.retain(|line, numbers| {
-            numbers.retain(|number| !is_ours(&site, *line, number));
-            lines.contains(line)
-        });
+        self.states.retain(|line, _| lines.contains(line));
+        self.strange.keep_only(&site);
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
