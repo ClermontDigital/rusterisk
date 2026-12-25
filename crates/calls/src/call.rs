@@ -34,6 +34,7 @@ pub struct Arrival {
     pub record: RecordId,
     pub from: Caller,
     pub address: IpAddr,
+    pub is_at_home: bool,
     pub dialled: Dialled,
     pub shown: Option<Shown>,
     pub sdp: Option<Sdp>,
@@ -234,7 +235,7 @@ impl Call {
         devices.any(|device| self.is_caller(&device.id))
     }
 
-    fn is_caller(&self, device: &DeviceId) -> bool {
+    pub fn is_caller(&self, device: &DeviceId) -> bool {
         self.caller.end.device() == Some(device)
     }
 
@@ -653,6 +654,15 @@ fn says(why: Cause) -> u8 {
         Cause::NoCodec => 3,
         Cause::Broken | Cause::HungUp => 2,
         Cause::NoAnswer | Cause::Full => 1,
-        _ => 0,
+        Cause::NotFound
+        | Cause::Offline
+        | Cause::DeviceFull
+        | Cause::NotAllowed
+        | Cause::AnsweredElsewhere
+        | Cause::TooLong
+        | Cause::NoTrunk
+        | Cause::DeviceRemoved
+        | Cause::LimitReached
+        | Cause::MadeRoom => 0,
     }
 }

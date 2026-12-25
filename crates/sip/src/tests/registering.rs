@@ -1,4 +1,7 @@
-use types::{ContactState, KeyHash, OfficeId, PhoneModel, Refusal, Registration};
+use link::{NumberFormat, ShownIn, Trunk};
+use types::{
+    ContactState, FullNumber, KeyHash, OfficeId, PhoneModel, Refusal, Registration, TrunkId,
+};
 
 use super::*;
 use crate::{
@@ -248,6 +251,7 @@ fn what_the_status_says_of_a_phone() {
     let mut expected = PhoneStatus {
         device: DeviceId::parse(BEN).unwrap(),
         address: "192.168.1.12".parse().unwrap(),
+        also_at: None,
         since: at_second(1000),
         encrypted: false,
         model: PhoneModel::of("Example T1 2.0"),
@@ -1029,13 +1033,19 @@ fn a_page_is_not_kept_for_a_restart() {
     world.act(|sip, now, _| assert_eq!(sip.registrations(now), []));
     assert_eq!(world.phones(), []);
 
-    let was_here = |id: &str| Registration {
+    let was_here = |id: &str, signed_with| Registration {
         device: DeviceId::parse(id).unwrap(),
         contact: "sip:a@192.168.1.12".into(),
         address: BEN_AT.parse().unwrap(),
         seconds_left: 200,
+        signed_with,
     };
-    let kept = vec![was_here(PAGE), was_here(BEN)];
+    let bens = signed_with(BEN, "ben's");
+    let kept = vec![
+        was_here(PAGE, None),
+        was_here(PAGE, bens),
+        was_here(BEN, bens),
+    ];
     let mut world = World::with(with_a_page());
     world.act(|sip, now, out| sip.restore(now, kept, out));
     let SignalEvent::Registered { device, .. } = world.event() else {
@@ -1049,4 +1059,65 @@ fn a_page_is_not_kept_for_a_restart() {
         (&ben.device, &ben.model, ben.replies),
         (&device, &None, None)
     );
+}
+
+// Trunks on local networks.
+
+/// The site of all these tests, with a trunk that names this network.
+fn with_a_trunk(network: &str) -> Arc<Site> {
+    let mut site = Site::clone(&site(PEOPLE));
+    site.trunks.push(Trunk {
+        id: TrunkId(1),
+        name: DisplayName::parse("An adapter").unwrap(),
+        office: OfficeId(1),
+        server: "192.168.1.12".into(),
+        port: None,
+        networks: vec![network.parse().unwrap()],
+        our_port: 5062,
+        inside: true,
+        sign_in: None,
+        domain: None,
+        from_user: None,
+        shown_in: ShownIn::From,
+        main_number: FullNumber::parse("+61733334444").unwrap(),
+        sends: NumberFormat::National,
+        calls: 4,
+        minutes_a_day: 1000,
+    });
+    Arc::new(site)
+}
+
+/// Whether a phone that has not signed in may be where Ben's is, and where Anna's is.
+fn may_be_phones(world: &World) -> [bool; 2] {
+    let address = |at| path(at).remote().unwrap().ip();
+    [BEN_AT, ANNA_AT].map(|at| world.sip.gate.may_be_a_phone(address(at)))
+}
+
+#[test]
+fn a_phone_at_the_address_of_a_trunk_signs_in_like_any_other() {
+    let mut world = World::with(with_a_trunk("192.168.1.12"));
+    assert_eq!(may_be_phones(&world), [false, true]);
+    let mut ben = Phone::ben();
+    ben.register(&mut world);
+    for number in ["102", "000"] {
+        ben.invite(&mut world, number);
+        world.got_one(BEN_AT, "100");
+        assert!(matches!(world.event(), SignalEvent::Called { .. }));
+    }
+}
+
+#[test]
+fn a_new_site_says_where_the_trunks_are() {
+    let mut world = World::new();
+    assert_eq!(may_be_phones(&world), [true, true]);
+    for (new, expected) in [
+        (with_a_trunk("192.168.1.12"), [false, true]),
+        // The whole office.
+        (with_a_trunk("192.168.1.0/24"), [true, true]),
+        (with_a_trunk("192.168.1.11"), [true, false]),
+        (site(PEOPLE), [true, true]),
+    ] {
+        world.act(|sip, now, out| sip.site(now, new, out));
+        assert_eq!(may_be_phones(&world), expected);
+    }
 }

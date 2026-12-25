@@ -65,6 +65,7 @@ fn ben_was_here() -> Registration {
         contact: format!("sip:{BEN}@{BEN_AT};x=y").into(),
         address: BEN_AT.parse().unwrap(),
         seconds_left: 3500,
+        signed_with: signed_with(BEN, "ben's"),
     }
 }
 
@@ -178,8 +179,17 @@ fn what_was_kept_has_to_make_sense() {
             ..good.clone()
         }
     };
+    let with = |signed_with| -> Registration {
+        Registration {
+            signed_with,
+            ..good.clone()
+        }
+    };
     let nobody = DeviceId::parse("d00000000000000c3").unwrap();
     for bad in [
+        with(None),
+        with(signed_with(BEN, "another")),
+        with(signed_with(ANNA, "anna's")),
         Registration {
             device: nobody,
             ..good.clone()
@@ -789,10 +799,10 @@ fn a_call_for_help_that_breaks_at_once_is_told_all_the_same() {
     let out = breaks(&mut world, Out::default(), |sip, now, out| {
         sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
     });
-    let [SignalEvent::Called { leg, .. }, end] = &out.events[..] else {
+    // The exchange has not heard of a leg, so it hears of none.
+    let [SignalEvent::InVain { count: 1, .. }] = &out.events[..] else {
         panic!("{out:?}");
     };
-    assert_eq!(*end, gone(*leg, Gone::Broken));
     let [(_, reply)] = &out.packets[..] else {
         panic!("{out:?}");
     };

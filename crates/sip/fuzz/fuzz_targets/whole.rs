@@ -20,9 +20,10 @@ use link::{Device, Extension, Site};
 use md5::{Digest, Md5};
 use sip::{Out, Path, Settings, Sip};
 use types::{
-    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionId,
-    ExtensionNumber, Lane, LegId, Maker, Net, Now, OfferId, REALM, RecordId, Registration,
-    Rejection, Repeatable, Sdp, Shown, Side, SignalEvent, SignalOrder, SipDigest, Timestamp,
+    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
+    ExtensionId, ExtensionNumber, Lane, LegId, Maker, Net, Now, OfferId, REALM, RecordId,
+    Registration, Rejection, Repeatable, Sdp, Shown, Side, SignalEvent, SignalOrder, SipDigest,
+    Timestamp,
 };
 
 #[derive(Clone, Copy)]
@@ -233,6 +234,7 @@ impl World {
             contact: format!("sip:ben@{}", BEN.at).into(),
             address: BEN.at.parse().unwrap(),
             seconds_left: 300,
+            signed_with: Some(DigestSum::of(&SipDigest::parse(DIGEST).unwrap())),
         }]);
         world
     }
