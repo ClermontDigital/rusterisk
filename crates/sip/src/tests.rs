@@ -36,12 +36,12 @@ use link::{Device, Extension, PhoneStatus, Site};
 use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
-    ExtensionId, ExtensionNumber, Gone, Lane, LegId, Maker, Now, Random, RecordId, Repeatable, Sdp,
-    Secret, Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, TrunkId, TrunkState, WayIn,
-    Where,
+    ExtensionId, ExtensionNumber, FullNumber, Gone, Lane, LegId, Maker, Now, Random, RecordId,
+    Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder, SipDigest, Timestamp, TrunkId,
+    TrunkState, WayIn, Where,
 };
 
-use crate::{Out, Path, Settings, Sip};
+use crate::{NewCalls, Out, Path, Settings, Sip};
 
 const OFFICE: &str = "192.168.1.2:5060";
 const ANNA: &str = "d00000000000000a1";

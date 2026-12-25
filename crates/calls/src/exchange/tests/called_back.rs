@@ -274,6 +274,32 @@ fn after_a_day_it_is_a_call_like_any_other() {
     assert_eq!(bench.goes_to(), ["102"]);
 }
 
+/// Signalling takes them although memory is short, and is told so again and again.
+#[test]
+fn for_an_hour_they_come_in_whatever_happens() {
+    let mut bench = Bench::for_calls_out(site_for(person("102"), 2));
+    assert_eq!(bench.let_through, [[]; 0]);
+    bench.has_dialled(phone("101", 1));
+    assert_eq!(bench.let_through, [[main_number(1)]]);
+    bench.has_dialled(phone("101", 1));
+    bench.wait(HOUR - 1);
+    assert_eq!(bench.let_through, vec![[main_number(1)]; 2]);
+    bench.wait(10);
+    assert_eq!(bench.let_through.len(), 3);
+    assert_eq!(bench.let_through[2], []);
+    bench.wait(10);
+    assert_eq!(bench.let_through.len(), 3);
+
+    // A line that is gone gives nobody a way in.
+    bench.has_dialled(phone("101", 1));
+    let mut site = Site::clone(&bench.exchange.site);
+    site.trunks.remove(0);
+    site.emergency.remove(0);
+    bench.handle(Input::Site(Arc::new(site)));
+    assert_eq!(bench.let_through.len(), 5);
+    assert_eq!(bench.let_through[4], []);
+}
+
 /// The disk knows who has dialled.
 #[test]
 fn a_new_start_forgets_nobody() {
