@@ -1,11 +1,82 @@
-//! Where the packets of a phone really come from, which is also where ours have to go. A router can
-//! change the port that the phone named.
+//! Where the packets of a phone or a line may come from, and where they really do, which is also
+//! where ours have to go. A router can change the port that a phone named.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+use types::{Net, Private, may_be_named};
 
 /// A place is sure when a second is over since its first packet, and as many packets have come from
 /// there as sound needs in a second. Many can come at once, and a few say little.
 const SURE: (Duration, u8) = (Duration::from_secs(1), 50);
+
+/// Who is at the other end of a leg, and which addresses count for it.
+#[derive(Debug)]
+pub enum Peer {
+    Desk {
+        signed_in_from: IpAddr,
+        /// Where else a phone may be, if it says so.
+        local: Arc<[Net]>,
+    },
+    Line {
+        networks: Vec<Net>,
+        /// In a call to 000, the address that the line names counts as well, because it must not
+        /// stay silent only because `networks` is not complete.
+        is_emergency: bool,
+        /// Never one of these, whoever names it, and never one where phones are.
+        ours: [IpAddr; 2],
+        local: Arc<[Net]>,
+    },
+}
+
+impl Peer {
+    /// Where it is by what it has said. Anyone can write anything there, so not each address
+    /// counts.
+    pub fn named(&self, address: Option<IpAddr>) -> Option<IpAddr> {
+        match self {
+            Self::Desk {
+                signed_in_from,
+                local,
+            } => {
+                let address = address.filter(|ip| is_in(local, *ip));
+                Some(address.unwrap_or(*signed_in_from))
+            }
+            Self::Line {
+                networks,
+                is_emergency,
+                ours,
+                local,
+            } => address.filter(|ip| {
+                let may_be = || may_be_named(*ip, ours, local, Private::Refused);
+                is_in(networks, *ip) || *is_emergency && may_be()
+            }),
+        }
+    }
+
+    /// Where its sound goes as long as none has come from it. `named` is what `named` has given.
+    pub fn at_first(&self, named: Option<IpAddr>) -> Option<IpAddr> {
+        match self {
+            Self::Desk { signed_in_from, .. } => Some(*signed_in_from),
+            Self::Line { .. } => named,
+        }
+    }
+
+    /// Whether its sound may come from there.
+    pub fn may_be_at(&self, address: IpAddr, named: Option<IpAddr>) -> bool {
+        let is_known = match self {
+            Self::Desk { signed_in_from, .. } => *signed_in_from == address,
+            Self::Line { networks, .. } => is_in(networks, address),
+        };
+        is_known || named == Some(address)
+    }
+}
+
+fn is_in(networks: &[Net], address: IpAddr) -> bool {
+    networks.iter().any(|net| net.contains(address))
+}
 
 /// There is one for sound and one for reports.
 #[derive(Debug, Default)]
