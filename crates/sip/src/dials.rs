@@ -19,6 +19,8 @@ pub struct Dials {
     over_tls: Strangers,
     /// Nothing that waits can be told before this.
     next: Option<Duration>,
+    #[cfg(test)]
+    pub breaks: bool,
 }
 
 /// Those who have come the same way.
@@ -83,6 +85,8 @@ impl Dials {
 
     /// The exchange hears of it at once, or within a second together with others.
     pub fn in_vain(&mut self, now: Duration, call: InVain, out: &mut Vec<SignalEvent>) {
+        #[cfg(test)]
+        assert!(!self.breaks, "a call in vain that breaks");
         let next = &mut self.next;
         match call.whose {
             Whose::Home(_) | Whose::Elsewhere(_) => {
@@ -92,6 +96,30 @@ impl Dials {
             }
             Whose::Local(_) => self.local.in_vain(now, call, next, out),
             Whose::Tls(_) => self.over_tls.in_vain(now, call, next, out),
+        }
+    }
+
+    /// The exchange had no room for this one, so it hears of it a second later. `event` is
+    /// `SignalEvent::InVain`.
+    pub fn not_heard(&mut self, now: Duration, whose: Whose, event: SignalEvent) {
+        let count = match whose {
+            Whose::Home(_) | Whose::Elsewhere(_) => self.devices.entry(whose).or_default(),
+            Whose::Local(_) => self.local.count_of(&whose),
+            Whose::Tls(_) => self.over_tls.count_of(&whose),
+        };
+        count.keep(now, event, &mut self.next);
+    }
+
+    /// The exchange hears of everything that waits, at once.
+    pub fn tell_all(&mut self, now: Duration, out: &mut Vec<SignalEvent>) {
+        self.next = None;
+        let strangers = [&mut self.local, &mut self.over_tls].into_iter();
+        let strangers = strangers.flat_map(|it| it.each.values_mut().chain([&mut it.all]));
+        for count in self.devices.values_mut().chain(strangers) {
+            if let Some(event) = count.waits.take() {
+                count.told_at = Some(now);
+                out.push(*event);
+            }
         }
     }
 
@@ -137,6 +165,14 @@ impl Strangers {
             }
         }
         Some(self.each.entry(whose.clone()).or_default())
+    }
+
+    /// Whoever has no place counts only with all others.
+    fn count_of(&mut self, whose: &Whose) -> &mut Count {
+        match self.each.get_mut(whose) {
+            Some(count) => count,
+            None => &mut self.all,
+        }
     }
 
     fn in_vain(
@@ -193,12 +229,21 @@ impl Count {
 
     /// The first one that waits says who it was. The others are a number in it.
     fn add(&mut self, event: SignalEvent) {
-        match (self.waits.as_deref_mut(), &event) {
-            (Some(SignalEvent::InVain { count, .. }), SignalEvent::InVain { count: more, .. }) => {
-                *count = count.saturating_add(*more)
-            }
-            _ => self.waits = Some(Box::new(event)),
+        match &mut self.waits {
+            Some(first) => first.add(event),
+            None => self.waits = Some(Box::new(event)),
         }
+    }
+
+    /// Lets it wait for a second, or until what waits already is told.
+    fn keep(&mut self, now: Duration, event: SignalEvent, next: &mut Option<Duration>) {
+        self.add(event);
+        let is_over = |at: Duration| at.saturating_add(limits::IN_VAIN_EVERY) <= now;
+        if self.told_at.is_none_or(is_over) {
+            self.told_at = Some(now);
+        }
+        // It gives nothing, because the last attempt was less than a second ago.
+        self.let_go(now, next);
     }
 
     /// Gives what waits, if it is time. If it is not, `next` says when at the latest.
@@ -244,6 +289,18 @@ mod tests {
         Whose::Tls(GivenName::new(id(n)))
     }
 
+    /// What it says about the call does not matter here.
+    fn event(count: u32) -> SignalEvent {
+        SignalEvent::InVain {
+            record: RecordId::generate(&mut Repeatable::new(1)),
+            from: Caller::Stranger(WayIn::LocalNetwork),
+            address: IpAddr::from([192, 168, 1, 11]),
+            is_at_home: false,
+            dialled: Dialled::parse("000").unwrap(),
+            count,
+        }
+    }
+
     /// Dials, and the exchange that hears of them.
     struct World {
         dials: Dials,
@@ -280,21 +337,22 @@ mod tests {
         }
 
         fn in_vain(&mut self, whose: &Whose, dial: Dial) {
-            let address = match whose {
-                Whose::Local(address) => *address,
-                _ => IpAddr::from([192, 168, 1, 11]),
-            };
-            let event = SignalEvent::InVain {
-                record: RecordId::generate(&mut Repeatable::new(1)),
-                from: Caller::Stranger(WayIn::LocalNetwork),
-                address,
-                is_at_home: false,
-                dialled: Dialled::parse("000").unwrap(),
-                count: 1,
-            };
-            let whose = whose.clone();
+            let (whose, event) = (whose.clone(), event(1));
             self.refused += 1;
             self.act(|dials, now, out| dials.in_vain(now, InVain { whose, dial, event }, out));
+        }
+
+        /// The exchange had no room for this one, which stands for so many.
+        fn is_not_heard(&mut self, whose: &Whose, count: u32) {
+            let whose = whose.clone();
+            self.act(|dials, now, _| dials.not_heard(now, whose, event(count)));
+        }
+
+        /// These limits have let it through, and then it got lost.
+        fn is_lost(&mut self, whose: &Whose) {
+            self.take(whose);
+            self.refused += 1;
+            self.is_not_heard(whose, 1);
         }
 
         /// Whatever these limits say, there is no room for the call.
@@ -409,6 +467,81 @@ mod tests {
             ];
             assert_eq!(world.heard, heard, "{whose:?}");
         }
+    }
+
+    #[test]
+    fn what_the_exchange_had_no_room_for_is_told_a_second_later() {
+        for whose in [
+            Whose::Home(id(1)),
+            Whose::Elsewhere(id(1)),
+            local(1),
+            over_tls(1),
+        ] {
+            let mut world = World::new();
+            let start = world.now;
+            // More of them do not put it off.
+            for _ in 0..3 {
+                world.is_lost(&whose);
+                assert_eq!(world.heard, []);
+                world.wait(SECOND / 4);
+            }
+            // Somebody else's is not a number in it.
+            world.is_lost(&Whose::Home(id(2)));
+            world.wait(SECOND / 4);
+            let first = (start + SECOND, 3);
+            assert_eq!(world.heard, [first], "{whose:?}");
+            // There is still no room.
+            world.is_not_heard(&whose, 3);
+            world.wait(10 * SECOND);
+            let other = (start + 7 * SECOND / 4, 1);
+            let again = (start + 2 * SECOND, 3);
+            assert_eq!(world.heard, [first, other, again], "{whose:?}");
+            // A long time after the last one.
+            world.is_lost(&whose);
+            let last = (world.now + SECOND, 1);
+            world.wait(10 * SECOND);
+            assert_eq!(world.heard, [first, other, again, last], "{whose:?}");
+        }
+    }
+
+    #[test]
+    fn two_strangers_whose_calls_got_lost_are_two() {
+        for who in WAYS {
+            let mut world = World::new();
+            for n in [1, 2, 1] {
+                world.is_lost(&who(n));
+            }
+            world.wait(SECOND);
+            let at = world.now;
+            assert_eq!(world.heard, [(at, 2), (at, 1)]);
+        }
+    }
+
+    #[test]
+    fn everything_that_waits_can_be_told_at_once() {
+        let mut world = World::new();
+        let devices = [Whose::Home(id(1)), Whose::Elsewhere(id(1))];
+        for whose in devices.into_iter().chain([local(1), over_tls(1)]) {
+            for _ in 0..3 {
+                world.dials_in_vain(&whose);
+            }
+        }
+        // Those without a place, on both ways in.
+        for who in WAYS {
+            for _ in 0..3 {
+                world.in_vain(&who(2), Dial::TooManyOfAll);
+            }
+        }
+        // The first of each is told already.
+        let now = world.now;
+        assert_eq!(world.heard, [(now, 1); 6]);
+        world.heard.clear();
+        world.act(Dials::tell_all);
+        assert_eq!(world.heard, [(now, 2); 6]);
+        assert_eq!(world.dials.next_due(), None);
+        world.act(Dials::tell_all);
+        world.wait(10 * SECOND);
+        assert_eq!(world.heard.len(), 6);
     }
 
     #[test]

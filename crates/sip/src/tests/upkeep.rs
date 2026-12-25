@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use types::{OfferId, Presence, Random, Registration, Rejection, Side};
+use types::{OfferId, Presence, Random, Registration, Rejection, Side, limits};
 
 use super::*;
 
@@ -287,7 +287,7 @@ fn a_leg_that_only_one_side_knows() {
 // Faults of our own.
 
 /// Does something that breaks, and gives what is in `out` afterwards.
-fn breaks(world: &mut World, mut out: Out, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
+pub fn breaks(world: &mut World, mut out: Out, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
     let now = Now {
         since_start: world.now,
         wall: Timestamp::UNIX_EPOCH,
@@ -798,6 +798,42 @@ fn a_call_for_help_that_breaks_at_once_is_told_all_the_same() {
     };
     assert!(reply.starts_with(b"SIP/2.0 503 "));
     world.no_leg_is_left();
+}
+
+/// Not once more while everything is put right again, because nothing would be left then.
+#[test]
+fn a_fault_while_a_call_in_vain_is_counted_comes_once() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    for _ in 0..limits::EMERGENCY_LEGS_PER_DEVICE {
+        anna.invite(&mut world, "000");
+    }
+    world.packets.clear();
+    world.events.clear();
+    world.sip.dials.breaks = true;
+    let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+    let invite = anna.request("INVITE", "sip:000@192.168.1.2", "<sip:000@a>", &more);
+    let lines = Lines::default();
+    let out = with_log(&lines, || {
+        breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
+        })
+    });
+    assert_eq!(out.events, []);
+    let [(_, reply)] = &out.packets[..] else {
+        panic!("{out:?}");
+    };
+    assert!(reply.starts_with(b"SIP/2.0 503 "));
+    // It is in the log all the same.
+    let lines = lines.lock().unwrap();
+    assert!(lines[0].contains("was not taken"), "{lines:?}");
+
+    world.sip.dials.breaks = false;
+    anna.invite(&mut world, "000");
+    world.got_one(ANNA_AT, "503");
+    let SignalEvent::InVain { count: 1, .. } = world.event() else {
+        panic!("nobody hears of it");
+    };
 }
 
 #[test]
