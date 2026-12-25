@@ -3,6 +3,7 @@
 //! `Sound` takes packets and orders, and gives packets and events. It has no sockets, no clock and
 //! no threads. `crates/engine` gives it those.
 
+mod clip;
 mod leg;
 mod relay;
 mod rtcp;

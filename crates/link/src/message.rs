@@ -196,13 +196,16 @@ pub enum Entry {
         office: Option<OfficeId>,
         tried: Option<Tried>,
         connected: bool,
-        /// How many attempts were not written since the last entry of the same device, or of those
-        /// who have not signed in.
+        /// How many calls have no entry since the last entry of the same device where it is signed
+        /// in, of the same device anywhere else, or of those who have not signed in.
         #[serde(default)]
         more: u32,
         /// How many of `more` had reached a line.
         #[serde(default)]
         more_tried: u32,
+        /// The seconds from when the exchange heard of this until it was written down.
+        #[serde(default)]
+        waited: u32,
     },
     Trunk {
         trunk: TrunkId,

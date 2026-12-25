@@ -81,6 +81,9 @@ const TEXTS: Record<string, string> = {
   [NOT_BEGUN]:
     "This was not done, because too many requests came from your network at the same time. Wait " +
     "a moment and try again.",
+  too_many_sign_ins:
+    "Too many people are signing in at the same time. This was not a wrong try. Wait a few " +
+    "seconds and try again.",
   too_slow:
     "The server took too long. If you were changing something, see whether it was done before " +
     "you try again.",
@@ -93,7 +96,8 @@ const TEXTS: Record<string, string> = {
     "that does not help, ask whoever runs the server to look at its log.",
   update_on_trial:
     "Nothing was changed. The phone system is being updated, and nobody can change anything here " +
-    "until that is over. This does not stop phones or calls. Try again later.",
+    "until that is over. This does not stop phones or calls. Try again later. If this takes " +
+    "long, ask whoever runs the server.",
   data_waits:
     "Nothing was changed. These pages are shut until somebody has done something on the server " +
     "itself. Ask whoever runs the server. Its log says what. Until then nobody can call with the " +

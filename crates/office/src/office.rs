@@ -452,7 +452,13 @@ impl Office {
         let jumps = jumps.filter(|_| !self.offers_may_cross);
         let unheard = self.phones.iter().flat_map(|phone| &phone.unheard);
         let unheard = unheard.filter(|(which, _)| !self.lost.contains(which));
+        // No test here asks for that, and to a phone it can look like an ordinary refusal.
+        let caught = match self.exchange.caught() {
+            0 => None,
+            caught => Some(format!("calls caught {caught} faults of its own")),
+        };
         let all = phones.chain(&self.referee.fouls).chain(&self.astray);
+        let all = all.chain(&caught);
         let all = all.chain(jumps).chain(unheard.map(|(_, what)| what));
         all.cloned().collect()
     }
