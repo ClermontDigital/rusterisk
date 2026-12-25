@@ -86,9 +86,10 @@ impl Far {
     }
 
     fn says(&mut self, world: &mut World, method: &str, uri: &str, to: &str, more: &str) -> String {
-        let request = self.phone.request(method, uri, to, more);
-        // It does not know where the office is.
-        let request = request.replace("192.168.1.2", "rusterisk.invalid");
+        // It does not know where the office is, and signs what it says.
+        let office = |text: &str| text.replace("192.168.1.2", "rusterisk.invalid");
+        let request = self.phone.request(method, &office(uri), &office(to), more);
+        let request = office(&request);
         let request = request.replace("SIP/2.0/UDP", "SIP/2.0/WSS");
         world.send(self.at, &request);
         request
@@ -218,6 +219,9 @@ fn a_page_stays_as_long_as_its_connection() {
     world.wait(1.0);
     world.has_closed(&[(9, Closing::Over)]);
     world.events(&[unregistered(PAGE)]);
+    // Its last request is known for a moment longer, and nothing else of it.
+    world.wait(32.0);
+    world.no_event();
     assert_eq!(world.sip.next_due(), None);
 
     let (mut world, ..) = page_is_here();
@@ -265,9 +269,12 @@ fn nobody_out_there_hears_where_the_office_is() {
         name: Some("Anna".into()),
     };
     answer_with(&mut world, its, Some(shown));
-    let ok = page.is_answered(&mut world, its, request);
+    let mut got = world.got_all(FIRST, &["180", "200"]);
+    let (ok, rings) = (got.remove(1), got.remove(0));
+    page.within(&mut world, (its, request), "ACK", &ok);
+    assert_eq!(world.event(), SignalEvent::Confirmed { leg: its });
     assert_eq!(ok.header("Contact"), ours);
-    for got in [invite, ack, bye, ok] {
+    for got in [invite, ack, bye, rings, ok] {
         assert!(!got.text.contains("192.168.1.2"), "{}", got.text);
     }
 }
