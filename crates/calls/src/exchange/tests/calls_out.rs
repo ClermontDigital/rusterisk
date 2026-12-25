@@ -786,6 +786,46 @@ fn whoever_has_used_up_their_minutes_calls_nobody_outside() {
     assert!(bench.line_for(theirs(6)).is_some());
 }
 
+/// Nobody begins them anew with a start of the engine.
+#[test]
+fn minutes_from_before_the_start_count() {
+    let mut bench = Bench::for_calls_out(open_site(2));
+    let _ = bench.talks_outside(A, DIALLED);
+    let now = bench.now().since_start;
+    let kept = bench.exchange.used_up(now).unwrap();
+    assert_eq!(bench.exchange.used_up(now), None);
+    let seen = bench.exchange.on_lines(now);
+    let line = |trunk, calls, minutes| OnLine {
+        trunk,
+        calls,
+        minutes,
+        unknown: Vec::new(),
+    };
+    let expected = OnLines {
+        minutes: 2,
+        overseas_minutes: 0,
+        lines: vec![line(ONE, 1, 2), line(TWO, 0, 0)],
+    };
+    assert_eq!(seen, expected);
+
+    let mut next = Bench::for_calls_out(open_site(2));
+    assert_eq!(next.handle(Input::UsedUp(kept.clone())), []);
+    let expected = OnLines {
+        lines: vec![line(ONE, 0, 2), line(TWO, 0, 0)],
+        ..expected
+    };
+    assert_eq!(next.exchange.on_lines(now), expected);
+    assert_eq!(next.exchange.used_up(now), Some(kept));
+    // Somebody hears of what is used up after each start.
+    let much = UsedUp {
+        left: Duration::from_secs(60),
+        minutes: vec![(Budget::Site, 998)],
+    };
+    let out = next.handle(Input::UsedUp(vec![much]));
+    assert_eq!(spent(&out), [(Budget::Site, 100)]);
+    assert!(next.call(DIALLED).contains(&end(A, Cause::LimitReached)));
+}
+
 #[test]
 fn a_call_overseas_ends_when_too_much_is_used_up() {
     let mut site = open_site(1);

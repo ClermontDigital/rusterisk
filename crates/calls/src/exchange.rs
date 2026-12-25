@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     time::Duration,
@@ -19,11 +19,11 @@ use crate::{
     emergency::{About, Dial, Help, Try},
     help,
     leg::{End, Leg, LineNow, Office, Place},
-    minutes::Minutes,
+    minutes::{Minutes, OnLine, OnLines, UsedUp},
     places::{Listener, New, Room, Stage, Who},
     plan::{
-        ForHelp, OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner,
-        plan, written,
+        ForHelp, OrdinaryPlan, can_hear, emergency, is_ours, kind_of, lines, not_connected, office,
+        owner, plan, written,
     },
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
@@ -77,6 +77,9 @@ pub enum Input {
     /// on and calls back find their way. It comes once and all in one, the oldest first: a call
     /// whose entries came apart would count twice.
     Attempts(Vec<Earlier>),
+    /// The minutes to the outside that an earlier engine has used up. They count as well as those of
+    /// this one.
+    UsedUp(Vec<UsedUp>),
     Drain(bool),
     /// The program is about to end. Every call ends now, also one to emergency services, because a
     /// phone that knows it can dial again at once. No new call begins.
@@ -274,6 +277,8 @@ pub struct Exchange {
     down: BTreeSet<TrunkId>,
     minutes: Minutes,
     uses: Uses,
+    /// The last numbers that somebody has called on a line and that are none of the site.
+    unknown: BTreeMap<TrunkId, VecDeque<Dialled>>,
     /// What the clock of the world said when the last input came. Only for the journal.
     wall: Timestamp,
     calls: BTreeMap<u64, Call>,
@@ -329,6 +334,7 @@ impl Exchange {
             down: BTreeSet::new(),
             minutes: Minutes::default(),
             uses: Uses::default(),
+            unknown: BTreeMap::new(),
             wall: Timestamp::UNIX_EPOCH,
             calls: BTreeMap::new(),
             help: BTreeMap::new(),
@@ -380,6 +386,10 @@ impl Exchange {
             Input::Attempts(entries) => {
                 self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
+            Input::UsedUp(earlier) => {
+                self.minutes.go_on(now, earlier);
+                self.look_at_minutes(now, out);
+            }
             Input::Closed(closed) => self.closed = closed.into_iter().collect(),
             // For later stages.
             Input::ServerHere(_) | Input::Drain(_) => {}
@@ -398,6 +408,34 @@ impl Exchange {
     /// How many legs this lane has.
     pub fn legs(&self, lane: Lane) -> usize {
         self.legs.keys().filter(|leg| leg.lane == lane).count()
+    }
+
+    /// What the next engine has to know of the minutes that are used up, if there are more than when
+    /// somebody last asked.
+    pub fn used_up(&mut self, now: Duration) -> Option<Vec<UsedUp>> {
+        self.minutes.for_the_disk(now)
+    }
+
+    /// How much there is on the lines of the site.
+    pub fn on_lines(&mut self, now: Duration) -> OnLines {
+        self.minutes.forget(now);
+        let lines = self.site.trunks.iter().map(|line| OnLine {
+            trunk: line.id,
+            calls: self.calls_on(line.id).count(),
+            minutes: self.minutes.used(&Budget::Line(line.id)),
+            unknown: self
+                .unknown
+                .get(&line.id)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+        });
+        OnLines {
+            minutes: self.minutes.used(&Budget::Site),
+            overseas_minutes: self.minutes.used(&Budget::Overseas),
+            lines: lines.collect(),
+        }
     }
 
     /// How often something has broken here and was caught, so that at most one call has noticed it.
@@ -490,10 +528,13 @@ impl Exchange {
                 address,
                 is_at_home,
                 dialled,
-                unknown: _,
+                unknown,
                 shown,
                 sdp,
             } => {
+                if let (Caller::Trunk(trunk), Some(number)) = (&from, unknown) {
+                    self.is_unknown(*trunk, number);
+                }
                 let arrival = Arrival {
                     leg,
                     record,
@@ -1148,6 +1189,16 @@ impl Exchange {
         self.rooms.is_open(now, trunk, calls, is_there)
     }
 
+    /// Somebody has called this number there. The status names the last ones, each of them once.
+    fn is_unknown(&mut self, trunk: TrunkId, number: Dialled) {
+        let numbers = self.unknown.entry(trunk).or_default();
+        numbers.retain(|it| *it != number);
+        numbers.push_back(number);
+        if numbers.len() > limits::STRANGE_THINGS_TOLD {
+            numbers.pop_front();
+        }
+    }
+
     /// How all lines are, for an ordinary call.
     fn lines_now(&self, now: Duration) -> BTreeMap<TrunkId, LineNow> {
         let lines = self.site.trunks.iter().map(|line| {
@@ -1463,6 +1514,10 @@ impl Exchange {
         });
         self.rooms.keep_only(&lines);
         self.down.retain(|line| lines.contains(line));
+        self.unknown.retain(|line, numbers| {
+            numbers.retain(|number| !is_ours(&site, *line, number));
+            lines.contains(line)
+        });
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
