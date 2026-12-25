@@ -144,7 +144,7 @@ fn the_log_says_once_a_minute_that_there_is_no_list() {
     };
     for (line, unsaid) in [(first, "unsaid=0 "), (second, "unsaid=5 ")] {
         assert!(
-            line.starts_with("ERROR ") && line.contains("no list"),
+            line.starts_with("ERROR ") && line.contains("knows of no phone that may"),
             "{line}"
         );
         assert!(line.contains(unsaid), "{line}");
@@ -178,7 +178,12 @@ fn a_call_for_help_gets_503_and_has_a_line_of_its_own() {
         panic!("{lines:?}");
     };
     for (line, unsaid) in [(first, "unsaid=0 "), (second, "unsaid=2 ")] {
-        for part in ["ERROR ", unsaid, "address=192.168.1.11 ", "no list"] {
+        for part in [
+            "ERROR ",
+            unsaid,
+            "address=192.168.1.11 ",
+            "knows of no phone that may",
+        ] {
             assert!(line.contains(part), "no {part:?} in {line}");
         }
         assert!(!line.contains("d000"), "{line}");
