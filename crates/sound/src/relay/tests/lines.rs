@@ -18,8 +18,8 @@ const LINE_AT: &str = "203.0.113.5:9000";
 /// Not in it.
 const ELSEWHERE_IP: &str = "192.0.2.7";
 const ELSEWHERE_AT: &str = "192.0.2.7:9000";
-/// Where we never send anything only because a line says so: the office, and other networks that are
-/// not on the internet. It is different if the line has them in its list.
+/// Where we never send anything only because a line says so: the office, and other networks that
+/// are not on the internet. It is different if the line has them in its list.
 const INSIDE: [&str; 9] = [
     B_IP,
     // An office can have phones with addresses on the internet.
@@ -237,7 +237,8 @@ fn a_line_is_heard_from_its_networks_and_nowhere_else() {
     }
 }
 
-/// Another one can be there first: a late stream of an older call of this provider, or a forged one.
+/// Another one can be there first: a late stream of an older call of this provider, or a forged
+/// one.
 #[test]
 fn the_place_that_a_line_has_named_takes_over_at_any_time() {
     let [stray, its_reports, nobody] = [7000, 7001, 7002].map(|port| format!("{LINE_IP}:{port}"));
@@ -432,8 +433,8 @@ fn a_line_that_moves_to_such_an_address_gets_no_sound_there() {
     }
 }
 
-/// Our sound still goes there, and whoever calls for help hears the line as before. It can also hold
-/// the call like that, and play something meanwhile.
+/// Our sound still goes there, and whoever calls for help hears the line as before. It can also
+/// hold the call like that, and play something meanwhile.
 #[test]
 fn a_line_is_heard_where_it_was_until_it_names_a_place_that_counts() {
     for address in ["10.1.2.3", "0.0.0.0", "sound.example"] {
@@ -464,8 +465,8 @@ fn a_line_is_heard_where_it_was_until_it_names_a_place_that_counts() {
     assert!(!call.is_heard(ELSEWHERE_AT));
 }
 
-/// This is how somebody finds out that the networks of a line are not complete, also if the call has
-/// worked.
+/// This is how somebody finds out that the networks of a line are not complete, also if the call
+/// has worked.
 #[test]
 fn the_log_names_an_address_that_is_not_in_the_networks_of_a_line() {
     let is_named = |lines: Vec<String>, address: &str, is_used: bool| {
@@ -752,8 +753,8 @@ fn packets_that_come_late_and_all_at_once_go_out_as_they_are() {
     assert_eq!(in_a_row(&heard).len(), bytes(SECOND * 3 + PACKET));
 }
 
-/// Whoever answers a call to 000 must not think that nobody is there any more, and some providers end
-/// a call in which nothing comes for five minutes.
+/// Whoever answers a call to 000 must not think that nobody is there any more, and some providers
+/// end a call in which nothing comes for five minutes.
 #[test]
 fn a_line_never_hears_nothing_for_long() {
     for is_emergency in [false, true] {

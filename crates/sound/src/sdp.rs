@@ -159,8 +159,8 @@ impl Formats {
     ///
     /// Phones send the first one. `like` decides about the order, because that phone has probably
     /// begun with its own first one. `before` is what this phone has agreed on already. Its sound
-    /// stays first if it can, and its keys stay, also if `like` leaves them out. If they should not,
-    /// `before` has none.
+    /// stays first if it can, and its keys stay, also if `like` leaves them out. If they should
+    /// not, `before` has none.
     pub fn to_answer(offered: &Self, like: Option<&Self>, before: Option<&Self>) -> Option<Self> {
         let like = like.unwrap_or(offered);
         let sounds = before.into_iter().chain([like]).flat_map(Self::sounds);
