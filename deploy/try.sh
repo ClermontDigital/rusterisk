@@ -235,6 +235,13 @@ if [ "${1:-}" = breaks ]; then
   broken 'the guide installs a file that is not there' GUIDE.md 's/deploy\/machine\/rusterisk\.conf \/etc/deploy\/machine\/tmpfiles.conf \/etc/'
   broken 'the guide names a line that .env does not have' GUIDE.md 's/`RUSTERISK_TIMEZONE`/`RUSTERISK_ZONE`/'
   broken 'the guide shows other lines of .env than it fills' GUIDE.md 's/^It shows 15 lines\./It shows 14 lines./'
+  broken 'the guide starts a service together with what it needs' GUIDE.md 's/^    flock \/etc\/rusterisk docker compose up -d --no-deps engine$/    flock \/etc\/rusterisk docker compose up -d engine/'
+  broken 'the guide starts a service without the lock of the scripts' GUIDE.md 's/^    flock \/etc\/rusterisk docker compose up -d --no-deps server$/    docker compose up -d --no-deps server/'
+  broken 'the guide starts the server again without its 30 s' GUIDE.md 's/docker compose restart --no-deps -t 30 server/docker compose restart --no-deps server/'
+  broken 'a link in the guide leads nowhere' GUIDE.md 's/(#11-data-that-comes-back)/(#11-data-that-came-back)/'
+  broken 'the list at the head of the guide leaves out what is planned' GUIDE.md '/^| A release job that publishes the images/d'
+  broken 'a step of the guide that is planned is not marked' GUIDE.md 's/^5\. \*\*Planned:\*\* a restore, tried/5. A restore, tried/'
+  broken 'the guide shows a sentence that no script says' GUIDE.md 's/`ON TRIAL, the pages are shut\.`/`ON TRIAL, the pages are closed.`/'
   # The compose file of an installation: each rule of the list, once.
   y=compose.yaml; engine='/^  engine:$/,/^  phones:$/'; phones='/^  phones:$/,/^  web:$/'; web='/^  web:$/,/^  server:$/'; server='/^  server:$/,/^networks:$/'
   broken 'the compose file does not say that it is not for use yet' $y '1d'
@@ -577,7 +584,11 @@ want 'the folders and keys that it shows have the owners and modes of the file f
 want 'every file that it installs is beside it' "$(grep -o 'deploy/[a-z][a-z./-]*' "$g" | sed 's/[.]$//' | sort -u | while read -r it; do [ -e "$from/${it#deploy/}" ] || echo "$it"; done)" ''
 want 'every line of .env that it names is in the example' "$(grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE|COMPOSE_FILE)`' "$g" | tr -d '`' | sort -u | while read -r it; do grep -q "^$it=" "$from/example.env" || echo "$it"; done)" ''
 want 'the lines of .env that have a value after it are as many as it says' "$(( $(sed -n '/^### 5.2 /,/^### 5.3 /p' "$g" | grep -E '^\| `' | grep -vE '\| (Nothing\.|Leave it as it is)' | grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE)`' | sort -u | grep -c .) + $(grep -c '^[A-Z_]*=.' "$from/example.env") ))" "$(sed -n 's/^It shows \([0-9]*\) lines\..*/\1/p' "$g")"
-want 'it starts no service together with another, and takes the lock of the scripts for each start' "$(grep -c 'docker compose up' "$g") $(grep 'docker compose up' "$g" | grep -vcE 'flock /etc/rusterisk docker compose up -d --no-deps [a-z]+')" "$(grep -c 'docker compose up' "$g") 0"
+want 'it starts no service together with another, and takes the lock of the scripts for each start' "$(grep -c 'docker compose up' "$g") $(grep 'docker compose up' "$g" | grep -vcE 'flock /etc/rusterisk docker compose up -d --no-deps( --force-recreate)? [a-z]+')" "$(grep -c 'docker compose up' "$g") 0"
+want 'whenever it starts the server again by hand, that takes the lock of the scripts, touches nothing else and gives the server 30 s to end' "$(grep -c 'docker compose restart' "$g") $(grep 'docker compose restart' "$g" | grep -vcE 'flock /etc/rusterisk docker compose restart --no-deps -t 30 server')" "$(grep -c 'docker compose restart' "$g") 0"
+want 'every link inside it leads to a heading that it has' "$(grep -oE '\]\(#[^)]*\)' "$g" | sed -e 's/^](#//' -e 's/)$//' | sort -u | while read -r it; do grep -E '^#{1,6} ' "$g" | sed -E 's/^#+ //' | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9 _-]//g' -e 's/ /-/g' | grep -cxF -- "$it"; done | tr '\n' ' ')" '1 1 1 1 1 1 '
+want 'the list at its head names every step that is marked as planned, and no other' "$(sed -n '/^## Planned$/,/^## What you need/p' "$g" | grep '^| ' | awk -F'|' 'NR > 1 { print $3 }' | tr ',' '\n' | tr -d ' ' | grep . | sort -u | tr '\n' ' ')" "$(awk '/^## 1\. / { on = 1 } on && /^##+ [0-9]/ { id = $2; sub(/\.$/, "", id) } on && /\*\*Planned/ { print id }' "$g" | sort -u | tr '\n' ' ')"
+want 'every sentence of a script that it shows is one that a script says' "$(grep -oE '`[A-Z][A-Za-z,. ]* [A-Za-z,. ]*`' "$g" | tr -d '`' | sort -u | while IFS= read -r it; do grep -qF -- "$it" "$from/update-server" "$from/back-server" "$from/replace" && echo yes || echo "no: $it"; done | tr '\n' ' ')" 'yes yes yes yes yes '
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then
