@@ -16,7 +16,7 @@ use types::{
     limits::{
         GIVE_UP_LINE, LINES_AT_ONCE, MORE_ROUNDS, MORE_ROUNDS_EVERY, NEXT_LINE_WHILE_RINGING,
         NEXT_LINE_WITHOUT_REPLY, NEXT_LINE_WITHOUT_RINGING, NOT_ABOUT_ROOM, OTHER_OFFICES_AFTER,
-        REDIRECTION, ROOM_TRIES, ROOM_TRIES_APART, SENTENCE_AFTER,
+        REDIRECTION, ROOM_GUESSES_PER_CALL, ROOM_TRIES, ROOM_TRIES_APART, SENTENCE_AFTER,
     },
 };
 
@@ -28,6 +28,8 @@ pub struct Line {
     /// Somebody has set it up for such calls. Any other one is tried after those.
     pub has_route: bool,
     pub room: Room,
+    /// If it refuses although it is free, one of its calls can end for this one all the same.
+    pub can_guess: bool,
 }
 
 /// By our own count. The provider can see that in another way.
@@ -237,6 +239,8 @@ pub struct Search {
     waiting: BTreeSet<TrunkId>,
     /// An ordinary call has ended there for this one. That happens only once.
     made_room: BTreeSet<TrunkId>,
+    /// On how many more lines that can happen although they are free by our count.
+    guesses_left: usize,
     /// The next line begins without waiting for the one before.
     at_once: Option<Why>,
     /// Two lines begin together.
@@ -268,6 +272,7 @@ impl Search {
             going: Vec::new(),
             waiting: lines.iter().map(|line| line.trunk).collect(),
             made_room: BTreeSet::new(),
+            guesses_left: ROOM_GUESSES_PER_CALL,
             at_once: Some(Why::First),
             begins_twice: false,
             asks_other_offices: false,
@@ -329,6 +334,21 @@ impl Search {
                 if attempt.tries_left > 0 && attempt.rings.is_none() && is_about_room(code) =>
             {
                 attempt.again = Some(now.saturating_add(ROOM_TRIES_APART));
+            }
+            News::Refuses(code)
+                if attempt.rings.is_none() && self.can_guess(trunk, code, lines) =>
+            {
+                self.guesses_left = self.guesses_left.saturating_sub(1);
+                self.made_room.insert(trunk);
+                let mut going = self.going.iter_mut();
+                if let Some(it) = going.find(|it| it.trunk == trunk) {
+                    it.tries_left = ROOM_TRIES.saturating_sub(1);
+                }
+                steps.push(Step::Try {
+                    trunk,
+                    makes_room: true,
+                    why: Why::Refused(code),
+                });
             }
             News::Refuses(code) => {
                 self.forget(trunk);
@@ -569,6 +589,19 @@ impl Search {
         let why = Why::GivesWay;
         steps.push(Step::End { trunk, why });
         true
+    }
+
+    /// Whether an ordinary call ends for this one on a line that was free by our count and has
+    /// refused. The provider can count in another way.
+    fn can_guess(&self, trunk: TrunkId, code: u16, lines: &[Line]) -> bool {
+        let is_first_round = self.rounds_left == MORE_ROUNDS;
+        is_first_round
+            && self.guesses_left > 0
+            && is_about_room(code)
+            && !self.made_room.contains(&trunk)
+            && lines
+                .iter()
+                .any(|line| line.trunk == trunk && line.can_guess)
     }
 
     fn forget(&mut self, trunk: TrunkId) {
