@@ -3,7 +3,7 @@
 //! Each queue has two lanes: one for calls to emergency services, which is emptied first, and one
 //! for everything else. Both have a limit and keep their order. The last places are only for
 //! messages that end a leg. So whatever else gets lost, its leg can still be ended. What can come
-//! again later never gets the places before those, so that it keeps out no new call.
+//! again later gets only half of the places, so that it keeps out no new call.
 //!
 //! When one end is dropped, also by a panic, the other end notices. That is how the engine stops:
 //! each thread ends when a queue that it reads is over.
@@ -32,7 +32,7 @@ pub trait Message {
     /// Nothing comes for this leg any more after it.
     fn is_ending(&self) -> bool;
 
-    /// Whoever sends it keeps it if a lane is crowded, and sends it again.
+    /// Whoever sends it keeps it while half of the lane is full, and sends it again.
     fn can_wait(&self) -> bool {
         false
     }
@@ -85,11 +85,11 @@ impl<T: Message> Waiting<T> {
     }
 
     fn add(&mut self, message: T) -> Result<(), Full<T>> {
-        // Not by `crowd`, which is there also for want of memory, and that can last.
-        if self.is_crowded && message.can_wait() {
+        let count = self.messages.len();
+        // The rest is for new calls. And nothing that waits makes the lane crowded by itself.
+        if count >= self.most / 2 && message.can_wait() {
             return Err(Full(message));
         }
-        let count = self.messages.len();
         if count.saturating_add(self.for_endings) >= self.most {
             if !message.is_ending() {
                 return Err(Full(message));
@@ -430,15 +430,18 @@ mod tests {
         };
         let most = EMERGENCY_QUEUE_MESSAGES;
         let sent = (0..).take_while(|_| in_vain().is_ok()).count();
-        assert_eq!(sent, most / 4 * 3);
+        assert_eq!(sent, most / 2);
+        // So they alone are no reason to refuse ordinary calls.
+        assert!(!crowd.is_here());
         // A new call still has a place.
         let leg = leg(Lane::Emergency, 1);
         let call = Input::Signal(SignalEvent::Confirmed { leg });
         sender.send(call).unwrap();
         let still_waits = |_: &usize| in_vain().is_err() && receiver.next().is_some();
         let taken = (0..).take_while(still_waits).count();
-        assert_eq!(taken, sent + 1 - most / 2);
+        assert_eq!(taken, 2);
         // Memory that is short is no reason to wait: that can last until the engine starts again.
+        receiver.next().unwrap();
         crowd.begin();
         in_vain().unwrap();
     }
