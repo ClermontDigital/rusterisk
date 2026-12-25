@@ -100,6 +100,45 @@ struct Faults {
     record_begins_anew: Complaints,
 }
 
+/// What the exchange has to know of a call to let it take a step.
+trait Kept: Sized {
+    /// Where the calls of this kind are between their steps.
+    fn table(exchange: &mut Exchange) -> &mut BTreeMap<u64, Self>;
+    fn record(&self) -> Record;
+    fn parties(&self) -> impl Iterator<Item = &Party>;
+    fn lane(&self) -> Lane;
+    /// When it has to take one if nothing happens before.
+    fn until(&self) -> Duration;
+    /// Two phones talk, and there is no other one.
+    fn is_joined(&self) -> bool;
+}
+
+impl Kept for Call {
+    fn table(exchange: &mut Exchange) -> &mut BTreeMap<u64, Self> {
+        &mut exchange.calls
+    }
+
+    fn record(&self) -> Record {
+        self.record
+    }
+
+    fn parties(&self) -> impl Iterator<Item = &Party> {
+        self.parties()
+    }
+
+    fn lane(&self) -> Lane {
+        self.lane()
+    }
+
+    fn until(&self) -> Duration {
+        self.until()
+    }
+
+    fn is_joined(&self) -> bool {
+        self.is_joined()
+    }
+}
+
 /// Every call is in `calls`, except while it takes a step. Then it is taken out with its timer, and
 /// put back when the step is finished. A step that breaks ends its call and no other.
 pub struct Exchange {
@@ -183,7 +222,7 @@ impl Exchange {
             Input::Attempts(entries) => {
                 self.count(now, out, |crowd| {
                     crowd.remember(now, wall, entries);
-                    Vec::new()
+                    (Vec::new(), ())
                 });
             }
             // For later stages.
@@ -219,7 +258,7 @@ impl Exchange {
             }
         }
         if self.crowd.next_due().is_some_and(|due| due <= now) {
-            self.count(now, out, |crowd| crowd.due(now));
+            self.count(now, out, |crowd| (crowd.due(now), ()));
         }
         if !self.has_stopped && self.next_check <= now {
             self.next_check = now.saturating_add(CHECK_EVERY);
@@ -253,16 +292,17 @@ impl Exchange {
         let calls: Vec<_> = self.calls.keys().copied().collect();
         for n in calls {
             if let Some(call) = self.take_out(n) {
-                self.step(now, call, out, |_, _| Err(Cause::HungUp));
+                self.step(now, call, out, |_: &mut Call, _| Err(Cause::HungUp));
             }
         }
         while let Some((_, record)) = self.pairs.pop_first() {
             self.end(now, &record, Cause::HungUp, out);
         }
-        self.count(now, out, |crowd| crowd.flush(now));
+        self.count(now, out, |crowd| (crowd.flush(now), ()));
     }
 
     fn signal(&mut self, now: Duration, event: SignalEvent, out: &mut Vec<Output>) {
+        self.note(&event);
         match event {
             SignalEvent::Called {
                 leg,
@@ -296,11 +336,9 @@ impl Exchange {
                 });
             }
             SignalEvent::Refused { leg, why, .. } => {
-                self.not_in_signalling(leg);
                 self.leg(now, leg, out, |call, office| call.refused(leg, why, office));
             }
             SignalEvent::Gone { leg, why } => {
-                self.not_in_signalling(leg);
                 self.leg(now, leg, out, |call, office| call.gone(leg, why, office));
                 self.end_pair(now, leg, cause_of(why), out);
             }
@@ -327,9 +365,6 @@ impl Exchange {
                 }
             }
             SignalEvent::Offered { leg, id, sdp } => {
-                if let Some(known) = self.legs.get_mut(&leg) {
-                    known.asks = Some(id);
-                }
                 self.leg(now, leg, out, |call, office| {
                     call.offered(leg, id, sdp, office)
                 });
@@ -341,11 +376,6 @@ impl Exchange {
                 });
             }
             SignalEvent::Rejected { leg, id, why } => {
-                if let Some(known) = self.legs.get_mut(&leg)
-                    && known.asks == Some(id)
-                {
-                    known.asks = None;
-                }
                 self.leg(now, leg, out, |call, office| {
                     call.rejected(leg, id, why, office)
                 });
@@ -376,6 +406,23 @@ impl Exchange {
             | SignalEvent::Asked { .. }
             | SignalEvent::Trunk { .. }
             | SignalEvent::Transfer { .. } => {}
+        }
+    }
+
+    /// What a leg needs to be ended without its call. This is known also if the step breaks that
+    /// comes of it.
+    fn note(&mut self, event: &SignalEvent) {
+        let known = event.leg().and_then(|leg| self.legs.get_mut(&leg));
+        let Some(known) = known else {
+            return;
+        };
+        match event {
+            SignalEvent::Gone { .. } | SignalEvent::Refused { .. } => {
+                known.leg.in_signalling = false;
+            }
+            SignalEvent::Offered { id, .. } => known.asks = Some(*id),
+            SignalEvent::Rejected { id, .. } if known.asks == Some(*id) => known.asks = None,
+            _ => {}
         }
     }
 
@@ -426,9 +473,9 @@ impl Exchange {
             self.breaks_an_office = true;
         }
         let mut from = party(&arrival, None);
-        let plan = self.ask(now, arrival.record, "where it goes", |site| {
-            from = party(&arrival, Some(site));
-            plan(site, ordinary)
+        let plan = self.ask(now, arrival.record, "where it goes", |exchange| {
+            from = party(&arrival, Some(&exchange.site));
+            plan(&exchange.site, ordinary)
         });
         match plan.unwrap_or(Err(Cause::Broken)) {
             _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
@@ -459,19 +506,19 @@ impl Exchange {
         arrival.leg.lane == Lane::Emergency || calls.count() < limits::CALLS_STARTED_PER_DEVICE
     }
 
-    /// Asks the site `what` about a call. `None`: that broke. Then only this call has to do without
-    /// the answer.
+    /// Asks `what` about a call. `None`: that broke. Then only this call has to do without the
+    /// answer.
     fn ask<T>(
         &mut self,
         now: Duration,
         record: RecordId,
         what: &str,
-        question: impl FnOnce(&Site) -> T,
+        question: impl FnOnce(&Self) -> T,
     ) -> Option<T> {
         let ask = || {
             #[cfg(test)]
             crate::leg::burn(&mut self.fuse);
-            let answer = question(&self.site);
+            let answer = question(self);
             #[cfg(test)]
             crate::leg::burn(&mut self.fuse);
             answer
@@ -484,7 +531,7 @@ impl Exchange {
                     %record,
                     what,
                     left_out,
-                    "a fault: the site gives no answer about a call"
+                    "a fault: a question about a call has no answer"
                 );
             }
         }
@@ -521,10 +568,10 @@ impl Exchange {
         #[cfg(any(test, feature = "faults"))]
         let breaks = std::mem::take(&mut self.breaks_an_office);
         // If this breaks, nobody knows the office, and the call goes on all the same.
-        let office = self.ask(now, attempt.record, "from which office", |site| {
+        let office = self.ask(now, attempt.record, "from which office", |exchange| {
             #[cfg(any(test, feature = "faults"))]
             assert!(!breaks, "the fault that someone has dialled");
-            office(site, &attempt.by, attempt.address)
+            office(&exchange.site, &attempt.by, attempt.address)
         });
         attempt.office = office.flatten();
         let whole = attempt.clone();
@@ -534,22 +581,22 @@ impl Exchange {
             let entry = crowd.hear(now, &whose, attempt);
             // No line can take it yet, so nothing more comes.
             crowd.over(&whose, record);
-            entry.into_iter().collect()
+            (entry.into_iter().collect(), ())
         });
-        if !is_counted {
+        if is_counted.is_none() {
             write_down(vec![whole.entry(now)], out);
         }
     }
 
-    /// Works on the record of calls for help, and writes down what comes of it. Says whether that
-    /// went well. If not, the record begins anew, and what has waited in it is written before, if
-    /// that can still be done.
-    fn count(
+    /// Works on the record of calls for help, writes down the entries that come of it, and gives
+    /// back the rest. `None`: that broke. Then the record begins anew, and what has waited in it is
+    /// written before, if that can still be done.
+    fn count<T>(
         &mut self,
         now: Duration,
         out: &mut Vec<Output>,
-        work: impl FnOnce(&mut Crowd) -> Vec<Entry>,
-    ) -> bool {
+        work: impl FnOnce(&mut Crowd) -> (Vec<Entry>, T),
+    ) -> Option<T> {
         #[cfg(test)]
         let breaks = std::mem::take(&mut self.breaks_the_count);
         let work = || {
@@ -558,8 +605,8 @@ impl Exchange {
             work(&mut self.crowd)
         };
         let result = catch_unwind(AssertUnwindSafe(work));
-        let is_well = result.is_ok();
-        let entries = result.unwrap_or_else(|_| {
+        let result = result.map(|(entries, rest)| (entries, Some(rest)));
+        let (entries, result) = result.unwrap_or_else(|_| {
             self.caught += 1;
             let mut broken = std::mem::take(&mut self.crowd);
             let rest = || {
@@ -576,10 +623,10 @@ impl Exchange {
                     "a fault: the record of calls for help begins anew"
                 );
             }
-            rest.unwrap_or_default()
+            (rest.unwrap_or_default(), None)
         });
         write_down(entries, out);
-        is_well
+        result
     }
 
     /// Without ever having a leg here.
@@ -594,7 +641,8 @@ impl Exchange {
         let leg = arrival.leg;
         out.push(Output::Signal(SignalOrder::End { leg, why }));
         let record = Record::new(self.new_call(), arrival.record, now);
-        for entry in [record.began(from, arrival.dialled), record.ended(now, why)] {
+        let began = record.began(from, arrival.dialled);
+        for entry in [began, record.ended(now, why)] {
             out.push(Output::Journal(Store::Calls, entry));
         }
     }
@@ -652,13 +700,13 @@ impl Exchange {
         let lines = site.trunks.iter().map(|trunk| trunk.id).collect();
         devices.retain(|device, now| before.get(device).is_none_or(|old| *old == *now));
         let devices: BTreeSet<_> = devices.into_keys().collect();
-        self.count(now, out, |crowd| crowd.keep_only(now, &all, &lines));
+        self.count(now, out, |crowd| (crowd.keep_only(now, &all, &lines), ()));
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
         for n in calls {
             if let Some(call) = self.take_out(n) {
-                self.step(now, call, out, |call, office| {
+                self.step(now, call, out, |call: &mut Call, office| {
                     call.keep_only(&devices, office)
                 });
             }
@@ -676,16 +724,10 @@ impl Exchange {
         most.saturating_sub(self.legs(lane))
     }
 
-    fn know(&mut self, call: &Call) {
-        let n = call.record.n;
+    fn know(&mut self, call: &impl Kept) {
+        let n = call.record().n;
         let legs = call.parties().map(|it| (it.leg.id, Known::new(n, it)));
         self.legs.extend(legs);
-    }
-
-    fn not_in_signalling(&mut self, leg: LegId) {
-        if let Some(known) = self.legs.get_mut(&leg) {
-            known.leg.in_signalling = false;
-        }
     }
 
     /// Gives an event to the call that this leg belongs to. After `End` or `Gone` there is none:
@@ -698,27 +740,27 @@ impl Exchange {
         event: impl FnOnce(&mut Call, &mut Office) -> Outcome,
     ) {
         let n = self.legs.get(&leg).map(|known| known.call);
-        if let Some(call) = n.and_then(|n| self.take_out(n)) {
+        if let Some(call) = n.and_then(|n| self.take_out::<Call>(n)) {
             self.step(now, call, out, event);
         }
     }
 
-    fn take_out(&mut self, n: u64) -> Option<Call> {
-        let call = self.calls.remove(&n)?;
+    fn take_out<C: Kept>(&mut self, n: u64) -> Option<C> {
+        let call = C::table(self).remove(&n)?;
         self.timers.remove(&(call.until(), n));
         Some(call)
     }
 
     /// Lets a call that is not in the table take a step. What it wants to have done counts only
     /// when the step has come to its end.
-    fn step(
+    fn step<C: Kept>(
         &mut self,
         now: Duration,
-        mut call: Call,
+        mut call: C,
         out: &mut Vec<Output>,
-        run: impl FnOnce(&mut Call, &mut Office) -> Outcome,
+        run: impl FnOnce(&mut C, &mut Office) -> Outcome,
     ) {
-        let n = call.record.n;
+        let n = call.record().n;
         let was_joined = call.is_joined();
         let room = self.room(call.lane());
         let mut done = Vec::new();
@@ -744,7 +786,7 @@ impl Exchange {
         };
         let Ok(outcome) = catch_unwind(AssertUnwindSafe(work)) else {
             // Of the call, only its record is still good: a step hardly touches it.
-            return self.broken(now, call.record, was_joined, out);
+            return self.broken(now, call.record(), was_joined, out);
         };
         #[cfg(test)]
         let left = office.room;
@@ -756,13 +798,13 @@ impl Exchange {
                 #[cfg(test)]
                 assert_eq!(left, self.room(call.lane()), "a leg was not counted");
                 self.timers.insert((call.until(), n));
-                self.calls.insert(n, call);
+                C::table(self).insert(n, call);
             }
             Err(why) => {
                 for party in call.parties() {
                     party.leg.clone().end(why, out);
                 }
-                let entry = call.record.ended(now, why);
+                let entry = call.record().ended(now, why);
                 out.push(Output::Journal(Store::Calls, entry));
             }
         }
