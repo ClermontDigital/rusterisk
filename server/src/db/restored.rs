@@ -163,6 +163,7 @@ mod tests {
                     "line",
                     "line_id",
                     "changes",
+                    "numbers",
                     "number",
                     "called_at",
                     "more",

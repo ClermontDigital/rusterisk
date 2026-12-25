@@ -199,7 +199,7 @@ impl LineRules {
         mail.chain(minutes).collect()
     }
 
-    fn may_open(&self) -> Result<(), DbError> {
+    pub(super) fn may_open(&self) -> Result<(), DbError> {
         match &self.missing()[..] {
             [] => Ok(()),
             missing => Err(LineError::SettingMissing(missing.to_vec()).into()),
@@ -289,6 +289,11 @@ pub enum LineError {
     NumbersFull,
     NameExists,
     NumberExists(Place),
+    /// None of the site.
+    NoSuchNumber(Place),
+    /// The request has it more than once.
+    NumberTwice(Place),
+    NoSuchLine,
     NoSuchOffice,
     NoSuchTarget(Place),
     NoSuchCallback,
@@ -531,7 +536,7 @@ pub(super) async fn add_line(
     let mut words = InWords { connection };
     let to = words.line(&line).await?;
     changed.note_all(None, Some(to));
-    let goes_to = new.target.in_words();
+    let goes_to = words.goes_to(&new.target).await?;
     changed.note(What::Target, None, Some(goes_to));
     changed.office = Some((home.id, home.name.to_string()));
     changed.made = Some(Made {
@@ -567,7 +572,7 @@ fn area_code_in(number: &FullNumber) -> Option<AreaCode> {
 }
 
 /// One of ours, as somebody has written it.
-fn our_number(
+pub(super) fn our_number(
     written: &Dialled,
     area_code: Option<AreaCode>,
     place: Place,
@@ -899,7 +904,7 @@ async fn free_port(connection: &mut SqliteConnection) -> Result<Option<u16>, DbE
     Ok(ports.find(|port| !used.contains(&i64::from(*port))))
 }
 
-async fn office_of_line(
+pub(super) async fn office_of_line(
     connection: &mut SqliteConnection,
     id: OfficeId,
 ) -> Result<Office, DbError> {
@@ -947,7 +952,7 @@ async fn no_other_line_has(
     other.map_or(Ok(()), |_| Err(LineError::NameExists.into()))
 }
 
-async fn is_new_number(
+pub(super) async fn is_new_number(
     connection: &mut SqliteConnection,
     number: &FullNumber,
     place: Place,
@@ -1013,7 +1018,7 @@ async fn update_line(connection: &mut SqliteConnection, line: &Line) -> Result<(
     found(result.rows_affected())
 }
 
-async fn insert_number(
+pub(super) async fn insert_number(
     connection: &mut SqliteConnection,
     number: &FullNumber,
     line: TrunkId,
@@ -1038,7 +1043,7 @@ async fn insert_number(
 }
 
 /// What stands in the three columns for it.
-async fn resolve(
+pub(super) async fn resolve(
     connection: &mut SqliteConnection,
     target: &NumberGoesTo,
     place: Place,
@@ -1066,16 +1071,15 @@ async fn resolve(
     })
 }
 
-impl NumberGoesTo {
-    /// For the record and the mail.
-    fn in_words(&self) -> String {
-        match self {
-            Self::Extension(number) => format!("extension {number}"),
-            Self::Messages(number) => format!("messages of extension {number}"),
-            Self::Group(id) => format!("group {id}"),
-            Self::Closed => "closed".into(),
-            Self::NotInUse => "not in use".into(),
-        }
+/// For the record and the mail: where calls to a number go. The first is the word that is stored
+/// for it, and the second is the number of the extension or the name of the group.
+pub(super) fn target_in_words(kind: &str, who: &str) -> String {
+    match kind {
+        "extension" => format!("extension {who}"),
+        "messages" => format!("messages of extension {who}"),
+        "group" => format!("group {who}"),
+        "closed" => "closed".into(),
+        _ => "not in use".into(),
     }
 }
 
@@ -1093,8 +1097,8 @@ pub(super) fn some_of(mut all: Vec<String>) -> String {
 }
 
 /// How people know what a line has.
-struct InWords<'a> {
-    connection: &'a mut SqliteConnection,
+pub(super) struct InWords<'a> {
+    pub connection: &'a mut SqliteConnection,
 }
 
 impl InWords<'_> {
@@ -1131,6 +1135,23 @@ impl InWords<'_> {
         ])
     }
 
+    /// One that is there.
+    pub async fn goes_to(&mut self, target: &NumberGoesTo) -> Result<String, DbError> {
+        Ok(match target {
+            NumberGoesTo::Extension(number) => target_in_words("extension", number.as_str()),
+            NumberGoesTo::Messages(number) => target_in_words("messages", number.as_str()),
+            NumberGoesTo::Group(id) => {
+                let row = sqlx::query("SELECT name FROM groups WHERE id = ?")
+                    .bind(id.0)
+                    .fetch_one(&mut *self.connection)
+                    .await?;
+                target_in_words("group", &String::from_utf8_lossy(row.try_get("name")?))
+            }
+            NumberGoesTo::Closed => target_in_words("closed", ""),
+            NumberGoesTo::NotInUse => target_in_words("not_in_use", ""),
+        })
+    }
+
     async fn extension(&mut self, id: ExtensionId) -> Result<String, DbError> {
         let row = sqlx::query("SELECT number FROM extensions WHERE id = ?")
             .bind(id.to_string())
@@ -1142,7 +1163,7 @@ impl InWords<'_> {
 }
 
 impl LineIs {
-    fn of(line: &Line) -> Self {
+    pub(super) fn of(line: &Line) -> Self {
         Self {
             id: line.id,
             name: line.name.to_string(),
@@ -1209,7 +1230,7 @@ async fn name_of(connection: &mut SqliteConnection, id: TrunkId) -> Result<Strin
 }
 
 /// One that is not valid is not there for anybody who wants to change it.
-async fn line(connection: &mut SqliteConnection, id: TrunkId) -> Result<Line, DbError> {
+pub(super) async fn line(connection: &mut SqliteConnection, id: TrunkId) -> Result<Line, DbError> {
     let lines = read_lines(connection, &mut Vec::new()).await?;
     let mut lines = lines.into_iter();
     lines.find(|line| line.id == id).ok_or(DbError::NotFound)
@@ -1426,4 +1447,4 @@ pub fn are_calls(calls: u16) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

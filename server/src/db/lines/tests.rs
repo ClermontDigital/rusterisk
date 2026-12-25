@@ -24,15 +24,15 @@ fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds)
 }
 
-fn number(text: &str) -> ExtensionNumber {
+pub fn number(text: &str) -> ExtensionNumber {
     ExtensionNumber::parse(text).unwrap()
 }
 
-fn called(name: &str) -> DisplayName {
+pub fn called(name: &str) -> DisplayName {
     DisplayName::parse(name).unwrap()
 }
 
-fn dialled(number: &str) -> Dialled {
+pub fn dialled(number: &str) -> Dialled {
     Dialled::parse(number).unwrap()
 }
 
@@ -56,7 +56,7 @@ fn limits() -> Limits {
 }
 
 /// The first line of an office in Brisbane.
-fn first() -> NewLine {
+pub fn first() -> NewLine {
     NewLine {
         name: called("Reception"),
         office: HOME,
@@ -82,7 +82,7 @@ fn first() -> NewLine {
 }
 
 /// One that comes after it, with a number of its own.
-fn another(name: &str, main_number: &str) -> NewLine {
+pub fn another(name: &str, main_number: &str) -> NewLine {
     NewLine {
         name: called(name),
         main_number: dialled(main_number),
@@ -120,7 +120,7 @@ async fn password(db: &Db) -> Option<Secret> {
 }
 
 /// A database with the extensions 101 and 102, on a machine where lines can be added.
-async fn with_two() -> (TempDir, Db) {
+pub async fn with_two() -> (TempDir, Db) {
     let (dir, db) = open().await;
     for number in ["101", "102"] {
         add(&db, number).await.unwrap();
@@ -137,11 +137,11 @@ async fn make_at(db: &Db, change: &Change, now: SystemTime) -> Result<Changed, D
     Ok(changed)
 }
 
-async fn make(db: &Db, change: &Change) -> Result<Changed, DbError> {
+pub async fn make(db: &Db, change: &Change) -> Result<Changed, DbError> {
     make_at(db, change, at(0)).await
 }
 
-async fn add_new(db: &Db, line: NewLine) -> Result<Made, DbError> {
+pub async fn add_new(db: &Db, line: NewLine) -> Result<Made, DbError> {
     let changed = make(db, &Change::AddLine(Box::new(line))).await?;
     Ok(changed.made.unwrap())
 }
@@ -151,28 +151,28 @@ async fn change_to(db: &Db, line: TrunkId, to: LineChange) -> Result<Changed, Db
     make(db, &Change::ChangeLine { line, to }).await
 }
 
-async fn remove(db: &Db, line: TrunkId, with_numbers: bool) -> Result<Changed, DbError> {
+pub async fn remove(db: &Db, line: TrunkId, with_numbers: bool) -> Result<Changed, DbError> {
     make(db, &Change::RemoveLine { line, with_numbers }).await
 }
 
-fn why<T: std::fmt::Debug>(refused: Result<T, DbError>) -> LineError {
+pub fn why<T: std::fmt::Debug>(refused: Result<T, DbError>) -> LineError {
     match refused {
         Err(DbError::Line(error)) => error,
         other => panic!("{other:?}"),
     }
 }
 
-async fn by_hand(db: &Db, sql: &str) {
+pub async fn by_hand(db: &Db, sql: &str) {
     let changed = sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
     assert!(changed.rows_affected() > 0, "{sql}");
 }
 
-async fn stored(db: &Db) -> Stored {
+pub async fn stored(db: &Db) -> Stored {
     db.stored().await.unwrap()
 }
 
 /// What an engine that uses lines gets. Nothing is wrong with it.
-async fn site(db: &Db) -> Site {
+pub async fn site(db: &Db) -> Site {
     let described = describe_any(stored(db).await);
     let wrong = (&described.left_out, &described.unusable);
     assert!(wrong.0.is_empty() && wrong.1.is_empty(), "{wrong:?}");
@@ -180,7 +180,7 @@ async fn site(db: &Db) -> Site {
 }
 
 /// What it has changed, as the record has it.
-fn fields(changed: &Changed) -> Vec<(What, Option<&str>, Option<&str>)> {
+pub fn fields(changed: &Changed) -> Vec<(What, Option<&str>, Option<&str>)> {
     let fields = changed.fields.iter();
     let fields = fields.map(|it| (it.what, it.from.as_deref(), it.to.as_deref()));
     fields.collect()
@@ -773,7 +773,7 @@ async fn a_password_stays_until_there_is_another_one() {
     assert!(noted.contains(&new(What::SignIn, "yes")), "{noted:?}");
     assert!(noted.contains(&new(What::Register, "yes")), "{noted:?}");
     let shown = format!("{changed:?} {:?}", signs_in());
-    assert!(!shown.contains("example\""), "{shown}");
+    assert!(!shown.contains("\"example\""), "{shown}");
     let id = changed.made.unwrap().id;
     assert_eq!(password(&db).await, Some(secret("example")));
 

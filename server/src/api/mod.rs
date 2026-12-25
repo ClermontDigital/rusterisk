@@ -13,6 +13,7 @@ mod error;
 mod groups;
 pub mod limit;
 mod lines;
+mod numbers;
 mod offices;
 mod session;
 mod setup;
@@ -333,6 +334,21 @@ fn routes() -> Routes {
             lines::delete,
         )
         .add(Admin, Method::PUT, "/api/v1/lines/{id}/name", lines::rename)
+        .add(Admin, Method::GET, "/api/v1/numbers", numbers::list)
+        .add(Confirmed, Method::POST, "/api/v1/numbers", numbers::create)
+        .add(Confirmed, Method::PATCH, "/api/v1/numbers", numbers::change)
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/numbers",
+            numbers::delete,
+        )
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/numbers/{number}/name",
+            numbers::rename,
+        )
         .add(Admin, Method::GET, "/api/v1/limits", lines::limits)
         .add(
             Confirmed,
@@ -386,6 +402,7 @@ fn routes() -> Routes {
         .add(Anyone, Method::GET, "/setup", web::page)
         .add(Anyone, Method::GET, "/extensions/{number}", web::page)
         .add(Anyone, Method::GET, "/groups", web::page)
+        .add(Anyone, Method::GET, "/numbers", web::page)
         .add(Anyone, Method::GET, "/lines", web::page)
         .add(Anyone, Method::GET, "/lines/{line}", web::page)
         .add(Anyone, Method::GET, "/activity", web::page)

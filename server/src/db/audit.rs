@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use ::types::{GroupId, OfficeId, TrunkId};
+use ::types::{FullNumber, GroupId, OfficeId, TrunkId};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -126,6 +126,12 @@ pub enum Action {
     OrderLines,
     /// What can be called, and for how long.
     ChangeLimits,
+    /// Numbers of the public network.
+    AddNumbers,
+    ChangeNumbers,
+    /// The same as with the name of a line.
+    RenameNumber,
+    RemoveNumbers,
     AddGroup,
     ChangeGroup,
     RemoveGroup,
@@ -169,6 +175,10 @@ impl Action {
             Self::RemoveLine => "remove_line",
             Self::OrderLines => "order_lines",
             Self::ChangeLimits => "change_limits",
+            Self::AddNumbers => "add_numbers",
+            Self::ChangeNumbers => "change_numbers",
+            Self::RenameNumber => "rename_number",
+            Self::RemoveNumbers => "remove_numbers",
             Self::AddGroup => "add_group",
             Self::ChangeGroup => "change_group",
             Self::RemoveGroup => "remove_group",
@@ -187,7 +197,10 @@ impl Action {
             | Self::ChangeLine
             | Self::RemoveLine
             | Self::OrderLines
-            | Self::ChangeLimits => LINE,
+            | Self::ChangeLimits
+            | Self::AddNumbers
+            | Self::ChangeNumbers
+            | Self::RemoveNumbers => LINE,
             Self::PlayVoicemail | Self::MarkVoicemail | Self::DeleteVoicemail => VOICEMAIL,
             _ => CHANGE,
         }
@@ -350,6 +363,7 @@ struct Entry<'a> {
     line: Option<(TrunkId, &'a str)>,
     office: Option<(OfficeId, &'a str)>,
     changed: Option<&'a Changed>,
+    numbers: Option<&'a str>,
     number: Option<&'a str>,
     counted: Option<Counted>,
 }
@@ -393,6 +407,9 @@ pub struct AuditEntry {
     pub line_id: Option<i64>,
     /// Only for confirmed changes.
     pub changes: Option<Value>,
+    /// Our numbers that this is about, as text. Of many, only the first five.
+    pub numbers: Option<String>,
+    /// An emergency number.
     pub number: Option<String>,
     /// Only for calls to emergency services.
     pub counted: Option<Counted>,
@@ -478,6 +495,25 @@ impl Db {
         self.write(connection, &entry).await
     }
 
+    /// The same for one of our numbers.
+    pub(super) async fn record_number(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        number: &FullNumber,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            numbers: Some(number.as_str()),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
     /// The same for an office.
     pub(super) async fn record_office(
         &self,
@@ -505,6 +541,7 @@ impl Db {
         by: &Caller,
         changed: &Changed,
     ) -> Result<(), DbError> {
+        let numbers = changed.some_numbers();
         let entry = Entry {
             kind: changed.action.kind(),
             action: changed.action.as_str(),
@@ -513,6 +550,7 @@ impl Db {
             line: changed.line.as_ref().map(|line| (line.id, &*line.name)),
             office: changed.office.as_ref().map(|(id, name)| (*id, &**name)),
             changed: Some(changed),
+            numbers: numbers.as_deref(),
             ..Entry::default()
         };
         self.write(connection, &entry).await
@@ -708,6 +746,7 @@ impl Db {
                 line: row.try_get("line")?,
                 line_id: row.try_get("line_id")?,
                 changes: changes(row)?,
+                numbers: row.try_get("numbers")?,
                 number: row.try_get("number")?,
                 counted: counted(row)?,
             })
@@ -730,9 +769,9 @@ impl Db {
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
                                 device, account, office, office_id, group_name, group_id, line, \
-                                line_id, changes, number, called_at, more, more_tried, \
+                                line_id, changes, numbers, number, called_at, more, more_tried, \
                                 more_connected) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
@@ -750,6 +789,7 @@ impl Db {
         .bind(entry.line.map(|(_, name)| name))
         .bind(entry.line.map(|(id, _)| id.0))
         .bind(changes)
+        .bind(entry.numbers)
         .bind(entry.number)
         .bind(entry.counted.and_then(|call| call.at).map(unix_seconds))
         .bind(entry.counted.map(|call| call.more))

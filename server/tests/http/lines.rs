@@ -30,7 +30,7 @@ pub fn with_lines(config: &mut Config) {
 }
 
 /// A server with the extensions 101 and 102, and somebody who can confirm what they do.
-async fn office() -> (TestServer, Person) {
+pub async fn office() -> (TestServer, Person) {
     let test = TestServer::with(with_lines).await;
     // The token of the first day works until there is an account.
     for number in ["101", "102"] {
@@ -76,7 +76,7 @@ fn second() -> Value {
 }
 
 /// Asks, and then asks again with a confirmation.
-async fn confirmed(
+pub async fn confirmed(
     test: &TestServer,
     person: &mut Person,
     method: &str,
@@ -99,7 +99,7 @@ async fn list(test: &TestServer, person: &mut Person) -> Value {
     list.json()
 }
 
-fn changed() -> Value {
+pub fn changed() -> Value {
     json!({"applied": true, "lines": "not_used_yet"})
 }
 

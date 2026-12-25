@@ -49,6 +49,9 @@ struct EntryView {
     line_id: Option<i64>,
     /// Null unless this is a confirmed change.
     changes: Option<Value>,
+    /// Numbers of ours in the public network: five at most, and how many more.
+    numbers: Option<String>,
+    /// An emergency number.
     number: Option<String>,
     /// Null if this is not about a call to emergency services, or if the server cannot read it.
     call: Option<CallView>,
@@ -93,6 +96,7 @@ impl From<AuditEntry> for EntryView {
             line: entry.line,
             line_id: entry.line_id,
             changes: entry.changes,
+            numbers: entry.numbers,
             number: entry.number,
             call: entry.counted.map(CallView::from),
         }

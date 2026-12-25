@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use ::types::{OfficeId, TrunkId};
+use ::types::{FullNumber, OfficeId, TrunkId};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
@@ -10,9 +10,10 @@ use super::{
     Action, Caller, Db, DbError, Proof, found,
     lines::{
         Given, Limits, LineChange, LineError, NewLine, add_line, change_limits, change_line,
-        needs_area_code, order_lines, remove_line,
+        needs_area_code, order_lines, remove_line, some_of,
     },
     mail::insert_line_notice,
+    numbers::{NewNumbers, NumbersChange, add_numbers, change_numbers, remove_numbers},
     offices::office,
 };
 use crate::{mail::Caretaker, types::AreaCode};
@@ -36,6 +37,9 @@ pub enum Change {
     /// All lines, in the order in which calls try them.
     OrderLines(Vec<TrunkId>),
     Limits(Limits),
+    AddNumbers(NewNumbers),
+    ChangeNumbers(NumbersChange),
+    RemoveNumbers(Vec<FullNumber>),
 }
 
 /// What one has done, for the audit record and for the mail about it. All names are those of then.
@@ -44,6 +48,8 @@ pub struct Changed {
     pub action: Action,
     pub office: Option<(OfficeId, String)>,
     pub line: Option<LineIs>,
+    /// The numbers that this is about, if they are not all of those on a line.
+    pub numbers: Vec<String>,
     /// Only what is different now.
     pub fields: Vec<Field>,
     /// How many extensions and phones can call outside with the first line, once it is used.
@@ -52,7 +58,7 @@ pub struct Changed {
 }
 
 /// The line that this is about. A person who reads of it may not know its name.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LineIs {
     pub id: TrunkId,
     pub name: String,
@@ -95,7 +101,11 @@ pub enum What {
     Calls,
     MinutesADay,
     Callback,
+    /// Of the main number.
     Target,
+    /// Of the numbers that this is about.
+    Targets,
+    Line,
     Numbers,
     Order,
     SiteMinutesADay,
@@ -124,7 +134,8 @@ impl What {
             Self::Calls => "calls",
             Self::MinutesADay => "minutes_a_day",
             Self::Callback => "callback",
-            Self::Target => "target",
+            Self::Target | Self::Targets => "target",
+            Self::Line => "line",
             Self::Numbers => "numbers",
             Self::Order => "order",
             Self::SiteMinutesADay => "site_minutes_a_day",
@@ -155,6 +166,8 @@ impl What {
             Self::MinutesADay => "Minutes a day on this line",
             Self::Callback => "Rung when emergency services call back",
             Self::Target => "Calls to the main number go to",
+            Self::Targets => "Calls to them go to",
+            Self::Line => "Line",
             Self::Numbers => "Numbers",
             Self::Order => "Order of the lines",
             Self::SiteMinutesADay => "Minutes a day for all calls to the outside",
@@ -170,6 +183,7 @@ impl Changed {
             action,
             office: None,
             line: None,
+            numbers: Vec::new(),
             fields: Vec::new(),
             can_call_outside: None,
             made: None,
@@ -186,6 +200,11 @@ impl Changed {
     pub(super) fn note_only(&mut self, what: What) {
         let (from, to) = (None, None);
         self.fields.push(Field { what, from, to });
+    }
+
+    /// The numbers that this is about. Of many, only the first five.
+    pub fn some_numbers(&self) -> Option<String> {
+        (!self.numbers.is_empty()).then(|| some_of(self.numbers.clone()))
     }
 
     pub(super) fn to_json(&self) -> String {
@@ -253,6 +272,9 @@ impl Change {
             }
             Self::OrderLines(order) => order_lines(connection, order).await,
             Self::Limits(to) => change_limits(connection, given.rules, to).await,
+            Self::AddNumbers(new) => add_numbers(connection, given, new).await,
+            Self::ChangeNumbers(to) => change_numbers(connection, to).await,
+            Self::RemoveNumbers(numbers) => remove_numbers(connection, numbers).await,
         }
     }
 }

@@ -139,7 +139,7 @@ pub enum TargetView {
 
 impl TargetView {
     /// One that leads to something that the engine is not told of counts as not in use there too.
-    fn of(target: NumberTarget, stored: &Stored) -> Self {
+    pub fn of(target: NumberTarget, stored: &Stored) -> Self {
         let number = |id| Some(extension(stored, id)?.number.to_string());
         let view = match target {
             NumberTarget::Extension(id) => {
@@ -645,7 +645,7 @@ fn word<T: Word>(place: Place, word: &str) -> Result<T, Detailed> {
 }
 
 /// As people write it. What it means depends on the office.
-fn number(place: Place, number: &str) -> Result<Dialled, Detailed> {
+pub fn number(place: Place, number: &str) -> Result<Dialled, Detailed> {
     let number = Dialled::parse(number);
     number.ok_or_else(|| Detailed::from(ApiError::INVALID_OUTSIDE_NUMBER).at(place))
 }
@@ -660,7 +660,7 @@ enum Target {
     NotInUse {},
 }
 
-fn goes_to(place: Place, target: Value) -> Result<NumberGoesTo, Detailed> {
+pub fn goes_to(place: Place, target: Value) -> Result<NumberGoesTo, Detailed> {
     let nowhere = || Detailed::no_such_number_target(place);
     let number = |number: String| ExtensionNumber::parse(&number).map_err(|_| nowhere());
     Ok(match Target::deserialize(target).map_err(|_| nowhere())? {
