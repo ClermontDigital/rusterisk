@@ -349,15 +349,16 @@ pub enum Gone {
 /// somebody else. For a new call of the same phone, `Mute` is enough.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Presence {
-    /// Whatever it said.
+    /// Whatever it said. Of a line, only a yes counts.
     Replied,
     /// It has replied before, and now it replies neither in the call nor to the usual question
     /// outside it. That one counts only if the phone is signed in at the address that the call
     /// comes from. For everybody else, only the question in the call counts. Or it has left a
     /// question without a reply since the call began, has begun anew, and says that it does not
-    /// know this call (481).
+    /// know this call (481). For somebody without a sign-in, and for a line in a call for help, 481
+    /// alone is enough.
     Gone,
-    /// It does not reply, and nothing says that it is gone.
+    /// It does not reply, or it is a line that says no, and nothing says that it is gone.
     Mute,
 }
 
