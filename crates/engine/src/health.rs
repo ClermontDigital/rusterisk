@@ -1,10 +1,11 @@
 //! `rusterisk-engine healthcheck`: whether the engine that is process 1 of this container works.
 //!
-//! The engine opens all its ports, and only then starts its threads. When one of them stands still,
-//! the watchdog ends the program. So it works if all of them have been running for a while, and the
-//! kernel knows since when. The engine writes nothing for this, so nothing can be left from the one
-//! before it. It does not see a disk that hangs, because calls go on without one, nor a main thread
-//! that stands still, because that one is the watchdog.
+//! The engine opens all its ports, waits a while for its disk, and only then starts its threads.
+//! When one of them stands still, the watchdog ends the program. So it works if all of them have
+//! been running for a while, and the kernel knows since when. An open port alone says nothing. The
+//! engine writes nothing for this, so nothing can be left from the one before it. It does not see a
+//! disk that hangs, because calls go on without one, nor a main thread that stands still, because
+//! that one is the watchdog.
 
 use std::{fs, path::Path, time::Duration};
 
@@ -24,8 +25,8 @@ pub enum Unwell {
     #[error("the kernel does not say which threads process 1 has")]
     Unknown,
     #[error(
-        "process 1 has no {0} thread: the engine does not have everything open yet, or it is not \
-         process 1 of this container"
+        "process 1 has no {0} thread: the engine has not begun yet, or it is not process 1 of this \
+         container"
     )]
     Missing(&'static str),
     #[error(
@@ -116,6 +117,8 @@ mod tests {
         assert_eq!(says(&all(999)), Err(Unwell::New("exchange")));
         assert_eq!(says(&all(0)), Err(Unwell::New("exchange")));
         assert_eq!(says(&[]), Err(Unwell::Missing("exchange")));
+        // Its ports are open, and it waits for the disk.
+        assert_eq!(says(&[("disk", 1000)]), Err(Unwell::Missing("exchange")));
         for (at, name) in WATCHED.into_iter().enumerate() {
             let mut threads = all(1000);
             threads[at].1 = 999;

@@ -457,30 +457,17 @@ fn where_a_group_leads_to() {
 
 /// The members of the group 600 are a crowd.
 fn with_a_large_group() -> Bench {
-    let mut bench = Bench::with_a_crowd();
+    let mut bench = Bench::in_a_large_office();
     let out = change_site(&mut bench, |site| {
-        let crowd = CROWD.map(|number| extension(number, PHONES_OF_EACH));
-        site.extensions.extend(crowd);
         site.groups = vec![group("600", &CROWD, None)];
     });
     assert_eq!(out, []);
     bench
 }
 
-/// Other calls take the legs until so many are free for phones, apart from the one of the next
-/// caller.
+/// So many legs are free for phones, apart from the one of the next caller.
 fn leave(bench: &mut Bench, free: usize) {
-    for n in 1000..2000 {
-        // Three legs, or two.
-        let number = match limits::LEGS - 1 - free - bench.exchange.legs.len() {
-            0 => return,
-            left if left % 2 == 1 => "103",
-            _ => "101",
-        };
-        let caller = Caller::Device(device("103", 1));
-        bench.call_from(theirs(n), caller, number);
-    }
-    panic!("these calls take no legs");
+    bench.exchange.most_legs = bench.exchange.legs.len() + 1 + free;
 }
 
 /// Where the phones are that begin to ring, in this order.
@@ -574,13 +561,13 @@ fn how_many_phones_of_a_large_group_ring() {
 #[test]
 fn other_calls_find_room_beside_a_large_group() {
     let mut bench = with_a_large_group();
-    let caller = || Caller::Device(device("101", 1));
-    for n in 1..=5 {
-        bench.call_from(theirs(n), caller(), "600");
+    let phones = [("102", 1), ("103", 1), ("103", 2), ("103", 3), ("911", 1)];
+    for (n, (extension, phone)) in (2..).zip(phones) {
+        bench.call_from(theirs(n), Caller::Device(device(extension, phone)), "600");
     }
     let free = limits::LEGS - bench.exchange.legs.len();
     assert_eq!(free, limits::LEGS_KEPT);
-    let out = bench.call_from(theirs(6), caller(), "102");
+    let out = bench.call("102");
     assert_eq!(called(&out), [place("102", 1).address]);
 }
 
@@ -709,17 +696,10 @@ fn a_call_goes_on_when_there_is_hardly_any_room() {
     }
     bench.call("103");
     ring(&mut bench);
-    bench.wait(1);
-    let caller = || Caller::Device(device("101", 1));
-    let others = u64::try_from(limits::LEGS / 2 - 2).unwrap();
-    for n in 2..2 + others {
-        bench.call_from(theirs(n), caller(), "102");
-    }
-    ring(&mut bench);
-    assert_eq!(bench.exchange.legs.len(), limits::LEGS);
-    // Only the first call is over by then.
-    bench.wait(29);
-    assert_eq!(bench.exchange.legs.len(), limits::LEGS);
+    let legs = bench.exchange.legs.len();
+    bench.exchange.most_legs = legs;
+    bench.wait(30);
+    assert_eq!(bench.exchange.legs.len(), legs);
     let phones = who_rings(&mut bench);
     for n in 1..=3 {
         assert!(phones.contains(&device("105", n)));
