@@ -67,7 +67,7 @@ pub fn first() -> Value {
 }
 
 /// One that comes after it.
-fn second() -> Value {
+pub fn second() -> Value {
     let mut line = first();
     line.as_object_mut().unwrap().remove("limits");
     line["name"] = json!("Sales");
@@ -93,7 +93,7 @@ pub async fn confirmed(
     done
 }
 
-async fn list(test: &TestServer, person: &mut Person) -> Value {
+pub async fn list(test: &TestServer, person: &mut Person) -> Value {
     let list = person.call(test, "GET", LINES, Value::Null).await;
     assert_eq!(list.status, 200, "{list:?}");
     list.json()
@@ -112,6 +112,7 @@ async fn a_line_is_added_changed_and_removed() {
         "most_minutes_a_day": 2000,
         "our_address": "198.51.100.7",
         "next_port": 5062,
+        "minutes_used": null,
         "items": [],
     });
     assert_eq!(list(&test, &mut alice).await, empty);
@@ -123,7 +124,7 @@ async fn a_line_is_added_changed_and_removed() {
     let expected = json!({
         "code": "confirm_needed",
         "can_call_outside": {"extensions": 2, "phones": 2},
-        "emergency": {"lines": ["Reception"], "offices": [], "phones": []},
+        "emergency": {"lines": ["Reception"], "offices": [], "phones": [], "proofs": []},
     });
     assert_eq!(asked.refusal(), (403, expected));
     assert_eq!(list(&test, &mut alice).await, empty);
@@ -146,6 +147,8 @@ async fn a_line_is_added_changed_and_removed() {
         ("main_number", json!("+61755501234")),
         ("networks", json!(["203.0.113.0/24", "198.51.100.20/32"])),
         ("state", json!("not_used_yet")),
+        ("now", Value::Null),
+        ("proof", Value::Null),
         ("emergency_missing", json!(["not_used_yet", "proof"])),
     ] {
         fields.insert(name.into(), value);
@@ -780,7 +783,7 @@ async fn somebody_is_rung_when_emergency_services_call_back() {
     let to = |callback: &str| json!({"callback": callback});
     let asked = alice.call(&test, "PUT", &route, to("102")).await;
     let expected = json!({
-        "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": [], "phones": []},
+        "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": [], "phones": [], "proofs": []},
     });
     assert_eq!(asked.refusal(), (403, expected));
     assert_eq!(now(&mut alice).await.0, Value::Null);
@@ -826,7 +829,7 @@ async fn somebody_is_rung_when_emergency_services_call_back() {
         let asked = alice.call(&test, "DELETE", path, meant).await;
         let offices = json!([{"id": 1, "name": "Office", "shown": shown}]);
         let expected = json!({
-            "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": offices, "phones": []},
+            "code": "confirm_needed", "emergency": {"lines": ["Reception"], "offices": offices, "phones": [], "proofs": []},
         });
         assert_eq!(asked.refusal(), (403, expected));
     }
@@ -891,6 +894,7 @@ async fn nobody_adds_a_line_without_the_settings_or_without_an_account() {
         ("DELETE", "/api/v1/lines/1"),
         ("PUT", "/api/v1/lines/1/emergency"),
         ("DELETE", "/api/v1/lines/1/emergency"),
+        ("PUT", "/api/v1/lines/1/proof"),
         ("PUT", "/api/v1/lines/order"),
         ("PUT", LIMITS),
         ("PUT", "/api/v1/extensions/101/outside"),

@@ -15,7 +15,9 @@ use std::{
 };
 
 use ::types::{DatabaseId, JournalId, Where, limits};
-use link::{Allow, Broken, EngineStatus, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
+use link::{
+    Allow, Broken, EngineStatus, Event, FrameError, LineStatus, Order, PROTOCOL, Reader, Unreadable,
+};
 use thiserror::Error;
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt},
@@ -35,7 +37,7 @@ use tracing::{debug, info, warn};
 use crate::{
     backoff::Backoff,
     complaints::Complaints,
-    db::{Db, DbError, PhonesAt},
+    db::{CallsNow, Db, DbError, EngineSays, PhonesAt},
     mail::Caretaker,
     push::Reach,
     shut::{Gate, NO_FOLDER, Trial, Waits},
@@ -273,6 +275,14 @@ const TELLING: &str = "The call engine is being told now.";
 const NOT_SAVED: &str = "The call engine uses the changes, but cannot save them to its disk. If it \
                          restarts, removed phones may work again until this server reaches it.";
 
+/// What the engine says of the lines.
+#[derive(Debug, Clone, Default)]
+pub struct LinesNow {
+    pub lines: Vec<LineStatus>,
+    /// Of all calls to the outside in the last 24 hours together.
+    pub minutes: u32,
+}
+
 /// Changes are counted. One is in effect once the count that was applied reaches it.
 #[derive(Debug)]
 struct Progress {
@@ -293,6 +303,8 @@ struct Progress {
     set_aside: Option<SetAside>,
     /// What the engine has said when it was connected. `None` while it is not.
     uses_lines: Option<bool>,
+    /// Of the site that the engine has taken last. `None` while it is not connected.
+    revision: Option<u64>,
     /// What the engine has said last on this connection, and when it was asked for that.
     status: Option<(Box<EngineStatus>, Instant)>,
     /// Whether the last entries of the engine's journal could not be saved.
@@ -315,6 +327,7 @@ impl Progress {
             problems: Vec::new(),
             set_aside: None,
             uses_lines: None,
+            revision: None,
             status: None,
             journal_fails: false,
         }
@@ -335,6 +348,7 @@ impl Progress {
         }
         self.set_link(false);
         self.uses_lines = None;
+        self.revision = None;
         self.status = None;
     }
 
@@ -602,9 +616,39 @@ impl Engine {
         progress.status.as_ref().map(|(status, _)| status.clone())
     }
 
+    /// How the lines are. `None` if the engine uses none, or if nobody knows: what it has said before
+    /// it had the newest change can be about another provider.
+    pub fn lines(&self) -> Option<LinesNow> {
+        let progress = self.progress.borrow();
+        let (status, _) = progress.status.as_ref()?;
+        let is_new = progress.applied == progress.wanted
+            && progress.revision == Some(status.revision)
+            && progress.uses_lines == Some(true);
+        is_new.then(|| LinesNow {
+            lines: status.lines.clone(),
+            minutes: status.minutes,
+        })
+    }
+
+    /// What a change to lines or offices goes by.
+    pub fn says(&self) -> EngineSays {
+        let calls = match (self.uses_lines(), self.lines()) {
+            (Some(false), _) => CallsNow::NoLines,
+            (_, None) => CallsNow::NotKnown,
+            (_, Some(now)) => {
+                let calls = now.lines.iter().map(|line| (line.trunk, line.calls));
+                CallsNow::On(calls.collect())
+            }
+        };
+        EngineSays {
+            phones_at: self.phones_at(),
+            calls,
+        }
+    }
+
     /// Where those are that are signed in from our own networks. Nothing while nobody knows. An
     /// address that the front has said is not among them, because it says nothing about an office.
-    pub fn phones_at(&self) -> PhonesAt {
+    fn phones_at(&self) -> PhonesAt {
         let progress = self.progress.borrow();
         let phones = progress
             .status
@@ -686,8 +730,17 @@ impl Engine {
             .send_modify(|progress| progress.link_trouble = trouble);
     }
 
-    /// These are signed in.
+    /// These are signed in. It uses no lines.
     pub fn has_phones(&self, phones: Vec<link::PhoneStatus>) {
+        self.has_status(false, phones, Vec::new());
+    }
+
+    /// It has the newest change, and uses these lines.
+    pub fn has_lines(&self, lines: Vec<LineStatus>) {
+        self.has_status(true, Vec::new(), lines);
+    }
+
+    fn has_status(&self, uses_lines: bool, phones: Vec<link::PhoneStatus>, lines: Vec<LineStatus>) {
         let status = EngineStatus {
             version: "0.1.0".into(),
             revision: 1,
@@ -698,16 +751,19 @@ impl Engine {
             memory_kb: 0,
             processor_ms: 0,
             phones,
-            lines: Vec::new(),
+            lines,
             offices: Vec::new(),
             minutes: 0,
             overseas_minutes: 0,
             dropped: Vec::new(),
             warnings: Vec::new(),
         };
-        let status = Some((Box::new(status), Instant::now()));
-        self.progress
-            .send_modify(|progress| progress.status = status);
+        self.progress.send_modify(|progress| {
+            progress.applied = progress.wanted;
+            progress.uses_lines = Some(uses_lines);
+            progress.revision = Some(status.revision);
+            progress.status = Some((Box::new(status), Instant::now()));
+        });
     }
 }
 
@@ -1225,12 +1281,15 @@ impl Worker {
         self.progress.send_modify(|progress| {
             progress.tried = target;
             progress.applied = target;
+            progress.revision = Some(id.revision);
             progress.reason = None;
             progress.set_aside = None;
             // Anything still waiting came in since this was sent.
             progress.since = SystemTime::now();
         });
         self.is_saved(is_saved);
+        // What it has said before was about the site before this one.
+        self.look.notify_one();
     }
 
     /// Whether this is the site with all changes.

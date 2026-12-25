@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     db::{
-        Change, Emergency, LineChange, NewLine, PhonesAt,
+        Change, Emergency, EngineSays, LineChange, NewLine, PhonesAt,
         lines::tests::{
             add_new, another, called, fields, first, make, make_at, number, stored, why, with_two,
         },
@@ -393,7 +393,10 @@ async fn a_change_says_for_how_many_phones_emergency_services_see_another_office
     let reception = ids[0].to_string();
     // The first one calls from the network of the other office. The second is known by its name.
     let known = PhonesAt::from([(reception, "192.168.7.20".parse().unwrap())]);
-    let db = db.with_phones_at(move || known.clone());
+    let db = db.with_engine(move || EngineSays {
+        phones_at: known.clone(),
+        ..EngineSays::default()
+    });
     let north = add(&db, "North", &[]).await;
     // Without a line, emergency services see nothing at all.
     let changed = make(&db, &place(&ids, Some(north))).await.unwrap();

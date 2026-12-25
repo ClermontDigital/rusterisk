@@ -372,6 +372,18 @@ fn routes() -> Routes {
             "/api/v1/lines/{id}/emergency",
             lines::remove_route,
         )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/lines/{id}/proof",
+            lines::prove,
+        )
+        .add(
+            Admin,
+            Method::DELETE,
+            "/api/v1/lines/{id}/proof",
+            lines::take_back_proof,
+        )
         .add(Admin, Method::GET, "/api/v1/numbers", numbers::list)
         .add(Confirmed, Method::POST, "/api/v1/numbers", numbers::create)
         .add(Confirmed, Method::PATCH, "/api/v1/numbers", numbers::change)

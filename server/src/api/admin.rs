@@ -1,7 +1,7 @@
 use std::time::SystemTime;
 
 use ::types::{
-    FullNumber,
+    FullNumber, OfficeId,
     limits::{BROKEN_ROWS_TOLD, SECOND_PLACES_TOLD},
 };
 use axum::{
@@ -18,7 +18,7 @@ use super::{
     error::{ApiError, Detailed},
     even_null,
     groups::{Numbers, TargetView},
-    lines::minutes,
+    lines::{minutes, ready_offices},
     to_the_end,
 };
 use crate::{
@@ -104,6 +104,8 @@ struct OfficeView {
     /// Null if the engine has an office that the database does not.
     name: Option<String>,
     state: &'static str,
+    /// Whether nothing is missing on the line that a call from there takes first.
+    ready: bool,
 }
 
 #[derive(Serialize)]
@@ -250,7 +252,7 @@ async fn second_places(status: &EngineStatus, db: &Db) -> Result<Vec<SecondPlace
     Ok(places.collect())
 }
 
-fn emergency(status: &EngineStatus, known: &[Office]) -> Vec<OfficeView> {
+fn emergency(status: &EngineStatus, known: &[Office], ready: &[OfficeId]) -> Vec<OfficeView> {
     let name = |id| known.iter().find(|office| office.id == id);
     let offices = status.offices.iter().map(|office| OfficeView {
         office: office.office.0,
@@ -261,6 +263,7 @@ fn emergency(status: &EngineStatus, known: &[Office]) -> Vec<OfficeView> {
             EmergencyState::NoTrunkAnswers => "no_line_answers",
             EmergencyState::NoRoute => "no_route",
         },
+        ready: ready.contains(&office.office),
     });
     offices.collect()
 }
@@ -311,6 +314,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     };
     // What a call for help would find is said in any case.
     let offices = state.db.offices().await.unwrap_or_default();
+    let stored = state.db.stored().await.ok();
+    let ready = stored.map(|stored| ready_offices(&state, &stored));
+    let ready = ready.unwrap_or_default();
     let lines = state.db.lines_without_password().await.ok();
     let line_password = lines.map(|lines| lines.into_iter().map(LineNameView::from).collect());
     let nobody_rings = state.db.callbacks_without_phone().await.ok();
@@ -326,7 +332,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         engine,
         engine_trouble,
         engine_status: status.as_deref().map(EngineView::from),
-        emergency: status.as_deref().map(|status| emergency(status, &offices)),
+        emergency: status
+            .as_deref()
+            .map(|status| emergency(status, &offices, &ready)),
         pending_changes: pending.is_some(),
         pending,
         set_aside,

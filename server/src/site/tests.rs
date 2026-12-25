@@ -593,6 +593,7 @@ fn line(id: u32, name: &str, main_number: &str, callback: Option<u32>) -> Line {
         calls: 4,
         minutes_a_day: 300,
         callback: callback.map(extension_id),
+        proven: None,
     }
 }
 

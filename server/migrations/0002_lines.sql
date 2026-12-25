@@ -103,6 +103,12 @@ CREATE TABLE lines (
     -- Who is rung when emergency services call back. Null: calls to them do not go over this line
     -- before all others.
     callback      TEXT    REFERENCES extensions (id) ON UPDATE CASCADE,
+    -- Since when calls over it go the way that they go now.
+    as_it_is_since INTEGER NOT NULL,
+    -- When an account has said that somebody tried it like this with a call to a mobile phone.
+    proven_at      INTEGER,
+    proven_by      TEXT,
+    CHECK ((proven_at IS NULL) = (proven_by IS NULL)),
     CHECK ((user IS NULL) = (password IS NULL)),
     CHECK ((user IS NULL) = (password_since IS NULL)),
     CHECK ((user IS NULL) = (register IS NULL))

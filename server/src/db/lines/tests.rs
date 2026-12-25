@@ -122,11 +122,16 @@ async fn password(db: &Db) -> Option<Secret> {
 /// A database with the extensions 101 and 102, on a machine where lines can be added.
 pub async fn with_two() -> (TempDir, Db) {
     let (dir, db) = open().await;
+    (dir, two_in(db).await)
+}
+
+/// The same with this empty database.
+pub async fn two_in(db: Db) -> Db {
     for number in ["101", "102"] {
         add(&db, number).await.unwrap();
     }
     let vault = Arc::new(Vault::new([1; 32]));
-    (dir, db.with_line_rules(rules()).with_vault(Some(vault)))
+    db.with_line_rules(rules()).with_vault(Some(vault))
 }
 
 /// Makes this change as if somebody had confirmed it.

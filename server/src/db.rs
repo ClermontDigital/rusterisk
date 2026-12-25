@@ -44,10 +44,12 @@ mod newcomers;
 mod numbers;
 mod offices;
 mod outside;
+mod proof;
 mod push;
 mod restored;
 mod routes;
 mod sent;
+mod spent;
 mod voicemail;
 
 pub use self::{
@@ -70,10 +72,12 @@ pub use self::{
     numbers::{NUMBERS_AT_ONCE, NewNumber, NewNumbers, NumbersChange},
     offices::{NewOffice, Office, OfficeChange, OfficeError, are_office_networks},
     outside::Outside,
+    proof::Proven,
     push::Sleeper,
     restored::{Recipient, Restored},
-    routes::{Emergency, NoRoute, PhonesAt, WhyNoRoute},
+    routes::{CallsNow, Emergency, EndsCalls, EngineSays, NoRoute, PhonesAt, WhyNoRoute},
     sent::{Removed, RouteRemoved},
+    spent::{Spent, Whose},
     voicemail::{
         ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
         VoicemailChange, VoicemailSettings, Wanted,
@@ -312,7 +316,7 @@ pub struct Db {
     rules: Arc<LineRules>,
     /// `None` if the key of this machine cannot be read.
     vault: Option<Arc<Vault>>,
-    phones_at: Arc<dyn Fn() -> PhonesAt + Send + Sync>,
+    engine_says: Arc<dyn Fn() -> EngineSays + Send + Sync>,
 }
 
 impl Db {
@@ -385,7 +389,7 @@ impl Db {
             keep: Keep::default(),
             rules: Arc::default(),
             vault: None,
-            phones_at: Arc::new(PhonesAt::new),
+            engine_says: Arc::new(EngineSays::default),
         })
     }
 
@@ -406,11 +410,11 @@ impl Db {
         }
     }
 
-    /// From now on, this says where phones are. So a change can say for how many of them emergency
-    /// services see another address after it.
-    pub fn with_phones_at(self, phones_at: impl Fn() -> PhonesAt + Send + Sync + 'static) -> Self {
+    /// From now on, this says what the call engine knows. So a change can say how many calls end with
+    /// it, and for how many phones emergency services see another address after it.
+    pub fn with_engine(self, says: impl Fn() -> EngineSays + Send + Sync + 'static) -> Self {
         Self {
-            phones_at: Arc::new(phones_at),
+            engine_says: Arc::new(says),
             ..self
         }
     }
@@ -953,6 +957,10 @@ pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
 pub(crate) fn from_unix_seconds(seconds: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
 }
+
+/// Lines for the tests of others.
+#[cfg(test)]
+pub use lines::tests as test_lines;
 
 #[cfg(test)]
 impl Db {

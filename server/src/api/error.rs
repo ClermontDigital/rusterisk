@@ -26,8 +26,8 @@ use tracing::{error, warn};
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{
     db::{
-        Changed, DbError, Emergency, LineError, NoRoute, OfficeError, Place, Taken, Use, User, Why,
-        WhyNoRoute,
+        Changed, DbError, Emergency, EndsCalls, LineError, NoRoute, OfficeError, Place, Taken, Use,
+        User, Why, WhyNoRoute,
     },
     mail::MailTrouble,
     signin::passwords::HashError,
@@ -246,6 +246,17 @@ impl ApiError {
                   190.",
         ..Self::INVALID_OUTSIDE_NUMBER
     };
+    pub const NO_TEST_CALL: Self = Self::new(
+        StatusCode::CONFLICT,
+        "no_test_call",
+        "Since this line was changed last, and within 24 hours, nobody has called over it so that \
+         its main number was shown, somebody answered and was heard. Hang up first.",
+    );
+    pub const NOT_PROVEN: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "not_proven",
+        "A line is only proven if all three are so.",
+    );
     pub const NOT_ON_THIS_LINE: Self = Self {
         message: "The main number has to be one of the numbers on this line.",
         ..Self::INVALID_OUTSIDE_NUMBER
@@ -696,6 +707,7 @@ impl Detailed {
             lines,
             offices,
             phones,
+            proofs,
         }) = &changed.emergency
         {
             let offices: Vec<_> = offices.iter().map(without_route).collect();
@@ -705,8 +717,22 @@ impl Detailed {
                 office
             });
             let phones: Vec<_> = phones.collect();
-            let what = json!({ "lines": lines, "offices": offices, "phones": phones });
-            error = error.with("emergency", what);
+            error = error.with(
+                "emergency",
+                json!({
+                    "lines": lines,
+                    "offices": offices,
+                    "phones": phones,
+                    "proofs": proofs,
+                }),
+            );
+        }
+        if let Some(ends) = changed.ends_calls {
+            let calls = match ends {
+                EndsCalls::Now(calls) => Some(calls),
+                EndsCalls::NotKnown => None,
+            };
+            error = error.with("ends_calls", calls);
         }
         error
     }
@@ -820,6 +846,7 @@ fn refused_line(error: LineError) -> Detailed {
         LineError::NoKey => ApiError::SIGN_IN_OFF.into(),
         LineError::Limits => field(ApiError::INVALID_LIMIT, "limits"),
         LineError::Order => field(ApiError::INVALID_ORDER, "lines"),
+        LineError::NoTestCall => ApiError::NO_TEST_CALL.into(),
     }
 }
 

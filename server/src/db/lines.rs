@@ -24,7 +24,8 @@ use super::{
     groups::{Use, User, Uses, Why},
     offices::{Office, office},
     problem,
-    routes::PhonesAt,
+    proof::Proven,
+    routes::EngineSays,
     text, unix_seconds,
 };
 use crate::{
@@ -48,6 +49,8 @@ pub struct Line {
     pub minutes_a_day: u32,
     /// Who is rung when emergency services call back.
     pub callback: Option<ExtensionId>,
+    /// `None`: nobody has tried it as it is now.
+    pub proven: Option<Proven>,
 }
 
 /// How we sign in at the provider.
@@ -233,8 +236,10 @@ pub(super) struct Given<'a> {
     pub vault: Option<&'a Vault>,
     /// Of whoever makes it.
     pub session: Option<&'a SecretHash>,
+    /// That of their account, or nothing.
+    pub name: &'a str,
     pub now: SystemTime,
-    pub phones_at: &'a (dyn Fn() -> PhonesAt + Send + Sync),
+    pub engine_says: &'a (dyn Fn() -> EngineSays + Send + Sync),
 }
 
 impl Given<'_> {
@@ -336,6 +341,8 @@ pub enum LineError {
     Limits,
     /// Not each line once.
     Order,
+    /// Nobody has called over the line as it is now, or nobody was heard.
+    NoTestCall,
 }
 
 /// Where in the request something stands.
@@ -442,14 +449,19 @@ impl Db {
             rules: &self.rules,
             vault: self.vault(),
             session: by.session.as_ref(),
+            name: by.who.name(),
             now,
-            phones_at: &*self.phones_at,
+            engine_says: &*self.engine_says,
         }
+    }
+
+    pub async fn lines(&self) -> Result<Vec<Line>, DbError> {
+        read_lines(&mut *self.pool.acquire().await?, &mut Vec::new()).await
     }
 
     /// The lines with a password that nobody can read any more.
     pub async fn lines_without_password(&self) -> Result<Vec<Line>, DbError> {
-        let mut lines = read_lines(&mut *self.pool.acquire().await?, &mut Vec::new()).await?;
+        let mut lines = self.lines().await?;
         lines.retain(|line| line.is_unreadable(self.vault()));
         Ok(lines)
     }
@@ -564,6 +576,7 @@ pub(super) async fn add_line(
         calls: new.calls,
         minutes_a_day: new.minutes_a_day,
         callback: callback(connection, new.callback.as_ref()).await?,
+        proven: None,
     };
     insert_line(connection, place, &line).await?;
     let target = Place::field("target");
@@ -1015,8 +1028,8 @@ async fn insert_line(
 ) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO lines (id, place, name, our_port, callback, office, server, networks, inside, \
-                            shown_in, sends, main_number, calls, minutes_a_day) \
-         VALUES (?, ?, ?, ?, ?, ?, '', '', 0, 'nowhere', 'national', ?, 0, 0)",
+                            shown_in, sends, main_number, calls, minutes_a_day, as_it_is_since) \
+         VALUES (?, ?, ?, ?, ?, ?, '', '', 0, 'nowhere', 'national', ?, 0, 0, 0)",
     )
     .bind(line.id.0)
     .bind(place)
@@ -1030,7 +1043,8 @@ async fn insert_line(
     update_line(connection, line).await
 }
 
-/// Everything that can change with a confirmation, apart from who is called back.
+/// Everything that can change with a confirmation, apart from who is called back, and what somebody
+/// has found out about it.
 async fn update_line(connection: &mut SqliteConnection, line: &Line) -> Result<(), DbError> {
     let provider = &line.provider;
     let networks: Vec<_> = provider.networks.iter().map(Net::to_string).collect();
@@ -1317,6 +1331,7 @@ fn line_from(row: &SqliteRow) -> Result<Result<Line, &'static str>, DbError> {
     let (office, calls) = (number("office")?, number("calls")?);
     let (minutes, callback) = (number("minutes_a_day")?, word("callback")?);
     let (name, main_number) = (word("name")?, word("main_number")?);
+    let (proven_at, proven_by) = (number("proven_at")?, word("proven_by")?);
     let small = |value: Option<i64>| value.and_then(|value| u16::try_from(value).ok());
     let whole = |value: Option<i64>| value.and_then(|value| u32::try_from(value).ok());
     let line = || {
@@ -1335,6 +1350,10 @@ fn line_from(row: &SqliteRow) -> Result<Result<Line, &'static str>, DbError> {
                 Some(id) => Some(ExtensionId::parse(id).map_err(|_| "extension for calls back")?),
                 None => None,
             },
+            proven: proven_at.zip(proven_by).map(|(at, by)| Proven {
+                at: from_unix_seconds(at),
+                by: by.to_owned(),
+            }),
         })
     };
     Ok(line())
@@ -1494,4 +1513,4 @@ pub fn are_calls(calls: u16) -> bool {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub mod tests;

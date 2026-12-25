@@ -324,7 +324,7 @@ async fn the_status_has_what_the_engine_says() {
         "dropped": [{"address": "198.51.100.7", "times": 12}],
     });
     assert_eq!(known["engine_status"], expected);
-    let no_route = json!([{"office": 1, "name": "Office", "state": "no_route"}]);
+    let no_route = json!([{"office": 1, "name": "Office", "state": "no_route", "ready": false}]);
     assert_eq!(known["emergency"], no_route);
     assert_eq!(known["set_aside"], Value::Null);
     assert_eq!(known["journal"], "ready");
