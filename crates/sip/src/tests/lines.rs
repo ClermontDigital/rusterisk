@@ -57,7 +57,7 @@ pub fn with(lines: Vec<Trunk>) -> Arc<Site> {
 
 pub fn world(lines: Vec<Trunk>) -> World {
     let mut world = World::with(with(lines));
-    world.sip.public(Some(PUBLIC.parse().unwrap()));
+    world.is_reached_at(Some(PUBLIC.parse().unwrap()));
     world
 }
 
@@ -123,18 +123,21 @@ fn whole(message: &Got) -> String {
 /// `replaces` there could rely on it, and we have none of them. Whoever adds a header here knows
 /// that all providers will read it.
 pub fn unfit(site: &Site, message: &Got) -> Option<String> {
-    const HEADERS: [&str; 21] = [
+    const HEADERS: [&str; 24] = [
         "Accept",
         "Allow",
+        "Authorization",
         "CSeq",
         "Call-ID",
         "Contact",
         "Content-Length",
         "Content-Type",
+        "Expires",
         "From",
         "Max-Forwards",
         "P-Asserted-Identity",
         "Privacy",
+        "Proxy-Authorization",
         "Reason",
         "Record-Route",
         "Remote-Party-ID",
@@ -803,7 +806,7 @@ fn a_line_hears_of_a_new_address_with_the_next_message() {
     let mut world = world(vec![line()]);
     call_out(&mut world, leg(1), 1, mobile());
     let invite = world.got_one(PROVIDER, "INVITE");
-    world.sip.public(Some("198.51.100.8".parse().unwrap()));
+    world.is_reached_at(Some("198.51.100.8".parse().unwrap()));
     world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
     let ack = world.got_one(PROVIDER, "ACK");
     assert!(ack.header("Via").contains(" 198.51.100.8:5062;"));
@@ -812,7 +815,7 @@ fn a_line_hears_of_a_new_address_with_the_next_message() {
         assert_eq!(ack.header(name), invite.header(name));
     }
     // Without a public address there is only one that we can tell.
-    world.sip.public(None);
+    world.is_reached_at(None);
     call_out(&mut world, leg(2), 1, mobile());
     let invite = world.got_one(PROVIDER, "INVITE");
     all_have(&[invite], "192.168.1.2:5062", "198.51.100.");
@@ -823,7 +826,7 @@ fn a_line_hears_of_a_new_address_with_the_next_message() {
 fn what_is_about_an_invite_names_the_address_that_it_has_named() {
     let moves = |world: &mut World, last: u8| {
         let address = [198, 51, 100, last].into();
-        world.sip.public(Some(address));
+        world.is_reached_at(Some(address));
     };
     for (leg, called) in [(leg(1), mobile()), (urgent(1), help("000"))] {
         let mut world = world(vec![line()]);
@@ -913,7 +916,7 @@ fn a_call_for_help_goes_out_however_long_it_is() {
     site.trunks = vec![longest];
     assert_eq!(check(&site), Ok(()));
     let mut world = World::with(Arc::new(site));
-    world.sip.public(Some("198.51.100.107".parse().unwrap()));
+    world.is_reached_at(Some("198.51.100.107".parse().unwrap()));
     offered(&mut world, urgent(1), 1, help("000"), OFFER_TO_A_LINE);
     let invite = world.got_one(PROVIDER, "INVITE");
     assert!(invite.text.len() > limits::OWN_REQUEST_BYTES);

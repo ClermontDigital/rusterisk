@@ -4,8 +4,8 @@
 mod address;
 #[cfg_attr(not(test), expect(dead_code, reason = "no call comes in yet"))]
 pub mod calls_in;
-#[cfg_attr(not(test), expect(dead_code, reason = "no line signs in yet"))]
-pub mod signature;
+mod sign_in;
+mod signature;
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
@@ -13,7 +13,10 @@ use link::{NumberFormat, ShownIn, Trunk};
 use tracing::info;
 use types::{FullNumber, Lane, Shown, ToSend, limits};
 
-pub use self::address::{LineAt, Places};
+pub use self::{
+    address::{LineAt, Places},
+    sign_in::{Around, LineLook, Upkeep},
+};
 use crate::{
     Path, Settings, caller, complaints::Complaints, escaped, message::SIP_PORT, pace::Pace,
 };
@@ -53,6 +56,12 @@ pub fn socket(our_port: u16) -> Option<u16> {
 pub fn port(socket: u16) -> Option<u16> {
     let mut sockets = limits::TRUNK_PORTS.zip(1..);
     sockets.find_map(|(port, other)| (other == socket).then_some(port))
+}
+
+/// The way to this address for whatever belongs to this line.
+fn path_to(line: &Trunk, remote: SocketAddr) -> Option<Path> {
+    let socket = socket(line.our_port)?;
+    Some(Path::Udp { socket, remote })
 }
 
 pub fn reach(line: &Trunk) -> Reach {
@@ -119,6 +128,27 @@ impl BesideCalls {
     }
 }
 
+/// A number as this provider wants to have it.
+fn written(line: &Trunk, number: &FullNumber) -> String {
+    match line.sends {
+        NumberFormat::National => number.national(),
+        NumberFormat::NationalWithoutZero => number.national_without_zero(),
+        NumberFormat::International => number.as_str().trim_start_matches('+').to_owned(),
+        NumberFormat::InternationalWithPlus => number.as_str().to_owned(),
+    }
+}
+
+/// The address of somebody at the provider, or of the provider itself, as a request names it.
+fn at_provider(line: &Trunk, user: Option<&str>) -> String {
+    let user = user.map(|user| format!("{user}@")).unwrap_or_default();
+    let port = line.port.filter(|port| *port != SIP_PORT);
+    match (&line.domain, port) {
+        (Some(domain), _) => format!("sip:{user}{domain}"),
+        (None, Some(port)) => format!("sip:{user}{}:{port}", line.server),
+        (None, None) => format!("sip:{user}{}", line.server),
+    }
+}
+
 /// What a provider reads in our `INVITE`.
 #[derive(Debug)]
 pub struct Words {
@@ -134,12 +164,7 @@ pub struct Words {
 
 /// `us`: the host that stands in our own addresses.
 pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
-    let written = |number: &FullNumber| match line.sends {
-        NumberFormat::National => number.national(),
-        NumberFormat::NationalWithoutZero => number.national_without_zero(),
-        NumberFormat::International => number.as_str().trim_start_matches('+').to_owned(),
-        NumberFormat::InternationalWithPlus => number.as_str().to_owned(),
-    };
+    let written = |number: &FullNumber| written(line, number);
     let main_number = || written(&line.main_number);
     let (called, shows) = match number {
         // Whoever calls, they have to see where the office is.
@@ -151,11 +176,6 @@ pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
         }
     };
     let domain = line.domain.as_deref().unwrap_or(&line.server);
-    let port = line.port.filter(|port| *port != SIP_PORT);
-    let target = match port.filter(|_| line.domain.is_none()) {
-        Some(port) => format!("sip:{called}@{domain}:{port}"),
-        None => format!("sip:{called}@{domain}"),
-    };
     let address = shows
         .as_deref()
         .map(|it| format!("<sip:{}@{us}>", escaped(it)));
@@ -181,7 +201,7 @@ pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
         caller(&Shown { number, name }, us)
     };
     Words {
-        target,
+        target: at_provider(line, Some(&called)),
         from: from(name),
         nameless: from(None),
         to: format!("<sip:{called}@{domain}>"),
