@@ -6,6 +6,7 @@
 #                               Several files are one word: ./try.sh breaks 'compose.yaml compose.jq example.env'
 # ./try.sh breaks replace 2/3   Of those, every third one from the second on, so that several machines can share the work.
 # shellcheck disable=SC2012,SC2016,SC2030,SC2031
+# SC2030 and SC2031: a stand-in that is in front for one check only is meant so. Older releases of shellcheck name them where newer ones say nothing.
 # They run in the bash that runs this. Says WRONG if the way that a script names does not lead to a good end.
 here=$(cd "$(dirname "$0")" && pwd); from=${FROM:-$here}; nl=$'\\\n'   # nl: a new line in what sed puts in, for every sed
 exec < /dev/null; top=$(mktemp -d "${TMPDIR:-/tmp}/try.XXXXXX") || exit 1; test -n "$top" || exit 1; trap 'rm -rf "${top:?}"' EXIT; bad=0; ok=0
