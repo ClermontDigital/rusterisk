@@ -325,10 +325,13 @@ fn run_out(leg: LegId, called: ToSend) -> (World, Got) {
     (world, invite)
 }
 
+/// A call on a line that is over, and its `INVITE`.
+type Ended = fn() -> (World, Got);
+
 /// Whether we have ended it, or it has ended by itself.
 #[test]
 fn a_line_that_replies_late_is_told_that_the_call_is_over() {
-    let ends: [(fn() -> (World, Got), f64); 3] = [
+    let ends: [(Ended, f64); 3] = [
         (given_up, 20.0),
         // The last copy has gone out half a second before the end.
         (|| run_out(urgent(1), help("000")), 0.4),
