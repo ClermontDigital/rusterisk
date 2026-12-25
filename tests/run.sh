@@ -19,6 +19,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 run="rusterisk-test-$$"
 engine_image="rusterisk-test-engine:$$"
 server_image="rusterisk-test-server:$$"
+web_image="rusterisk-test-web:$$"
+desks_image="rusterisk-test-desks:$$"
 phones_image="rusterisk-test-calltest:$$"
 
 # Room for 40 legs. The tests place more calls than that, so a leg that is left behind shows.
@@ -26,6 +28,7 @@ sound_ports=10000-10079
 ring_seconds=5
 site_file=/work/site/site.json
 site_name=pbx.example # what the server answers to. See calltest/office.py
+desks_name=phones.pbx.example # and the front for desk phones. See calltest/fronts.py
 phones=phones # which part of tests/Dockerfile
 has_server=   # the real one
 providers=    # the addresses of all stand-ins for a provider. The tests take a line to no other
@@ -58,11 +61,12 @@ fi
 # shellcheck disable=SC2317,SC2329 # the trap calls it
 clean_up() {
   docker rm --force "$run-engine" "$run-server" "$run-front" "$run-guest" "$run-guest-front" \
-    "$run-holder" "$run-phones" >/dev/null 2>&1 || true
+    "$run-phones-front" "$run-holder" "$run-phones" >/dev/null 2>&1 || true
   docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" "$run-web" \
-    "$run-guest-web" >/dev/null 2>&1 || true
+    "$run-guest-web" "$run-desks" "$run-tls-web" "$run-tls-phones" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
-  docker image rm "$engine_image" "$server_image" "$phones_image" >/dev/null 2>&1 || true
+  docker image rm "$engine_image" "$server_image" "$web_image" "$desks_image" "$phones_image" \
+    >/dev/null 2>&1 || true
   rm -rf "$scratch"
 }
 scratch=$(mktemp -d)
@@ -120,6 +124,7 @@ suite() {
     --env RUSTERISK_TEST_SOUND_PORTS="$sound_ports" \
     --env RUSTERISK_TEST_ENGINE="${engine_state:-}" \
     --env RUSTERISK_TEST_SERVER_RESTARTS="${server_restarts:-0}" \
+    --env RUSTERISK_TEST_FRONT="${front_state:-}" \
     --env RUSTERISK_TEST_PROGRAM="${program:-}" \
     --env RUSTERISK_TEST_PROVIDERS="$providers" \
     "$phones_image" python3 -m calltest.suite "$name" "$1"
@@ -131,17 +136,31 @@ make_disk() {
     --opt "o=size=64m,mode=700,uid=$2,gid=$2" "$run-$1" >/dev/null
 }
 
-# Where a server of this user has its socket for the front.
+# Where a server or an engine of this user has its socket for the front.
 make_web() {
   docker volume create --opt type=tmpfs --opt device=tmpfs \
     --opt "o=size=64k,mode=755,uid=$2,gid=$2" "$run-$1" >/dev/null
 }
 
-# The way to a server, for whoever asks for this name. See calltest/front.py.
+# The certificates of both fronts, by an authority that only the tests know.
+make_certificates() {
+  docker volume create "$run-tls-web" >/dev/null
+  docker volume create "$run-tls-phones" >/dev/null
+  docker run --rm --user 0:0 --network none --volume "$run-work:/work" \
+    --volume "$run-tls-web:/tls/web" --volume "$run-tls-phones:/tls/phones" "$phones_image" \
+    python3 -m calltest.certificates "web=$site_name" "phones=$desks_name"
+}
+
+# A front as it is to be installed: "web" or "phones", for whoever asks for this name, with the
+# volume in which the socket behind it is.
 start_front() {
-  docker run --detach --name "$run-$1" --network "$run" --network-alias "$1" --user 10003:10003 \
-    --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --volume "$run-$2:/run/web:ro,nocopy" "$phones_image" python3 -m calltest.front >/dev/null
+  local image=$web_image user=10003
+  if [ "$1" = phones ]; then image=$desks_image user=10004; fi
+  docker run --detach --name "$run-$2" --network "$run" --network-alias "$2" \
+    --read-only --cap-drop ALL --security-opt no-new-privileges --memory 128m --memory-swap 128m \
+    --cpus 1 --ulimit core=0 --volume "$run-$3:/run/$1:ro,nocopy" \
+    --volume "$run-tls-$1:/tls:ro,nocopy" --tmpfs "/problem:uid=$user,gid=$user,mode=755,size=64k" \
+    --env RUSTERISK_NAME="$site_name" --env RUSTERISK_PHONES_NAME="$desks_name" "$image" >/dev/null
 }
 
 # With the settings that come as arguments, such as RUSTERISK_START_EMPTY=yes.
@@ -158,11 +177,14 @@ start_server() {
 }
 
 build_server() {
-  docker build --quiet --tag "$server_image" --file "$root/server/Dockerfile" "$root" >/dev/null
+  local front=$root/crates/front/Dockerfile
+  docker build --quiet --tag "$server_image" --file "$root/server/Dockerfile" "$root" >/dev/null &&
+    docker build --quiet --tag "$web_image" --file "$front" --target web "$root" >/dev/null &&
+    docker build --quiet --tag "$desks_image" --file "$front" --target phones "$root" >/dev/null
 }
 
 if [ -n "$has_server" ]; then
-  echo "Building the server"
+  echo "Building the server and the fronts"
   # Docker Hub sometimes refuses one of GitHub's machines for a moment.
   { build_server || { sleep 30 && build_server; }; } &
   server_build=$!
@@ -184,6 +206,7 @@ if [ -n "$has_server" ]; then
   make_web web 10001
 fi
 docker volume create "$run-work" >/dev/null
+if [ -n "$has_server" ]; then make_certificates; fi
 docker volume create --opt type=tmpfs --opt device=tmpfs \
   --opt o=size=64k,mode=755,uid=10002,gid=10002 "$run-run" >/dev/null
 # A stand-in for a provider starts here, at ${engine_address%.*}.201 and on. Then "providers" has all
@@ -270,8 +293,11 @@ carry_out() {
     disk) change_disk "${@:2}" ;;
     hold) hold "${@:2}" ;;
     # Until it is held, because it has written the file that this was about.
-    caught) holder_says caught ;;
+    caught) says holder caught ;;
     release) docker rm --force "$run-holder" ;;
+    says) says "${@:2}" ;;
+    phones-front) make_web desks 10002 && start_front phones phones-front desks ;;
+    healthy) is_healthy "$2" ;;
     *) echo "nobody knows how to do that" && return 1 ;;
   esac
 }
@@ -287,7 +313,7 @@ invite() {
     --volume "$run-guest-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
     --volume "$scratch/trial:/trial:ro" --volume "$scratch/machine:/run/rusterisk:ro" \
     "$server_image" >/dev/null || return 1
-  start_front guest-front guest-web || return 1
+  start_front web guest-front guest-web || return 1
   for _ in $(seq 100); do
     if docker exec "$run-guest" cat /data/admin-token 2>/dev/null; then return; fi
     sleep 0.1
@@ -335,16 +361,28 @@ hold() {
   docker run --detach --name "$run-holder" --user 0:0 --network none --pid "container:$run-$1" \
     --cap-add SYS_PTRACE ${has_server:+--volume "$run-disk:/var/lib/engine:ro"} \
     "$phones_image" python3 -m calltest.hold "${@:2}" >/dev/null || return 1
-  holder_says held
+  says holder held
 }
 
-# Waits until it has said this word.
-holder_says() {
+# Waits until this container has said this word.
+says() {
   for _ in $(seq 100); do
-    if docker logs "$run-holder" 2>&1 | grep "^$1$"; then return; fi
+    if docker logs "$run-$1" 2>&1 | grep -w "$2"; then return; fi
     sleep 0.1
   done
-  docker logs "$run-holder"
+  docker logs "$run-$1"
+  return 1
+}
+
+# Waits until Docker thinks so.
+is_healthy() {
+  local health
+  for _ in $(seq 300); do
+    health=$(docker inspect --format '{{.State.Health.Status}}' "$run-$1") || return 1
+    if [ "$health" = healthy ]; then return; fi
+    sleep 0.1
+  done
+  docker logs "$run-$1"
   return 1
 }
 
@@ -365,7 +403,7 @@ exec 3<>"$scratch/answers"
 
 if [ -n "$has_server" ]; then
   start_server
-  start_front front web
+  start_front web front web
 fi
 # If this stops half way, the summary names the tests that did not run, and fails.
 suite run <&3 | obey || true
@@ -376,12 +414,18 @@ docker stop --timeout 10 "$run-engine" >/dev/null
 engine_state="$was_running $(docker inspect --format '{{.State.ExitCode}}' "$run-engine")"
 engine_state="$engine_state $((SECONDS - started))"
 engine_state="$engine_state $(restarts engine)"
-if [ -n "$has_server" ]; then server_restarts=$(restarts server); fi
+if [ -n "$has_server" ]; then
+  server_restarts=$(restarts server)
+  front_state=$(docker inspect --format '{{.State.Health.Status}}' "$run-front")
+  docker stop --timeout 10 "$run-front" >/dev/null
+  front_state="$front_state $(docker inspect --format '{{.State.ExitCode}}' "$run-front")"
+fi
 logs() {
   docker logs "$run-engine"
   if [ -n "$has_server" ]; then
     if [ -f "$scratch/server.log" ]; then cat "$scratch/server.log"; fi
     docker logs "$run-server"
+    docker logs "$run-front"
   fi
 }
 # Tests of the crates that nobody runs yet, so that they are not forgotten.
