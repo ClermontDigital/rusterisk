@@ -9,6 +9,7 @@ exclude = [
     "crates/preface/fuzz",
     "crates/sip/fuzz",
     "crates/sound/fuzz",
+    "crates/types/fuzz",
 ]
 
 [workspace.package]
@@ -29,9 +30,12 @@ types = { path = "crates/types" }
 
 getrandom = "0.4"
 hmac = "0.13"
+# Without its defaults, which ask the machine for its list of roots. An image of ours has none.
+instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs"] }
 jiff = { version = "0.2", default-features = false, features = ["serde", "std", "tzdb-bundle-always"] }
 md-5 = "0.11"
 mio = { version = "1.1", features = ["net", "os-poll"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustix = { version = "1.1", default-features = false, features = ["fs", "net", "process", "std", "time"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -43,6 +47,7 @@ tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt", "signa
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 unicode-normalization = { version = "0.1", default-features = false }
+webpki-roots = "1"
 
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3.27"

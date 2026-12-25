@@ -1,0 +1,1 @@
+{"form":1,"phones":{"name":"phones.pbx.example","tries":2,"trying_since":"2026-12-24T23:00:00Z","next_at":"2026-12-25T23:01:09Z","chain_refused":"2026-12-24T23:01:09Z"},"web":{"name":"pbx.example","tries":4,"trying_since":"2026-12-24T20:00:00Z","next_at":"2026-12-25T21:51:00Z","chain_refused":null}}
