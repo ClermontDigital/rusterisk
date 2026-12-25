@@ -961,18 +961,21 @@ impl Leg {
         }
         self.send_cancel(cx);
         if self.state == State::Ringing && response.code > 100 {
-            self.has_said_that_it_rings(response.content.sdp(), cx);
+            self.has_said_that_it_rings(response.code, response.content.sdp(), cx);
         }
     }
 
     /// It can say so as often as it likes. The exchange hears of the first time, and of each new
-    /// sound, but not without end: two in turn are new each time.
-    fn has_said_that_it_rings(&mut self, early: Option<Sdp>, cx: &mut Context<'_>) {
+    /// sound, but not without end: two in turn are new each time. After a sound it also hears of a
+    /// 180 that has none, because then the phone that calls may have to make the tone itself
+    /// (RFC 3960, 3.2).
+    fn has_said_that_it_rings(&mut self, code: u16, early: Option<Sdp>, cx: &mut Context<'_>) {
         let digest = |sdp: &Sdp| -> [u8; 32] { Sha256::digest(sdp.as_str()).into() };
         let sound = early.as_ref().map(digest);
         let is_new = sound.is_some() && sound != self.early;
         let has_room = self.sounds < limits::SOUNDS_BEFORE_ANSWER;
-        if self.has_rung && !(is_new && has_room) {
+        let only_rings = code == 180 && sound.is_none() && self.early.is_some();
+        if self.has_rung && !(is_new && has_room) && !only_rings {
             return;
         }
         self.has_rung = true;
