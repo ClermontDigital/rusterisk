@@ -29,7 +29,8 @@ pub struct GroupView {
     number: Option<String>,
     members: Vec<String>,
     seconds: u8,
-    then: Option<TargetView>,
+    /// Where a call goes that nobody has taken by then. Null: it ends.
+    next: Option<TargetView>,
 }
 
 /// Where a call goes.
@@ -68,7 +69,7 @@ impl Numbers {
             number: group.number.map(|number| number.to_string()),
             members: members.map(ToString::to_string).collect(),
             seconds: group.seconds.get(),
-            then: group.then.and_then(|then| self.target(then)),
+            next: group.then.and_then(|then| self.target(then)),
         }
     }
 }
@@ -90,7 +91,7 @@ pub struct CreateGroup {
     members: Vec<String>,
     seconds: i64,
     #[serde(deserialize_with = "Option::deserialize")]
-    then: Option<Value>,
+    next: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -109,7 +110,7 @@ pub async fn create(
         number: body.number.as_deref().map(number).transpose()?,
         members: members(&body.members)?,
         seconds: seconds(body.seconds)?,
-        then: body.then.map(goes_to).transpose()?,
+        then: body.next.map(goes_to).transpose()?,
     };
     to_the_end(async move {
         let id = state.db.create_group(&caller, &group).await?;
@@ -134,7 +135,7 @@ pub struct ChangeGroup {
     seconds: Option<i64>,
     /// The same.
     #[serde(default, deserialize_with = "even_null")]
-    then: Option<Option<Value>>,
+    next: Option<Option<Value>>,
 }
 
 pub async fn change(
@@ -152,8 +153,8 @@ pub async fn change(
         },
         members: body.members.as_deref().map(members).transpose()?,
         seconds: body.seconds.map(seconds).transpose()?,
-        then: match body.then {
-            Some(then) => Some(then.map(goes_to).transpose()?),
+        then: match body.next {
+            Some(next) => Some(next.map(goes_to).transpose()?),
             None => None,
         },
     };
@@ -183,7 +184,7 @@ pub async fn delete(
 pub struct Unanswered {
     seconds: i64,
     #[serde(deserialize_with = "Option::deserialize")]
-    then: Option<Value>,
+    next: Option<Value>,
 }
 
 /// How long the phones of an extension ring, and where a call goes then.
@@ -195,7 +196,7 @@ pub async fn change_unanswered(
 ) -> Result<Json<Outcome>, Detailed> {
     let number = existing_number(&number)?;
     let seconds = seconds(body.seconds)?;
-    let then = body.then.map(goes_to).transpose()?;
+    let then = body.next.map(goes_to).transpose()?;
     to_the_end(async move {
         let changed = state
             .db
@@ -261,8 +262,8 @@ enum Target {
 }
 
 /// The engine cannot do anything else yet with a call that nobody has taken.
-fn goes_to(then: Value) -> Result<GoesTo, Detailed> {
-    let target = Target::deserialize(then).map_err(|_| Detailed::no_such_target())?;
+fn goes_to(next: Value) -> Result<GoesTo, Detailed> {
+    let target = Target::deserialize(next).map_err(|_| Detailed::no_such_target())?;
     Ok(match target {
         Target::Extension { extension } => GoesTo::Extension(
             ExtensionNumber::parse(&extension).map_err(|_| Detailed::no_such_target())?,

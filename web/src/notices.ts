@@ -4,6 +4,7 @@ import type { Extension, Platform, Problem, ServiceState, Status } from "./api.t
 import { CANNOT_TELL } from "./emergency.ts";
 import {
   APPS,
+  GROUP,
   hasNoNumber,
   isAboutAside,
   isUnderstood,
@@ -455,8 +456,13 @@ function rows(id: "problems" | "small-problems", all: Problem[], text: string): 
   const title =
     all.length === 1
       ? `${rowName(first.row)} does not work${isSmall ? " as it should" : ""}`
-      : `Some extensions or phones do not work${isSmall ? " as they should" : ""}`;
+      : `${someOf(all)} do not work${isSmall ? " as they should" : ""}`;
   return [{ id, title, text, items }];
+}
+
+function someOf(all: Problem[]): string {
+  const hasGroup = all.some(({ row }) => row.replace(THEN, "").startsWith(GROUP));
+  return hasGroup ? "Some extensions, groups or phones" : "Some extensions or phones";
 }
 
 /** What it means for the people there comes first. The rule is for whoever runs the server. */

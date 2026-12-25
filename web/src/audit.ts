@@ -122,6 +122,7 @@ function change(entry: AuditEntry): string {
   const extension = `extension ${entry.extension ?? "?"}`;
   const device = entry.device ?? "?";
   const account = entry.account ?? "?";
+  const group = entry.group ?? "?";
   const own = entry.who.kind === "account" && entry.who.name === entry.account;
   switch (entry.action) {
     case "create_extension":
@@ -175,6 +176,16 @@ function change(entry: AuditEntry): string {
       return `${by} changed the voicemail settings of ${extension}`;
     case "confirm_mail":
       return `${by} confirmed the email address for the voicemail of ${extension}`;
+    case "change_unanswered":
+      return `${by} changed what happens when nobody answers ${extension}`;
+    case "add_group":
+      return `${by} added the group ${group}`;
+    case "change_group":
+      return `${by} changed the group ${group}`;
+    case "remove_group":
+      return `${by} removed the group ${group}`;
+    case "change_office":
+      return `${by} changed the office ${entry.office ?? "?"}`;
     case "use_recovery_code":
       return `${by} used a recovery code instead of the authenticator`;
     case "try_site_again":
