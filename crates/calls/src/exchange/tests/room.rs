@@ -337,6 +337,123 @@ fn a_guess_ends_one_call_in_ten_minutes_whoever_dials() {
     assert_eq!(bench.dials(5, &from, 0).0, [(1009, Cause::MadeRoom)]);
 }
 
+/// If it does not, the line refuses for some other reason, and nobody else has to do without a place
+/// for that. It can still ring in a later round.
+#[test]
+fn a_guess_closes_a_place_only_if_the_line_rings_then() {
+    let kept = limits::ROOM_KEPT.as_secs();
+    let mut bench = Bench::busy(1, 10, 1);
+    bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+    let mut ended = Vec::new();
+    for n in 0..=limits::ROOM_TRIES {
+        assert_eq!(bench.has_room(ONE), n == 0, "{n}");
+        if !bench.is_tried(HELP) {
+            bench.milliseconds(500);
+        }
+        assert_eq!(bench.has_room(ONE), n == 0, "{n}");
+        let line = bench.line_of(HELP);
+        assert_eq!(called(&bench.ours(line, U0)), [1]);
+        ended.extend(ends(&bench.refuses(line, 486)));
+    }
+    assert_eq!(ended, [(1001, Cause::MadeRoom)]);
+    assert!(bench.has_room(ONE));
+
+    bench.ours(HELP, T0);
+    bench.ready(HELP);
+    for _ in 0..60 {
+        assert!(bench.has_room(ONE));
+        if bench.is_tried(HELP) {
+            break;
+        }
+        bench.milliseconds(500);
+    }
+    let line = bench.line_of(HELP);
+    assert_eq!(called(&bench.ours(line, U0)), [1]);
+    bench.signal(rings(line));
+    assert!(!bench.has_room(ONE));
+    bench.gone(HELP, Gone::HungUp);
+    bench.wait(kept - 1);
+    assert!(!bench.has_room(ONE));
+    bench.wait(1);
+    assert!(bench.has_room(ONE));
+}
+
+/// Or else it would hold for as long as anybody dials now and then.
+#[test]
+fn a_guess_holds_for_ten_minutes_after_the_call_that_has_made_it() {
+    let mut bench = Bench::busy(1, 10, 3);
+    let from = Caller::Device(device("101", 1));
+    let ended = vec![(1003, Cause::MadeRoom)];
+    assert_eq!(bench.dials(1, &from, 3), (ended, true));
+    bench.gone(urgent(1), Gone::HungUp);
+    for n in 2..=13 {
+        bench.wait(5 * 60);
+        assert_eq!(bench.has_room(ONE), n > 2, "{n}");
+        assert_eq!(bench.dials(n, &STRANGER, 10), (vec![], true), "{n}");
+        bench.gone(urgent(n), Gone::HungUp);
+    }
+}
+
+/// It was full by our own count, so that says nothing about how many calls the provider allows.
+#[test]
+fn a_full_line_that_can_have_more_calls_now_has_room() {
+    let mut bench = Bench::busy(1, 3, 3);
+    bench.dials(1, &Caller::Device(device("101", 1)), 3);
+    bench.gone(HELP, Gone::HungUp);
+    assert!(!bench.has_room(ONE));
+    let mut site = Site::clone(&bench.exchange.site);
+    site.trunks[0].calls = 4;
+    bench.handle(Input::Site(Arc::new(site)));
+    assert!(bench.has_room(ONE));
+}
+
+/// A few short calls would close the whole line otherwise.
+#[test]
+fn of_several_calls_for_help_at_once_one_empty_place_stays_closed() {
+    let mut bench = Bench::busy(1, 4, 4);
+    let phones = [("101", 1), ("103", 1), ("103", 2), ("911", 1)];
+    for (n, (extension, phone)) in (1..).zip(phones) {
+        let from = Caller::Device(device(extension, phone));
+        let ended = vec![(1005 - n, Cause::MadeRoom)];
+        assert_eq!(bench.dials(n, &from, 4), (ended, true));
+        assert!(!bench.has_room(ONE));
+    }
+    for n in 1..=4 {
+        bench.gone(urgent(n), Gone::HungUp);
+    }
+    for n in 1005..=1007 {
+        assert!(bench.has_room(ONE), "{n}");
+        bench.ordinary(n);
+    }
+    assert!(!bench.has_room(ONE));
+}
+
+/// Neither the place that waits for the next try nor the one that is empty since a moment ago.
+#[test]
+fn between_two_tries_a_place_is_closed() {
+    let mut bench = Bench::busy(1, 2, 2);
+    let out = bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+    assert_eq!(ends(&out), [(1002, Cause::MadeRoom)]);
+    let line = bench.line_of(HELP);
+    bench.ours(line, U0);
+    let other = Caller::Device(device("103", 1));
+    let ended = vec![(1001, Cause::MadeRoom)];
+    assert_eq!(bench.dials(2, &other, 2), (ended, true));
+    bench.refuses(line, 486);
+    bench.gone(urgent(2), Gone::HungUp);
+    assert_eq!(bench.exchange.calls_on(ONE).count(), 0);
+    assert!(!bench.has_room(ONE));
+    bench.milliseconds(500);
+    let line = bench.line_of(HELP);
+    bench.ours(line, U0);
+    bench.signal(rings(line));
+    assert!(!bench.has_room(ONE));
+    bench.gone(HELP, Gone::HungUp);
+    assert!(bench.has_room(ONE));
+    bench.ordinary(1003);
+    assert!(!bench.has_room(ONE));
+}
+
 /// The provider needs a moment to see that the last call is over. Until then it refuses the next
 /// one, although the line is free by our count.
 #[test]

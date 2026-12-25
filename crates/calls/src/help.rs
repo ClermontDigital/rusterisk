@@ -419,6 +419,11 @@ impl Search {
         going.max().unwrap_or(Duration::ZERO)
     }
 
+    /// Whether it tries this line now, also if that is between two tries.
+    pub fn is_on(&self, trunk: TrunkId) -> bool {
+        self.going.iter().any(|it| it.trunk == trunk)
+    }
+
     /// Whether everything is tried again later.
     pub fn has_round(&self) -> bool {
         self.has_place && self.next_round.is_some()
