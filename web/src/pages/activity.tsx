@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 
 import { type AuditEntry, type AuditPage, api, type Only } from "../api.ts";
-import { byDay, describe, outOfPlace, timeOf } from "../audit.ts";
+import { byDay, describe, NO_TIME, outOfPlace, timeOf } from "../audit.ts";
 import { sentenceList } from "../sentence.ts";
 import { clockTime, dateAndTime } from "../time.ts";
 import { Button, FormError, LoadState } from "../ui/form.tsx";
@@ -139,13 +139,14 @@ function Entries({ only }: { only: Only }) {
 /** What is new in the record has to be found. For each such call, this has the name of its day. */
 function OutOfPlace({ names }: { names: string[] }) {
   if (names.length === 0) return null;
-  const days = sentenceList([...new Set(names)]);
+  const headings = [...new Set(names)].map((name) => (name === NO_TIME ? `“${name}”` : name));
+  const days = sentenceList(headings);
   const text =
     names.length === 1
-      ? `A new call to an emergency number may not be at the top. Look under ${days}. Its time ` +
-        "may be wrong, or it was saved late."
-      : `${names.length} new calls to emergency numbers may not be at the top. Look under ` +
-        `${days}. Their times may be wrong, or they were saved late.`;
+      ? "1 call to an emergency number was saved later than its place in this list shows. Look " +
+        `under ${days}. Either it came late, or a clock was wrong.`
+      : `${names.length} calls to emergency numbers were saved later than their places in this ` +
+        `list show. Look under ${days}. Either they came late, or a clock was wrong.`;
   return (
     <p className="once">
       <WarningIcon />

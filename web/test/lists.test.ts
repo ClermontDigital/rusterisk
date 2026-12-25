@@ -805,27 +805,30 @@ test("a call whose time puts it far down is named above the list", async () => {
     number: isCall ? "000" : null,
     call: isCall ? { at: time, more: 0, more_tried: 0 } : null,
   });
-  const SAYS = "may not be at the top";
+  const ONE = "1 call to an emergency number was saved later than its place in this list shows.";
+  const THREE =
+    "3 calls to emergency numbers were saved later than their places in this list show.";
   const openWith = (entries: AuditEntry[]) =>
     open("/activity", server({ "GET audit": () => ({ entries, more: false }) }));
   let page = openWith([entry(2, at(31), true), entry(1, at(20), false)]);
   await page.sees("called 000");
-  assert.ok(!page.says(SAYS), "it is at the top");
+  assert.ok(!page.says("saved later"), "it is at the top");
 
   page = openWith([entry(2, at(20), true), entry(1, at(31), false)]);
-  await page.sees(`A new call to an emergency number ${SAYS}.`);
+  await page.sees(ONE);
   /** The names of the days, from the top. */
   const days = () => [...document.querySelectorAll(".day h2")].map((title) => words(title));
-  assert.ok(page.says(`Look under ${days()[1]}. Its time may be wrong,`));
+  const WHY = "came late, or a clock was wrong.";
+  assert.ok(page.says(`${ONE} Look under ${days()[1]}. Either it ${WHY}`));
 
   const calls = [entry(4, at(20), true), entry(3, at(20), true), entry(2, at(10), true)];
   page = openWith([...calls, entry(1, at(31), false)]);
-  await page.sees(`3 new calls to emergency numbers ${SAYS}.`);
-  assert.ok(page.says(`Look under ${days()[1]} and ${days()[2]}. Their times may be wrong,`));
+  await page.sees(THREE);
+  assert.ok(page.says(`${THREE} Look under ${days()[1]} and ${days()[2]}. Either they ${WHY}`));
 
   const marked = { ...entry(2, at(31), true), clock_wrong: true };
   page = openWith([entry(3, at(20), false), marked, entry(1, at(31), false)]);
-  await page.sees(`A new call to an emergency number ${SAYS}. Look under Time not known.`);
+  await page.sees(`${ONE} Look under “Time not known”. Either it ${WHY}`);
 });
 
 test("what has a time that cannot be right stays where the record has it", async () => {

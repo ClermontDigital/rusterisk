@@ -17,6 +17,9 @@ export function timeOf({ at, call }: AuditEntry): string {
   return call?.at ?? at;
 }
 
+/** What stands above the entries with a wrong time, in place of a day. */
+export const NO_TIME = "Time not known";
+
 export interface Day {
   key: string;
   name: string;
@@ -50,13 +53,13 @@ export function byDay(entries: AuditEntry[]): Day[] {
     one.entries.push(entry);
     below = one.below;
   }
-  const name = "Time not known";
   const sorted = [...days].sort(([a], [b]) => b - a);
   const all = sorted.flatMap(([start, one]) => [
     { key: `${start}`, name: one.name, entries: one.entries },
-    { key: `below ${start}`, name, entries: one.below },
+    { key: `below ${start}`, name: NO_TIME, entries: one.below },
   ]);
-  return [{ key: "first", name, entries: first }, ...all].filter((one) => one.entries.length > 0);
+  all.unshift({ key: "first", name: NO_TIME, entries: first });
+  return all.filter((one) => one.entries.length > 0);
 }
 
 /**
