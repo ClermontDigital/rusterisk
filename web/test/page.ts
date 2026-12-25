@@ -98,9 +98,11 @@ export const ANNA: Extract<SessionState, { state: "signed_in" }> = {
   account: { name: "anna" },
   expires_at: new Date(Date.now() + 1_800_000).toISOString(),
 };
-/** As the server says it, but with what wakes phones. */
+const { fine } = REAL["GET status"];
+/** As the server says it, but with phones that are signed in, and with what wakes others. */
 export const FINE: Status = {
-  ...(REAL["GET status"].fine as Status),
+  ...(fine as Status),
+  engine_status: { ...fine.engine_status, phones: 2 } as Status["engine_status"],
   push: { apns: "ready", fcm: "ready" },
 };
 export const RECEPTION: Extension = {

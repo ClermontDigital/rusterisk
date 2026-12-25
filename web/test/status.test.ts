@@ -32,8 +32,12 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
     ],
   },
   busy: {
-    ids: ["other-office", "warnings"],
-    says: ["No phone line of office 2 answers.", "It refuses new calls, but not those for help"],
+    ids: ["other-office", "warnings", "not-ready"],
+    says: [
+      "No phone line of office 2 answers.",
+      "A phone line of Office answers, but something is still missing there.",
+      "It refuses new calls, but not those for help",
+    ],
     first: "The phones of office 3 and office 4 cannot call emergency services.",
   },
   not_known_yet: {
@@ -85,6 +89,13 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
     ids: ["calls-back", "mail"],
     says: ["The extension for calls back from emergency services has no phone", "Reception"],
   },
+  // Then nothing stands above the name of the page any more.
+  line_untried: {
+    ids: ["not-ready", "mail"],
+    says: ["Do not count on calls to 000 yet", "A phone line of Office answers, but something"],
+    first: "Rusterisk",
+  },
+  line_tried: { ids: ["mail"], says: [], first: "Rusterisk" },
   older_copy: {
     ids: ["older-copy"],
     says: ["Phones and accounts that were removed may work again"],
