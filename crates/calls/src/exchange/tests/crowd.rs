@@ -44,6 +44,7 @@ fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<Short
         record: record_of(leg),
         from: from.clone(),
         address: address.into(),
+        is_at_home: matches!(from, Caller::Device(_)),
         dialled: Dialled::parse("000").unwrap(),
         unknown: None,
         shown: None,

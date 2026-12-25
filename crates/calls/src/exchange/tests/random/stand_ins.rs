@@ -141,6 +141,7 @@ impl Sip {
             record: record_of(leg),
             from,
             address: place("101", 1).address,
+            is_at_home: true,
             dialled,
             unknown: None,
             shown: None,

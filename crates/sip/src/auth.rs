@@ -153,6 +153,19 @@ impl Auth {
         device.is_some_and(|device| device.digest.is_some())
     }
 
+    /// What a desk phone of the site signs in with.
+    pub fn desk_phone(&self, device: &DeviceId) -> Option<&SipDigest> {
+        let device = self.devices.get(device);
+        let device = device.filter(|device| device.kind == DeviceKind::Desk);
+        device.and_then(|device| device.digest.as_ref())
+    }
+
+    /// Whether this is an app or a browser of the site.
+    pub fn is_app(&self, device: &DeviceId) -> bool {
+        let device = self.devices.get(device);
+        device.is_some_and(|device| device.kind != DeviceKind::Desk)
+    }
+
     /// The value of `WWW-Authenticate`.
     pub fn challenge(&mut self, now: Duration, address: IpAddr, is_stale: bool) -> String {
         self.made = self.made.saturating_add(1);
