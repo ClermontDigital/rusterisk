@@ -814,6 +814,14 @@ impl Sip {
                 }
                 Err(NotSignedIn::TooOften) => return None,
                 Err(NotSignedIn::NoList) => {
+                    if is_emergency && let Some(unsaid) = self.not_taken.add(now) {
+                        let address = display(remote.ip());
+                        error!(
+                            unsaid,
+                            address,
+                            "a call to emergency services was not taken: there is no list of phones"
+                        );
+                    }
                     if let Some(unsaid) = self.no_list.add(now) {
                         error!(
                             unsaid,
