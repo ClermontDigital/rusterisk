@@ -15,11 +15,13 @@ use types::{
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     complaints::{Complaints, Reports},
-    emergency::{About, Help},
+    emergency::{About, Help, Try},
+    help,
     leg::{End, Leg, Office, Place},
     places::{Listener, New, Room, Stage, Who},
     plan::{OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner, plan},
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
+    room::Rooms,
     round::Party,
 };
 
@@ -216,6 +218,8 @@ pub struct Exchange {
     next_check: Duration,
     /// Who has called for help.
     crowd: Crowd,
+    /// What was made for them on full lines.
+    rooms: Rooms,
     has_stopped: bool,
     caught: u64,
     faults: Faults,
@@ -254,6 +258,7 @@ impl Exchange {
             timers: BTreeSet::new(),
             next_check: CHECK_EVERY,
             crowd: Crowd::default(),
+            rooms: Rooms::default(),
             has_stopped: false,
             caught: 0,
             faults: Faults::default(),
@@ -783,6 +788,7 @@ impl Exchange {
     ) {
         self.look_at_lines(now, &mut help, out);
         let (n, record) = (help.record.n, help.record.id);
+        let is_signed = help.is_signed();
         let whose = help.whose().cloned();
         let last_entry = help.last_entry();
         let has_listened = help.hears_sentence();
@@ -807,6 +813,13 @@ impl Exchange {
             });
         }
         let is_over = after != After::GoesOn;
+        if !is_over {
+            for new in &report.tries {
+                self.takes_room(now, *new, (n, is_signed), out);
+            }
+        } else if !self.pairs.contains_key(&n) {
+            self.rooms.over(now, n);
+        }
         if is_over && report.entries.is_empty() {
             report.entries.extend(last_entry);
         }
@@ -839,11 +852,19 @@ impl Exchange {
             return;
         }
         let Record { n, id, .. } = help.record;
-        // Its own calls do not count, because one of them may end for the next one.
+        let is_signed = help.is_signed();
         let found = self.ask(now, id, "which lines there are", |exchange| {
-            let legs = || exchange.legs.values().filter(move |known| known.call != n);
-            let calls = |trunk| legs().filter(|known| known.line == Some(trunk)).count();
-            lines(&exchange.site, calls)
+            lines(&exchange.site, |trunk| {
+                let is_full = exchange.is_full(now, trunk.id, n);
+                let can_make = exchange.rooms.can_make(now, trunk.id, is_full, is_signed)
+                    && exchange.ordinary_on(trunk.id).next().is_some();
+                let room = match (is_full, can_make) {
+                    (false, _) => help::Room::Free,
+                    (true, true) => help::Room::CanBeMade,
+                    (true, false) => help::Room::Full,
+                };
+                (room, can_make)
+            })
         });
         // If that breaks, the next step asks again.
         if let Some(lines) = found {
@@ -855,6 +876,65 @@ impl Exchange {
             };
             self.end_help(now, n, Cause::MadeRoom, out);
         }
+    }
+
+    /// Whether this line has no room for the call for help with this number. Its own calls there do
+    /// not count, because it never has two at once.
+    fn is_full(&self, now: Duration, trunk: TrunkId, n: u64) -> bool {
+        let others = self.calls_on(trunk).filter(|other| *other != n).count();
+        others >= self.most_on(trunk) && !self.rooms.is_kept(now, trunk)
+    }
+
+    /// How many calls this line can have.
+    fn most_on(&self, trunk: TrunkId) -> usize {
+        let mut lines = self.site.trunks.iter();
+        let line = lines.find(|line| line.id == trunk);
+        line.map_or(0, |line| usize::from(line.calls))
+    }
+
+    /// The calls on this line, once for each leg that they have there.
+    fn calls_on(&self, trunk: TrunkId) -> impl Iterator<Item = u64> {
+        let legs = self.legs.values();
+        let legs = legs.filter(move |known| known.line == Some(trunk));
+        legs.map(|known| known.call)
+    }
+
+    fn ordinary_on(&self, trunk: TrunkId) -> impl Iterator<Item = u64> {
+        self.calls_on(trunk).filter(|n| self.calls.contains_key(n))
+    }
+
+    /// A call for help is tried on this line now. If that needs room, the newest ordinary call
+    /// there ends. Our message for the new one goes out in a later step, so the provider hears of
+    /// the end first.
+    fn takes_room(
+        &mut self,
+        now: Duration,
+        new: Try,
+        (n, is_signed): (u64, bool),
+        out: &mut Vec<Output>,
+    ) {
+        let Try { trunk, makes_room } = new;
+        let newest = self.ordinary_on(trunk).max().filter(|_| makes_room);
+        let made = newest.map(|_| {
+            let is_full = self.is_full(now, trunk, n);
+            self.rooms.made(now, trunk, is_full, is_signed);
+            self.calls_on(trunk).filter(|other| *other != n).count()
+        });
+        self.rooms.takes(now, trunk, n, made);
+        if let Some(call) = newest.and_then(|n| self.take_out(n)) {
+            self.step(now, call, out, |_: &mut Call, _| Err(Cause::MadeRoom));
+        }
+    }
+
+    /// Whether an ordinary call can have a place on this line.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no ordinary call goes out on a line yet")
+    )]
+    fn has_room(&self, now: Duration, trunk: TrunkId) -> bool {
+        let calls = (self.calls_on(trunk).count(), self.most_on(trunk));
+        let is_there = |n| self.calls_on(trunk).any(|call| call == n);
+        self.rooms.is_open(now, trunk, calls, is_there)
     }
 
     /// The oldest call for help that only hears the sentence, and has a leg that others may need.
@@ -1084,6 +1164,7 @@ impl Exchange {
         self.count(now, out, |crowd, written| {
             crowd.keep_only(now, &all, &lines, written);
         });
+        self.rooms.keep_only(&lines);
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
@@ -1257,6 +1338,7 @@ impl Exchange {
     fn end_pair(&mut self, now: Duration, leg: LegId, why: Cause, out: &mut Vec<Output>) {
         let n = self.legs.get(&leg).map(|known| known.call);
         if let Some(record) = n.and_then(|n| self.pairs.remove(&n)) {
+            self.rooms.over(now, record.n);
             self.end(now, &record, why, out);
         }
     }
