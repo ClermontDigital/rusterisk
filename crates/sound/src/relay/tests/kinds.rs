@@ -10,11 +10,14 @@ fn codec(number: u8) -> Codec {
     }
 }
 
-/// What a phone with the kind `to` hears of all bytes in the kind `from`.
+/// What a phone with the kind `to` hears of all bytes in the kind `from`. Two phones of the same kind
+/// hear each other as they are, because not every byte comes back from the other kind.
 fn exchanged(from: u8, to: u8) -> Vec<u8> {
     let mut sound: Vec<u8> = (0..=u8::MAX).collect();
-    let converter = Converter::new(codec(from), codec(to)).unwrap();
-    converter.convert(&mut sound);
+    if from != to {
+        let converter = Converter::new(codec(from), codec(to)).unwrap();
+        converter.convert(&mut sound);
+    }
     sound
 }
 
