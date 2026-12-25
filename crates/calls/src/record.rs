@@ -19,7 +19,7 @@ pub struct Earlier {
 }
 
 /// Apart from the call, so that it can still be written down when the call has broken.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Record {
     /// What the exchange knows the call by.
     pub n: u64,
