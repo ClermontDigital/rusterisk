@@ -299,6 +299,8 @@ fn without_a_file_it_waits_for_the_server() {
     assert!(warns("no site yet, so there are no phones"), "{said}");
     // This test has some settings that an office must not have.
     assert!(warns(", RUSTERISK_TEST_SOUND_PORTS, "), "{said}");
+    assert!(warns(" with ports for 2 legs in all,"), "{said}");
+    assert!(said.contains(" enough_for=\"2 legs in all\""), "{said}");
 }
 
 /// The server may be down for days. This is the largest one that the rules allow.
