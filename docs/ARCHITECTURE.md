@@ -25,7 +25,7 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 | G.722 | Not in the engine yet |
 | Voicemail | Works: the engine takes messages, and the server lists, plays and mails them, and has the engine change them. Before the tone there is no greeting yet |
 | Feature codes, waking a mobile phone | Not in the engine yet |
-| Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
+| Apps and browsers | An app gets in with its connection key and a page of another system with a ticket, both through the front for pages, and the engine carries their calls and their sound. `browser/` has the script for such a page. All of it is tried with made-up apps and pages in the tests, and with no real app or browser yet. See "Calls in the browser" |
 | The journal | Works in the engine, for `Started`, `Began`, `Rings`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
 | The server | Works with the link of the new engine: phones, the journal, waking phones, the status. The tests run both programs together, and stop, kill or hold up either of them. What the engine cannot do yet, or does only after a long time, is tested against a stand-in for it: waking phones, the longer waits for a site that it goes on failing with, and a site that it tries again by itself. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificates` yet |
 | The container of the server | In `compose.yaml` for development, beside the engine. It has no port, and nothing passes browsers on to it there |
@@ -65,7 +65,7 @@ The first release has none of these: phones that ring in turn, calls to satellit
 | `crates/office` | A whole office in one process, in fake time. Only for tests |
 | `server/` | The program `rusterisk-server`: API, sign-in, database, pushes and mail |
 | `web/` | The web pages, in TypeScript. Built into static files that the server image contains |
-| `browser/` | **Planned.** `rusterisk-phone`, with which the pages of another system make calls |
+| `browser/` | `rusterisk-phone`, the script with which the pages of another system make calls. Its tests run in Node, against a made-up browser and engine |
 | `tests/` | Call tests with real softphones |
 
 The mobile app lives in a separate repository.
@@ -150,7 +150,7 @@ The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. Whi
 | `Status` | Asks for the status |
 | `Seen` | Every entry of a store up to this one is saved |
 | `MarkHeard`, `DeleteMessage`, `EraseMessages` | A message was heard or is to go, or everything of an extension is to go. See "Files" |
-| `Ticket` | **Planned.** Whoever comes with the key of this hash is this browser, once and within a minute. See "Calls in the browser" |
+| `Ticket` | Whoever comes with the key of this hash is this browser, once and within a minute. See "Calls in the browser" |
 
 | From the engine | Meaning |
 |---|---|
@@ -1226,7 +1226,7 @@ Every other client on that port is for the server, also one whose first piece is
 
 ## Calls in the browser
 
-**Planned** in part, because `browser/`, the script for such a page, is missing. What exists: administrators say who can call with a page and where pages are from, the server of another system gets tickets, the front passes such a page on, and the engine lets it in with a ticket and carries its calls and its sound. All of that is tried with a made-up page in the tests, and not with a real browser yet.
+**Not tried with a real browser yet.** What exists: administrators say who can call with a page and where pages are from, the server of another system gets tickets, the front passes such a page on, the engine lets it in with a ticket and carries its calls and its sound, and `browser/` has the script for the page. The engine is tried with a made-up page in its tests, and the script with a made-up browser and engine in its own.
 
 A page of another system can be a phone of an extension. It holds no password: each of its connections is opened with a ticket.
 
@@ -1241,7 +1241,7 @@ A page of another system can be a phone of an extension. It holds no password: e
 - **The connection counts as the registration,** because timers of a page in the background are slow. The engine sends a ping every 30 seconds, and two without an answer close the connection. `REGISTER` says whether the person wants to be rung.
 - **One browser for each extension.** The newest one is the phone, and the older one is closed with code 4001 and does not come back by itself. If it is in a call, it stays until that call ends.
 - **A page that is closed or loaded again ends its call.** It says goodbye with code 4000. Without that, a call ends after 30 seconds without a connection and without sound.
-- **`*99` checks the sound** before the page signs in. The engine answers it, plays a soft tone, and leaves it out of the journal. If no sound comes both ways within 5 seconds, the network blocks UDP, and callers should reach another phone.
+- **Planned: `*99` checks the sound** before the page signs in. The engine answers it, plays a soft tone, and leaves it out of the journal. If no sound comes both ways within 5 seconds, the network blocks UDP, and callers should reach another phone. Until then the first call shows it: one that is answered and has no sound after 10 seconds is ended by the page, which then says that it does not want to be rung.
 - **A page cannot call 000.** It says so and sends nothing. The engine refuses it as well, with 503, and writes it down.
 - **Why a call was refused** is in `X-Rusterisk-Why`: `limit` for a limit that is reached, `not_open` for a kind of number or a country that is closed.
 
@@ -1254,7 +1254,7 @@ createPhone(options: {
 }): Phone
 
 interface Phone {
-  start(): Promise<void>;               // microphone, sound check, sign in. Also brings calls back
+  start(): Promise<void>;               // microphone and sign in. Also brings it back after stop()
   stop(): void;                         // away
   readonly state: PhoneState;           // off, connecting, ready, away, elsewhere, no_microphone,
                                         // network_blocked, refused; needs_click; and the calls
