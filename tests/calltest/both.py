@@ -112,7 +112,9 @@ def first_contact(office):
     """Neither has seen the other one before, and there is no phone."""
     took = office.agree()
     status = office.until(lambda says: says["emergency"], 2, "it to say how the engine is")
-    check(status["emergency"] == [{"office": 1, "state": "no_route"}], f"{status['emergency']}")
+    # No line yet, so no call from the only office goes anywhere, and nothing is ready for one.
+    nowhere = [{"office": 1, "name": "Office", "state": "no_route", "ready": False}]
+    check(status["emergency"] == nowhere, f"{status['emergency']}")
     # Every other warning would be one that somebody has to look at.
     office.until(lambda says: office.warnings(says) == [FOR_TESTS], 12,
                  "the engine to warn of its settings for tests, and of nothing else. If it names "
