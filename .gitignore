@@ -5,6 +5,10 @@
 # Web GUI
 node_modules/
 dist/
+/web/browser/pictures/
+# Made for one run of the test in a real browser.
+/browser/real/keys/
+/browser/real/tls/
 
 # Local settings, secrets and data
 .env

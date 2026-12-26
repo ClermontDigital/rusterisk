@@ -1,82 +1,188 @@
 //! The HTTP API. The routes and their rules are listed in `docs/ARCHITECTURE.md`.
 
 mod access;
+mod accounts;
 mod admin;
-pub mod client;
+mod audio;
+mod audit;
+mod browsers;
+mod connections;
+mod cookie;
+mod credentials;
 mod device;
+pub mod door;
 mod error;
+mod groups;
+mod hours;
 pub mod limit;
+mod lines;
+mod numbers;
+mod offices;
+mod session;
+mod setup;
+mod voicemail;
+pub mod web;
 
 use std::{
-    future::Future,
-    net::IpAddr,
+    future::{Future, ready},
+    net::{IpAddr, Ipv4Addr},
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use ::types::OfficeId;
 use axum::{
     Json, Router,
-    extract::{FromRequest, Request, rejection::JsonRejection},
+    extract::{FromRequest, Request, State, rejection::JsonRejection},
     http::{Method, StatusCode},
-    middleware::map_response,
+    middleware::{from_fn_with_state, map_response},
 };
-use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::{Semaphore, watch};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use tokio::sync::Semaphore;
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
-use tracing::error;
+use tracing::{error, warn};
 
 use self::{
     access::{Access, Routes},
-    client::TrustedProxies,
+    door::OwnHost,
     error::ApiError,
-    limit::{RateLimit, RefusalLimit},
+    limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
+    web::WebFiles,
 };
 use crate::{
-    ami::Status,
-    apply::Applier,
-    db::{Db, NewDevice, Refusal},
-    types::{DeviceUsername, SecretHash, SipDigest, SipPassword},
+    calls::{self, Answer},
+    db::{Db, DeskPhone, NewDevice, Refusal},
+    engine::Engine,
+    mail::{Caretaker, Mailer},
+    push::Pusher,
+    shut::Gate,
+    signin::{Checks, SignIn, site::SiteUrl},
+    types::{
+        AccountName, DeviceId, ExtensionNumber, MessageId, Secret, SipDigest, new_device_id,
+        new_password,
+    },
+    voicemail::Voicemail,
+    wake::Calls,
 };
 
 /// Every body this service accepts is a small JSON object.
 const MAX_BODY_BYTES: usize = 16 * 1024;
 
+/// In the log, in a minute. One page of the web GUI needs about ten.
+pub const LINES_FOR_STRANGERS: usize = 60;
+
+/// A player asks for a recording in several parts. All of them are one time of listening.
+pub const ONE_PLAY: Duration = Duration::from_secs(10 * 60);
+
+/// The servers of other systems: how many of their requests have room at the same time, how many
+/// of them each can send at once and in a minute, and how many tickets each gets in a minute.
+pub const OTHERS_AT_ONCE: usize = 16;
+pub const AT_ONCE_PER_CONNECTION: usize = 5;
+pub const REQUESTS_PER_CONNECTION: usize = 600;
+pub const TICKETS_PER_CONNECTION: usize = 100;
+/// That a connection was used is written down this often.
+pub const CONNECTION_USED: Duration = Duration::from_secs(60);
+
 pub struct Service {
+    pub gate: Gate,
+    /// Where everything is that has to be kept.
+    pub data_dir: PathBuf,
     pub db: Db,
-    pub applier: Applier,
-    pub asterisk: watch::Receiver<Status>,
-    pub admin_token: SecretHash,
+    pub engine: Engine,
+    pub calls: Arc<Calls>,
+    pub pusher: Arc<Pusher>,
+    pub voicemail: Arc<Voicemail>,
+    pub mailer: Arc<Mailer>,
+    /// Who gets a mail when somebody else may know a password.
+    pub caretaker: Option<Caretaker>,
+    pub sign_in: SignIn,
+    pub web: WebFiles,
     pub ws_url: Option<String>,
+    /// Where the internet reaches the call engine, for the provider of a line.
+    pub external_address: Option<Ipv4Addr>,
+    pub host: OwnHost,
+    /// Those that are not valid. The log says what is wrong with them.
+    pub ignored_settings: Vec<&'static str>,
     pub pairing_code_life: Duration,
     pub pair_limit: RateLimit,
+    pub link_limit: RateLimit,
     pub refusal_limit: RefusalLimit,
-    pub trusted_proxies: TrustedProxies,
-    /// Room for requests at the same time. Pairing has its own, because anyone can fill it.
+    pub strangers_logged: LogLimit,
+    /// Room for requests at the same time. Phones, pairing and links have their own, so that none
+    /// of them can keep the admin out.
     pub requests: Semaphore,
+    pub phones: Semaphore,
     pub pairings: Semaphore,
+    pub links: Semaphore,
+    /// Requests of each client, from the first look at who is asking until there is an answer.
+    pub at_once: AtOnce<IpAddr>,
+    /// Those of them that are still arriving. They have no room yet.
+    pub arriving: AtOnce<IpAddr>,
+    /// Changes that somebody tries out, by the ID of the session. Each has the database to itself.
+    pub trials: AtOnce<String>,
+    pub push_changes: Budget<DeviceId>,
+    /// Who plays which message, once it is in the audit record.
+    pub playing: Recent<(String, MessageId)>,
+    /// Room for the requests of other systems, so that none of them keeps the admin out.
+    pub others: Semaphore,
+    /// The requests of each connection of another system, by its ID: at the same time, and in a
+    /// minute.
+    pub connections_at_once: AtOnce<u32>,
+    pub connection_requests: Budget<u32>,
+    /// The tickets that each of them gets in a minute.
+    pub tickets: Budget<u32>,
+    /// Which of them was used in the last minute, so that this is written down once.
+    pub connections_used: Recent<u32>,
 }
 
 type AppState = Arc<Service>;
 
-pub fn router(service: Service, longest_request: Duration) -> Router {
+pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
+    let site = service.sign_in.site.as_ref();
+    let only_https = site.is_some_and(SiteUrl::is_encrypted);
     routes()
-        .build(Arc::new(service))
+        .build(service.clone())
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::SERVICE_UNAVAILABLE,
             longest_request,
         ))
         .layer(map_response(error::shape_errors))
-        .layer(map_response(error::protect))
+        .layer(from_fn_with_state(service.clone(), door::stay_shut))
+        .layer(from_fn_with_state(service, door::pass))
+        .layer(map_response(move |response| {
+            ready(error::protect(response, only_https))
+        }))
 }
 
 fn routes() -> Routes {
-    use Access::{Admin, Anyone, Device, PairingCode};
+    use Access::{
+        Admin, AdminIfAllowed, AdminOrPeople, Anyone, Confirmed, ConfirmedIfOutside,
+        ConfirmedIfOutsideOrPeople, Device, MailLink, Own, PairingCode, People, SetupCode,
+    };
     Routes::default()
         .add(Anyone, Method::GET, "/healthz", healthz)
+        .add(Own, Method::GET, "/calls", calls)
         .add(Admin, Method::GET, "/api/v1/status", admin::status)
-        .add(Admin, Method::GET, "/api/v1/extensions", admin::list)
-        .add(Admin, Method::POST, "/api/v1/extensions", admin::create)
+        .add(
+            Admin,
+            Method::POST,
+            "/api/v1/engine/try-again",
+            admin::try_site_again,
+        )
+        .add(
+            AdminOrPeople,
+            Method::GET,
+            "/api/v1/extensions",
+            admin::list,
+        )
+        .add(
+            ConfirmedIfOutsideOrPeople,
+            Method::POST,
+            "/api/v1/extensions",
+            admin::create,
+        )
         .add(
             Admin,
             Method::DELETE,
@@ -90,13 +196,13 @@ fn routes() -> Routes {
             admin::rename,
         )
         .add(
-            Admin,
+            ConfirmedIfOutside,
             Method::POST,
             "/api/v1/extensions/{number}/devices",
             admin::add_desk_phone,
         )
         .add(
-            Admin,
+            ConfirmedIfOutside,
             Method::POST,
             "/api/v1/extensions/{number}/pairing",
             admin::start_pairing,
@@ -104,8 +210,110 @@ fn routes() -> Routes {
         .add(
             Admin,
             Method::DELETE,
+            "/api/v1/extensions/{number}/pairing",
+            admin::cancel_pairing,
+        )
+        .add(
+            Admin,
+            Method::DELETE,
             "/api/v1/devices/{username}",
             admin::revoke_device,
+        )
+        .add(
+            ConfirmedIfOutside,
+            Method::POST,
+            "/api/v1/extensions/{number}/new-person",
+            voicemail::new_person,
+        )
+        .add(
+            Admin,
+            Method::GET,
+            "/api/v1/extensions/{number}/voicemail",
+            voicemail::show,
+        )
+        .add(
+            Admin,
+            Method::PATCH,
+            "/api/v1/extensions/{number}/voicemail",
+            voicemail::change,
+        )
+        .add(
+            Admin,
+            Method::POST,
+            "/api/v1/extensions/{number}/voicemail/test-mail",
+            voicemail::test_mail,
+        )
+        .add(
+            AdminIfAllowed,
+            Method::GET,
+            "/api/v1/voicemail/{id}/audio",
+            voicemail::play_any,
+        )
+        .add(
+            AdminIfAllowed,
+            Method::PUT,
+            "/api/v1/voicemail/{id}/heard",
+            voicemail::mark_any,
+        )
+        .add(
+            Admin,
+            Method::DELETE,
+            "/api/v1/voicemail/{id}",
+            voicemail::delete_any,
+        )
+        .add(
+            Device,
+            Method::GET,
+            "/api/v1/device/voicemail",
+            voicemail::list_own,
+        )
+        .add(
+            Device,
+            Method::GET,
+            "/api/v1/device/voicemail/{id}/audio",
+            voicemail::play_own,
+        )
+        .add(
+            Device,
+            Method::PUT,
+            "/api/v1/device/voicemail/{id}/heard",
+            voicemail::mark_own,
+        )
+        .add(
+            Device,
+            Method::DELETE,
+            "/api/v1/device/voicemail/{id}",
+            voicemail::delete_own,
+        )
+        .add(
+            MailLink,
+            Method::GET,
+            "/api/v1/voicemail-link",
+            voicemail::show_linked,
+        )
+        .add(
+            MailLink,
+            Method::GET,
+            "/api/v1/voicemail-link/audio",
+            voicemail::play_linked,
+        )
+        .add(
+            MailLink,
+            Method::PUT,
+            "/api/v1/voicemail-link/heard",
+            voicemail::mark_linked,
+        )
+        .add(
+            MailLink,
+            Method::POST,
+            "/api/v1/voicemail-link/renew",
+            voicemail::renew_link,
+        )
+        .add(
+            MailLink,
+            Method::POST,
+            "/api/v1/voicemail-link/confirm",
+            voicemail::confirm,
         )
         .add(PairingCode, Method::POST, "/api/v1/pair", device::pair)
         .add(
@@ -114,7 +322,236 @@ fn routes() -> Routes {
             "/api/v1/device/push",
             device::set_push_target,
         )
+        .add(
+            Device,
+            Method::GET,
+            "/api/v1/device/calls/{call_id}",
+            device::call_state,
+        )
         .add(Device, Method::DELETE, "/api/v1/device", device::sign_out)
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/extensions/{number}/unanswered",
+            groups::change_unanswered,
+        )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/extensions/{number}/outside",
+            numbers::change_outside,
+        )
+        .add(
+            ConfirmedIfOutsideOrPeople,
+            Method::PUT,
+            "/api/v1/extensions/{number}/browser",
+            browsers::allow,
+        )
+        .add(
+            AdminOrPeople,
+            Method::DELETE,
+            "/api/v1/extensions/{number}/browser",
+            browsers::end,
+        )
+        .add(
+            People,
+            Method::POST,
+            "/api/v1/extensions/{number}/browser/tickets",
+            connections::ticket,
+        )
+        .add(
+            ConfirmedIfOutside,
+            Method::PUT,
+            "/api/v1/extensions/{number}/connection",
+            connections::hand_over,
+        )
+        .add(Admin, Method::GET, "/api/v1/connections", connections::list)
+        .add(
+            Confirmed,
+            Method::POST,
+            "/api/v1/connections",
+            connections::create,
+        )
+        .add(
+            Confirmed,
+            Method::POST,
+            "/api/v1/connections/{id}/secret",
+            connections::new_secret,
+        )
+        .add(
+            Admin,
+            Method::DELETE,
+            "/api/v1/connections/{id}",
+            connections::remove,
+        )
+        .add(Admin, Method::GET, "/api/v1/origins", browsers::origins)
+        .add(
+            Confirmed,
+            Method::POST,
+            "/api/v1/origins",
+            browsers::add_origin,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/origins",
+            browsers::remove_origin,
+        )
+        .add(Admin, Method::GET, "/api/v1/groups", groups::list)
+        .add(Admin, Method::POST, "/api/v1/groups", groups::create)
+        .add(Admin, Method::PATCH, "/api/v1/groups/{id}", groups::change)
+        .add(Admin, Method::DELETE, "/api/v1/groups/{id}", groups::delete)
+        .add(Admin, Method::GET, "/api/v1/offices", offices::list)
+        .add(Confirmed, Method::POST, "/api/v1/offices", offices::create)
+        .add(
+            Confirmed,
+            Method::PATCH,
+            "/api/v1/offices/{id}",
+            offices::change,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/offices/{id}",
+            offices::delete,
+        )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/desk-phones/office",
+            offices::place_desk_phones,
+        )
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/offices/{id}/name",
+            offices::rename,
+        )
+        .add(Admin, Method::GET, "/api/v1/hours", hours::list)
+        .add(Admin, Method::POST, "/api/v1/hours", hours::create)
+        .add(Admin, Method::PUT, "/api/v1/hours/{id}", hours::change)
+        .add(Admin, Method::DELETE, "/api/v1/hours/{id}", hours::delete)
+        .add(Admin, Method::GET, "/api/v1/lines", lines::list)
+        .add(Confirmed, Method::POST, "/api/v1/lines", lines::create)
+        .add(Confirmed, Method::PUT, "/api/v1/lines/order", lines::order)
+        .add(
+            Confirmed,
+            Method::PATCH,
+            "/api/v1/lines/{id}",
+            lines::change,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/lines/{id}",
+            lines::delete,
+        )
+        .add(Admin, Method::PUT, "/api/v1/lines/{id}/name", lines::rename)
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/lines/{id}/emergency",
+            lines::set_route,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/lines/{id}/emergency",
+            lines::remove_route,
+        )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/lines/{id}/proof",
+            lines::prove,
+        )
+        .add(
+            Admin,
+            Method::DELETE,
+            "/api/v1/lines/{id}/proof",
+            lines::take_back_proof,
+        )
+        .add(Admin, Method::GET, "/api/v1/numbers", numbers::list)
+        .add(Confirmed, Method::POST, "/api/v1/numbers", numbers::create)
+        .add(Confirmed, Method::PATCH, "/api/v1/numbers", numbers::change)
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/numbers",
+            numbers::delete,
+        )
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/numbers/{number}/name",
+            numbers::rename,
+        )
+        .add(Admin, Method::GET, "/api/v1/limits", lines::limits)
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/limits",
+            lines::change_limits,
+        )
+        .add(Admin, Method::GET, "/api/v1/audit", audit::list)
+        .add(Anyone, Method::GET, "/api/v1/session", session::show)
+        .add(
+            Access::SignIn,
+            Method::POST,
+            "/api/v1/session",
+            session::sign_in,
+        )
+        .add(Admin, Method::DELETE, "/api/v1/session", session::sign_out)
+        .add(SetupCode, Method::POST, "/api/v1/setup/start", setup::start)
+        .add(
+            SetupCode,
+            Method::POST,
+            "/api/v1/setup/finish",
+            setup::finish,
+        )
+        .add(Admin, Method::GET, "/api/v1/accounts", accounts::list)
+        .add(Confirmed, Method::POST, "/api/v1/accounts", accounts::offer)
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/accounts/{name}",
+            accounts::delete,
+        )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/account/password",
+            accounts::change_password,
+        )
+        .add(
+            Confirmed,
+            Method::POST,
+            "/api/v1/account/authenticator/start",
+            setup::start_replacing,
+        )
+        .add(
+            Admin,
+            Method::POST,
+            "/api/v1/account/authenticator/finish",
+            setup::finish_replacing,
+        )
+        .add(Anyone, Method::GET, "/", web::page)
+        .add(Anyone, Method::GET, "/setup", web::page)
+        .add(Anyone, Method::GET, "/extensions/{number}", web::page)
+        .add(Anyone, Method::GET, "/groups", web::page)
+        .add(Anyone, Method::GET, "/numbers", web::page)
+        .add(Anyone, Method::GET, "/hours", web::page)
+        .add(Anyone, Method::GET, "/offices", web::page)
+        .add(Anyone, Method::GET, "/lines", web::page)
+        .add(Anyone, Method::GET, "/lines/{line}", web::page)
+        .add(Anyone, Method::GET, "/emergency", web::page)
+        .add(Anyone, Method::GET, "/systems", web::page)
+        .add(Anyone, Method::GET, "/activity", web::page)
+        .add(Anyone, Method::GET, "/account", web::page)
+        .add(Anyone, Method::GET, "/pair", web::page)
+        .add(Anyone, Method::GET, "/voicemail", web::page)
+        .add(Anyone, Method::GET, "/icon.svg", web::icon)
+        .add(Anyone, Method::GET, "/assets/{file}", web::asset)
 }
 
 /// The answer to a change. Whoever removes a phone has to know if it may still ring.
@@ -124,23 +561,61 @@ struct Outcome {
 }
 
 impl Service {
-    async fn tell_asterisk(&self) -> Json<Outcome> {
-        let applied = self.applier.apply().await;
+    async fn tell_engine(&self) -> Json<Outcome> {
+        let applied = self.engine.apply().await;
         Json(Outcome { applied })
     }
 
-    /// Does not hold up the answer, and is done even if nobody waits for that.
+    /// For something new in an extension, which an engine may not like.
+    async fn tell_engine_of(&self, number: &ExtensionNumber) -> Json<Outcome> {
+        let applied = self.engine.apply_to(number, None).await;
+        Json(Outcome { applied })
+    }
+
+    fn checks(&self) -> Result<&Checks, ApiError> {
+        self.sign_in.checks.as_ref().ok_or(ApiError::SIGN_IN_OFF)
+    }
+
     fn record_refusal(self: &Arc<Self>, refusal: Refusal, address: IpAddr) {
+        self.record_refusal_for(refusal, address, None);
+    }
+
+    /// Does not hold up the answer, and is done even if nobody waits for that.
+    fn record_refusal_for(
+        self: &Arc<Self>,
+        refusal: Refusal,
+        address: IpAddr,
+        account: Option<AccountName>,
+    ) {
         let now = Instant::now();
         if !self.refusal_limit.is_worth_recording(refusal, address, now) {
             return;
         }
         let service = self.clone();
         tokio::spawn(async move {
-            if let Err(error) = service.db.record_refusal(refusal, address).await {
+            let recorded = service
+                .db
+                .record_refusal(refusal, address, account.as_ref());
+            if let Err(error) = recorded.await {
                 error!(%error, ?refusal, "a refusal is missing from the audit record");
             }
+            if let (Refusal::SecondFactor, Some(account)) = (refusal, account) {
+                service.warn_of_guesses(&account).await;
+            }
         });
+    }
+
+    async fn warn_of_guesses(&self, account: &AccountName) {
+        let caretaker = self.caretaker.as_ref();
+        let mail = caretaker.map(|to| (&to.address, to.password_known(account)));
+        match self.db.warn_of_guesses(account, mail).await {
+            Ok(true) => {
+                warn!(%account, "somebody else may know the password of an account");
+                self.mailer.look_soon();
+            }
+            Ok(false) => {}
+            Err(error) => error!(%error, "a warning about a password is missing"),
+        }
     }
 }
 
@@ -149,27 +624,45 @@ struct Health {
     status: &'static str,
 }
 
-/// Says that this service is up. Asterisk being down is not a reason to restart it.
-async fn healthz() -> Json<Health> {
-    Json(Health { status: "ok" })
+/// Says that this service is up. Neither an engine that is down nor pages that are shut are a
+/// reason to start it again.
+async fn healthz(State(state): State<AppState>) -> Json<Health> {
+    let status = state.gate.health().await;
+    Json(Health { status })
+}
+
+/// For `rusterisk-server calls`, which waits. This never does.
+async fn calls(State(state): State<AppState>) -> Json<Answer> {
+    Json(calls::look(&state.engine, &state.db).await)
 }
 
 /// What a new phone needs to sign in. The password exists only here and in the answer.
 struct NewCredentials {
-    username: DeviceUsername,
-    password: SipPassword,
+    username: DeviceId,
+    password: Secret,
     digest: SipDigest,
 }
 
 impl NewCredentials {
     fn generate() -> Self {
-        let username = DeviceUsername::generate();
-        let password = SipPassword::generate();
+        let username = new_device_id();
+        let password = new_password();
         let digest = SipDigest::new(&username, &password);
         Self {
             username,
             password,
             digest,
+        }
+    }
+}
+
+impl NewCredentials {
+    /// The office is where it stands, if somebody has said it.
+    fn phone(&self, office: Option<u32>) -> DeskPhone {
+        DeskPhone {
+            username: self.username.clone(),
+            digest: self.digest.clone(),
+            office: office.map(OfficeId),
         }
     }
 }
@@ -197,55 +690,92 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
                 "invalid_json",
                 "The body is not valid JSON.",
             )),
-            Err(JsonRejection::JsonDataError(_)) => Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_body",
-                "The body is missing a field, or a field has the wrong type.",
-            )),
+            Err(JsonRejection::JsonDataError(_)) => Err(ApiError::INVALID_FIELDS),
             Err(other) => Err(ApiError::from_status(other.status())),
         }
     }
 }
 
+/// For a field that can be `null`, which is something else than one that is not there.
+fn even_null<'de, D, T>(from: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(from).map(Some)
+}
+
 /// Runs a change to its end even if the caller hangs up. Otherwise the database could be changed
-/// without anyone telling Asterisk.
-async fn to_the_end<T: Send + 'static>(
-    change: impl Future<Output = Result<T, ApiError>> + Send + 'static,
-) -> Result<T, ApiError> {
+/// without anyone telling the engine.
+async fn to_the_end<T: Send + 'static, E: From<ApiError> + Send + 'static>(
+    change: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Result<T, E> {
     tokio::spawn(change)
         .await
-        .unwrap_or(Err(ApiError::INTERNAL))
+        .unwrap_or_else(|_| Err(ApiError::INTERNAL.into()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{net::SocketAddr, time::SystemTime};
+    use std::{fs, net::Ipv4Addr, path::Path, time::SystemTime};
 
-    use axum::extract::ConnectInfo;
+    use ::types::limits::SERVER_USER;
+    use jiff::tz::TimeZone;
     use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
     use tempfile::TempDir;
-    use tokio::time::{sleep, timeout};
+    use tokio::time::timeout;
     use tower::ServiceExt;
+    use tracing::Level;
 
     use super::*;
     use crate::{
-        ami::{BoxFuture, Control, ControlError, Module},
-        apply::ApplyTiming,
-        db::{Caller, NewMobile},
-        generated::GeneratedFiles,
-        types::{DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform},
+        api::door::Client,
+        config::Config,
+        db::{Caller, NewMobile, Patience},
+        engine::{EngineSettings, EngineTiming},
+        fake_engine::FakeEngine,
+        mail::MailTiming,
+        push::{Network, PushSettings, PushTiming, Reach},
+        shut::Trial,
+        site::Facts,
+        test_log::capture,
+        types::{
+            ConnectionKey, DeviceName, DisplayName, MailAddress, PairingCode, Platform, SecretHash,
+        },
+        voicemail::{VoicemailRules, office::until},
     };
 
-    struct NoAsterisk(watch::Sender<Status>);
+    /// Who sends the requests of these tests.
+    pub const HERE: Client = Client {
+        address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        is_own: false,
+    };
 
-    impl Control for NoAsterisk {
-        fn reload(&self, _: Module) -> BoxFuture<'_, Result<(), ControlError>> {
-            Box::pin(async { Err(ControlError::Unreachable) })
-        }
-
-        fn status(&self) -> watch::Receiver<Status> {
-            self.0.subscribe()
-        }
+    /// Looks for the engine at `engine.sock` in this folder.
+    pub fn engine(dir: &Path, db: &Db) -> Engine {
+        let settings = EngineSettings {
+            socket: dir.join("engine.sock"),
+            user: SERVER_USER,
+            facts: Facts {
+                zone: "UTC".into(),
+                reach: Reach {
+                    apns: true,
+                    fcm: true,
+                },
+                uses_lines: false,
+                most_minutes_a_day: None,
+            },
+            start_empty: false,
+            caretaker: None,
+            gate: Gate::for_tests(dir, None),
+            messages: Arc::new(Voicemail::new(VoicemailRules::default())),
+        };
+        let timing = EngineTiming {
+            retry_first: Duration::from_millis(10),
+            retry_longest: Duration::from_millis(50),
+            ..EngineTiming::default()
+        };
+        Engine::start(db.clone(), settings, timing).0
     }
 
     /// A service with the admin token `admin` and one phone with the token `device`.
@@ -277,64 +807,174 @@ mod tests {
                 name: &DeviceName::parse("Phone").unwrap(),
                 platform: Platform::Android,
                 token_hash: &SecretHash::of("device"),
+                connection_key: ConnectionKey::generate().hash(),
             },
         )
         .await
         .unwrap();
 
-        let control = Arc::new(NoAsterisk(watch::channel(Status::Unreachable).0));
-        let asterisk = control.status();
-        let files = GeneratedFiles::new(dir.path().join("generated")).unwrap();
-        let timing = ApplyTiming::default();
-        let (applier, _) = Applier::start(db.clone(), files, "abab".into(), control, timing)
-            .await
-            .unwrap();
-        let service = Service {
+        let engine = engine(dir.path(), &db);
+        let config = Config::default();
+        let voicemail = Arc::new(Voicemail::new(config.voicemail.clone()));
+        let mailer = Arc::new(Mailer::new(
+            &config.mail,
+            None,
+            config.voicemail.zone,
+            db.clone(),
+            voicemail.clone(),
+            Arc::default(),
+            MailTiming::default(),
+        ));
+        let state = service(dir.path(), db, engine, voicemail, mailer).await;
+        (dir, state)
+    }
+
+    /// A service made of these parts, with the admin token `admin`.
+    pub async fn service(
+        data_dir: &Path,
+        db: Db,
+        engine: Engine,
+        voicemail: Arc<Voicemail>,
+        mailer: Arc<Mailer>,
+    ) -> AppState {
+        let config = Config {
+            data_dir: data_dir.into(),
+            url: Some("http://localhost:8080".parse().unwrap()),
+            ..Config::default()
+        };
+        let vault = crate::signin::vault(&config, Trial::Off);
+        let db = db.with_vault(vault.as_ref().ok().cloned());
+        let mut sign_in = SignIn::start(&config, &db, vault, Trial::Off).await;
+        sign_in.admin_token = Some(SecretHash::of("admin"));
+        fs::create_dir_all(data_dir.join("trial")).unwrap();
+        Arc::new(Service {
+            gate: Gate::for_tests(data_dir, None),
+            data_dir: data_dir.into(),
             db,
-            applier,
-            asterisk,
-            admin_token: SecretHash::of("admin"),
+            engine,
+            calls: Arc::default(),
+            pusher: Arc::new(Pusher::new(
+                &PushSettings::default(),
+                PushTiming::default(),
+                Network::internet(),
+            )),
+            voicemail,
+            mailer,
+            caretaker: Some(Caretaker {
+                address: MailAddress::parse("sam@office.example").unwrap(),
+                url: None,
+                zone: TimeZone::UTC,
+            }),
+            sign_in,
+            web: WebFiles::default(),
             ws_url: Some("wss://pbx.example/ws".into()),
+            external_address: None,
+            host: OwnHost {
+                name: "test".parse().ok(),
+                any_port: false,
+            },
+            ignored_settings: Vec::new(),
             pairing_code_life: Duration::from_secs(600),
             pair_limit: RateLimit::new(10),
+            link_limit: RateLimit::new(10),
             refusal_limit: RefusalLimit::new(60),
-            trusted_proxies: TrustedProxies::default(),
+            strangers_logged: LogLimit::new(LINES_FOR_STRANGERS),
             requests: Semaphore::new(64),
+            phones: Semaphore::new(64),
             pairings: Semaphore::new(16),
-        };
-        (dir, Arc::new(service))
+            links: Semaphore::new(16),
+            at_once: AtOnce::new(64),
+            arriving: AtOnce::new(32),
+            trials: AtOnce::new(1),
+            push_changes: Budget::new(10),
+            playing: Recent::new(ONE_PLAY),
+            others: Semaphore::new(OTHERS_AT_ONCE),
+            connections_at_once: AtOnce::new(AT_ONCE_PER_CONNECTION),
+            connection_requests: Budget::new(REQUESTS_PER_CONNECTION),
+            tickets: Budget::new(TICKETS_PER_CONNECTION),
+            connections_used: Recent::new(CONNECTION_USED),
+        })
+    }
+
+    /// Somebody has the right password of an account, and enters wrong codes from one address.
+    async fn guess(dir: &Path, state: &Arc<Service>) {
+        let options = SqliteConnectOptions::new().filename(dir.join("test.db"));
+        let mut database = options.connect().await.unwrap();
+        sqlx::query("INSERT INTO accounts (id, name, created_at) VALUES ('a', 'alice', 0)")
+            .execute(&mut database)
+            .await
+            .unwrap();
+        let alice = AccountName::parse("alice").unwrap();
+        let address = IpAddr::from([192, 0, 2, 1]);
+        for _ in 0..12 {
+            state.record_refusal_for(Refusal::SecondFactor, address, Some(alice.clone()));
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_caretaker_the_log_says_that_somebody_guesses() {
+        let (dir, mut state) = state().await;
+        Arc::get_mut(&mut state).unwrap().caretaker = None;
+        let (logged, _guard) = capture(Level::WARN);
+        guess(dir.path(), &state).await;
+        let says = "somebody else may know the password";
+        until(|| async { logged.text().contains(says).then_some(()) }).await;
+    }
+
+    #[tokio::test]
+    async fn the_caretaker_hears_that_somebody_guesses_with_the_right_password() {
+        let (dir, state) = state().await;
+        guess(dir.path(), &state).await;
+        let mail = until(|| async {
+            let patience = Patience {
+                tries: 1,
+                timeouts: 1,
+                longest_wait: Duration::from_secs(60),
+            };
+            let due = state.db.due_notices(SystemTime::now(), patience).await;
+            due.unwrap().pop()
+        });
+        let mail = mail.await;
+        assert_eq!(mail.address.expose(), "sam@office.example");
+        assert_eq!(mail.subject, "Somebody else may know a password");
+        assert!(mail.text.contains("the account alice many times"));
     }
 
     /// When a connection closes, its request is dropped wherever it was. Here that is while the
     /// change waits for the database, which another program has locked.
     #[tokio::test]
     async fn a_change_goes_on_when_the_caller_hangs_up() {
+        type Check = fn(&link::Site) -> bool;
         let new = r#"{"number":"102","name":"New"}"#;
+        let renamed = r#"{"name":"New"}"#;
         let phone = r#"{"code":"spare","device_name":"New","platform":"ios"}"#;
+        let push = r#"{"provider":"fcm","token":"x","environment":"production"}"#;
         let extension = "/api/v1/extensions/101";
         let devices = "/api/v1/extensions/101/devices";
-        for (method, path, token, body, text, expected) in [
-            (Method::POST, "/api/v1/extensions", "admin", new, "[102]", 1),
-            (
-                Method::PATCH,
-                extension,
-                "admin",
-                r#"{"name":"New"}"#,
-                "name=New",
-                1,
-            ),
-            (Method::DELETE, extension, "admin", "", "[101]", 0),
-            (Method::POST, devices, "admin", "", "extension=101", 3),
-            (Method::POST, "/api/v1/pair", "", phone, "extension=101", 3),
-            (
-                Method::DELETE,
-                "/api/v1/device",
-                "device",
-                "",
-                "extension=101",
-                1,
-            ),
-        ] {
+        let all: [(Method, &str, &str, &str, Check); 7] = [
+            (Method::POST, "/api/v1/extensions", "admin", new, |site| {
+                site.extensions.len() == 2
+            }),
+            (Method::PATCH, extension, "admin", renamed, |site| {
+                site.extensions[0].name.as_str() == "New"
+            }),
+            (Method::DELETE, extension, "admin", "", |site| {
+                site.extensions.is_empty()
+            }),
+            (Method::POST, devices, "admin", "", |site| {
+                site.extensions[0].devices.len() == 3
+            }),
+            (Method::POST, "/api/v1/pair", "", phone, |site| {
+                site.extensions[0].devices.len() == 3
+            }),
+            (Method::PUT, "/api/v1/device/push", "device", push, |site| {
+                site.extensions[0].devices.iter().any(|d| d.can_wake)
+            }),
+            (Method::DELETE, "/api/v1/device", "device", "", |site| {
+                site.extensions[0].devices.len() == 1
+            }),
+        ];
+        for (method, path, token, body, is_changed) in all {
             let (dir, state) = state().await;
             let number = ExtensionNumber::parse("101").unwrap();
             let later = SystemTime::now() + Duration::from_secs(60);
@@ -343,12 +983,9 @@ mod tests {
                 .create_pairing_code(&Caller::admin(), &number, &SecretHash::of("spare"), later)
                 .await
                 .unwrap();
-            let directory = dir.path().join("generated/directory.conf");
-            let changed = || {
-                let directory = std::fs::read_to_string(&directory).unwrap();
-                directory.matches(text).count() == expected
-            };
-            assert!(!changed(), "{method} {path}");
+            let fake = FakeEngine::start(dir.path());
+            let before = fake.until(|site| site.extensions.len() == 1).await;
+            assert!(!is_changed(&before), "{method} {path}");
 
             let options = SqliteConnectOptions::new().filename(dir.path().join("test.db"));
             let mut other = options.connect().await.unwrap();
@@ -361,7 +998,7 @@ mod tests {
                 .uri(path)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Content-Type", "application/json")
-                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))))
+                .extension(HERE)
                 .body(axum::body::Body::from(body))
                 .unwrap();
             let answer = routes().build(state).oneshot(request);
@@ -369,13 +1006,8 @@ mod tests {
             assert!(answer.is_err(), "{method} {path} was answered: {answer:?}");
             sqlx::query("ROLLBACK").execute(&mut other).await.unwrap();
 
-            timeout(Duration::from_secs(20), async {
-                while !changed() {
-                    sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("{method} {path} was left undone"));
+            let done = timeout(Duration::from_secs(20), fake.until(is_changed)).await;
+            assert!(done.is_ok(), "{method} {path} was left undone");
         }
     }
 }

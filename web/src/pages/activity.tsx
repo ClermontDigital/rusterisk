@@ -1,0 +1,189 @@
+import { useCallback, useState } from "react";
+
+import { type AuditEntry, type AuditPage, api, type Only } from "../api.ts";
+import { byDay, describe, NO_TIME, outOfPlace, timeOf } from "../audit.ts";
+import { sentenceList } from "../sentence.ts";
+import { clockTime, dateAndTime } from "../time.ts";
+import { Button, FormError, LoadState } from "../ui/form.tsx";
+import { useAction, useLoad } from "../ui/hooks.ts";
+import { WarningIcon } from "../ui/icons.tsx";
+import { focusTitle, PageTitle } from "../ui/navigation.tsx";
+
+export function ActivityPage() {
+  const [only, setOnly] = useState<Only>(null);
+  return (
+    <>
+      <PageTitle title="Activity" />
+      <p>
+        Who changed what, what was refused, and calls to emergency numbers. Nobody can change this
+        record here. A call can be missing, so a missing entry does not prove that nobody called.
+      </p>
+      <p>
+        The times are those of the clock in the phone system. If it was wrong, an entry can stand
+        under another day.
+      </p>
+      <details>
+        <summary>Which calls can be missing</summary>
+        <p>
+          Most calls to an emergency number have an entry of their own here. If somebody calls again
+          and again, most of the later calls are only counted: from the 21st call of a phone within
+          ten minutes, from the 6th of a phone that has not signed in, and sooner if there are very
+          many calls. An entry then says how many more calls have none.
+        </p>
+        <p>
+          If the call engine breaks down or loses its power, some calls from the last 20 minutes can
+          be missing. A call can also be missing if it never reached the call engine, or if the
+          phone could not sign in.
+        </p>
+        <p>
+          The newest 1,000 entries about emergency numbers are kept, and besides them the first and
+          the last one of each phone, and of all calls from phones that had not signed in.
+        </p>
+      </details>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={only !== null}
+          onChange={(event) => setOnly(event.target.checked ? "emergencies" : null)}
+        />
+        Show only calls to emergency numbers
+      </label>
+      {/* Each begins anew, so that nothing of the other is taken for a part of it. */}
+      <Entries key={only} only={only} />
+    </>
+  );
+}
+
+interface OlderPage extends AuditPage {
+  /** The entry that stood last when this was asked for. */
+  after: number | null;
+}
+
+/** Whether each page goes on where the one before it ends. If not, there is a gap between them. */
+function areJoined(newest: AuditPage | null, older: OlderPage[]): boolean {
+  let last = newest?.entries.at(-1)?.id ?? null;
+  return older.every(({ after, entries }) => {
+    const isJoined = after === last;
+    last = entries.at(-1)?.id ?? last;
+    return isJoined;
+  });
+}
+
+function Entries({ only }: { only: Only }) {
+  const [older, setOlder] = useState<OlderPage[]>([]);
+  const newest = useCallback(
+    (background: boolean, signal: AbortSignal) => api.audit(only, null, background, signal),
+    [only],
+  );
+  // With older entries below, newer ones on top would leave a gap between the two.
+  const loaded = useLoad(newest, older.length === 0);
+  const { data } = loaded;
+  // An answer can come after the list has begun again.
+  if (!areJoined(data, older)) setOlder([]);
+
+  const entries = [data, ...older].flatMap((page) => page?.entries ?? []);
+  const days = byDay(entries);
+  const hasMore = (older.at(-1) ?? data)?.more ?? false;
+  const loadOlder = useAction(async () => {
+    const after = entries.at(-1)?.id ?? null;
+    const page = await api.audit(only, after);
+    setOlder((older) => [...older, { ...page, after }]);
+  });
+  const showNewest = () => {
+    setOlder([]);
+    loaded.reload();
+    // The button goes, and the list begins again below the title.
+    focusTitle();
+  };
+  return (
+    <>
+      <LoadState loaded={loaded} />
+      {older.length > 0 && (
+        <>
+          <p>While older activity is shown, newer activity does not appear here by itself.</p>
+          <div className="buttons">
+            <Button onClick={showNewest}>Show the newest</Button>
+          </div>
+        </>
+      )}
+      {data !== null && entries.length === 0 && (
+        <p>
+          {only === null
+            ? "Nothing has happened yet."
+            : "There is no entry about a call to an emergency number."}
+        </p>
+      )}
+      <OutOfPlace names={outOfPlace(days).map(({ under }) => under)} />
+      {days.map(({ key, name, entries }) => (
+        <section key={key} className="day">
+          <h2>{name}</h2>
+          <ul className="activity">
+            {entries.map((entry) => (
+              <Entry key={entry.id} entry={entry} />
+            ))}
+          </ul>
+        </section>
+      ))}
+      <FormError error={loadOlder.error} />
+      {hasMore && (
+        <div className="buttons">
+          <Button onClick={() => loadOlder.submit()} aria-disabled={loadOlder.busy}>
+            Show older activity
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** What is new in the record has to be found. For each such call, this has the name of its day. */
+function OutOfPlace({ names }: { names: string[] }) {
+  if (names.length === 0) return null;
+  const headings = [...new Set(names)].map((name) => (name === NO_TIME ? `“${name}”` : name));
+  const days = sentenceList(headings);
+  const text =
+    names.length === 1
+      ? "1 call to an emergency number was saved later than its place in this list shows. Look " +
+        `under ${days}. Either it came late, or a clock was wrong.`
+      : `${names.length} calls to emergency numbers were saved later than their places in this ` +
+        `list show. Look under ${days}. Either they came late, or a clock was wrong.`;
+  return (
+    <p className="once">
+      <WarningIcon />
+      <span>{text}</span>
+    </p>
+  );
+}
+
+const MARKS = { change: null, refused: "Refused", emergency: "Emergency call" };
+
+function Entry({ entry }: { entry: AuditEntry }) {
+  const { kind, text, notes } = describe(entry);
+  const at = timeOf(entry);
+  return (
+    <li className={kind}>
+      {entry.clock_wrong ? (
+        <span />
+      ) : (
+        <time dateTime={at} title={dateAndTime(at)}>
+          {clockTime(at)}
+        </time>
+      )}
+      <div>
+        <p>
+          {kind !== "change" && (
+            <strong className="mark">
+              <WarningIcon />
+              {MARKS[kind]}:
+            </strong>
+          )}{" "}
+          {text}
+        </p>
+        {notes.map((note) => (
+          <p key={note}>{note}</p>
+        ))}
+      </div>
+      {entry.address !== null && <p className="hint">From {entry.address}</p>}
+    </li>
+  );
+}

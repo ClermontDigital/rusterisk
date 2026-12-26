@@ -1,105 +1,188 @@
-# Development setup. See docs/ARCHITECTURE.md for how the parts fit together.
+# For development on one machine: the engine alone, with a site from a file.
+# The compose file of an installation is deploy/compose.yaml.
 #
-#   docker compose up --build
+#   RUSTERISK_SITE_FILE=/path/to/site.json docker compose up --build
 #
-# RUSTERISK_API_PORT  Port for the API on this machine. Default 8080.
-# RUSTERISK_WS_URL    WebSocket address the mobile app is told to use.
-#                     Phones cannot be paired without it.
-# RUSTERISK_TRUSTED_PROXIES  Addresses of a proxy in front of the API, if any.
-# RUSTERISK_START_EMPTY  Set to yes for one start only, to begin again without
-#                     the phones that were set up before.
+# Softphones on this machine then find it at 127.0.0.1. For phones on the network, set
+# RUSTERISK_ADDRESS to the address of this machine.
 #
-# See "Running on a real network" in that file for the rest.
+# Never dial 000 or another emergency number to try something, also not when your site has no line. A
+# mobile, or a phone with a second account, can call it by another way. The tests do that without a
+# phone: see tests/README.md.
+#
+# With the server beside it, which then puts its own site in the place of the one from the file:
+#
+#   RUSTERISK_SITE_FILE=/path/to/site.json RUSTERISK_START_EMPTY=yes \
+#     docker compose --profile server up --build
 name: rusterisk
 
-x-hardening: &hardening
-  restart: unless-stopped
-  read_only: true
-  cap_drop: [ALL]
-  security_opt: ["no-new-privileges:true"]
-  # A core dump would hold passwords and call audio.
-  ulimits: { core: 0 }
-  # Anyone who can reach the SIP port can add to the log, so limit its size.
-  logging:
-    driver: json-file
-    options: { max-size: 10m, max-file: "3" }
-
 services:
-  server:
-    <<: *hardening
-    build: ./server
-    user: "10001:10000"
-    mem_limit: 512m
-    pids_limit: 1024
+  engine:
+    build:
+      context: .
+      dockerfile: crates/engine/Dockerfile
+    image: rusterisk-engine
+    user: "10002:10002"
     environment:
-      RUSTERISK_WS_URL: ${RUSTERISK_WS_URL:-}
-      RUSTERISK_TRUSTED_PROXIES: ${RUSTERISK_TRUSTED_PROXIES:-}
-      RUSTERISK_START_EMPTY: ${RUSTERISK_START_EMPTY:-}
-    networks: [web, control]
-    ports:
-      - "127.0.0.1:${RUSTERISK_API_PORT:-8080}:8080"
-    volumes:
-      - server-data:/data
-      - generated:/generated
-    tmpfs:
-      - /tmp:mode=1777,size=16m,noexec,nosuid,nodev
-    healthcheck:
-      test: ["CMD", "rusterisk-server", "healthcheck"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-      start_interval: 1s
-
-  # No ports are published: SIP must not be open to the network by accident.
-  # It does not depend on "server". It waits only for the generated files, and
-  # after that calls work without the server.
-  asterisk:
-    <<: *hardening
-    build: ./asterisk
-    user: "10002:10000"
-    # Measured without audio: 920 call legs used 270 MB and 970 threads, and 2000
-    # connected mobile phones used 200 MB and 2040 threads.
-    mem_limit: 1g
-    pids_limit: 4096
-    environment:
-      RUSTERISK_EXTERNAL_ADDRESS: ${RUSTERISK_EXTERNAL_ADDRESS:-}
+      RUSTERISK_SITE_FILE: /site.json
+      RUSTERISK_ADDRESS: ${RUSTERISK_ADDRESS:-127.0.0.1}
+      # Docker's own network is between the phones and the engine.
+      RUSTERISK_LISTEN: 0.0.0.0
+      # An empty one counts as not set.
+      RUSTERISK_PLACE: ${RUSTERISK_PLACE:-}
       RUSTERISK_LOCAL_NETS: ${RUSTERISK_LOCAL_NETS:-}
-      RUSTERISK_TIMEZONE: ${RUSTERISK_TIMEZONE:-UTC}
-      AMI_BIND: ${AMI_BIND:-}
-      WS_BIND: ${WS_BIND:-}
-      WS_PERMIT: ${WS_PERMIT:-}
-    networks:
-      phones:
-      control:
-        # AMI listens on the address of this name, and nowhere else.
-        aliases: [asterisk-control]
+      RUSTERISK_EXTERNAL_ADDRESS: ${RUSTERISK_EXTERNAL_ADDRESS:-}
+      RUSTERISK_LOG: ${RUSTERISK_LOG:-}
+      # Enough for 20 phones in calls. Publishing all 520 takes Docker a long time.
+      RUSTERISK_TEST_SOUND_PORTS: 10000-10039
+    ports:
+      - ${RUSTERISK_ADDRESS:-127.0.0.1}:5060:5060/udp
+      - ${RUSTERISK_ADDRESS:-127.0.0.1}:10000-10039:10000-10039/udp
     volumes:
-      - generated:/etc/asterisk/generated:ro
-      - asterisk-lib:/var/lib/asterisk
-      - asterisk-spool:/var/spool/asterisk
-    tmpfs:
-      - /run/asterisk:uid=10002,gid=10000,mode=0750,size=1m,noexec,nosuid,nodev
-      - /tmp:mode=1777,size=16m,noexec,nosuid,nodev
-    # On stop, Asterisk hangs up every call and waits up to 15 seconds for them.
-    stop_grace_period: 30s
-    ulimits: { core: 0, nofile: 16384 }
-    healthcheck:
-      test: ["CMD-SHELL", "asterisk -rx 'pjsip show transports' | grep -q transport-udp"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 60s
-      start_interval: 1s
+      - type: bind
+        source: ${RUSTERISK_SITE_FILE:?names the file with the extensions}
+        target: /site.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # Where the server connects. The volume belongs to the engine, as in its image. Whoever else
+      # mounts it gets it read only, which is enough to connect.
+      - run:/run/engine
+      # What the engine needs at its next start. Nobody else has it.
+      - engine:/var/lib/engine
+      # What callers leave. The server reads it.
+      - voicemail:/voicemail
+      # Where a front for pages brings apps and pages that want to be phones. Nothing here starts
+      # one yet, and without the folder the engine would say with each start that it is missing.
+      - apps:/run/apps
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 64
+    # A core dump would hold passwords, keys and the sound of calls.
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      # Not with "mode: non-blocking", in which Docker drops lines without a word. The engine never
+      # waits for its log anyway, and says where lines are missing and how many.
+      options: { max-size: 10m, max-file: "3" }
+    restart: on-failure
+
+  # Pages, API, database, pushes and mail. It has no port: people get to the pages through a front
+  # with a certificate. That program is built, in crates/front, and nothing here starts it yet.
+  server:
+    profiles: [server]
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    image: rusterisk-server
+    user: "10001:10001"
+    # An empty one counts as not set.
+    environment:
+      RUSTERISK_LOG: ${RUSTERISK_LOG:-}
+      # The one name that it answers to.
+      RUSTERISK_NAME: ${RUSTERISK_NAME:-localhost}
+      RUSTERISK_START_EMPTY: ${RUSTERISK_START_EMPTY:-}
+      RUSTERISK_TIMEZONE: ${RUSTERISK_TIMEZONE:-}
+      RUSTERISK_URL: ${RUSTERISK_URL:-}
+      RUSTERISK_WS_URL: ${RUSTERISK_WS_URL:-}
+      # Without this address, warnings are only in the log.
+      RUSTERISK_WARNING_MAIL: ${RUSTERISK_WARNING_MAIL:-}
+      RUSTERISK_MAIL_FROM: ${RUSTERISK_MAIL_FROM:-}
+      RUSTERISK_SMTP_SERVER: ${RUSTERISK_SMTP_SERVER:-}
+      RUSTERISK_SMTP_TLS: ${RUSTERISK_SMTP_TLS:-}
+      RUSTERISK_SMTP_USER: ${RUSTERISK_SMTP_USER:-}
+      RUSTERISK_SMTP_PASSWORD_FILE: ${RUSTERISK_SMTP_PASSWORD_FILE:-}
+    # Only for the way out. The engine is not in it, and both meet at the socket.
+    networks: [server]
+    volumes:
+      # Everything that has to be kept. Nobody else has it.
+      - server:/data
+      # What callers leave. Only the engine writes there, and the volume is as in its image.
+      - type: volume
+        source: voicemail
+        target: /voicemail
+        read_only: true
+        volume:
+          nocopy: true
+      # Where the front connects. The volume belongs to the server, as in its image. Whoever else
+      # mounts it gets it read only, which is enough to connect.
+      - web:/run/web
+      # The engine's. Nothing out of the server's image gets into it.
+      - type: volume
+        source: run
+        target: /run/engine
+        read_only: true
+        volume:
+          nocopy: true
+      # Whoever tries an update puts a file in here, and nobody can change anything meanwhile. The
+      # server only looks. Without the folder it would shut the pages, because it could not know.
+      - type: volume
+        source: trial
+        target: /trial
+        read_only: true
+        volume:
+          nocopy: true
+      # The ID of the machine, by which the server knows a copy of the data that comes from another
+      # one. For development there is none.
+      - type: bind
+        source: ./server/development/machine
+        target: /run/rusterisk/machine
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    # It can use 512 threads for files alone.
+    pids_limit: 1024
+    # At most one processor, and when all are busy, the engine gets four times as much. Checking
+    # passwords takes a lot, and must not be heard in calls.
+    cpus: 1
+    cpu_shares: 256
+    # A core dump would hold passwords and keys.
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      # The server does not have to wait until its log is on the disk. Lines get lost instead when
+      # Docker cannot keep up.
+      options: { mode: non-blocking, max-size: 10m, max-file: "3" }
+    # Also after it has ended itself, because only a new start could help.
+    restart: unless-stopped
 
 networks:
-  web:
-  phones:
-  control:
-    internal: true
+  server:
 
 volumes:
-  server-data:
-  generated:
-  asterisk-lib:
-  asterisk-spool:
+  # In memory, like the other two that hold nothing but a socket. It is the engine's.
+  apps:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10002,gid=10002
+  engine:
+  # In memory, so that the server can connect whatever is wrong with the disk. Otherwise a disk that
+  # hangs would hold up the engine as well.
+  run:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10002,gid=10002
+  server:
+  trial:
+  voicemail:
+  # In memory too. There is nothing in it but a socket.
+  web:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10001,gid=10001

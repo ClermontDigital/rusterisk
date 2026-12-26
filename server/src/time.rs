@@ -1,5 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use jiff::{Timestamp, tz::TimeZone};
+
 const DAY: u64 = 24 * 60 * 60;
 
 /// UTC, to the second, such as `2026-01-31T09:30:00Z`.
@@ -11,6 +13,27 @@ pub fn rfc3339(time: SystemTime) -> String {
     let (year, month, day) = date(seconds / DAY);
     let (hour, minute, second) = (seconds % DAY / 3600, seconds % 3600 / 60, seconds % 60);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// As people at the site would write it, such as `31 Jan 2026, 20:30`.
+pub fn local_minute(time: SystemTime, zone: &TimeZone) -> String {
+    local(time, zone, "%-d %b %Y, %H:%M")
+}
+
+/// The same without the time of day.
+pub fn local_date(time: SystemTime, zone: &TimeZone) -> String {
+    local(time, zone, "%-d %b %Y")
+}
+
+/// The day at the site, such as `2026-01-31`.
+pub fn local_day(time: SystemTime, zone: &TimeZone) -> String {
+    local(time, zone, "%Y-%m-%d")
+}
+
+fn local(time: SystemTime, zone: &TimeZone, format: &str) -> String {
+    // It fails only for times that are thousands of years away.
+    let time = Timestamp::try_from(time).unwrap_or_default();
+    time.to_zoned(zone.clone()).strftime(format).to_string()
 }
 
 /// The date that is this many days after 1970-01-01.
@@ -49,6 +72,25 @@ mod tests {
         ] {
             assert_eq!(rfc3339(UNIX_EPOCH + Duration::from_secs(seconds)), text);
         }
+    }
+
+    #[test]
+    fn local_times() {
+        let zone = TimeZone::get("Australia/Melbourne").unwrap();
+        // One in summer, on the day after the one in UTC, and one in winter.
+        for (seconds, minute, day) in [
+            (1_769_851_800, "31 Jan 2026, 20:30", "2026-01-31"),
+            (1_769_871_600, "1 Feb 2026, 02:00", "2026-02-01"),
+            (1_782_864_000, "1 Jul 2026, 10:00", "2026-07-01"),
+        ] {
+            let time = UNIX_EPOCH + Duration::from_secs(seconds);
+            assert_eq!(local_minute(time, &zone), minute);
+            assert_eq!(local_day(time, &zone), day);
+        }
+        assert_eq!(
+            local_minute(UNIX_EPOCH, &TimeZone::UTC),
+            "1 Jan 1970, 00:00"
+        );
     }
 
     /// Two hundred years, one day at a time, against the lengths of the months.

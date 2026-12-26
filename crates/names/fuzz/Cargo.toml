@@ -1,0 +1,30 @@
+# Needs a nightly compiler and cargo-fuzz:
+# cargo +nightly fuzz run --fuzz-dir crates/names/fuzz answer
+[package]
+name = "names-fuzz"
+description = "Looks for an answer of a name server that crates/names cannot take"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a part of the workspace above it.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+names = { path = ".." }
+
+[[bin]]
+name = "answer"
+path = "fuzz_targets/answer.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+overflow-checks = true

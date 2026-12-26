@@ -1,0 +1,9 @@
+GET /ws HTTP/1.1
+Host: pbx.example
+Connection: Upgrade
+Upgrade: websocket
+Sec-WebSocket-Version: 13
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Origin: https://office.example.com
+Sec-WebSocket-Protocol: sip, rusterisk.ticket.abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE
+

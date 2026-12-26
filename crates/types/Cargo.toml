@@ -1,0 +1,30 @@
+[package]
+name = "types"
+description = "What the parts of Rusterisk have in common: numbers, names, addresses and limits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Randomness that is the same in every run. Never for anything but tests.
+testing = []
+# Numbers that make the engine fail on purpose. The parts that have them have a feature of this name,
+# and each of those switches this one on.
+faults = []
+
+[dependencies]
+jiff.workspace = true
+md-5.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true

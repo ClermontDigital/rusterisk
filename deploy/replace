@@ -1,0 +1,53 @@
+#!/bin/bash
+# NOT FOR USE YET: this has never run with the real server and the real engine.
+# ./replace engine|phones|web|certificates NAME@sha256:...   As root. Going back is the same with the old image.
+set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; service=${1:-}; new=${2:-}; unset "${!RUSTERISK_@}" "${!COMPOSE_@}"; export COMPOSE_FILE=compose.yaml     # of what the shell says, no setting counts and nothing about Compose: only compose.yaml and .env do
+lock() { if ! { exec 9< . && flock -n 9; }; then echo 'Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine, or a docker command that one of them has started. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says. If that window is gone, its docker command is over within 3 minutes as a rule: then type this again.'; exit 1; fi; }
+lock          # one of the three at a time, by a lock on this folder. It ends with this script and with the docker command that it has started. So after a KILL of the script alone it lasts until that command is over: for up, 60 s and the time that the old one takes to end. docker pull has no end of its own
+next='Nothing was changed. Type: ./replace engine|phones|web|certificates NAME@sha256:...   For the server there is ./update-server'
+trap 'case $BASH_COMMAND in false) echo "STOPPED at line $LINENO." ;; *) echo "STOPPED at line $LINENO: $BASH_COMMAND" ;; esac; echo "$next"' ERR
+trap 'echo "STOPPED by hand. $next"; exit 1' INT TERM HUP
+usage=$next; next='Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'; docker compose config --quiet; next=$usage      # before anything is asked or stopped
+case $service in engine|phones|web|certificates) ;; *) false ;; esac
+[[ $new =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || false
+name=$(echo "$service" | tr '[:lower:]' '[:upper:]')_IMAGE; old=$(sed -n "s/^$name=//p" .env); test -n "$old"
+back="./replace $service $old"; if test "$new" = "$old"; then look="docker compose logs $service"; else look=$back; fi      # the way back to the image that .env names would be the same command
+if test "$new" = "$old"; then echo "This is the image that .env names for $service, so there is no other to go back to."; else echo "For going back: $back"; fi
+next='Nothing was changed.'
+docker image inspect "$new" > /dev/null 2>&1 || docker pull "$new"
+ask() { code=0; docker compose exec -T server rusterisk-server calls < /dev/null || code=$?; case $code in 0|9) site=0 ;; 10|11) site=11 ;; *) code=1; site=1 ;; esac; }   # 9 and 10: a call to 000 is up. 10 and 11: the engine does not have the site of this server. 1: nobody knows. Docker has numbers of its own, such as 137
+is() { docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.StartedAt}} {{.Config.Image}}' "$id"; }
+good() { { [[ "$was" == *" $image" ]] || { echo "Docker runs $service with another image. The compose file has to take the image from .env."; false; }; } && { [[ "$service $was" == *' running healthy '* || "$service $was" == 'certificates running none '* ]] || { echo "Docker does not call $service healthy."; false; }; }; }      # compose up --wait can end with 0 when its time is over
+stays() { sleep 12; ! now=$(is) || test "$now" = "$was"; }      # the same start as 12 s before: not stopped, and not started again
+use() { image=$1; env "$name=$1" docker compose up -d --no-deps --wait --wait-timeout 60 "$service" && id=$(docker compose ps --quiet "$service") && was=$(is) && good && stays; }
+runs() { ! ids=$(docker compose ps --status running --quiet "$service") || test -n "$ids"; }      # or Docker does not say
+held() { case $code in 9|10) runs ;; *) false ;; esac; }      # a call to 000 is up, and something of the service runs
+ask; known=$site
+next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; ! held || false; next='Nothing was changed.'
+if runs; then cuts=yes; hour='Not within an hour after a call to 000. '
+  case $known in 0) ;; 11) echo 'The engine does not have the site of this server.' ;; *) echo 'Nobody knows whether there are calls, or when the last one to 000 was.' ;; esac
+  case $service in engine) echo 'This ends every call that is up.' ;; phones) echo 'This closes the connection of every desk phone. They connect again by themselves.' ;; web) echo 'This closes every page that is open. It touches no call and no desk phone.' ;; *) echo 'This touches no call, no desk phone and no page.' ;; esac
+else cuts=no; hour=                                              # one that does not run has no call and no connection to lose
+  case $code in 9|10) echo "A call to 000 is up. Nothing of $service runs, so starting it cuts no call and does not have to wait for that call." ;; *) echo "Nothing of $service runs, so starting it cuts no call." ;; esac; fi
+flock -u 9                                                       # not while a person is asked: a question that somebody has forgotten holds up nobody
+began=$SECONDS; read -t 300 -rp "${hour}Type yes: " answer || { test ! -t 0 || echo >&2; test $((SECONDS - began)) -lt 300 || next='Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'; false; }; test "$answer" = yes
+lock; next="Nothing was changed. .env names another image for $service now than at the question. Begin again, so that the way back is right."; test "$(sed -n "s/^$name=//p" .env)" = "$old"
+ask; next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; ! held || false
+next='Nothing was changed. The server or the engine has gone or come back since the question. Begin again, so that the question says what is known now.'
+test "$cuts" = no || test "$site" = "$known"                     # the question about one that does not run says nothing of what is known
+next="Nothing was changed. Something of $service runs now, and the question said that nothing does. Begin again, so that the question says what is so now."; test "$cuts" = yes || ! runs || false
+next="$service may be down. Type now: $back"
+if use "$new"; then ok=yes; else ok=no; fi
+code=0; if test "$service" = engine && { { test "$ok" = yes && { test "$known" = 0 || test "$cuts" = no; }; } || { test "$ok" = no && runs; }; }; then ask; fi      # asked once, and only about an engine of which something runs: calls says nothing about the other services
+if test "$ok" = yes && { test "$code" = 0 || test "$code" = 9; }; then
+  sed "s|^$name=.*|$name=$new|" .env > .env.new; sync; mv .env.new .env; sync           # only now: .env has the last one that worked
+else
+  if test "$ok $new" = "yes $old"; then next='The engine runs, and it is the one that .env names, so there is no other to go back to. It is not started again. What is missing stands above, and the reason is in: docker compose logs server   Look again: docker compose exec server rusterisk-server calls   And let two phones call each other.'; false; fi
+  next="The new engine runs. Nothing of the engine ran before it, so it stays, and the old one does not come back by itself. .env still names the old one. What calls says stands above. Look again: docker compose exec server rusterisk-server calls   To keep the new one, once that ends with 0: ./replace engine $new   It runs already, so that ends no call, whatever its question says. To go back, only if the old one is not what had failed, and not while a call to 000 is up: $back"; test "$ok $cuts" != 'yes no' || false
+  next="Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $new   It runs already, so that ends no call, whatever its question says. To go back: $back"; test "$ok $code" != 'yes 1' || false
+  next="A call to 000 is up, so $service stays as it is now. When that call is over, type: $back"; ! held || false
+  next="$service may be down. Type now: $back"; alarm=; if test "$service" = engine; then alarm=' While no engine runs, no phone of this system can call 000: use a mobile.'; fi; unasked=; if test "$service $cuts" = 'engine no'; then unasked='After this start nobody has asked whether the engine has the site of this server. Look: docker compose exec server rusterisk-server calls'; fi
+  if test "$new" != "$old"; then echo 'The new one does not work. The old one comes back.'; use "$old" || { next="The old one does not work either.$alarm The reason is in the lines above or in: docker compose logs $service   Put it right, then: $back"; false; }; echo 'The old one runs again.'; if test -n "$unasked"; then echo "$unasked"; fi; exit 1; fi
+  echo 'It does not run yet. It is started once more.'; use "$old" || { next="It does not work, and it is the one that .env names, so there is no other to go back to.$alarm The reason is in the lines above or in: docker compose logs $service   Put it right, then the same command again: $back"; false; }; if test -n "$unasked"; then echo "$unasked"; fi      # the image that .env names: typed early or late, it ends the same
+fi
+case $service in engine) echo "Let two phones call each other. If they do not hear each other: $look" ;; phones) echo "Let two phones outside the office call each other. If they do not hear each other: $look" ;; web) echo "Open the pages and an app. If one of them does not open: $look" ;; *) echo "The new certificates runs. If a mail says that a renewal has failed: $look" ;; esac

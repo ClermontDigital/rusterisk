@@ -1,28 +1,28 @@
-//! Tries to get settings, SQL or control commands in through everything a caller can fill in.
+//! Tries to get SIP headers, settings, SQL or commands in through everything a caller can fill in.
 
 use serde_json::{Value, json};
 
 use crate::support::{TestServer, exchange};
 
 const PAYLOADS: [&str; 22] = [
-    "x\n[evil]\ntype=endpoint",
-    "x\r\n[evil]",
-    "x\r\n\r\nAction: Originate\r\nChannel: Local/s@default",
+    "x\r\nContact: <sip:evil@example.com>",
+    "x\n evil: folded",
+    "x\r\n\r\nINVITE sip:evil@example.com SIP/2.0",
     "x\0y",
     "x\u{1b}[2J",
-    "x\u{85}[evil]",
-    "x\u{2028}[evil]",
-    "x;comment",
+    "x\u{85}evil",
+    "x\u{2028}evil",
+    "x;tag=evil",
     "x\\",
     "x\" <911>",
-    "[evil](endpoint-desk)",
-    "#include /etc/passwd",
-    "#exec id",
-    "x&PJSIP/evil",
-    "x,30,S(1)",
-    "${SHELL(id)}",
-    "$[1+1]",
-    "x=>y",
+    "<sip:evil@example.com>",
+    "x>;evil",
+    "x,sip:evil@example.com",
+    "x?Replaces=evil",
+    "x\",\"evil\":true,\"y\":\"z",
+    "x\"}]}",
+    "$(id)",
+    "<script>evil</script>",
     "x' OR '1'='1",
     "x'); DROP TABLE extensions; --",
     "../../data/admin-token",
@@ -35,9 +35,7 @@ async fn payloads_in_every_field_leave_no_trace() {
     test.create("101").await;
     let phone = test.pair("101").await;
     let device_token = phone["device_token"].as_str().unwrap();
-    let files = ["manager_users.conf", "pjsip_devices.conf", "directory.conf"]
-        .map(|name| format!("generated/{name}"));
-    let before = files.clone().map(|name| test.read(&name));
+    let before = test.engine.site();
     let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
 
     for payload in PAYLOADS {
@@ -76,14 +74,14 @@ async fn payloads_in_every_field_leave_no_trace() {
         }
     }
 
-    assert_eq!(files.map(|name| test.read(&name)), before);
+    assert_eq!(test.engine.site(), before);
     let after = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     assert_eq!(after.json(), list.json());
 }
 
-/// A device name is free text, so it is accepted. It must then stay out of Asterisk's files.
+/// A device name is free text, so it is accepted. The call engine has no use for it.
 #[tokio::test]
-async fn device_names_never_reach_asterisk() {
+async fn device_names_never_reach_the_call_engine() {
     let test = TestServer::start().await;
     test.create("101").await;
     let mut accepted = 0;
@@ -98,10 +96,9 @@ async fn device_names_never_reach_asterisk() {
                 let token = phone["device_token"].as_str().unwrap();
                 let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
                 assert_eq!(list.json()[0]["devices"][1]["name"], json!(payload));
-                for name in ["pjsip_devices.conf", "directory.conf"] {
-                    let text = test.read(&format!("generated/{name}"));
-                    assert!(!text.contains(payload));
-                }
+                let site = serde_json::to_string(&test.engine.site().unwrap()).unwrap();
+                let written = json!(payload).to_string();
+                assert!(!site.contains(written.trim_matches('"')), "{payload:?}");
                 let response = test.call("DELETE", "/api/v1/device", token, Value::Null);
                 assert!(response.await.applied());
             }
@@ -134,11 +131,12 @@ async fn tokens_in_odd_requests_are_refused() {
         "Authorization: Bearer \u{e9}\r\n".into(),
     ] {
         let request = format!("{start}{headers}\r\n");
-        let response = exchange(test.addr(), request.as_bytes()).await;
+        let response = exchange(test.connect().await, request.as_bytes()).await;
         assert_eq!(response.status, 401, "{headers:?}");
         assert_eq!(response.error(), "unauthorized");
         assert!(response.head.contains("www-authenticate: bearer"));
     }
     let request = format!("{start}Authorization: Bearer {token}\r\n\r\n");
-    assert_eq!(exchange(test.addr(), request.as_bytes()).await.status, 200);
+    let response = exchange(test.connect().await, request.as_bytes()).await;
+    assert_eq!(response.status, 200);
 }

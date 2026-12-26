@@ -1,0 +1,122 @@
+# Looks for bytes that the parsers cannot take: for 5 minutes on every change, started by test.yml,
+# and for an hour once a week.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "43 15 * * 6"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long, for each target
+        type: number
+        default: 3600
+  workflow_call:
+    inputs:
+      seconds:
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  target:
+    name: Fuzz ${{ matrix.part }} ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      # What one of them finds says nothing about the others.
+      fail-fast: false
+      matrix:
+        part: [sip, sound]
+        target: [messages, whole]
+        include:
+          - part: sip
+            target: connections
+          - part: link
+            target: messages
+          - part: names
+            target: answer
+          - part: preface
+            target: line
+          - part: preface
+            target: problem
+          - part: preface
+            target: app
+          - part: webs
+            target: frames
+          - part: webs
+            target: opening
+          - part: front
+            target: certificates
+          - part: types
+            target: state
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-20
+      SYSTEM: x86_64-unknown-linux-gnu
+      VERSION: 0.13.2
+      SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+      FOLDER: crates/${{ matrix.part }}/fuzz
+      TARGET: ${{ matrix.target }}
+      # Nothing sets it when a schedule has started this.
+      TIME: ${{ inputs.seconds || 3600 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Get cargo-fuzz
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/fuzz.tar.gz" \
+            "https://github.com/rust-fuzz/cargo-fuzz/releases/download/$VERSION/cargo-fuzz-$VERSION-x86_64-unknown-linux-musl.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/fuzz.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/fuzz.tar.gz" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # Each run goes on with the inputs that the ones before it have found worth keeping.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FOLDER }}/corpus
+          key: corpus-${{ matrix.part }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: corpus-${{ matrix.part }}-${{ matrix.target }}-
+      # The code has no unsafe parts, so the sanitizers would only make it slower. Without --target,
+      # cargo-fuzz builds for the system that it was built for itself.
+      - run: cargo fuzz build --fuzz-dir "$FOLDER" --target "$SYSTEM" --sanitizer none "$TARGET"
+      # Everyone can read this log, so it does not say what was found.
+      - name: Try it
+        run: |
+          code=0
+          mkdir -p "$RUNNER_TEMP/found" "$FOLDER/corpus/$TARGET"
+          inputs=("$FOLDER/corpus/$TARGET")
+          if [ -d "$FOLDER/seeds/$TARGET" ]; then inputs+=("$FOLDER/seeds/$TARGET"); fi
+          words=()
+          if [ -f "$FOLDER/$TARGET.dict" ]; then words=("-dict=$FOLDER/$TARGET.dict"); fi
+          # Without -len_control=0, most inputs are so short that nothing happens after the first
+          # call. No input may take 5 seconds, or one packet could hold up all calls.
+          cargo fuzz run --fuzz-dir "$FOLDER" --target "$SYSTEM" --sanitizer none "$TARGET" \
+            "${inputs[@]}" -- "${words[@]}" \
+            -max_total_time="$TIME" -len_control=0 -max_len=9000 -timeout=5 -rss_limit_mb=1024 \
+            -print_final_stats=1 -jobs="$(nproc)" -workers="$(nproc)" > "$RUNNER_TEMP/found/run.log" 2>&1 || code=$?
+          grep -ahE '^stat::(number_of_executed_units|new_units_added|peak_rss_mb)' fuzz-*.log || true
+          mv fuzz-*.log "$RUNNER_TEMP/found/" || true
+          if [ -d "$FOLDER/artifacts/$TARGET" ]; then
+            cp -R "$FOLDER/artifacts/$TARGET" "$RUNNER_TEMP/found/inputs"
+          fi
+          if [ "$code" != 0 ]; then
+            echo "::error::It has found something, or could not run. Do not write about it in public before it is repaired."
+            .github/encrypt.sh
+            exit 1
+          fi
+          # Leaves out what others reach as well. Otherwise the next run would need more and more of
+          # its time to read all of them again.
+          cargo fuzz cmin --fuzz-dir "$FOLDER" --target "$SYSTEM" --sanitizer none "$TARGET" -- \
+            -max_len=9000 -timeout=5 -rss_limit_mb=1024 > /dev/null 2>&1 ||
+            echo "::warning::The inputs could not be sorted, so all of them stay."
+          find "$FOLDER/corpus/$TARGET" -type f | wc -l | sed 's/$/ inputs are kept for the next run/'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: found-${{ matrix.part }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/found.cms
+          if-no-files-found: ignore

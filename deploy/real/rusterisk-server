@@ -1,0 +1,140 @@
+#!/bin/sh
+# A stand-in for the programs of an installation, only for run.sh in this folder. It has nothing of
+# the real ones. It keeps a text file where the server has its database, and does what the files in
+# /told say, so that the scripts meet a server that works, one that ends, and every answer.
+set -eu
+db=/data/rusterisk.db
+journal=$db-journal
+
+told() { cat "/told/$1" 2> /dev/null || echo "$2"; }
+fail() {
+  echo "$1" >&2
+  exit "${2:-1}"
+}
+newest() {
+  n=$(sed -n 's/^migration //p' "$1" | sort -n | tail -n 1)
+  echo "${n:-0}"
+}
+# What a release does to a database: every migration that it knows and the file does not have.
+bring_up_to_date() {
+  n=1
+  while [ "$n" -le "$RELEASE" ]; do
+    grep -qx "migration $n" "$1" || echo "migration $n" >> "$1"
+    n=$((n + 1))
+  done
+}
+pages() {
+  if [ ! -d /trial ] || [ -e /trial/trial ]; then
+    echo shut
+  elif [ ! -e /data/machine ]; then
+    echo waits
+  else
+    echo open
+  fi
+}
+stop() {
+  trap '' TERM # asked once is enough
+  if [ -d /var/lib/engine ]; then : > /var/lib/engine/asked; fi
+  if [ -d /seen ]; then (: > /seen/asked) 2> /dev/null || :; fi
+  sleep "$(told stop 0)"
+  if [ "$KIND" = server ]; then
+    # "NAME WORD": the server of that image still saves work as it ends, by the name of its database.
+    late=$(told leaves '')
+    if [ "${late% *}" = "$NAME" ]; then
+      echo "${late#* }" >> "$db"
+      echo "of ${late#* }" > "$journal"
+    elif [ "$(told journal empty)" = empty ]; then
+      : > "$journal"
+    fi
+  fi
+  exit 0
+}
+
+case ${1:-} in
+  '')
+    trap stop TERM
+    if [ -n "$ENDS_AFTER" ]; then
+      sleep "$ENDS_AFTER" &
+      wait $!
+      fail 'This one ends by itself.'
+    fi
+    if [ "$KIND" = server ]; then
+      [ -s "$db" ] || fail 'There is no database, and none is made.'
+      # SQLite would roll a journal that belongs to another database into this one.
+      if [ -s "$journal" ] && [ "$(cat "$journal")" != "of $(tail -n 1 "$db")" ]; then
+        echo DAMAGED >> "$db"
+      fi
+      [ "$(newest "$db")" -le "$RELEASE" ] || fail 'The database has a migration that this release does not know.'
+      bring_up_to_date "$db"
+      echo "of $(tail -n 1 "$db")" > "$journal"
+      if [ -d /seen ]; then echo "$NAME $(pages)" >> /seen/starts; fi
+    fi
+    while :; do
+      sleep 1 &
+      wait $!
+    done
+    ;;
+  healthcheck)
+    [ "$(told health well)" = well ] || fail 'Told to be unwell.'
+    ran=$(awk -v up="$(cut -d ' ' -f 1 /proc/uptime)" '{ print int(up - $22 / 100) }' /proc/1/stat)
+    [ "$ran" -ge "$HEALTHY_AFTER" ] || fail "Has run for $ran s only."
+    ;;
+  calls)
+    cat > /dev/null # like the real one, it reads what is typed
+    # A name for this round, then one answer for each time that it is asked. The last one stays.
+    # shellcheck disable=SC2046
+    set -- $(told calls 'none 0')
+    round=$1
+    shift
+    # Where it counts how often it was asked: in /tmp, or where the server has its socket when
+    # nothing else in the container can be written. Tried and not asked, because this shell calls
+    # everything writable for root.
+    count=/tmp/asked.$round
+    if ! (echo x >> "$count") 2> /dev/null; then
+      count=/run/web/asked.$round
+      echo x >> "$count"
+    fi
+    asked=$(wc -l < "$count")
+    n=1
+    for answer in "$@"; do
+      if [ "$n" -le "$asked" ]; then code=$answer; fi
+      n=$((n + 1))
+    done
+    case $code in
+      0) echo 'No call is up.' ;;
+      9) echo 'A call to 000 is up.' ;;
+      10) echo 'A call to 000 is up. The call engine does not have the site of this server.' ;;
+      11) echo 'No call to 000 is up. The call engine does not have the site of this server.' ;;
+      *) echo 'Whether calls are up is not known.' ;;
+    esac
+    exit "$code"
+    ;;
+  check-database)
+    case ${2:-} in '' | */*) fail 'It takes a bare name in /data.' 2 ;; esac
+    copy=/data/$2
+    how=$(told check pass)
+    if [ "$how" = slow ]; then # a check that takes its time, and says when it has begun
+      : > /seen/checking
+      sleep 5
+    fi
+    if [ "$how" = spoil ]; then echo spoiled >> "$db"; fi # a check that writes into the database itself
+    [ -s "$copy" ] || fail 'The copy is empty or not there.'
+    ! grep -q DAMAGED "$copy" || fail 'The copy is damaged.'
+    [ "$(newest "$copy")" -le "$RELEASE" ] || fail 'The copy has a migration that this release does not know.'
+    [ "$how" != refuse ] || fail 'Told to refuse.'
+    bring_up_to_date "$copy"
+    echo "checked by release $RELEASE" >> "$copy"
+    ;;
+  pages) pages ;;
+  change) # what a person does on a page
+    [ "$(pages)" = open ] || fail "The pages are not open: $(pages)."
+    echo "$2" >> "$db"
+    echo "of $2" > "$journal"
+    ;;
+  restored)
+    [ -n "${2:-}" ] || fail 'It takes the name of an account.' 2
+    [ "$(pages)" != shut ] || fail 'An update is being tried.'
+    echo id > /data/machine
+    ;;
+  *) fail "The stand-in does not know: $1" 2 ;;
+esac

@@ -1,0 +1,8 @@
+allow-unwrap-in-tests = true
+allow-indexing-slicing-in-tests = true
+# The system's own way to look up a name can make a call wait, and in our images it would be the only C
+# that reads what a stranger sends.
+disallowed-methods = [
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "only `names` of the engine looks up names" },
+    { path = "tokio::net::lookup_host", reason = "only `names` of the engine looks up names" },
+]

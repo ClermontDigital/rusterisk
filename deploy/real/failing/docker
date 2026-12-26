@@ -1,0 +1,7 @@
+#!/bin/bash
+# The real docker, but the one command that $FAIL names fails. Only for run.sh beside this folder.
+if [ -n "${FAIL:-}" ] && [[ "$*" == *$FAIL* ]]; then
+  echo "This is made to fail: docker $*" >&2
+  exit 1
+fi
+exec "${REAL_DOCKER:?}" "$@"

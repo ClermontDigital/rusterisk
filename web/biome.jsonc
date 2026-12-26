@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": { "includes": ["**", "!dist", "!public", "!**/*.md", "!**/package-lock.json"] },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "json": { "parser": { "allowComments": true } },
+  "linter": {
+    "domains": { "react": "recommended" },
+    "rules": {
+      "preset": "recommended",
+      "a11y": { "preset": "all" },
+      "correctness": {
+        "noUnusedImports": "error",
+        "useExhaustiveDependencies": "error",
+        "useHookAtTopLevel": "error"
+      },
+      "style": {
+        // Later rules here are for a narrower place, not for a stronger one.
+        "noDescendingSpecificity": "off"
+      }
+    }
+  }
+}

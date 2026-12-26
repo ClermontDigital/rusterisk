@@ -1,10 +1,17 @@
-use std::time::{Duration, SystemTime};
+use std::{
+    fs,
+    time::{Duration, SystemTime},
+};
 
+use ::types::{DeviceKind, KeyHash};
 use rusterisk_server::time::rfc3339;
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
-use crate::support::TestServer;
+use crate::{
+    people::{Browser, PASSWORD, Person, change, sign_in, site, wait_for_the_next_code},
+    support::TestServer,
+};
 
 const APNS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -37,6 +44,7 @@ async fn a_phone_gets_everything_it_needs() {
                 "username": sip["username"],
                 "password": sip["password"],
                 "realm": "rusterisk",
+                "connection_key": sip["connection_key"],
                 "ws_url": "wss://pbx.example/ws",
             },
             "applied": true,
@@ -44,17 +52,21 @@ async fn a_phone_gets_everything_it_needs() {
     );
     assert_eq!(token.as_str().unwrap().len(), 64);
     let username = sip["username"].as_str().unwrap();
-    assert!(
-        test.asterisk
-            .knows(&format!("[{username}](endpoint-mobile)"))
-    );
+    // The engine gets the hash of the key, which is no use to anyone who finds it.
+    let key = sip["connection_key"].as_str().unwrap();
+    let extension = test.extension("101").unwrap();
+    let app = extension.devices.iter().find(|d| d.id.as_str() == username);
+    let app = app.expect("the engine has the phone");
+    assert_eq!(app.kind, DeviceKind::App);
+    assert_eq!(app.connection_key, Some(KeyHash::of(key)));
+    assert!(!format!("{extension:?}").contains(key));
 
     let token = token.as_str().unwrap();
     let response = test.call("PUT", "/api/v1/device/push", token, push()).await;
     assert_eq!(response.status, 204, "{response:?}");
     let response = test.call("DELETE", "/api/v1/device", token, Value::Null);
     assert!(response.await.applied());
-    assert!(!test.asterisk.knows(username));
+    assert!(!test.knows(username));
 }
 
 #[tokio::test]
@@ -95,6 +107,122 @@ async fn used_expired_and_invented_codes_look_the_same() {
         assert_eq!(answer.error(), "invalid_code");
         assert_eq!(answer.body, answers[0].body);
     }
+}
+
+#[tokio::test]
+async fn a_cancelled_code_pairs_nothing() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    test.create("102").await;
+    let (cancelled, other) = (
+        test.pairing_code("101").await,
+        test.pairing_code("101").await,
+    );
+    let cancel = async |number: &str, code: &str| {
+        let path = format!("/api/v1/extensions/{number}/pairing");
+        test.admin("DELETE", &path, json!({"code": code})).await
+    };
+    // Only with the extension it was made for.
+    assert_eq!(cancel("102", &cancelled).await.status, 404);
+    assert_eq!(cancel("101", &cancelled).await.status, 204);
+    assert_eq!(test.pair_with(&cancelled).await.status, 403);
+    // Whoever cancels a code learns when a phone was faster.
+    assert_eq!(test.pair_with(&other).await.status, 201);
+    for code in [&cancelled, &other, "invented"] {
+        let late = cancel("101", code).await;
+        assert_eq!((late.status, late.error()), (404, "not_found".into()));
+    }
+    let record = test.admin("GET", "/api/v1/audit", Value::Null).await;
+    assert_eq!(record.body.matches("cancel_pairing").count(), 1);
+    assert!(!record.body.contains(&cancelled));
+}
+
+/// However it ends.
+#[tokio::test]
+async fn a_code_works_as_long_as_the_session_that_made_it() {
+    let test = site().await;
+    test.create("101").await;
+    let by_token = test.pairing_code("101").await;
+    let used_in_time = test.pairing_code("101").await;
+    assert_eq!(test.pair_with(&used_in_time).await.status, 201);
+    let mut alice = Person::first(&test, "alice").await;
+    // The admin token has ended with the first account.
+    let refused = test.pair_with(&by_token).await;
+    assert_eq!(
+        (refused.status, refused.error()),
+        (403, "invalid_code".into())
+    );
+
+    let offer = async |browser: &mut Browser| {
+        let path = "/api/v1/extensions/101/pairing";
+        let offered = browser.call(&test, "POST", path, Value::Null).await;
+        assert_eq!(offered.status, 201, "{offered:?}");
+        offered.json()["code"].as_str().unwrap().to_owned()
+    };
+    for end in [
+        "signs out",
+        "new password elsewhere",
+        "12 hours",
+        "30 minutes",
+        "nothing",
+    ] {
+        let mut here = Browser::default();
+        let signed_in = sign_in(&test, &mut here, alice.credentials()).await;
+        assert_eq!(signed_in.status, 204, "{signed_in:?}");
+        wait_for_the_next_code(&test).await;
+        let code = offer(&mut here).await;
+        match end {
+            "signs out" => {
+                let gone = here.call(&test, "DELETE", "/api/v1/session", Value::Null);
+                assert_eq!(gone.await.status, 204);
+            }
+            "new password elsewhere" => {
+                let body = json!({"new_password": PASSWORD, "confirm": alice.confirm()});
+                let path = "/api/v1/account/password";
+                assert_eq!(alice.call(&test, "PUT", path, body).await.status, 204);
+                wait_for_the_next_code(&test).await;
+            }
+            "12 hours" => {
+                change(&test, "UPDATE sessions SET created_at = created_at - 43200").await;
+            }
+            "30 minutes" => {
+                let unused = "UPDATE sessions SET last_used_at = last_used_at - 1800";
+                change(&test, unused).await;
+            }
+            _ => {}
+        }
+        let paired = test.pair_with(&code).await;
+        let wanted = if end == "nothing" { 201 } else { 403 };
+        assert_eq!(paired.status, wanted, "{end}");
+    }
+
+    assert_eq!(alice.sign_in(&test).await.status, 204);
+    wait_for_the_next_code(&test).await;
+    let for_bob = alice.offer(&test).await;
+    let mut bob = Person::join(&test, "bob", &for_bob).await;
+    let code = offer(&mut bob.browser).await;
+    let body = json!({"confirm": alice.confirm()});
+    let removed = alice.call(&test, "DELETE", "/api/v1/accounts/bob", body);
+    assert_eq!(removed.await.status, 204);
+    assert_eq!(test.pair_with(&code).await.status, 403);
+}
+
+/// A start of the server ends every pairing that was under way.
+#[tokio::test]
+async fn a_code_ends_with_the_run_of_the_server_that_made_it() {
+    let mut test = TestServer::start().await;
+    test.create("101").await;
+    let (code, token) = (test.pairing_code("101").await, test.admin_token());
+    test.stop().await;
+    fs::remove_file(test.path("data/admin-token")).unwrap();
+    test.start_again().await;
+    assert_ne!(test.admin_token(), token);
+    let refused = test.pair_with(&code).await;
+    assert_eq!(
+        (refused.status, refused.error()),
+        (403, "invalid_code".into())
+    );
+    test.pair("101").await;
 }
 
 #[tokio::test]
@@ -162,21 +290,19 @@ async fn pairing_needs_an_extension() {
 async fn pairing_needs_an_address_for_the_app() {
     let mut test = TestServer::start().await;
     test.create("101").await;
-    let code = test.pairing_code("101").await;
     test.stop().await;
     let address = test.config.ws_url.take();
     test.start_again().await;
     let path = "/api/v1/extensions/101/pairing";
     let refused = test.admin("POST", path, Value::Null).await;
-    for response in [refused, test.pair_with(&code).await] {
+    for response in [refused, test.pair_with("guess").await] {
         assert_eq!(response.status, 409);
         assert_eq!(response.error(), "no_app_address");
     }
-    // The code is still good once the address is there.
     test.stop().await;
     test.config.ws_url = address;
     test.start_again().await;
-    assert_eq!(test.pair_with(&code).await.status, 201);
+    test.pair("101").await;
 }
 
 #[tokio::test]
@@ -204,6 +330,7 @@ async fn devices_cannot_act_on_each_other_or_as_the_admin() {
         ("DELETE", format!("/api/v1/devices/{two_name}")),
         ("DELETE", "/api/v1/extensions/102".to_owned()),
         ("POST", "/api/v1/extensions/102/pairing".to_owned()),
+        ("DELETE", "/api/v1/extensions/102/pairing".to_owned()),
         ("GET", "/api/v1/extensions".to_owned()),
         ("GET", "/api/v1/status".to_owned()),
     ] {
@@ -226,12 +353,8 @@ async fn devices_cannot_act_on_each_other_or_as_the_admin() {
     let response = test.call("DELETE", &path, one_token, json!({"username": two_name}));
     assert!(response.await.applied());
     // The first is gone and the second is not.
-    assert!(
-        !test
-            .asterisk
-            .knows(one["sip"]["username"].as_str().unwrap())
-    );
-    assert!(test.asterisk.knows(two_name));
+    assert!(!test.knows(one["sip"]["username"].as_str().unwrap()));
+    assert!(test.knows(two_name));
     let response = test.call("PUT", "/api/v1/device/push", one_token, push());
     assert_eq!(response.await.status, 401);
     let response = test.call("PUT", "/api/v1/device/push", two_token, push());
@@ -250,6 +373,7 @@ async fn the_admin_token_and_a_hash_are_not_device_tokens() {
         test.admin_token(),
         sip["password"].as_str().unwrap().to_owned(),
         sip["username"].as_str().unwrap().to_owned(),
+        sip["connection_key"].as_str().unwrap().to_owned(),
         "%".to_owned(),
         "' OR 1=1 --".to_owned(),
     ] {
@@ -275,4 +399,25 @@ async fn push_details_are_checked() {
         assert_eq!(response.status, 400);
         assert_eq!(response.error(), code);
     }
+}
+
+#[tokio::test]
+async fn a_phone_cannot_change_its_push_details_all_the_time() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let (first, second) = (test.pair("101").await, test.pair("101").await);
+    let change = async |phone: &Value, body: Value| {
+        let token = phone["device_token"].as_str().unwrap();
+        test.call("PUT", "/api/v1/device/push", token, body).await
+    };
+    // A mistake is not a change.
+    assert_eq!(change(&first, json!({})).await.status, 400);
+    for _ in 0..10 {
+        assert_eq!(change(&first, push()).await.status, 204);
+    }
+    let refused = change(&first, push()).await;
+    assert_eq!(refused.status, 429);
+    assert_eq!(refused.error(), "too_many_attempts");
+    assert!(refused.head.contains("retry-after: "));
+    assert_eq!(change(&second, push()).await.status, 204);
 }

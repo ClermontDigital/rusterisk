@@ -3,21 +3,18 @@
 
 use std::fmt;
 
-use md5::{Digest, Md5};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use thiserror::Error;
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+/// What the engine has to know as well.
+pub use ::types::{
+    CallId, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Invalid,
+    KeyHash, MessageId, REALM, Secret, SipDigest,
+};
+
+use ::types::limits::RING_SECONDS;
 
 use crate::random;
-
-/// Why a value was refused. The text is safe to show to whoever sent it.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("{message}")]
-pub struct Invalid {
-    pub code: &'static str,
-    pub message: &'static str,
-}
 
 /// A checked piece of text.
 macro_rules! text_type {
@@ -61,113 +58,121 @@ macro_rules! secret_type {
     };
 }
 
-text_type! {
-    /// The number people dial to reach someone in the office.
-    ExtensionNumber
+/// What people leave out when they dial a number nearby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AreaCode(&'static str);
+
+impl AreaCode {
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        let codes = ["02", "03", "07", "08"];
+        let known = codes.into_iter().find(|code| *code == value);
+        known.map(Self).ok_or(Invalid {
+            code: "invalid_area_code",
+            message: "The area code is \"02\", \"03\", \"07\" or \"08\".",
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
 }
 
-/// Numbers that reach emergency services somewhere. An extension must never shadow one.
-const EMERGENCY_NUMBERS: [&str; 10] = [
-    "106", "110", "111", "112", "117", "118", "119", "911", "933", "999",
-];
+/// How long phones ring before a call ends, or goes somewhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingSeconds(u8);
 
-impl ExtensionNumber {
-    /// For a number that is already in use. It keeps working if it becomes an emergency number
-    /// somewhere: the dialplan sends those calls to emergency services first.
+impl RingSeconds {
+    pub fn parse(value: i64) -> Result<Self, Invalid> {
+        let seconds = u8::try_from(value).ok();
+        let valid = seconds.filter(|seconds| RING_SECONDS.contains(seconds));
+        valid.map(Self).ok_or(Invalid {
+            code: "invalid_seconds",
+            message: "Phones ring for 5 to 120 seconds.",
+        })
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for RingSeconds {
+    fn default() -> Self {
+        Self(30)
+    }
+}
+
+text_type! {
+    /// A machine of a phone provider: a host name or an IPv4 address.
+    Host
+}
+
+impl Host {
     pub fn parse(value: &str) -> Result<Self, Invalid> {
-        let valid = (2..=6).contains(&value.len())
-            && value.bytes().all(|b| b.is_ascii_digit())
-            && !value.starts_with('0');
-        if valid {
+        if link::is_host(value) {
             Ok(Self(value.to_owned()))
         } else {
             Err(Invalid {
-                code: "invalid_number",
-                message: "An extension number is 2 to 6 digits and does not start with 0.",
+                code: "invalid_host",
+                message: "This is a name such as sip.provider.example, or an IPv4 address.",
             })
         }
     }
 
-    /// For a number that is about to be given to someone.
-    pub fn parse_new(value: &str) -> Result<Self, Invalid> {
-        let number = Self::parse(value)?;
-        if EMERGENCY_NUMBERS.contains(&value) {
-            return Err(Invalid {
-                code: "emergency_number",
-                message: "This is an emergency number and cannot be an extension.",
-            });
-        }
-        Ok(number)
+    /// Nobody has a name like this, or it is this machine itself.
+    pub fn leads_nowhere(&self) -> bool {
+        let last = self.0.rsplit('.').next().unwrap_or_default();
+        let nowhere = ["invalid", "localhost", "local", "internal"];
+        nowhere.iter().any(|name| last.eq_ignore_ascii_case(name))
+    }
+
+    /// Names are the same however they are written.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
     }
 }
 
 text_type! {
-    /// The caller name shown on other phones.
-    DisplayName
+    /// What a line calls itself: the name that it signs in with, or what stands in front of the @.
+    LineUser
 }
 
-impl DisplayName {
-    /// Asterisk keeps a caller name in 80 bytes, including the end marker. A longer one would be
-    /// cut, possibly in the middle of a letter.
-    const MAX_BYTES: usize = 79;
-
-    /// The result can differ from the input: letters typed as a base and an accent are joined, and
-    /// the apostrophe that phones put in O’Brien becomes the plain one.
+impl LineUser {
     pub fn parse(value: &str) -> Result<Self, Invalid> {
-        let name: String = value
-            .nfc()
-            .map(|c| if c == '\u{2019}' { '\'' } else { c })
-            .collect();
-        let allowed = |c: char| {
-            // Many scripts write vowels and tones as marks on the letter before.
-            c.is_alphabetic()
-                || is_combining_mark(c)
-                || c.is_ascii_digit()
-                || matches!(c, ' ' | '.' | '\'' | '-')
-        };
-        let valid = (1..=40).contains(&name.chars().count())
-            && name.chars().all(allowed)
-            && !name.starts_with(is_combining_mark)
-            && !name.starts_with(' ')
-            && !name.ends_with(' ');
-        if !valid {
-            return Err(Invalid {
-                code: "invalid_name",
-                message: "A name is 1 to 40 letters, digits, spaces, dots, apostrophes or hyphens, \
-                          and does not start or end with a space.",
-            });
+        if link::is_user(value) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(Invalid {
+                code: "invalid_user",
+                message: "A user name is 1 to 128 letters, digits and signs, without spaces, quotes, \
+                          backslashes or angle brackets.",
+            })
         }
-        if name.len() > Self::MAX_BYTES {
-            return Err(Invalid {
-                code: "name_too_long",
-                message: "This name does not fit in the 79 bytes that phones are sent. Letters \
-                          other than a to z take 2 to 4 bytes each.",
-            });
-        }
-        Ok(Self(name))
     }
 }
 
-impl From<&ExtensionNumber> for DisplayName {
-    /// Digits are allowed in a name.
-    fn from(number: &ExtensionNumber) -> Self {
-        Self(number.to_string())
-    }
-}
+mod accounts;
+mod voicemail;
+
+pub use self::{accounts::*, voicemail::*};
+
+/// For codes that someone may have to type. It has no letters that are easily misread.
+const CODE_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
 text_type! {
-    /// What a phone calls itself. Shown to the admin and never given to Asterisk.
+    /// What a phone calls itself. Shown to the admin and never given to the engine.
     DeviceName
+}
+
+/// Whether a text with this can read as something that it is not. To Unicode, line separators and
+/// direction overrides are not control characters.
+pub fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
 }
 
 impl DeviceName {
     pub fn parse(value: &str) -> Result<Self, Invalid> {
-        // Line separators and direction overrides are not control characters to Unicode, but can
-        // make a list of devices read as something it is not.
-        let hides_text = |c: char| {
-            c.is_control()
-                || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
-        };
         let valid = (1..=64).contains(&value.chars().count())
             && !value.chars().any(hides_text)
             && !value.trim().is_empty();
@@ -182,69 +187,51 @@ impl DeviceName {
     }
 }
 
-text_type! {
-    /// The SIP username of one phone. Random, so knowing an extension says nothing about it.
-    DeviceUsername
+/// The username of a new phone.
+pub fn new_device_id() -> DeviceId {
+    DeviceId::generate(&mut random::System)
 }
 
-impl DeviceUsername {
-    pub fn generate() -> Self {
-        Self(format!("d{}", random::hex::<8>()))
-    }
-
-    pub fn parse(value: &str) -> Result<Self, Invalid> {
-        let valid = value.len() == 17
-            && value.starts_with('d')
-            && value[1..]
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if valid {
-            Ok(Self(value.to_owned()))
-        } else {
-            Err(Invalid {
-                code: "invalid_username",
-                message: "This is not a device username.",
-            })
-        }
-    }
+/// For a person who has had none here. Never one from a generator that can be repeated.
+pub fn new_extension_id() -> ExtensionId {
+    ExtensionId::generate(&mut random::System)
 }
 
-/// The SIP realm. Part of every password digest, and also written in Asterisk's own `pjsip.conf`.
-/// If the two differed, an unknown username would be answered differently from a known one.
-pub const REALM: &str = "rusterisk";
-
-secret_type! {
-    /// The password a phone signs in with. Shown once, then only its digest is kept.
-    SipPassword
-}
-
-impl SipPassword {
-    pub fn generate() -> Self {
-        Self(random::alphanumeric(32))
-    }
+/// The password a phone signs in with. Shown once, then only its digest is kept.
+pub fn new_password() -> Secret {
+    Secret::parse(&random::alphanumeric(32)).expect("letters and digits make a password")
 }
 
 secret_type! {
-    /// `md5(username:REALM:password)`. Enough to sign in as the device, so it is a secret too.
-    SipDigest
+    /// What an app shows when it opens its connection to the engine. 256 bits. It is shown to the
+    /// app once, and only its hash is kept.
+    ConnectionKey
 }
 
-impl SipDigest {
-    pub fn new(username: &DeviceUsername, password: &SipPassword) -> Self {
-        let input = format!("{username}:{REALM}:{}", password.expose());
-        Self(random::to_hex(&Md5::digest(input)))
+impl ConnectionKey {
+    pub fn generate() -> Self {
+        Self(random::hex::<32>())
     }
 
-    pub fn parse(value: &str) -> Result<Self, Invalid> {
-        if is_lower_hex(value, 32) {
-            Ok(Self(value.to_owned()))
-        } else {
-            Err(Invalid {
-                code: "invalid_digest",
-                message: "This is not a password digest.",
-            })
-        }
+    pub fn hash(&self) -> KeyHash {
+        KeyHash::of(self.expose())
     }
+}
+
+/// As it is stored, and as the API says it.
+pub fn kind_name(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Desk => "desk",
+        DeviceKind::App => "mobile",
+        DeviceKind::Browser => "browser",
+    }
+}
+
+/// Nobody can call in a browser yet, so none is stored.
+pub fn kind_named(name: &str) -> Option<DeviceKind> {
+    [DeviceKind::Desk, DeviceKind::App]
+        .into_iter()
+        .find(|kind| kind_name(*kind) == name)
 }
 
 secret_type! {
@@ -253,12 +240,9 @@ secret_type! {
 }
 
 impl PairingCode {
-    /// No letters that are easily misread, in case someone has to type it.
-    const ALPHABET: &'static [u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
-
     /// 26 characters of 5 bits each: 130 bits.
     pub fn generate() -> Self {
-        Self(random::from_alphabet(Self::ALPHABET, 26))
+        Self(random::from_alphabet(CODE_ALPHABET, 26))
     }
 }
 
@@ -290,28 +274,6 @@ impl SecretHash {
     /// Takes the same time whatever the difference is.
     pub fn matches(&self, other: &Self) -> bool {
         self.0.ct_eq(&other.0).into()
-    }
-}
-
-/// Phones on a desk speak plain SIP. The app speaks WebRTC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeviceKind {
-    Desk,
-    Mobile,
-}
-
-impl DeviceKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Desk => "desk",
-            Self::Mobile => "mobile",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        [Self::Desk, Self::Mobile]
-            .into_iter()
-            .find(|kind| kind.as_str() == value)
     }
 }
 
@@ -386,9 +348,14 @@ impl PushTarget {
                 });
             }
         };
+        let token = match provider {
+            // Hexadecimal, so both ways of writing it are the same token.
+            "apns" => token.to_ascii_lowercase(),
+            _ => token.to_owned(),
+        };
         Ok(Self {
             provider,
-            token: token.to_owned(),
+            token,
             environment,
         })
     }
@@ -423,129 +390,6 @@ pub(crate) fn is_lower_hex(value: &str, len: usize) -> bool {
 mod tests {
     use super::*;
 
-    /// Text that means something to Asterisk, SIP, AMI, SQL or a terminal.
-    const HOSTILE: [&str; 20] = [
-        "",
-        " ",
-        "a\nb",
-        "a\r\nb",
-        "a\0b",
-        "a\u{1b}[31m",
-        "a;b",
-        "[a]",
-        "a=b",
-        "a\"b",
-        "a\\b",
-        "a<b>",
-        "a,b",
-        "a&b",
-        "${EVAL(a)}",
-        "#exec id",
-        "a|b",
-        "a(b)",
-        "a\u{85}b",
-        "a\u{2028}b",
-    ];
-
-    #[test]
-    fn extension_numbers() {
-        for good in ["10", "101", "999999", "9110", "1000"] {
-            assert_eq!(ExtensionNumber::parse(good).unwrap().as_str(), good);
-        }
-        for bad in [
-            "1",
-            "1234567",
-            "0101",
-            "000",
-            "10a",
-            " 101",
-            "101 ",
-            "+61",
-            "１０１",
-            "-10",
-        ] {
-            assert_eq!(
-                ExtensionNumber::parse(bad).unwrap_err().code,
-                "invalid_number",
-                "{bad}"
-            );
-        }
-        for bad in HOSTILE {
-            assert!(ExtensionNumber::parse(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    /// The list is read from the contract, so that the two cannot drift apart.
-    #[test]
-    fn emergency_numbers_are_refused() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/ARCHITECTURE.md");
-        let contract = std::fs::read_to_string(path).unwrap();
-        let (_, list) = contract.split_once("\nThe numbers are ").unwrap();
-        let (list, _) = list.split_once(".\n").unwrap();
-        let numbers: Vec<&str> = list
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|number| number.len() > 1)
-            .collect();
-        assert!(numbers.contains(&"000") && numbers.contains(&"106"));
-        for number in &numbers {
-            assert!(ExtensionNumber::parse_new(number).is_err(), "{number}");
-        }
-        for number in EMERGENCY_NUMBERS {
-            assert!(numbers.contains(&number), "{number}");
-            assert_eq!(
-                ExtensionNumber::parse_new(number).unwrap_err().code,
-                "emergency_number"
-            );
-        }
-    }
-
-    #[test]
-    fn display_names() {
-        let longest = "a".repeat(40);
-        for good in [
-            "Reception",
-            "O'Brien",
-            "J. Smith-Jones 2",
-            "Zoë",
-            "山田",
-            "محمد",
-            // These need marks.
-            "नेहा",
-            "সুমিতা",
-            "สมหญิง",
-            &longest,
-        ] {
-            assert_eq!(DisplayName::parse(good).unwrap().as_str(), good);
-        }
-        let too_long = "a".repeat(41);
-        for bad in [
-            " Reception",
-            "Reception ",
-            "a_b",
-            "a/b",
-            "a@b",
-            "\u{308}a",
-            &too_long,
-        ] {
-            let error = DisplayName::parse(bad).unwrap_err();
-            assert_eq!(error.code, "invalid_name", "{bad:?}");
-        }
-        for bad in HOSTILE {
-            assert!(DisplayName::parse(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn display_names_are_tidied() {
-        for (typed, kept) in [("O’Brien", "O'Brien"), ("Zoe\u{308}", "Zoë")] {
-            assert_eq!(DisplayName::parse(typed).unwrap().as_str(), kept);
-        }
-        // 40 letters once the accents are joined to them, and 80 bytes, which is one too many.
-        let error = DisplayName::parse(&"e\u{308}".repeat(40)).unwrap_err();
-        assert_eq!(error.code, "name_too_long");
-        assert!(error.message.contains("79 bytes"));
-    }
-
     #[test]
     fn device_names_allow_what_phones_are_called() {
         for good in ["Sam’s iPhone", "Pixel 9 (work)", "📱"] {
@@ -566,53 +410,23 @@ mod tests {
     }
 
     #[test]
-    fn device_usernames() {
-        let first = DeviceUsername::generate();
-        assert_eq!(DeviceUsername::parse(first.as_str()).unwrap(), first);
-        assert_ne!(first, DeviceUsername::generate());
-        for bad in [
-            "d3f9c2a81b7e4d60",
-            "d3f9c2a81b7e4d6055",
-            "D3f9c2a81b7e4d605",
-            "d3F9c2a81b7e4d605",
-            "e3f9c2a81b7e4d605",
-            "déééééééé",
-        ] {
-            assert!(DeviceUsername::parse(bad).is_err(), "{bad}");
-        }
-        for bad in HOSTILE {
-            assert!(DeviceUsername::parse(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn digest_matches_a_known_value() {
-        // printf 'd3f9c2a81b7e4d605:rusterisk:example' | md5
-        let digest = SipDigest::new(
-            &DeviceUsername::parse("d3f9c2a81b7e4d605").unwrap(),
-            &SipPassword("example".into()),
-        );
-        assert_eq!(digest.expose(), "73e16f855a96b39995d8eeadee87e3e4");
-        assert_eq!(SipDigest::parse(digest.expose()).unwrap(), digest);
-        assert!(SipDigest::parse("MD5:abc").is_err());
-    }
-
-    #[test]
     fn generated_secrets_have_the_promised_size() {
-        assert_eq!(SipPassword::generate().expose().len(), 32);
+        assert_eq!(new_password().expose().len(), 32);
+        assert_eq!(ConnectionKey::generate().expose().len(), 64);
         assert_eq!(PairingCode::generate().expose().len(), 26);
         assert_eq!(DeviceToken::generate().expose().len(), 64);
     }
 
     #[test]
     fn secrets_do_not_print() {
-        let password = SipPassword::generate();
+        let password = new_password();
+        let key = ConnectionKey::generate();
         let token = DeviceToken::generate();
         let push = PushTarget::parse("fcm", "secret-token", "production").unwrap();
-        let printed = format!("{password:?} {token:?} {push:?}");
+        let printed = format!("{password:?} {key:?} {token:?} {push:?}");
         assert_eq!(
             printed,
-            "SipPassword(hidden) DeviceToken(hidden) PushTarget(fcm, hidden)"
+            "Secret(hidden) ConnectionKey(hidden) DeviceToken(hidden) PushTarget(fcm, hidden)"
         );
     }
 
@@ -630,7 +444,11 @@ mod tests {
     fn push_targets() {
         let apns = "ab".repeat(32);
         assert!(PushTarget::parse("apns", &apns, "sandbox").is_ok());
-        assert!(PushTarget::parse("fcm", "abc:APA91b_-x", "production").is_ok());
+        let google = PushTarget::parse("fcm", "abc:APA91b_-x", "production").unwrap();
+        assert_eq!(google.token(), "abc:APA91b_-x");
+        // One phone must not count as two because its token was written in another way.
+        let small = PushTarget::parse("apns", &"0aB".repeat(30), "sandbox").unwrap();
+        assert_eq!(small.token(), "0ab".repeat(30));
         for (provider, token, environment, code) in [
             ("apn", apns.as_str(), "sandbox", "invalid_provider"),
             ("apns", "../../x", "sandbox", "invalid_push_token"),

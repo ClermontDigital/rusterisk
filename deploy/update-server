@@ -1,0 +1,49 @@
+#!/bin/bash
+# NOT FOR USE YET: this has never run with the real server and the real engine.
+# ./update-server NAME@sha256:...   As root. Replaces the server and nothing else.
+set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; new=${1:-}; unset "${!RUSTERISK_@}" "${!COMPOSE_@}"; export COMPOSE_FILE=compose.yaml     # of what the shell says, no setting counts and nothing about Compose: only compose.yaml and .env do
+lock() { if ! { exec 9< . && flock -n 9; }; then echo 'Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine, or a docker command that one of them has started. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says. If that window is gone, its docker command is over within 3 minutes as a rule: then type this again.'; exit 1; fi; }
+lock          # one of the three at a time, by a lock on this folder. It ends with this script and with the docker command that it has started. So after a KILL of the script alone it lasts until that command is over: 3 minutes for up. docker pull and the check of the database have no end of their own
+unset ENGINE_IMAGE PHONES_IMAGE WEB_IMAGE SERVER_IMAGE CERTIFICATES_IMAGE     # they would beat .env
+top=/var/lib/rusterisk; data=$top/server; copies=$top/copies; trial=$top/trial/trial
+next='Nothing was changed. An image is a name with its digest: NAME@sha256:...'
+made=
+advice() {   # a stop leaves no copy of ours behind, or a full disk stays full
+  if test -n "$made"; then rm -f "${copies:?}/next.db" "${data:?}"/{before.new,before.new-journal} || true; fi
+  if test ! -e "$trial"; then echo "$next"
+  elif test -n "$made"; then echo 'A trial is on, the pages are shut. Why the new server did not work is in its log, which going back throws away: docker compose logs server   Then: ./back-server'
+  else echo "Nothing was changed. A trial is on, the pages are shut. Good: rm $trial && sync   Not good: ./back-server"; fi
+}
+trap 'case $BASH_COMMAND in false) echo "STOPPED at line $LINENO." ;; *) echo "STOPPED at line $LINENO: $BASH_COMMAND" ;; esac; advice' ERR
+trap 'echo "STOPPED by hand."; advice; exit 1' INT TERM HUP
+usage=$next; next='Nothing was changed. compose.yaml or .env is not right, and the lines above say where.'; docker compose config --quiet; next=$usage      # before anything is asked or stopped
+healthy() { test "$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps --quiet "$1")")" = healthy || { echo "Docker does not call the $1 healthy."; false; }; }   # compose up --wait can end with 0 when its time is over
+[[ $new =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || false
+next='Nothing was changed.'
+test ! -e "$trial"
+if grep -qxF "SERVER_IMAGE=$new" .env; then next='Nothing was changed. That image is the one that .env names.'; false; fi     # back-server goes by that
+docker image inspect "$new" > /dev/null 2>&1 || docker pull "$new"
+next='The old server is stopped or is being stopped, its data is as it was. Type: docker compose restart --no-deps -t 30 server   Then begin again.'
+docker compose stop -t 30 server
+if test -s "$data/rusterisk.db-journal"; then echo 'The server did not end cleanly: its database has a journal that is not empty.'; next="$next   If this comes again: docker compose logs server"; false; fi
+if test -e "$data/rusterisk.db-wal"; then next='The database has a journal of another kind (rusterisk.db-wal), which this script does not know. Type: docker compose restart --no-deps -t 30 server   Then ask before you try again.'; false; fi
+made=yes; rm -f "${copies:?}/next.db" "${data:?}"/{before.new,before.new-journal}
+cp -a "$data/rusterisk.db" "$copies/next.db"; sync            # before the new release runs at all. No container ever sees this one
+cp -a "$copies/next.db" "$data/before.new"                    # the new release may do with this one what it likes
+older='The old server is stopped, its data and the copy from before the last update are as they were. To go on with the data of today: docker compose restart --no-deps -t 30 server   To go back to the data from before the last update, which sets aside everything since: ./back-server restore'
+if test -s "$copies/before.db" && test -s "$copies/image" && grep -qxF "SERVER_IMAGE=$new" "$copies/image"; then next=$older; echo 'This is the image from before the last update. The faults that the update repaired come back with it.'; fi
+SERVER_IMAGE=$new docker compose run --rm --no-deps -T server check-database before.new
+next='The old server is stopped or is being stopped, its data is as it was. Type: docker compose restart --no-deps -t 30 server   Then begin again.'
+rm -f "${data:?}"/{before.new,before.new-journal} "${copies:?}"/{before.db,after.db,after.db-journal,image,trial}
+grep '^SERVER_IMAGE=' .env > "$copies/image"
+mv "$copies/next.db" "$copies/before.db"; sync
+touch "$copies/trial"; sync
+ln "$copies/trial" "$trial"; sync                             # one file with two names: back-server knows it by that
+sed "s|^SERVER_IMAGE=.*|SERVER_IMAGE=$new|" .env > .env.new; sync; mv .env.new .env; sync
+docker compose up -d --no-deps --wait --wait-timeout 180 server
+healthy server || false
+code=0; docker compose exec -T server rusterisk-server calls < /dev/null || code=$?
+test "$code" = 0 || test "$code" = 9                          # 9: a call to 000 is up. 1, 10 and 11: the engine has no site from this server
+echo 'ON TRIAL, the pages are shut.'
+echo "Good:     rm $trial && sync   Then sign in and look at the phones and messages."
+echo 'Not good: ./back-server      Once you have typed that rm, going back is: ./back-server restore'

@@ -1,0 +1,71 @@
+# What a dependency has to be before it is used. "cargo deny check" runs on every change.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "SQLite in the server. See docs/BACKLOG.md" },
+]
+
+[licenses]
+version = 2
+# Nothing that asks for the source of the whole program, such as GPL or LGPL.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+exceptions = [
+    # Mozilla's list of certificates, which is data. It comes in two forms.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "quoted_printable", allow = ["0BSD"] },
+]
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+# C code is a way around everything that Rust checks. Only named libraries may bring any:
+#
+# - aws-lc-sys has the ciphers of TLS and of signing. cmake is only there to build it.
+# - libsqlite3-sys is the database.
+# - libfuzzer-sys looks for bugs in our own code. It is in no program that we ship.
+#
+# What the engine is built from is listed in crates/engine/crates.txt, and each new name there is a
+# decision.
+deny = [
+    { crate = "cc", wrappers = [
+        "aws-lc-sys",
+        "cmake",
+        "libfuzzer-sys",
+        "libsqlite3-sys",
+    ], reason = "it compiles C" },
+    { crate = "cmake", wrappers = ["aws-lc-sys"], reason = "it compiles C" },
+    { crate = "bindgen", reason = "whoever needs it calls C" },
+    { crate = "ring", reason = "aws-lc-rs has the same ciphers, and one of them is enough" },
+    { crate = "openssl-sys", reason = "rustls does this" },
+    { crate = "native-tls", reason = "rustls does this" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

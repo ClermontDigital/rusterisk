@@ -1,6 +1,10 @@
 use std::time::Instant;
 
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -8,7 +12,10 @@ use super::{
 };
 use crate::{
     db::{Caller, DbError, NewMobile, Refusal},
-    types::{DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
+    types::{
+        CallId, ConnectionKey, DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash,
+    },
+    wake::CallState,
 };
 
 #[derive(Deserialize)]
@@ -33,6 +40,8 @@ struct SipSettings {
     password: String,
     realm: &'static str,
     ws_url: String,
+    /// What the app has to show when it connects to `ws_url`. It is shown only here.
+    connection_key: String,
 }
 
 pub async fn pair(
@@ -44,16 +53,17 @@ pub async fn pair(
     let name = DeviceName::parse(&body.device_name)?;
     let platform = Platform::parse(&body.platform)?;
     let code = SecretHash::of(&body.code);
-    // A code made before the setting was removed must not be used up for nothing.
     let ws_url = state.ws_url.clone().ok_or(ApiError::NO_APP_ADDRESS)?;
     let phone = NewCredentials::generate();
     let token = DeviceToken::generate();
+    let connection_key = ConnectionKey::generate();
     to_the_end(async move {
         let mobile = NewMobile {
             device: (&phone).into(),
             name: &name,
             platform,
             token_hash: &SecretHash::of(token.expose()),
+            connection_key: connection_key.hash(),
         };
         let (extension, name) = state
             .db
@@ -68,7 +78,9 @@ pub async fn pair(
                 }
                 other => other.into(),
             })?;
-        let applied = state.applier.apply().await;
+        let applied = (state.engine)
+            .apply_to(&extension, Some(&phone.username))
+            .await;
         let paired = Paired {
             device_token: token.expose().to_owned(),
             extension: extension.to_string(),
@@ -78,6 +90,7 @@ pub async fn pair(
                 password: phone.password.expose().to_owned(),
                 realm: REALM,
                 ws_url,
+                connection_key: connection_key.expose().to_owned(),
             },
             applied,
         };
@@ -99,8 +112,38 @@ pub async fn set_push_target(
     Body(body): Body<Push>,
 ) -> Result<StatusCode, ApiError> {
     let target = PushTarget::parse(&body.provider, &body.token, &body.environment)?;
-    state.db.set_push_target(&device, &target).await?;
-    Ok(StatusCode::NO_CONTENT)
+    state
+        .push_changes
+        .take(&device, Instant::now())
+        .map_err(ApiError::too_many_attempts)?;
+    to_the_end(async move {
+        state.db.set_push_target(&device, &target).await?;
+        state.engine.update();
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct CallView {
+    state: &'static str,
+}
+
+/// The same answer for a call that never was, one that is long over, and one for someone else.
+pub async fn call_state(
+    State(state): State<AppState>,
+    SignedIn(device): SignedIn,
+    Path(call): Path<String>,
+) -> Result<Json<CallView>, ApiError> {
+    let call = CallId::parse(&call).map_err(|_| ApiError::CALL_NOT_FOUND)?;
+    let extension = state.db.extension_of(&device).await?;
+    let known = extension.and_then(|extension| state.calls.state(&call, extension));
+    let state = match known.ok_or(ApiError::CALL_NOT_FOUND)? {
+        CallState::Ringing => "ringing",
+        CallState::Answered => "answered",
+        CallState::Ended => "ended",
+    };
+    Ok(Json(CallView { state }))
 }
 
 pub async fn sign_out(
@@ -110,7 +153,7 @@ pub async fn sign_out(
 ) -> Result<Json<Outcome>, ApiError> {
     to_the_end(async move {
         state.db.delete_device(&caller, &device).await?;
-        Ok(state.tell_asterisk().await)
+        Ok(state.tell_engine().await)
     })
     .await
 }

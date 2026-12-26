@@ -1,0 +1,6 @@
+# Seeds that have once made a test fail. Proptest runs them before all others.
+#
+# A phone says the same again during a call, and takes that back while our answer is on its way.
+cc e5ceb10e119fe0f5ec27765ce4028890dfc1691e42ddceff76a49aa77ead020c
+cc 1e78eba5f57b5010b6875a8777cf50333775e37759e53b8230f1fd2ef77214c9 # shrinks to actions = [Break { after: 52 }, Dial { who: Index(0), number: Index(0), is_urgent: false, can: None }, Talk { who: Index(0), number: Index(0), is_urgent: false, can: None }, Talk { who: Index(7378697629483820647), number: Index(12297829382473034411), is_urgent: false, can: Some("80") }], evening = EveryoneHangsUp
+cc 9c92cbd392f65e627036e6705f5d841ddf6f9dbb56cad1676fa95c23f39393ef # shrinks to actions = [Break { after: 57 }, InVain { who: Index(1756832768924719202), number: Index(0), count: 1 }, Dial { who: Index(0), number: Index(0), is_urgent: false, can: Some("80") }, Talk { who: Index(0), number: Index(12297829382473034411), is_urgent: false, can: None }], evening = EveryoneHangsUp

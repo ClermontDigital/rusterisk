@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 22bbd6af85f0ce71b99fdfbdf5f81258a636e9fa4f66def15e6deace55c8907b # shrinks to lines = [(1, false), (1, false)], most_legs = 60, has_sentence = true, acts = [Dial { who: Index(0), can: None }, Dial { who: Index(0), can: None }, Settle, Touch { leg: Index(9223372036854775808), does: Ring { early: Some("80") } }]
+cc a35b6de1b574ffffaf205578bddc95632f5c7c403fdd5b9353c8d5086197df67 # shrinks to lines = [(1, false), (1, false)], most_legs = 60, has_sentence = false, acts = [Dial { who: Index(0), can: None }, Dial { who: Index(0), can: None }, Arrives { leg: Index(0) }, Settle, Touch { leg: Index(13835058055282163712), does: Ring { early: None } }, Site { n: Index(6148914691236517206) }, GoesOn { queue: Index(0) }, Wait { milliseconds: 15000 }, Dial { who: Index(878416384462359601), can: None }, Settle, Site { n: Index(0) }, Site { n: Index(0) }, Touch { leg: Index(9223372036854775808), does: Ring { early: Some("80") } }, GoesOn { queue: Index(0) }, Settle, Touch { leg: Index(9223372036854775808), does: Refuse(Busy) }]
+cc f0d6b3573381c68c79078bb9084d3e96512ee6d6b27defa3b677a9a28378b094 # shrinks to lines = [(1, false), (1, false)], most_legs = 60, has_sentence = false, acts = [Dial, Settle, Touch Ring with early sound, Wait 4 s, Settle, Dial, Touch Ring with early sound, Settle, Dial, Touch Refuse(Busy)]: the line that the caller hears goes while another one rings
