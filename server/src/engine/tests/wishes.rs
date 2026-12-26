@@ -1,6 +1,6 @@
 //! What somebody wants done with messages, on its way to the engine and back.
 
-use ::types::{ExtensionId, MessageId, RecordId};
+use ::types::{ExtensionId, MessageId, RecordId, RequestId};
 use link::Entry;
 
 use super::*;

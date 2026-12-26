@@ -28,6 +28,7 @@ use crate::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
         SecretHash, kind_name,
     },
+    voicemail::VoicemailState,
     warnings::free_percent,
 };
 

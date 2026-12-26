@@ -742,7 +742,7 @@ mod tests {
         types::{
             ConnectionKey, DeviceName, DisplayName, MailAddress, PairingCode, Platform, SecretHash,
         },
-        voicemail::office::until,
+        voicemail::{VoicemailRules, office::until},
     };
 
     /// Who sends the requests of these tests.

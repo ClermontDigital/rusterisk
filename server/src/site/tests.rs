@@ -866,7 +866,9 @@ fn a_number_for_messages_rings_where_nobody_takes_them() {
     // Nobody can save it like that. They would read of it only afterwards.
     let mut off = with_lines();
     off.extensions[1].takes_messages = false;
-    assert_eq!(rows(&broken(off.clone()).0), [row]);
+    assert_eq!(rows(&broken(off).0), [row]);
+    let mut off = with_lines();
+    off.extensions[1].takes_messages = false;
     // Without a line, it is no number at all, and there is nothing to say about it.
     let no_lines = Facts {
         uses_lines: false,
