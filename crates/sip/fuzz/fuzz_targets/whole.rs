@@ -20,7 +20,7 @@ use link::{Device, Extension, NumberFormat, ShownIn, Site, Trunk, TrunkPassword,
 use md5::{Digest, Md5};
 use sip::{NewCalls, Out, Path, Settings, Sip};
 use types::{
-    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, Dialled, DigestSum,
+    Caller, Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, Dialled, DigestSum,
     DisplayName, ExtensionId, ExtensionNumber, FullNumber, Lane, LegId, Maker, Net, Now, OfferId,
     OfficeId, REALM, RecordId, Registration, Rejection, Repeatable, Sdp, Secret, Shown, Side,
     SignalEvent, SignalOrder, SipDigest, Timestamp, ToSend, TrunkId, Where,
@@ -421,14 +421,16 @@ impl World {
     fn receive(&mut self, path: Path, bytes: &[u8]) {
         self.from = ip(path);
         let out = self.act(|sip, now, out| sip.received(now, path, bytes, out));
-        if is_provider(path) {
-            let is_of_a_phone = |event: &SignalEvent| {
-                matches!(
-                    event,
-                    SignalEvent::Called { .. }
-                        | SignalEvent::Registered { .. }
-                        | SignalEvent::Unregistered { .. }
-                )
+        if let Path::Udp { socket, .. } = path
+            && is_provider(path)
+        {
+            // Each line has its own port. A call that comes in there is that line's, and never a
+            // phone's or another line's.
+            let line = Caller::Trunk(TrunkId(socket.into()));
+            let is_of_a_phone = |event: &SignalEvent| match event {
+                SignalEvent::Called { from, .. } => *from != line,
+                SignalEvent::Registered { .. } | SignalEvent::Unregistered { .. } => true,
+                _ => false,
             };
             assert!(
                 !out.events.iter().any(is_of_a_phone),
