@@ -34,7 +34,7 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 | 200 phones sign in, 100 calls begin | 0.2 s each at most | 1 s each |
 | Memory of the engine's own with 100 calls | 2.6 MB | 5 MB |
 | Work for one processor with 100 calls | 7 to 22 %, measured 21 times in ten runs | 50 % |
-| Size of the engine's image, which has nothing in it but the program | 4.7 MB | 5 MB |
+| Size of the engine's image, which has nothing in it but the program | 4.3 MB | 5 MB |
 | From its start until phones can call | 0.06 to 0.15 s | 0.5 s |
 | The time that a message needs through the program in front, with TLS | 0.01 to 0.04 ms for half of them, depending on the machine. That is 1.0 to 2.3 times what the same machine needs for it without TLS and without the program | 0.1 ms, and 3.4 times |
 | Memory of its own that the program in front takes with 450 desk phones connected, and the size of its image | 9.6 MB and 4.8 MB | 11.5 MB and 6 MB |
