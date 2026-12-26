@@ -2,11 +2,15 @@
 mistakes. link.py plays the server.
 """
 
+import bisect
+import os
 import socket
 import struct
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime
 
 from .audio import TONE_A, TONE_B
@@ -370,65 +374,92 @@ def port_of(message):
     return int(line.split(" ")[1])
 
 
-def crowd(site):
-    """The most calls that there can be, and one more. Then all of them again: what the engine has
-    kept of the first round can be of use to the second one, so only a leak makes it grow."""
+class Crowd:
+    """200 phones that have signed in, with one socket for the sound of them all."""
+
+    def __init__(self, server, pool, late, before):
+        self.server, self.pool, self.late, self.before = server, pool, late, before
+        self.sound = Sound(late.ip)
+        Member.sound_port = self.sound.port
+        self.phones = []
+
+    def sign_in(self, site):
+        self.phones = list(self.pool.map(lambda n: site.sip(n, register=True, kind=Member), CROWD))
+
+    def sign_in_again(self):
+        for got in self.pool.map(SipPhone.register, self.phones):
+            check(got.answered, f"a phone could not sign in again: {got}")
+
+    def all_call(self):
+        """The engine's ports for the two sides of each call."""
+        def call(caller, number, other):
+            got = caller.invite(number, keep=True)
+            check(got.answered, f"a call in the crowd: {got}")
+            return port_of(got.responses[-1]), port_of(other.incoming[-1].invite)
+
+        return list(self.pool.map(call, self.phones[::2], CROWD[1::2], self.phones[1::2]))
+
+    def all_hang_up(self):
+        """How much memory the engine has then."""
+        list(self.pool.map(lambda phone: [c.hangup() for c in phone.calls.values()], self.phones))
+        wait_until(lambda: self.server.status()["legs"] == 0, 5, "all legs to be gone")
+        return self.server.status()["memory_kb"]
+
+    def close(self):
+        list(self.pool.map(SipPhone.close, self.phones))
+        self.sound.close()
+
+
+@contextmanager
+def crowd_of(site):
+    """All of them, and how long they took to sign in. The engine has to know 101 and 102."""
     for number in CROWD:
         site.add(number)
     with Server.when_it_lets_us_in() as server, ThreadPoolExecutor(20) as pool, \
          site.sip("101", register=True) as late, site.sip("102", register=True):
         started = time.monotonic()
         server.use(site.after(lambda new: None))
-        before = server.status()["memory_kb"]
-        sound = Sound(late.ip)
-        Member.sound_port = sound.port
-        phones = list(pool.map(lambda n: site.sip(n, register=True, kind=Member), CROWD))
-        signed_in = time.monotonic() - started
+        everyone = Crowd(server, pool, late, server.status()["memory_kb"])
         try:
-            def call(caller, number, other):
-                got = caller.invite(number, keep=True)
-                check(got.answered, f"a call in the crowd: {got}")
-                return port_of(got.responses[-1]), port_of(other.incoming[-1].invite)
-
-            def all_call():
-                return list(pool.map(call, phones[::2], CROWD[1::2], phones[1::2]))
-
-            def all_hang_up():
-                """How much memory the engine has then."""
-                list(pool.map(lambda phone: [c.hangup() for c in phone.calls.values()], phones))
-                wait_until(lambda: server.status()["legs"] == 0, 5, "all legs to be gone")
-                return server.status()["memory_kb"]
-
-            def end_of_round():
-                """The same, after the rest of the calls. Both rounds are measured at the same age,
-                because the engine keeps an ended call for a while."""
-                for _ in range(TIMES - 1):
-                    all_call()
-                    used = all_hang_up()
-                return used
-            started = time.monotonic()
-            pairs = all_call()
-            connected = time.monotonic() - started
-            check(server.status()["legs"] == LEGS, f"{server.status()['legs']} legs, not {LEGS}")
-            got = late.invite("102")
-            check(got.status == 503, f"one more call gets {got}, not 503")
-            work = server.status()["processor_ms"]
-            sent = sound.talk(late.server, pairs, TALK)
-            status = server.status()
-            work = status["processor_ms"] - work
-            after = all_hang_up()
-            got = late.invite("102")
-            check(got.answered, f"after all of them have hung up, 101 could not call 102: {got}")
-            first = end_of_round()
-            time.sleep(FORGOTTEN)
-            for got in pool.map(SipPhone.register, phones):
-                check(got.answered, f"before the second round, a phone could not sign in: {got}")
-            sent += sound.talk(late.server, all_call(), 2)
-            all_hang_up()
-            second, lost_here = end_of_round(), sound.lost_here()
+            everyone.sign_in(site)
+            yield everyone, time.monotonic() - started
         finally:
-            list(pool.map(SipPhone.close, phones))
-            sound.close()
+            everyone.close()
+
+
+def crowd(site):
+    """The most calls that there can be, and one more. Then all of them again: what the engine has
+    kept of the first round can be of use to the second one, so only a leak makes it grow."""
+    with crowd_of(site) as (everyone, signed_in):
+        server, sound = everyone.server, everyone.sound
+        late, before = everyone.late, everyone.before
+
+        def end_of_round():
+            """The same, after the rest of the calls. Both rounds are measured at the same age,
+            because the engine keeps an ended call for a while."""
+            for _ in range(TIMES - 1):
+                everyone.all_call()
+                used = everyone.all_hang_up()
+            return used
+        started = time.monotonic()
+        pairs = everyone.all_call()
+        connected = time.monotonic() - started
+        check(server.status()["legs"] == LEGS, f"{server.status()['legs']} legs, not {LEGS}")
+        got = late.invite("102")
+        check(got.status == 503, f"one more call gets {got}, not 503")
+        work = server.status()["processor_ms"]
+        sent = sound.talk(late.server, pairs, TALK)
+        status = server.status()
+        work = status["processor_ms"] - work
+        after = everyone.all_hang_up()
+        got = late.invite("102")
+        check(got.answered, f"after all of them have hung up, 101 could not call 102: {got}")
+        first = end_of_round()
+        time.sleep(FORGOTTEN)
+        everyone.sign_in_again()
+        sent += sound.talk(late.server, everyone.all_call(), 2)
+        everyone.all_hang_up()
+        second, lost_here = end_of_round(), sound.lost_here()
     times = sorted(sound.times)
     check(times, "nobody heard anything")
     middle, most, worst = (times[int((len(times) - 1) * part)] for part in (0.5, 0.999, 1))
@@ -451,4 +482,93 @@ def crowd(site):
     check(status["memory_kb"] <= MEMORY_KB, f"more than {MEMORY_KB} KB\n{detail}")
     check(after <= before + KEPT_KB, f"it keeps more than {KEPT_KB} KB\n{detail}")
     check(second <= first + LEAK_KB, f"a second round costs more than {LEAK_KB} KB\n{detail}")
+    return detail
+
+
+# -- a long time -----------------------------------------------------------
+
+# Minutes of calls. The limits for sound and for the processor are those of the short test above.
+LONG_MINUTES = float(os.environ.get("RUSTERISK_TEST_LONG_MINUTES") or 30)
+COMPARED = 5  # rounds in the middle and at the end whose memory is compared
+FEWEST = 15  # rounds, so that the ones that are compared do not begin before the engine has settled
+SIGN_IN_EVERY = 3  # rounds, because a sign-in lasts a minute
+# With all calls, and with the ended ones that the engine still keeps: three rounds of them.
+LONG_MEMORY_KB = 8192  # Measured: 5,884 and 5,904 in two runs of half an hour
+# More between the calls at the end than in the middle of the time. Measured: 23, and single rounds
+# were up to 72 above their neighbours
+GROWTH_KB = 150
+# Memory settles first: it rose for 40 rounds, which are seven minutes, and not after that. So a
+# shorter time than this says nothing about growth.
+GROWTH_AFTER = 15  # minutes
+
+
+def long():
+    run("l1", for_a_long_time, Site())
+
+
+def for_a_long_time(site):
+    """All calls that there can be, with sound, and then again, for half an hour. Sound stays as
+    quick as in the first seconds, every call is written down, and memory does not grow."""
+    for number in ("101", "102"):
+        site.add(number)
+    with Server.when_it_lets_us_in() as server:
+        server.use(site.for_engine())
+    with crowd_of(site) as (everyone, _):
+        server, sound = everyone.server, everyone.sound
+        since, started = server.mark(), time.monotonic()
+        work = server.status()["processor_ms"]
+        # Of each round: packets sent, heard and late, the seconds of the one in the middle, and
+        # the memory with all calls and without them.
+        rounds = []
+        end = started + LONG_MINUTES * 60
+        while time.monotonic() < end or len(rounds) < FEWEST:
+            now = len(rounds) + 1
+            if len(rounds) % SIGN_IN_EVERY == 0:
+                everyone.sign_in_again()
+            sent = sound.talk(everyone.late.server, everyone.all_call(), TALK)
+            status = server.status()
+            check(status["legs"] == LEGS, f"{status['legs']} legs in round {now}, not {LEGS}")
+            times, sound.times = sorted(sound.times), []
+            check(times, f"nobody heard anything in round {now}")
+            late = len(times) - bisect.bisect_left(times, LATEST)
+            rounds.append((sent, len(times), late, times[len(times) // 2], status["memory_kb"],
+                           everyone.all_hang_up()))
+        seconds = time.monotonic() - started
+        work = server.status()["processor_ms"] - work
+        calls = len(rounds) * LEGS // 2
+        try:
+            wait_until(lambda: len(ends(server, since)) >= calls, 10, "every call to be written")
+        except Exception:
+            pass  # the count below says how many are missing
+        written, lost_here = ends(server, since), sound.lost_here()
+    sent, heard, late = (sum(each[n] for each in rounds) for n in range(3))
+    middles = sorted(each[3] for each in rounds)
+    with_calls, kept = max(each[4] for each in rounds), [each[5] for each in rounds]
+    half = len(kept) // 2 - COMPARED // 2
+    middle = round(sum(kept[half:half + COMPARED]) / COMPARED)
+    last = round(sum(kept[-COMPARED:]) / COMPARED)
+    too_short = LONG_MINUTES < GROWTH_AFTER
+    note = ", and the time is too short to say whether it grows" if too_short else ""
+    why = ", ".join(f"{n} {reason}" for reason, n in sorted(Counter(written).items()))
+    detail = (f"{calls} calls in {len(rounds)} rounds and {seconds / 60:.1f} minutes, and "
+              f"{len(written)} written down ({why})\n"
+              f"{sent} packets sent, {heard} heard, {lost_here} lost by the test itself, "
+              f"{late} later than {LATEST * 1000:.0f} ms\n"
+              f"half of a round's sound took {middles[len(middles) // 2] * 1000:.2f} ms in the "
+              f"middle round, and {middles[-1] * 1000:.2f} ms in the slowest\n"
+              f"{work / seconds / 10:.1f} % of one processor\n"
+              f"memory: {everyone.before} KB before, at most {with_calls} KB with all calls, "
+              f"{middle} KB between them in the {COMPARED} rounds in the middle, {last} KB in the "
+              f"last {COMPARED}{note}\n"
+              f"between them in every tenth round: {', '.join(map(str, kept[::10]))} KB")
+    check(not sound.strays, f"{sound.strays} packets went to someone else\n{detail}")
+    check(heard + lost_here > 0.999 * sent, f"too many packets were lost\n{detail}")
+    check(late * 1000 <= heard, f"more than 1 packet in 1000 was late\n{detail}")
+    check(middles[len(middles) // 2] < MIDDLE,
+          f"half of the sound takes more than {MIDDLE * 1000:.1f} ms\n{detail}")
+    check(work * TALK < WORK_MS * seconds, f"too much of the processor\n{detail}")
+    check(with_calls <= LONG_MEMORY_KB, f"more than {LONG_MEMORY_KB} KB\n{detail}")
+    check(len(written) == calls, f"not every call was written down once\n{detail}")
+    check(too_short or last <= middle + GROWTH_KB,
+          f"memory grew by more than {GROWTH_KB} KB\n{detail}")
     return detail

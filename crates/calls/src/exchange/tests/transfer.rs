@@ -396,6 +396,19 @@ fn a_call_that_nobody_wants_has_an_end() {
         assert!(out.contains(&end(A, Cause::Busy)), "{out:?}");
         assert!(bench.is_empty());
     }
+
+    // Whoever keeps the messages does not reply, and by then the house is full. So no phone can
+    // ring for it.
+    let mut bench = with_messages();
+    bench.talks(A, "101", "102");
+    bench.gives(B, "105");
+    let out = bench.refuse(C, Refusal::Busy);
+    let begins = |it: &Output| matches!(it, Output::Message(MessageOrder::Begin { leg: A, .. }));
+    assert!(out.iter().any(begins), "{out:?}");
+    bench.exchange.most_legs = bench.exchange.legs.len();
+    let out = bench.wait(60);
+    assert!(out.contains(&end(A, Cause::Busy)), "{out:?}");
+    assert!(bench.is_empty());
 }
 
 /// Whoever was dialled has somebody who takes their calls, and that counts here as well.
@@ -496,6 +509,17 @@ fn what_is_refused_leaves_the_call_as_it_is() {
     let mut bench = Bench::with_lines(1);
     bench.help_from(1, Caller::Device(device("101", 1)));
     bench.refuses_transfer(urgent(1), "102", None, Cause::NotAllowed);
+
+    // Nothing in the lane for help is handed over, whatever was dialled there, and nothing is
+    // joined with it.
+    let mut bench = Bench::at_office(office());
+    let called = bench.talks(urgent(1), "101", "102");
+    for leg in [urgent(1), called] {
+        bench.refuses_transfer(leg, "105", None, Cause::NotAllowed);
+    }
+    bench.talks(SECOND, "102", "105");
+    bench.refuses_transfer(SECOND, "105", Some(called), Cause::NotAllowed);
+    bench.refuses_transfer(called, "105", Some(SECOND), Cause::NotAllowed);
 }
 
 /// Everything is as before: they hang up, or are removed, and whoever waits is not lost.
@@ -669,6 +693,22 @@ fn which_two_calls_can_become_one() {
     let out = bench.transfers(B, "105", Some(SECOND));
     assert_eq!(out[0], result(B, Ok(())));
 
+    // Somebody outside has our answer and has not said so yet. Until then nobody knows that they
+    // are where they say.
+    let mut bench = Bench::for_calls_out(site_for(person("101"), 1));
+    bench.talks(SECOND, "101", "102");
+    bench.comes(A);
+    let phone = bench.newest();
+    bench.ours(phone, U0);
+    bench.answer(phone);
+    bench.ours(A, T0);
+    assert!(bench.is_connected(A, phone));
+    bench.refuses_transfer(phone, "102", Some(SECOND), no);
+    bench.refuses_transfer(SECOND, "102", Some(phone), no);
+    bench.signal(SignalEvent::Confirmed { leg: A });
+    let out = bench.transfers(phone, "102", Some(SECOND));
+    assert_eq!(out[0], result(phone, Ok(())));
+
     // One that was given away and comes back is no call that they have made.
     let mut bench = Bench::at_office(office());
     bench.talks(A, "101", "102");
@@ -760,6 +800,88 @@ fn a_phone_leaves_few_calls_that_somebody_pays_for() {
     let line = *line.unwrap().0;
     bench.gone(line, Gone::HungUp);
     bench.gives(next, "102");
+}
+
+/// A call that has come back to them and that they have taken is theirs again, and none that they
+/// have left.
+#[test]
+fn a_call_that_they_have_again_is_not_left() {
+    let mut bench = Bench::for_calls_out(open_site(4));
+    let most = u64::try_from(limits::OUTSIDE_TRANSFERS_PER_DEVICE).unwrap();
+    // 104 has no phone, so it comes back at once.
+    bench.talks_outside(A, MOBILE);
+    let line = bench.line_for(A).unwrap();
+    bench.gives(A, "104");
+    let back = bench.newest();
+    assert_eq!(bench.ours(back, U0).len(), 1);
+    bench.signal(rings(back));
+    bench.takes_it(line, back);
+    for n in 2..=most + 1 {
+        let leg = theirs(n);
+        bench.talks_outside(leg, MOBILE);
+        let line = bench.line_for(leg).unwrap();
+        bench.gives(leg, "102");
+        let (phone, _) = bench.rings_for(line);
+        bench.takes_it(line, phone);
+    }
+    let next = theirs(most + 2);
+    bench.talks_outside(next, MOBILE);
+    bench.refuses_transfer(next, "102", None, Cause::DeviceFull);
+}
+
+/// Why nobody took it before somebody answered says nothing about where it goes now.
+#[test]
+fn what_was_before_the_answer_is_forgotten() {
+    let mut site = office();
+    change(&mut site, "102").then = Some(person("105"));
+    let mut bench = Bench::at_office(site);
+    let busy = bench.rings_at(A, "101", "102");
+    bench.refuse(busy, Refusal::Busy);
+    let phone = bench.newest();
+    assert_ne!(phone, busy);
+    assert_eq!(bench.ours(phone, U0).len(), 1);
+    bench.signal(rings(phone));
+    bench.answer(phone);
+    assert_eq!(bench.ours(A, T0).len(), 2);
+    assert_eq!(bench.answered[&record_of(A)], party("105", 1));
+
+    // Nobody is there, it comes back, and their phone does not even say that it rings.
+    bench.gives(phone, "104");
+    let back = bench.newest();
+    assert_eq!(bench.ours(back, U0).len(), 1);
+    let out = bench.wait(limits::RINGS_WITHIN.as_secs());
+    assert!(out.contains(&end(A, Cause::NoAnswer)), "{out:?}");
+    assert!(bench.is_empty());
+}
+
+/// Emergency services may be calling back, and whoever takes that joins it with another call of
+/// theirs. What is left is a call like any other, with an end that counts from then on: the end of
+/// the other one says nothing about a call that had none.
+#[test]
+fn a_call_back_that_is_joined_has_an_end_of_its_own() {
+    let mut bench = Bench::for_calls_out(site_for(person("101"), 1));
+    let colleague = bench.talks(SECOND, "102", "101");
+    bench.wait(600);
+    bench.has_dialled(Caller::Device(device("102", 1)));
+    bench.comes(A);
+    assert_eq!(bench.goes_to(), ["102", "101"]);
+    let legs = bench.exchange.legs.keys().copied();
+    let new = legs.filter(|leg| leg.maker == Maker::Exchange && leg.n > colleague.n);
+    let phone = new.min_by_key(|leg| leg.n).unwrap();
+    bench.answer(phone);
+    bench.ours(A, T0);
+    bench.signal(SignalEvent::Confirmed { leg: A });
+    assert!(bench.is_connected(A, phone));
+
+    bench.expects_help = false;
+    let out = bench.transfers(phone, "101", Some(SECOND));
+    assert_eq!(out[0], result(phone, Ok(())));
+    assert!(bench.is_connected(A, colleague));
+    bench.need_no_offer([A, colleague]);
+    let is_end = |output: &Output| matches!(output, Output::Signal(SignalOrder::End { .. }));
+    let out = bench.wait(LONGEST - 1);
+    assert!(!out.iter().any(is_end), "{out:?}");
+    assert!(bench.wait(1).contains(&end(A, Cause::TooLong)));
 }
 
 /// Nobody in the office is in it any more. It goes on until the phone is removed that has left it.
@@ -929,8 +1051,9 @@ fn if_a_transfer_breaks_everybody_hears_of_it() {
     let comes_back: Does = |bench| bench.refuse(bench.newest(), Refusal::Busy);
     let answers: Does = |bench| bench.answer(bench.newest());
     let takes: Does = |bench| {
-        bench.answer(bench.newest());
-        bench.no_news(bench.newest(), U1)
+        let mut out = bench.answer(bench.newest());
+        out.extend(bench.no_news(bench.newest(), U1));
+        out
     };
     for (n, (before, act, asks)) in [
         (nothing, gives, Some(B)),
@@ -953,6 +1076,7 @@ fn if_a_transfer_breaks_everybody_hears_of_it() {
             bench.talks(A, "101", "102");
             bench.call_from(other, Caller::Device(device("103", 1)), "103");
             before(&mut bench);
+            let had_second = bench.exchange.legs.contains_key(&SECOND);
             let caught = bench.exchange.caught();
             bench.exchange.fuse = Some(fuse);
             let out = act(&mut bench);
@@ -972,10 +1096,25 @@ fn if_a_transfer_breaks_everybody_hears_of_it() {
             for known in bench.exchange.legs.values() {
                 assert!(bench.exchange.calls.contains_key(&known.call), "{n} {fuse}");
             }
+            let mut written = out;
             for leg in [A, B, SECOND] {
-                bench.gone(leg, Gone::HungUp);
+                written.extend(bench.gone(leg, Gone::HungUp));
             }
             assert_eq!(bench.exchange.calls.len(), 1, "{n} {fuse}");
+            // Each of their calls is over once in the journal, as itself or as a part of the other.
+            let over = |leg: LegId| {
+                let call = record_of(leg);
+                let is_over = |output: &&Output| match output {
+                    Output::Journal(
+                        Store::Calls,
+                        Entry::Ended { record, .. } | Entry::Joined { record, .. },
+                    ) => *record == call,
+                    _ => false,
+                };
+                written.iter().filter(is_over).count()
+            };
+            assert_eq!(over(A), 1, "{n} {fuse}");
+            assert_eq!(over(SECOND), usize::from(had_second), "{n} {fuse}");
             if !has_broken {
                 break;
             }
