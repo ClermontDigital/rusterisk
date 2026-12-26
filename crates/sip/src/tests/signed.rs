@@ -560,7 +560,7 @@ fn only_a_call_for_help_goes_out_with_a_very_long_signature() {
 
 /// Calls somebody once, and the provider wants a signature and refuses it with this. Whether the
 /// call went out, and was signed.
-fn is_signed(world: &mut World, leg: LegId, called: ToSend, says: &str) -> bool {
+pub fn is_signed(world: &mut World, leg: LegId, called: ToSend, says: &str) -> bool {
     call_out(world, leg, 1, called);
     let got = world.got(PROVIDER);
     let is_signed = match &got[..] {
