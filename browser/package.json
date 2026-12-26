@@ -1,0 +1,28 @@
+{
+  "name": "rusterisk-phone",
+  "version": "0.1.0",
+  "description": "Lets a page of another system make and take calls through Rusterisk",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "check": "tsc --noEmit",
+    "lint": "biome ci --error-on-warnings .",
+    "format": "biome check --write .",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}
