@@ -299,6 +299,8 @@ async fn the_engine_learns_of_every_setting() {
         assert_eq!(messages(&test, &token).await.len(), 1);
     }
 
+    // So that the files are looked at before the engine has deleted them.
+    test.engine.keeps_messages(true);
     let new_person = "/api/v1/extensions/101/new-person";
     let changed = test
         .admin("POST", new_person, json!({"name": "Alex"}))
@@ -316,6 +318,8 @@ async fn the_engine_learns_of_every_setting() {
     assert!(folder.join(format!("{}.wav", message.id)).exists());
     let shown = test.admin("GET", path, Value::Null).await.json();
     assert_eq!(shown["messages"], json!([]));
+    test.engine.keeps_messages(false);
+    until(async || !folder.exists()).await;
 }
 
 /// Anyone who calls can choose the number that is shown.
