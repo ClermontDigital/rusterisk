@@ -35,7 +35,7 @@ impl Bench {
     }
 
     /// Somebody dials 000, a line gets the call, and they hang up.
-    fn has_dialled(&mut self, from: Caller) {
+    pub fn has_dialled(&mut self, from: Caller) {
         self.expects_help = true;
         let leg = urgent(self.exchange.last_call + 1000);
         self.call_from(leg, from, "000");
