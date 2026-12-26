@@ -46,6 +46,8 @@ pub struct Office<'a> {
     pub lines: &'a BTreeMap<TrunkId, LineNow>,
     /// Somebody keeps the messages that callers leave.
     pub takes_messages: bool,
+    /// The server is there, so a push can go out to an app that it can wake.
+    pub can_push: bool,
     /// For whom another call is passed on to a number outside just now.
     pub passed_on: &'a BTreeSet<For>,
     pub minutes: &'a Minutes,
