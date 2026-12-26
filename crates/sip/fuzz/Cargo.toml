@@ -34,6 +34,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "connections"
+path = "fuzz_targets/connections.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1
 overflow-checks = true
