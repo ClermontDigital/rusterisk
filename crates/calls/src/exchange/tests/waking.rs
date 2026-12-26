@@ -312,3 +312,258 @@ fn nobody_is_woken_for_somebody_who_is_away() {
     let out = bench.call_from(theirs(2), Caller::Device(device("101", 1)), "200");
     woken(&out, "103");
 }
+
+/// Whatever happens, and in whatever order: the server hears of the end of each ringing that it
+/// was told of, once, and of no other. What the exchange keeps of that is what the server knows.
+mod random {
+    use proptest::{prelude::*, sample::Index};
+
+    use super::*;
+
+    const NUMBERS: [&str; 3] = ["102", "103", "200"];
+    /// The app of 102, and the desk phones and the app of 103.
+    const PHONES: [(&str, u8); 4] = [("102", 1), ("103", 1), ("103", 2), ("103", 3)];
+    /// Where each of them is when it has moved.
+    const MOVED: [u64; 4] = [9001, 9002, 9003, 9004];
+
+    #[derive(Debug, Clone)]
+    enum Step {
+        /// 101 dials one of `NUMBERS`.
+        Call(usize),
+        /// One of `PHONES` signs in, where it always is or somewhere else.
+        SignsIn(usize, bool),
+        SignsOut(usize),
+        Wait(u64),
+        Server(bool),
+        /// A phone that was called. It may be out of the call by now.
+        Phone(Index, Does),
+        /// One of the calls of 101.
+        HangsUp(Index),
+        /// The next step of a call breaks.
+        Breaks,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Does {
+        Rings,
+        Answers,
+        Refuses(Refusal),
+        Goes(Gone),
+    }
+
+    /// With each step, whether sound and the caller's phone say at once what they owe.
+    fn step() -> impl Strategy<Value = (Step, bool)> {
+        let does = prop_oneof![
+            3 => Just(Does::Rings),
+            3 => Just(Does::Answers),
+            1 => Just(Does::Refuses(Refusal::Unavailable)),
+            1 => Just(Does::Refuses(Refusal::Declined)),
+            1 => Just(Does::Refuses(Refusal::Busy)),
+            1 => Just(Does::Goes(Gone::Lost)),
+            1 => Just(Does::Goes(Gone::HungUp)),
+        ];
+        let step = prop_oneof![
+            3 => (0..NUMBERS.len()).prop_map(Step::Call),
+            6 => (0..PHONES.len(), any::<bool>())
+                .prop_map(|(phone, has_moved)| Step::SignsIn(phone, has_moved)),
+            1 => (0..PHONES.len()).prop_map(Step::SignsOut),
+            6 => (0..12_u64).prop_map(Step::Wait),
+            1 => any::<bool>().prop_map(Step::Server),
+            8 => (any::<Index>(), does).prop_map(|(phone, does)| Step::Phone(phone, does)),
+            2 => any::<Index>().prop_map(Step::HangsUp),
+            1 => Just(Step::Breaks),
+        ];
+        (step, prop::bool::weighted(0.8))
+    }
+
+    struct World {
+        bench: Bench,
+        /// The legs of the calls that 101 has begun, and how many those are.
+        callers: Vec<LegId>,
+        next: u64,
+        /// The legs of the phones that were called.
+        phones: Vec<LegId>,
+        /// What sound and the phone of a caller still have to say.
+        owed: Vec<Input>,
+        /// Each ringing that the server was told of, and whether it has heard of its end.
+        told: BTreeMap<CallId, bool>,
+    }
+
+    impl World {
+        /// The server is there, nobody has signed in, and 102 leads to 103.
+        fn new() -> Self {
+            let mut site = with_apps(site());
+            site.groups = vec![group("200", &["102", "103"], None)];
+            change(&mut site, "102").then = Some(Target::Extension(id_of("103")));
+            let mut bench = Bench::empty();
+            assert_eq!(bench.handle(Input::Site(Arc::new(site))), []);
+            assert_eq!(bench.handle(Input::ServerHere(true)), []);
+            Self {
+                bench,
+                callers: Vec::new(),
+                next: 0,
+                phones: Vec::new(),
+                owed: Vec::new(),
+                told: BTreeMap::new(),
+            }
+        }
+
+        fn handle(&mut self, input: Input) {
+            for output in self.bench.handle(input) {
+                match output {
+                    Output::Sound(
+                        SoundOrder::MakeOffer { leg, id, .. }
+                        | SoundOrder::MakeAnswer { leg, id, .. },
+                    ) => {
+                        let sdp = sdp("ours");
+                        let ours = SoundEvent::Ours { leg, id, sdp };
+                        self.owed.push(Input::Sound(ours));
+                    }
+                    Output::Signal(SignalOrder::Call { leg, .. }) => self.phones.push(leg),
+                    Output::Signal(SignalOrder::Answer { leg, .. }) => {
+                        let confirmed = SignalEvent::Confirmed { leg };
+                        self.owed.push(Input::Signal(confirmed));
+                    }
+                    Output::Tell(Event::Ring { call, .. }) => {
+                        let before = self.told.insert(call, false);
+                        assert_eq!(before, None, "the same ringing begins twice");
+                    }
+                    Output::Tell(Event::RingOver { call, .. }) => {
+                        let before = self.told.insert(call, true);
+                        assert_eq!(before, Some(false), "it is over twice, or never began");
+                    }
+                    _ => {}
+                }
+            }
+            self.check();
+        }
+
+        /// The exchange keeps exactly what the server takes to be ringing, and only for calls
+        /// that it still has.
+        fn check(&self) {
+            let exchange = &self.bench.exchange;
+            let open = self.told.iter().filter(|(_, is_over)| !**is_over);
+            let open: Vec<_> = open.map(|(call, _)| *call).collect();
+            let kept = exchange.waking.values().flatten();
+            let mut kept: Vec<_> = kept.map(|(call, _)| *call).collect();
+            kept.sort_unstable();
+            assert_eq!(open, kept);
+            let mut calls = exchange.waking.keys();
+            assert!(calls.all(|n| exchange.calls.contains_key(n)));
+        }
+
+        fn settle(&mut self) {
+            while let Some(input) = self.owed.pop() {
+                self.handle(input);
+            }
+        }
+
+        fn take(&mut self, step: Step) {
+            match step {
+                Step::Call(number) => {
+                    self.next += 1;
+                    let leg = theirs(self.next);
+                    self.callers.push(leg);
+                    let from = Caller::Device(device("101", 1));
+                    self.handle(Input::Signal(SignalEvent::Called {
+                        leg,
+                        record: record_of(leg),
+                        address: whence(&from, place("101", 1).address),
+                        from,
+                        is_at_home: true,
+                        dialled: Dialled::parse(NUMBERS[number]).unwrap(),
+                        unknown: None,
+                        shown: None,
+                        sdp: Some(sdp("offer of the caller")),
+                    }));
+                }
+                Step::SignsIn(phone, has_moved) => {
+                    let (extension, n) = PHONES[phone];
+                    let place = place(extension, n);
+                    let (contact, address) = match has_moved {
+                        true => (ContactId(MOVED[phone]), IpAddr::from([10, 0, 0, n])),
+                        false => (place.contact, place.address),
+                    };
+                    let device = device(extension, n);
+                    self.handle(Input::Signal(SignalEvent::Registered {
+                        device,
+                        contact,
+                        address,
+                    }));
+                }
+                Step::SignsOut(phone) => {
+                    let (extension, n) = PHONES[phone];
+                    let device = device(extension, n);
+                    self.handle(Input::Signal(SignalEvent::Unregistered { device }));
+                }
+                Step::Wait(seconds) => {
+                    self.bench.now += Duration::from_secs(seconds);
+                    let due = self.bench.exchange.next_due();
+                    if due.is_some_and(|due| due <= self.bench.now) {
+                        self.handle(Input::Due);
+                    }
+                }
+                Step::Server(is_here) => self.handle(Input::ServerHere(is_here)),
+                Step::Phone(phone, does) => {
+                    if self.phones.is_empty() {
+                        return;
+                    }
+                    let leg = self.phones[phone.index(self.phones.len())];
+                    let sdp = Some(sdp("their answer"));
+                    let event = match does {
+                        Does::Rings => rings(leg),
+                        Does::Answers => SignalEvent::Answered { leg, sdp },
+                        Does::Refuses(why) => SignalEvent::Refused { leg, code: 0, why },
+                        Does::Goes(why) => SignalEvent::Gone { leg, why },
+                    };
+                    self.handle(Input::Signal(event));
+                }
+                Step::HangsUp(caller) => {
+                    if self.callers.is_empty() {
+                        return;
+                    }
+                    let leg = self.callers[caller.index(self.callers.len())];
+                    let why = Gone::HungUp;
+                    self.handle(Input::Signal(SignalEvent::Gone { leg, why }));
+                }
+                Step::Breaks => self.bench.exchange.fuse = Some(0),
+            }
+        }
+
+        /// Every caller hangs up. After that nothing rings, so the server has heard of every
+        /// end, and the exchange keeps nothing.
+        fn ends(mut self) {
+            self.settle();
+            for leg in self.callers.clone() {
+                let why = Gone::HungUp;
+                self.handle(Input::Signal(SignalEvent::Gone { leg, why }));
+            }
+            self.settle();
+            for _ in 0..30 {
+                self.take(Step::Wait(10));
+                self.settle();
+            }
+            assert!(self.told.values().all(|is_over| *is_over));
+            assert!(self.bench.exchange.waking.is_empty());
+            assert!(self.bench.is_empty());
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases.max(2000)))]
+
+        #[test]
+        fn the_server_hears_of_the_end_of_each_ringing_once(
+            steps in prop::collection::vec(step(), 1..80),
+        ) {
+            let mut world = World::new();
+            for (step, settles) in steps {
+                world.take(step);
+                if settles {
+                    world.settle();
+                }
+            }
+            world.ends();
+        }
+    }
+}
