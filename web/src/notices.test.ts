@@ -787,14 +787,15 @@ test("a problem that does not keep a phone from calling is not made worse than i
     assert.equal(notice?.title, `${name} does not work as it should`);
     assert.match(notice?.text ?? "", /^This does not keep any phone from making calls\./);
     const [item = ""] = notice?.items ?? [];
-    assert.ok(item.startsWith(`${name}: Calls that nobody takes there end, `), item);
+    assert.ok(item.startsWith(`${name}: Calls that nobody takes there do not go on `), item);
     assert.ok(item.endsWith(rule), item);
     assert.equal(takesPhone(status, "101", "d1"), true);
   }
-  // Nor does what an extension can do outside.
+  // Nor does what an extension can do outside, or that callers leave it no message.
   for (const [row, says] of [
     ["shown by extension 101", "People who are called from there see the main number of the line"],
     ["minutes of extension 101", "It cannot call people outside for as long as somebody has set."],
+    ["messages of extension 101", "Callers that nobody takes there leave no message."],
   ] as const) {
     const status: Status = { ...FINE, problems: [{ row, rule }] };
     const [notice] = notices(status, true, [], NONE);

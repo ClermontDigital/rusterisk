@@ -68,9 +68,10 @@ export const SMALL_PROBLEMS: Record<string, () => string> = {
 
 /** Such a row is only about a part of what its name says. Whoever has it stays, with all phones. */
 const PARTS: Record<string, string> = {
-  "then of ": "Calls that nobody takes there end, and do not go on to where they should.",
+  "then of ": "Calls that nobody takes there do not go on to where they should.",
   "shown by ": "People who are called from there see the main number of the line, and not its own.",
   "minutes of ": "It cannot call people outside for as long as somebody has set.",
+  "messages of ": "Callers that nobody takes there leave no message.",
 };
 
 /** The row that such a part belongs to, such as "extension 101" for "then of extension 101". */
