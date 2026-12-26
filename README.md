@@ -20,7 +20,7 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | The program in front, which encrypts the web pages and the connections of desk phones outside the office | Built, and tested by itself with stand-ins for the engine and the server behind it. Only the compose file for an installation starts it, and that is not for use yet |
 | Web pages | Work, and are tested without a server |
 | Installation, updates and backups | The scripts for updates and the compose file for an installation are built and tested, and not for use yet. [A guide](deploy/GUIDE.md) for a machine in Google Cloud or in an office is written, and nobody has gone through it on a real machine. Backups are not there |
-| Mobile app and SDK | In a repository of their own, not public yet. The app cannot connect to the new engine yet |
+| Mobile app and SDK | In a repository of their own, not public yet. The app cannot connect to the new engine yet. A page in Chrome that stands for it, with the same library for calls (JsSIP), pairs, signs in, and makes and takes calls through the real server, front and engine |
 
 The engine, the server and the program in front of them, which encrypts the web pages and the connections of phones outside the office, are written in Rust. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
 
