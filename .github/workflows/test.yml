@@ -831,7 +831,7 @@ jobs:
           - { file: replace, share: 1/2, breaks: 37 }
           - { file: replace, share: 2/2, breaks: 37 }
           - { file: real/run.sh, share: 1/1, breaks: 24 }
-          - { file: compose.yaml compose.jq example.env, share: 1/1, breaks: 109 }
+          - { file: compose.yaml compose.jq example.env, share: 1/1, breaks: 115 }
           - { file: machine/machine-id machine/rusterisk-machine.service machine/rusterisk.conf machine/daemon.json machine/sysctl.conf GUIDE.md, share: 1/1, breaks: 31 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -882,7 +882,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54,"compose":55}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54,"compose":56}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
