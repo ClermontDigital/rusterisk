@@ -28,6 +28,7 @@ mod reach;
 mod redials;
 mod room;
 mod rounds;
+mod sound_check;
 mod transfer;
 mod uses;
 mod waking;
@@ -724,7 +725,8 @@ fn numbers_that_ring_nobody() {
         ("1010", Cause::NotFound),
         ("+102", Cause::NotFound),
         ("102#", Cause::NotFound),
-        ("*99", Cause::NotFound),
+        ("*98", Cause::NotFound),
+        ("*99#", Cause::NotFound),
         ("0733334444", Cause::NotFound),
         // Has no phones.
         ("104", Cause::Offline),

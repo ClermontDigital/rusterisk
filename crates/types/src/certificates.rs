@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
 
 use crate::limits::{CERTIFICATE_PAUSE, CERTIFICATE_PAUSES};
@@ -76,11 +76,30 @@ pub struct CertificateOrder {
     /// How many orders in a row have brought nothing, with the one that is on its way.
     tries: u32,
     /// When the first of them was made.
+    #[serde(deserialize_with = "time")]
     trying_since: Option<Timestamp>,
     /// Not before this comes another one.
+    #[serde(deserialize_with = "time")]
     next_at: Option<Timestamp>,
     /// When the last chain came that desk phones would refuse. It was not put into use.
+    #[serde(deserialize_with = "time")]
     chain_refused: Option<Timestamp>,
+}
+
+/// The year of the earliest time that there is, as it is written.
+const EARLIEST_YEAR: &str = "-009999";
+
+/// A time as the file has it. In the earliest year, only the earliest time itself is taken, as a
+/// clock that is that wrong would have us write it. A moment before it is no time that can be
+/// kept, and `jiff` 0.2 notices that only in a build with checks, which then stops.
+fn time<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Timestamp>, D::Error> {
+    let Some(text) = Option::<String>::deserialize(from)? else {
+        return Ok(None);
+    };
+    if text.starts_with(EARLIEST_YEAR) && text != Timestamp::MIN.to_string() {
+        return Err(de::Error::custom("a time in the earliest year"));
+    }
+    text.parse().map(Some).map_err(de::Error::custom)
 }
 
 impl CertificateOrder {
@@ -259,6 +278,40 @@ mod tests {
         ] {
             assert!(read(json).is_err(), "{json}");
         }
+    }
+
+    /// A file can say anything. The earliest time that there is can be read, and so can the latest,
+    /// and nothing next to them stops the program.
+    #[test]
+    fn a_time_at_the_edge_is_read_or_refused() {
+        let with = |time: &str| format!(r#"{{"form":1,"web":{{"trying_since":"{time}"}}}}"#);
+        for (time, expected) in [
+            ("-009999-01-02T01:59:59Z", Timestamp::MIN),
+            ("9999-12-30T22:00:00.999999999Z", Timestamp::MAX),
+            ("-009998-01-01T00:00:00Z", at("-009998-01-01T00:00:00Z")),
+            ("0000-01-01T00:00:00Z", at("0000-01-01T00:00:00Z")),
+        ] {
+            let orders = read(&with(time)).unwrap();
+            assert_eq!(orders.web.trying_since, Some(expected), "{time}");
+            let written = serde_json::to_string(&orders).unwrap();
+            assert_eq!(read(&written).unwrap(), orders, "{time}");
+        }
+        for time in [
+            "-009999-01-02T01:59:58.999999992Z",
+            "-009999-01-02T01:59:58Z",
+            "-009999-01-02T03:59:58.5+02:00",
+            "-009999-01-02t01:59:58.999999992z",
+            "\\u2212009999-01-02T01:59:58.999999992Z",
+            "-009999-01-01T00:00:00Z",
+            "-010000-01-01T00:00:00Z",
+            "9999-12-30T22:00:01Z",
+            "10000-01-01T00:00:00Z",
+            "",
+        ] {
+            assert!(read(&with(time)).is_err(), "{time}");
+        }
+        let none = read(r#"{"form":1,"web":{"trying_since":null}}"#).unwrap();
+        assert_eq!(none.web.trying_since, None);
     }
 
     #[test]

@@ -32,6 +32,8 @@ jobs:
         part: [sip, sound]
         target: [messages, whole]
         include:
+          - part: sip
+            target: connections
           - part: link
             target: messages
           - part: names

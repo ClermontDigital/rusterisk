@@ -51,9 +51,11 @@ impl Call {
         let is_caller = leg == self.caller.leg.id;
         match &self.machine {
             _ if self.is_joined => Stage::Talks,
-            Some(machine) if is_caller && machine.has_answered() => {
-                Stage::AtMessages(machine.extension)
-            }
+            Some(machine) if is_caller && machine.has_answered() => match machine.extension {
+                Some(extension) => Stage::AtMessages(extension),
+                // A sound check, which is over in a moment.
+                None => Stage::Between,
+            },
             None if is_caller && !self.has_answer && self.first.is_none() => Stage::Rings,
             _ => Stage::Between,
         }
