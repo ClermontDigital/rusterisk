@@ -34,7 +34,13 @@ use crate::{
 const PROFILE: &str = "classic";
 
 /// What the authority says no with (RFC 8555, 6.7), and what that means here.
-const WORDS: [(&str, &str); 11] = [
+const WORDS: [(&str, &str); 12] = [
+    // It may refuse one such number for no reason, and gets the next one then. This is what is left
+    // when it has done so several times in a row.
+    (
+        "badNonce",
+        "it did not take the number that goes with what we sign, several times in a row",
+    ),
     ("caa", "a CAA record of the name forbids it"),
     (
         "connection",
