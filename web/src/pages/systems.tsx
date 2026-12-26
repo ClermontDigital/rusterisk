@@ -110,9 +110,7 @@ export function SystemsPage() {
       )}
 
       {open?.dialog === "add" && <AddConnection {...props} />}
-      {open?.dialog === "secret" && (
-        <NewSecret {...props} connection={current(open.connection)} />
-      )}
+      {open?.dialog === "secret" && <NewSecret {...props} connection={current(open.connection)} />}
       {open?.dialog === "remove" && (
         <RemoveConnection {...props} connection={current(open.connection)} />
       )}

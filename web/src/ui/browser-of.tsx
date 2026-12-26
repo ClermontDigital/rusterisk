@@ -147,9 +147,9 @@ function HandOver({
         busy="Handing it over"
       >
         <p>
-          Whoever has the secret of that connection can then let somebody make and take the calls
-          of {number} in a browser. People outside can be called from {number} as before, and that
-          can cost money.
+          Whoever has the secret of that connection can then let somebody make and take the calls of{" "}
+          {number} in a browser. People outside can be called from {number} as before, and that can
+          cost money.
         </p>
       </ConfirmStep>
     </>

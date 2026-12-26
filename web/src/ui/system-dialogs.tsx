@@ -7,13 +7,7 @@ import { ifRefused, ifUnanswered } from "../errors.ts";
 import { apart } from "../extensions.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { type Connection, type PageOrigin, systemApi } from "../system-api.ts";
-import {
-  errorAt,
-  itsExtensions,
-  MOST_NETWORKS,
-  OLD_SECRET_HOURS,
-  PEOPLE,
-} from "../systems.ts";
+import { errorAt, itsExtensions, MOST_NETWORKS, OLD_SECRET_HOURS, PEOPLE } from "../systems.ts";
 import { ConfirmStep, useTwoSteps } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import {
@@ -86,9 +80,7 @@ export function AddConnection({ onChanged, onClose }: Props) {
     const asking = systemApi.addConnection(connection, confirm);
     const adding = ifRefused("invalid_network", "network_of_connection", asking);
     // Without a confirmation the server only looks at it.
-    const added = await (confirm === null
-      ? adding
-      : ifUnanswered("connection_unanswered", adding));
+    const added = await (confirm === null ? adding : ifUnanswered("connection_unanswered", adding));
     const what = `the connection ${apart(connection.name)}`;
     once.show(`The secret of ${what}`, (close) => (
       <SecretShown
