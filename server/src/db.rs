@@ -1336,7 +1336,8 @@ mod tests {
     }
 
     /// Otherwise an update alone would give every engine a new site. The hash is what the release
-    /// before the first office of its own says of these rows.
+    /// says of these rows that first led calls which nobody takes to the messages of an extension.
+    /// That was before the first office of its own.
     #[tokio::test]
     async fn the_first_database_still_means_the_same_site() {
         let files = tempfile::tempdir().unwrap();
@@ -1381,7 +1382,7 @@ mod tests {
         assert_eq!(described.left_out, []);
         assert_eq!(
             described.content().unwrap(),
-            "add16b9572d86379418c9c03e5ed7015d407f26928c3d4995e3650e332584b32"
+            "7ffe288f5e749eb6fcd8999e0f616b2589c10a29eba03d6ac8763c072a1d0d07"
         );
     }
 

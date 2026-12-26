@@ -126,6 +126,8 @@ impl Names {
 pub const SHOWN_BY: &str = "shown by extension ";
 /// Only its own minutes for calls to the outside.
 pub const MINUTES_OF: &str = "minutes of extension ";
+/// Only that calls which nobody takes there come to its messages. It stays, and such calls end.
+pub const MESSAGES_OF: &str = "messages of extension ";
 
 /// The newest format that both sides know, or `None` if there is none.
 pub fn format_for(engine_reads: &[u16]) -> Option<u16> {
@@ -175,7 +177,9 @@ pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Describe
         unusable,
         names,
     };
-    described.leave_out_broken();
+    if described.leave_out_broken() {
+        described.lead_to_messages();
+    }
     described
 }
 
@@ -244,8 +248,45 @@ impl Described {
         }
     }
 
-    /// A row can need another one, and is then broken in the next round.
-    fn leave_out_broken(&mut self) {
+    /// A call that nobody has taken comes to the messages of the extension that it has come to, if
+    /// that one takes them and sends such calls nowhere else. That goes for one whose `then` had to
+    /// be left out as well: a message is better than a call that ends. The engine does this only
+    /// where the site says so, as for every other step.
+    ///
+    /// Where the messages would be one step too many on a way that somebody has asked for, that way
+    /// stays as it is, and the pages say whose callers leave no message.
+    fn lead_to_messages(&mut self) {
+        let mut led = HashSet::new();
+        for extension in &mut self.site.extensions {
+            if extension.takes_messages && extension.then.is_none() {
+                extension.then = Some(Target::Messages(extension.id));
+                led.insert(extension.id);
+            }
+        }
+        let too_far = one_step_too_far(&self.site);
+        if too_far.is_empty() {
+            return;
+        }
+        let most = ::types::limits::TARGET_STEPS;
+        for extension in &mut self.site.extensions {
+            if too_far.contains(&extension.id) && led.contains(&extension.id) {
+                extension.then = None;
+                let rule = format!(
+                    "Its messages would be one step more than the {most} that a call can take."
+                );
+                let row = format!("{MESSAGES_OF}{}", extension.id);
+                self.left_out.push(self.names.name(Broken {
+                    row: row.into(),
+                    rule: rule.into(),
+                }));
+            }
+        }
+        self.leave_out_broken();
+    }
+
+    /// A row can need another one, and is then broken in the next round. Says whether the site
+    /// follows the rules now.
+    fn leave_out_broken(&mut self) -> bool {
         while let Err(broken) = check_by_name(&self.site) {
             let before = self.left_out.len();
             for row in &broken {
@@ -258,8 +299,62 @@ impl Described {
                     let named = broken.into_iter().map(|row| self.names.name(row));
                     self.unusable = named.collect();
                 }
-                break;
+                return false;
             }
+        }
+        true
+    }
+}
+
+/// The extensions whose messages are the step after the last one that a call can take, on any way
+/// of a site that follows the rules otherwise. `check` counts in the same way: whatever has a
+/// `then` is a step itself, and so is each part of where a number leads.
+fn one_step_too_far(site: &Site) -> HashSet<ExtensionId> {
+    use ::types::limits::TARGET_STEPS;
+    // Of two with the same name, it is the first, as for `check`.
+    let extensions = site.extensions.iter().rev();
+    let groups = site.groups.iter().rev();
+    let ways = Ways {
+        extensions: extensions.map(|it| (it.id, it.then.as_ref())).collect(),
+        groups: groups.map(|it| (it.id, it.then.as_ref())).collect(),
+    };
+    let mut found = HashSet::new();
+    let of_extensions = site.extensions.iter().map(|it| &it.then);
+    let of_groups = site.groups.iter().map(|it| &it.then);
+    for target in of_extensions.chain(of_groups).flatten() {
+        ways.follow(target, TARGET_STEPS.saturating_sub(1), &mut found);
+    }
+    for number in &site.numbers {
+        ways.follow(&number.target, TARGET_STEPS, &mut found);
+    }
+    found
+}
+
+/// Where calls go that nobody has taken, by whoever was called.
+struct Ways<'a> {
+    extensions: HashMap<ExtensionId, Option<&'a Target>>,
+    groups: HashMap<GroupId, Option<&'a Target>>,
+}
+
+impl Ways<'_> {
+    /// Goes every way from here that has this many steps, and notes the messages that come after
+    /// the last of them.
+    fn follow(&self, target: &Target, steps: usize, found: &mut HashSet<ExtensionId>) {
+        let Some(steps) = steps.checked_sub(1) else {
+            if let Target::Messages(id) = target {
+                found.insert(*id);
+            }
+            return;
+        };
+        let after = match target {
+            Target::Extension(id) => [self.extensions.get(id).copied().flatten(), None],
+            Target::Group(id) => [self.groups.get(id).copied().flatten(), None],
+            Target::Outside { then, .. } => [then.as_deref(), None],
+            Target::ByHours { open, closed, .. } => [Some(&**open), Some(&**closed)],
+            Target::Messages(_) | Target::Say(_) => [None, None],
+        };
+        for next in after.into_iter().flatten() {
+            self.follow(next, steps, found);
         }
     }
 }
