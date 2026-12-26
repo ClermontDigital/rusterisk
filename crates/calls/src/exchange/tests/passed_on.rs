@@ -18,7 +18,7 @@ pub fn person(number: &str) -> Target {
     Target::Extension(id_of(number))
 }
 
-fn to_mobile(then: Option<Target>) -> Target {
+pub fn to_mobile(then: Option<Target>) -> Target {
     Target::Outside {
         number: mobile(),
         seconds: 20,
