@@ -228,19 +228,27 @@ fn messages_give_way_where_a_call_has_no_step_left() {
     nobody[4].takes_messages = false;
     let none = describe(database(), stored(nobody), &facts());
     assert_eq!((none.left_out, none.unusable), (vec![], vec![]));
+
+    // Whoever is on no such way keeps their messages.
+    let mut office = in_a_row(5);
+    office.push(extension(109, Vec::new()));
+    let beside = describe(database(), stored(office), &facts());
+    assert_eq!(rows(&beside.left_out), ["messages of extension 105"]);
+    let alone = beside.site.extensions.last().unwrap();
+    assert_eq!(alone.then, Some(Target::Messages(alone.id)));
 }
 
 /// A number that asks for its hours first is a step as well, and so is a group.
 #[test]
 fn messages_give_way_to_the_steps_of_a_number_and_of_a_group() {
-    let office = || Stored {
+    let office_with_four = || Stored {
         extensions: in_a_row(4),
         ..with_lines()
     };
-    let fits = describe(database(), office(), &facts());
+    let fits = describe(database(), office_with_four(), &facts());
     assert_eq!((fits.left_out, fits.unusable), (vec![], vec![]));
 
-    let mut office = office();
+    let mut office = office_with_four();
     office.hours = vec![hours(3, "Office")];
     after_hours(&mut office, 1, 3, NumberTarget::Closed);
     let behind_hours = describe(database(), office, &facts());
@@ -262,6 +270,51 @@ fn messages_give_way_to_the_steps_of_a_number_and_of_a_group() {
         rows(&behind_a_group.left_out),
         ["messages of extension 104"]
     );
+
+    // The way of the group alone has a step left, and the one that comes to the group has none.
+    let sales = Group {
+        then: Some(Then::Extension(extension_id(101))),
+        ..group(5, "Sales", &[101])
+    };
+    let mut people = in_a_row(3);
+    people.push(Extension {
+        then: Some(Then::Group(GroupId(5))),
+        ..extension(109, Vec::new())
+    });
+    let office = Stored {
+        groups: vec![sales],
+        ..stored(people)
+    };
+    let through_a_group = describe(database(), office, &facts());
+    assert_eq!(check(&through_a_group.site), Ok(()));
+    assert_eq!(
+        rows(&through_a_group.left_out),
+        ["messages of extension 103"]
+    );
+
+    // The hours of a number count on the way that it goes when they are closed as well.
+    let mut office = office_with_four();
+    office.hours = vec![hours(3, "Office")];
+    let to_the_row = NumberTarget::Extension(extension_id(101));
+    after_hours(&mut office, 0, 3, to_the_row);
+    let when_closed = describe(database(), office, &facts());
+    assert_eq!(check(&when_closed.site), Ok(()));
+    assert_eq!(rows(&when_closed.left_out), ["messages of extension 104"]);
+}
+
+/// The server sends no call outside from a `then` yet. Once it does, that is a step like the others.
+#[test]
+fn a_number_outside_on_the_way_is_a_step_as_well() {
+    let mut site = describe(database(), stored(in_a_row(4)), &facts()).site;
+    assert!(one_step_too_far(&site).is_empty());
+    let on = site.extensions[0].then.take().map(Box::new);
+    site.extensions[0].then = Some(Target::Outside {
+        number: FullNumber::parse(MAIN).unwrap(),
+        seconds: 20,
+        then: on,
+    });
+    let too_far: Vec<_> = one_step_too_far(&site).into_iter().collect();
+    assert_eq!(too_far, [extension_id(104)]);
 }
 
 /// The second one of two that clash goes, whichever kind of thing they are.
