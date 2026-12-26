@@ -360,6 +360,25 @@ async fn whoever_is_confirmed_is_in_the_record_and_in_a_mail() {
     assert_eq!(mails().await, before);
 }
 
+/// The desk keeps its numbers when it goes to another person, and emergency services call back
+/// there as before.
+#[tokio::test]
+async fn a_new_person_keeps_what_leads_to_the_desk() {
+    let (_dir, db, by, _) = office().await;
+    add_line(&db, &by).await;
+    let leads_there = async || {
+        let sql = "SELECT n.goes_to || ' ' || e.number || ' ' || c.number FROM numbers n \
+                   JOIN extensions e ON e.id = n.extension_id \
+                   JOIN lines l ON l.id = n.line \
+                   JOIN extensions c ON c.id = l.callback";
+        let rows = sqlx::query_scalar::<_, String>(sql).fetch_all(&db.pool);
+        rows.await.unwrap()
+    };
+    assert_eq!(leads_there().await, ["extension 101 101"]);
+    make(&db, &by, &Change::Newcomer(person("101"))).await;
+    assert_eq!(leads_there().await, ["extension 101 101"]);
+}
+
 /// Somebody can have changed the limits while they were typing the password.
 #[tokio::test]
 async fn one_that_needs_no_confirmation_any_more_can_still_have_one() {

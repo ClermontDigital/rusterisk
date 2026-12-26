@@ -9,6 +9,7 @@
 #   tests/run.sh --hostile   messages that nobody should send, while two phones talk
 #   tests/run.sh --faults    an engine that breaks when someone dials *990 to *995
 #   tests/run.sh --stand-ins phones that other people have written
+#   tests/run.sh --long      100 calls at once, again and again, for LONG_MINUTES (30 of them)
 #
 # Everything has the number of this run in its name, and nothing is published on this computer. So
 # it can run beside a phone system that is in use, and beside other runs. The network of a run has no
@@ -46,9 +47,14 @@ case "${1:-}" in
   --hostile) name=hostile ;;
   --faults) name=faults ;;
   --stand-ins) name=stand-ins phones=stand-ins ;;
+  --long)
+    name=long
+    sound_ports=10000-10519
+    site_file=
+    ;;
   *)
     echo "Unknown option $1. There are --selftest, --server, --both, --disks, --hostile," \
-      "--faults and --stand-ins." >&2
+      "--faults, --stand-ins and --long." >&2
     exit 1
     ;;
 esac
@@ -131,6 +137,7 @@ suite() {
     --env RUSTERISK_TEST_FRONT="${front_state:-}" \
     --env RUSTERISK_TEST_PROGRAM="${program:-}" \
     --env RUSTERISK_TEST_PROVIDERS="$providers" \
+    --env RUSTERISK_TEST_LONG_MINUTES="${LONG_MINUTES:-}" \
     "$phones_image" python3 -m calltest.suite "$name" "$1"
 }
 
