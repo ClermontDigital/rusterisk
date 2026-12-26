@@ -203,9 +203,17 @@ and it is G.711. They hold the call and go on, and hang up. A call is refused. 0
 newer page takes the place of an older one, and a page that goes away ends its call. Anything that
 Chrome complains about in its console fails the run.
 
+The same job has a third page, `real/app.js`, which stands for a mobile app. It does not use this
+script: it uses JsSIP, as an app would. `real/phone.mjs` pairs it as a phone of somebody who also has
+a page, and passes its connection on with the connection key, which a page in a browser cannot send
+itself. The app signs in, rings beside the page of its person, answers, holds the call and goes on,
+asks for a new way for its sound as after a change of network, hangs up, and calls a page. Sound is
+counted in both ways each time.
+
 What that does not show: the microphone is one that Chrome makes up, browser and engine are on one
 machine, and Chrome is told to take a certificate that nobody has signed. Transfers and the keypad
-are tried only against the made-up engine so far.
+are tried only against the made-up engine so far. The page that stands for an app is no mobile
+phone: nothing wakes it, and its network never changes.
 
 ## What is not there yet
 

@@ -48,6 +48,7 @@ use crate::{
     memory::{self, Level, Memory},
     queue::{Message, Sender},
     voicemail::{self, Voicemail},
+    wakes::Wakes,
     watchdog::{self, Pulse},
     world::{self, Clock},
 };
@@ -145,6 +146,7 @@ pub struct LinkThread {
     pub memory: Memory,
     pub disk: Disk,
     pub journal: Journal,
+    pub wakes: Wakes,
     pub voicemail: Voicemail,
     /// For the pages that come in elsewhere.
     pub tickets: Tickets,
@@ -169,6 +171,7 @@ impl LinkThread {
             clock: self.clock,
             desk: Arc::new(Desk {
                 journal: self.journal,
+                wakes: self.wakes,
                 clock: self.clock,
                 turned_away: Mutex::default(),
                 not_used: Mutex::default(),
@@ -320,6 +323,8 @@ enum Over {
 /// Answers the server.
 struct Desk {
     journal: Journal,
+    /// Whose apps a push has to wake. Only a server that is here hears of it.
+    wakes: Wakes,
     clock: Clock,
     /// Servers that cannot work with this engine. They may try again for hours.
     turned_away: Mutex<Complaints>,
@@ -355,6 +360,8 @@ struct Here<'a>(&'a Desk);
 impl<'a> Here<'a> {
     fn new(desk: &'a Desk) -> Self {
         info!("the server has connected");
+        // Whatever the exchange had for a server before this one.
+        desk.wakes.forget();
         desk.ask(Task::ServerHere(true));
         Self(desk)
     }
@@ -363,6 +370,7 @@ impl<'a> Here<'a> {
 impl Drop for Here<'_> {
     fn drop(&mut self) {
         self.0.journal.hang_up();
+        self.0.wakes.forget();
         self.0.ask(Task::ServerHere(false));
     }
 }
@@ -424,8 +432,8 @@ impl Desk {
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut silence = Duration::ZERO;
         loop {
-            while let Some(entry) = self.journal.next() {
-                send(&mut stream, &entry).await?;
+            while let Some(message) = next_to_say(here.is_some(), &self.wakes, &self.journal)? {
+                send(&mut stream, &message).await?;
             }
             tokio::select! {
                 // What has come counts before the silence.
@@ -436,6 +444,10 @@ impl Desk {
                         return Err(Over::News);
                     }
                     say(&mut stream, &Event::Alive).await?;
+                    let lost = self.wakes.lost();
+                    if lost > 0 {
+                        warn!(lost, "the server did not hear of calls that wake apps: too many at once");
+                    }
                 }
                 length = stream.read(&mut bytes) => {
                     let length = length?;
@@ -464,6 +476,7 @@ impl Desk {
                     silence = Duration::ZERO;
                 }
                 () = self.journal.news() => {}
+                () = self.wakes.news() => {}
                 _ = look.tick() => {
                     silence = silence.saturating_add(LISTEN_EVERY);
                     if silence >= SILENT_AFTER {
@@ -1053,6 +1066,21 @@ const LEAVES_SOME: &str = "On the disk of the engine, there may be entries of th
      server does not have and will not get. They are in the folders journal, emergency and lines.";
 
 const NO_SUCH_PAGE: &str = "The engine has no site with this browser in it.";
+
+/// What goes to the server next, with its length in front. A push must not wait behind all that
+/// the journal has for a server that was away. And for the exchange a server is only there once
+/// it has greeted, so before that it hears of no push.
+fn next_to_say(
+    has_greeted: bool,
+    wakes: &Wakes,
+    journal: &Journal,
+) -> Result<Option<Vec<u8>>, Over> {
+    let wake = if has_greeted { wakes.next() } else { None };
+    match wake {
+        Some(event) => Ok(Some(link::write(&event)?)),
+        None => Ok(journal.next()),
+    }
+}
 
 async fn say(stream: &mut UnixStream, event: &Event) -> Result<(), Over> {
     send(stream, &link::write(event)?).await

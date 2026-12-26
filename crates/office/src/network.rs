@@ -24,7 +24,8 @@ pub enum Weather {
     /// On each way between two ports, every third packet is lost. Which one is the first depends
     /// on the seed. The rest arrives after 1 ms. The same packet is lost three times at most, and
     /// the next one is lost in its place. Otherwise a phone that sends three packets again and again
-    /// would always lose the same one, and nobody can answer what never arrives.
+    /// would always lose the same one, and nobody can answer what never arrives. See `known_by` for
+    /// what the same packet is.
     EveryThird,
     /// One in three is lost, one in ten comes twice, and each takes up to 40 ms, so that they
     /// overtake each other.
@@ -40,7 +41,7 @@ pub struct Network {
 /// From one port to another one, while every third packet is lost.
 struct Way {
     count: u64,
-    /// The last ones that were lost.
+    /// What the last ones that were lost are known by.
     lost: VecDeque<Vec<u8>>,
 }
 
@@ -50,7 +51,8 @@ const SHORTEST: Duration = Duration::from_millis(1);
 const SENT_AGAIN: Duration = Duration::from_millis(200);
 /// How often the same packet is lost while every third one is.
 const MOST_LOSSES: usize = 3;
-/// More than anyone repeats at the same time.
+/// More than anyone repeats at the same time. Sound is not among them: nobody sends it again, and
+/// where it shares a way with something else, as for a page, it would push out what is.
 const REMEMBERED: usize = 30;
 
 impl Network {
@@ -85,12 +87,15 @@ impl Network {
                 if !way.count.is_multiple_of(3) {
                     return vec![SHORTEST];
                 }
-                let is_same = |lost: &&Vec<u8>| **lost == packet.bytes;
+                let known_by = known_by(&packet.bytes);
+                let is_same = |lost: &&Vec<u8>| **lost == known_by;
                 if way.lost.iter().filter(is_same).count() == MOST_LOSSES {
                     way.count -= 1;
                     return vec![SHORTEST];
                 }
-                way.lost.push_back(packet.bytes.clone());
+                if !is_sound(&packet.bytes) {
+                    way.lost.push_back(known_by);
+                }
                 if way.lost.len() > REMEMBERED {
                     way.lost.pop_front();
                 }
@@ -127,6 +132,26 @@ impl Network {
         self.random.fill(&mut bytes);
         u64::from_le_bytes(bytes) % limit
     }
+}
+
+/// What tells that a packet is one that was sent before. For nearly all that is every byte of it.
+/// A packet about the keys of sealed sound gets a new number each time it is sent (RFC 6347,
+/// 4.2.4), and what is sealed in it looks new as well. So it is known by its kind (RFC 7983) and its
+/// size. Without that, somebody who sends three of them again and again loses the same one for
+/// ever, which no real network does.
+fn known_by(bytes: &[u8]) -> Vec<u8> {
+    match bytes.first() {
+        Some(kind @ 20..=63) => {
+            let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            [&[*kind][..], &size.to_be_bytes()].concat()
+        }
+        _ => bytes.to_vec(),
+    }
+}
+
+/// Sound, sealed or not, and what is reported about it (RFC 7983).
+fn is_sound(bytes: &[u8]) -> bool {
+    matches!(bytes.first(), Some(128..=191))
 }
 
 #[cfg(test)]
@@ -181,6 +206,66 @@ mod tests {
             }
             assert_eq!(lost, [MOST_LOSSES; 3]);
         }
+    }
+
+    /// Someone sends three packets about the keys again and again, each time with a new number.
+    #[test]
+    fn a_packet_about_the_keys_is_the_same_one_when_it_is_sent_again() {
+        for seed in 0..10 {
+            let mut network = Network::new(Weather::EveryThird, seed);
+            let mut lost = [0; 3];
+            for n in 0..300_u16 {
+                let which = usize::from(n % 3);
+                let mut bytes = vec![22; 100 * (which + 1)];
+                bytes[4..6].copy_from_slice(&n.to_be_bytes());
+                let packet = Packet {
+                    bytes,
+                    ..packets().next().unwrap()
+                };
+                if network.carry(&packet).is_empty() {
+                    lost[which] += 1;
+                }
+            }
+            assert_eq!(lost, [MOST_LOSSES; 3]);
+        }
+    }
+
+    /// A page sends its sound from the port of its handshake. However much of that is lost between
+    /// two attempts, the fourth attempt arrives.
+    #[test]
+    fn sound_on_the_same_way_does_not_make_it_forget_what_was_lost() {
+        for seed in 0..10 {
+            let mut network = Network::new(Weather::EveryThird, seed);
+            let on_this_way = |bytes| Packet {
+                bytes,
+                ..packets().next().unwrap()
+            };
+            let (mut lost, mut sent) = (0, 0_u64);
+            for attempt in 0..30_u16 {
+                // Two seconds of sound between two attempts, and then as much as it takes for
+                // this attempt to be the third packet again.
+                while sent % 100 != 99 || network.ways.values().any(|way| way.count % 3 != 2) {
+                    sent += 1;
+                    let mut sound = vec![128; 172];
+                    sound[4..12].copy_from_slice(&sent.to_be_bytes());
+                    network.carry(&on_this_way(sound));
+                }
+                sent += 1;
+                let mut keys = vec![22; 543];
+                keys[4..6].copy_from_slice(&attempt.to_be_bytes());
+                lost += usize::from(network.carry(&on_this_way(keys)).is_empty());
+            }
+            assert_eq!(lost, MOST_LOSSES);
+        }
+    }
+
+    /// Anything else that differs is another packet, however much it looks the same.
+    #[test]
+    fn other_packets_of_the_same_size_are_not_the_same() {
+        let mut network = Network::new(Weather::EveryThird, 1);
+        let all = packets().step_by(2).take(300);
+        let lost = all.filter(|packet| network.carry(packet).is_empty());
+        assert_eq!(lost.count(), 100);
     }
 
     #[test]

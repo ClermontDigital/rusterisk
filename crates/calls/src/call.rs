@@ -26,9 +26,11 @@ use crate::{
 
 mod machine;
 mod transfer;
+mod wake;
 
 use machine::Machine;
 use transfer::Left;
+use wake::Waking;
 
 pub use transfer::Stage;
 
@@ -98,6 +100,10 @@ pub struct Call {
     /// even if it does not follow them, and nobody may ring in a circle.
     steps: usize,
     ringing: Vec<Called>,
+    /// The people whose apps a push is to wake while this rings. See `wake`.
+    waking: Vec<Waking>,
+    /// From then on such an app rings where it has signed in before that, asleep or not.
+    rings_asleep_at: Option<Duration>,
     /// Another line can still take this call to the outside. `None` as soon as one of them has rung
     /// or answered, or has said something that is the same on all of them.
     dialling: Option<Dialling>,
@@ -204,6 +210,8 @@ impl Call {
             unreachable_at: None,
             steps: limits::TARGET_STEPS,
             ringing: Vec::new(),
+            waking: Vec::new(),
+            rings_asleep_at: None,
             dialling: None,
             goes_out: false,
             ring_for: None,
@@ -273,6 +281,7 @@ impl Call {
             Some(machine) => machine.until,
             None => self.rings_until(),
         };
+        let next = self.rings_asleep_at.map_or(next, |at| at.min(next));
         caller.map_or(next, |at| at.min(next))
     }
 
@@ -364,6 +373,8 @@ impl Call {
     }
 
     fn next_step(&mut self, office: &mut Office) -> Outcome {
+        // Nothing rings now, so nobody is woken for it any more.
+        self.wakes_nobody();
         let is_unreachable = |others| match others {
             OnTheWay::Nobody => true,
             OnTheWay::NoPhones => self.has_rung_phones,
@@ -478,7 +489,8 @@ impl Call {
             return OnTheWay::NoPhones;
         };
         on_the_way(office.site, office.closed, next, |device| {
-            !self.is_caller(device) && office.places.get(device).is_some_and(&counts)
+            let is_here = office.places.get(&device.id).is_some_and(&counts);
+            !self.is_caller(&device.id) && (is_here || wake::can_wake(device, office))
         })
     }
 
@@ -718,36 +730,45 @@ impl Call {
         self.caller.leg.id.maker == Maker::Signalling && self.is_caller(device)
     }
 
-    /// Rings as many of their phones as can ring, all at once, and never the one that calls.
+    /// Rings as many of their phones as can ring, all at once, and never the one that calls. An app
+    /// that a push can wake rings when it has signed in after that. See `wake`.
     fn ring(&mut self, extensions: &[&Extension], seconds: u8, office: &mut Office) -> Outcome {
-        let mut phones = Vec::new();
+        let (mut phones, mut waking) = (Vec::new(), Vec::new());
         for extension in extensions {
             // This tells the phones of one person that it is the same call.
             let call = CallId::generate(office.random);
             let devices = extension.devices.iter();
             let others =
                 devices.filter(|it| !self.is_caller(&it.id) && !self.has_just_left(&it.id));
-            let here = others.filter_map(|it| Some((it, *office.places.get(&it.id)?)));
+            let (asleep, awake): (Vec<_>, Vec<_>) =
+                others.partition(|it| wake::can_wake(it, office));
+            let here = awake.into_iter();
+            let here = here.filter_map(|it| Some((it, *office.places.get(&it.id)?)));
             let mut here: Vec<_> = here.collect();
             here.sort_by_key(|(_, place)| place.seems_gone);
             for (n, (device, place)) in here.into_iter().enumerate() {
                 phones.push((n, place, *extension, device, call));
             }
+            waking.extend(Waking::new(extension.id, call, &asleep));
         }
-        if phones.is_empty() {
+        if phones.is_empty() && waking.is_empty() {
             return Err(Cause::Offline);
         }
+        let has_phones = !phones.is_empty();
         // Phones that reply come before all others. Among those, each person has one that rings
         // before anybody has two.
         phones.sort_by_key(|(n, place, ..)| (place.seems_gone, *n));
         phones.truncate(most_phones(office.room));
-        if phones.is_empty() {
+        if has_phones && phones.is_empty() {
             return Err(Cause::Full);
         }
         // Whoever has a phone here has their first one here.
         let first = phones.iter().filter(|(n, ..)| *n == 0);
-        let who = first.map(|(_, _, extension, ..)| extension.id);
-        office.journal(self.record.rings(who.collect()));
+        let mut who: Vec<_> = first.map(|(_, _, extension, ..)| extension.id).collect();
+        let woken = waking.iter().map(|it| it.extension);
+        let woken: Vec<_> = woken.filter(|id| !who.contains(id)).collect();
+        who.extend(woken);
+        office.journal(self.record.rings(who));
         for (_, place, extension, device, call) in phones {
             self.ring_phone((extension, device), place, call, office);
         }
@@ -755,6 +776,7 @@ impl Call {
         self.ring_for = Some(office.settings.ring.unwrap_or(site_says));
         // Until then the caller may hear nothing at all.
         self.ring_until = office.now.saturating_add(limits::RINGS_WITHIN);
+        self.wake(waking, office);
         self.ring_begins(office);
         Ok(())
     }
@@ -766,20 +788,33 @@ impl Call {
             return false;
         };
         let phones = for_a_call_back(office.site, office.closed, back, first);
+        // An app that sleeps is woken, and rings at once as well where it has signed in last.
+        let asleep = phones.iter().filter(|(_, it)| wake::can_wake(it, office));
+        let asleep: Vec<_> = asleep.copied().collect();
         let here = phones.into_iter();
         let here = here.filter_map(|it| Some((it, *office.places.get(&it.1.id)?)));
         let here: Vec<_> = here.take(most_phones(office.room)).collect();
-        if here.is_empty() {
+        if here.is_empty() && asleep.is_empty() {
             return false;
         }
         let (mut calls, mut who) = (BTreeMap::new(), Vec::new());
-        for ((extension, _), _) in &here {
+        for (extension, _) in here.iter().map(|(phone, _)| phone).chain(&asleep) {
             calls.entry(extension.id).or_insert_with(|| {
                 who.push(extension.id);
                 CallId::generate(office.random)
             });
         }
         office.journal(self.record.rings(who));
+        let mut waking: Vec<Waking> = Vec::new();
+        for (extension, app) in asleep {
+            let Some(call) = calls.get(&extension.id) else {
+                continue;
+            };
+            match waking.iter_mut().find(|it| it.extension == extension.id) {
+                Some(waking) => waking.add(app),
+                None => waking.extend(Waking::new(extension.id, *call, &[app])),
+            }
+        }
         for (phone, place) in here {
             if let Some(call) = calls.get(&phone.0.id) {
                 self.ring_phone(phone, place, *call, office);
@@ -787,6 +822,7 @@ impl Call {
         }
         self.ring_for = None;
         self.ring_until = office.now.saturating_add(limits::CALL_BACK_RINGS);
+        self.wake(waking, office);
         self.ring_begins(office);
         true
     }
@@ -829,7 +865,12 @@ impl Call {
     fn ring_begins(&mut self, office: &Office) {
         self.has_rung_phones = true;
         let can_leave = self.can_leave();
-        let unreachable_at = office.now.saturating_add(limits::NO_PHONE_REPLIES);
+        // A push needs a while to wake an app.
+        let replies_within = match self.waking.is_empty() {
+            true => limits::NO_PHONE_REPLIES,
+            false => limits::RINGS_WITHIN,
+        };
+        let unreachable_at = office.now.saturating_add(replies_within);
         self.unreachable_at = can_leave.then_some(unreachable_at);
     }
 
@@ -1152,6 +1193,7 @@ impl Call {
                     true => self.no_line(why, phone.whose.as_ref()),
                     false => self.nobody_there(why),
                 }
+                self.may_ring_again(&phone, why);
                 office.end(phone.party.leg, why);
             }
             None => self.nobody_there(why),
@@ -1161,7 +1203,8 @@ impl Call {
         if self.is_alone() && self.ringing.iter().any(|it| it.answer.is_some()) {
             return self.try_next(office);
         }
-        let is_over = self.ringing.is_empty();
+        // An app that still can wake up is waited for as if it rang.
+        let is_over = self.ringing.is_empty() && !self.waits_for_an_app();
         if self.first.is_some() || !(is_over || was_line) || self.next_line(office) {
             return Ok(());
         }
@@ -1211,6 +1254,12 @@ impl Call {
         }
         if let Some(outcome) = self.machine_due(office) {
             return outcome;
+        }
+        if self.rings_asleep_at.is_some_and(|at| at <= office.now) {
+            self.ring_asleep(office);
+            if self.rings_until() > office.now {
+                return Ok(());
+            }
         }
         if self.is_alone() && self.rings_until() > office.now {
             return Ok(());
@@ -1405,6 +1454,7 @@ impl Call {
         for phone in self.ringing.drain(..) {
             office.end(phone.party.leg, why);
         }
+        self.wakes_nobody();
     }
 }
 
