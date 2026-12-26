@@ -234,6 +234,46 @@ async fn everyone_has_only_their_own_messages() {
     assert!(matches!(ended, Err(DbError::InvalidLink)));
     let place = db.message_place(&by, Owner::Link(&link.key), &first, true);
     assert!(matches!(place.await, Err(DbError::NotFound)));
+    let (to, new) = (address(SAM), new_link("new"));
+    assert!(!db.replace_link(&link.key, &to, &new).await.unwrap());
+}
+
+/// What somebody has deleted is not expected on the disk any more.
+#[tokio::test]
+async fn only_messages_that_stay_are_expected_on_the_disk() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    assert!(!db.has_voicemail().await.unwrap());
+    let id_101 = id_of(&db, "101").await;
+    look(&db, id_101, vec![message(1, false, ago(DAY))]).await;
+    assert!(db.has_voicemail().await.unwrap());
+    want(&db, message_id(1), Wanted::Heard).await;
+    assert!(db.has_voicemail().await.unwrap());
+    want(&db, message_id(1), Wanted::Delete).await;
+    assert!(!db.has_voicemail().await.unwrap());
+}
+
+/// Whoever had the address before must not be able to say yes for the one who has it now.
+#[tokio::test]
+async fn a_key_confirms_only_the_address_that_it_went_to() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let eve = "eve@other.example";
+    change(&db, "101", mail_to(Some(eve))).await;
+    let link = new_link("key");
+    let (extension, to) = (number("101"), address(eve));
+    assert!(db.offer_confirmation(&extension, &to, &link).await.unwrap());
+    change(&db, "101", mail_to(Some(SAM))).await;
+    let confirmed = db.confirm_mail(&Caller::admin(), &link.key).await;
+    assert!(matches!(confirmed, Err(DbError::InvalidLink)));
+    let (settings, _) = db.voicemail(&number("101")).await.unwrap();
+    assert!(!settings.mail_confirmed);
+
+    // And an address that is confirmed is asked no more.
+    confirm(&db, "101", SAM).await;
+    let (to, again) = (address(SAM), new_link("again"));
+    let offered = db.offer_confirmation(&extension, &to, &again).await;
+    assert!(!offered.unwrap());
 }
 
 #[tokio::test]
@@ -301,6 +341,20 @@ async fn links_and_waiting_mails_end_with_what_they_were_for() {
         assert_eq!(!due.is_empty(), mail_waits, "{new:?}");
         // Whatever happened, the message is still there.
         assert_eq!(messages(&db, "101").await.len(), 1);
+
+        // A mail that was given up does not go later, when all is as it was before.
+        let (settings, _) = db.voicemail(&number("101")).await.unwrap();
+        if !settings.mail_confirmed {
+            confirm(&db, "101", SAM).await;
+        }
+        let as_before = VoicemailChange {
+            on: Some(true),
+            mail_link: Some(true),
+            ..VoicemailChange::default()
+        };
+        change(&db, "101", as_before).await;
+        let due = db.due_mails(SystemTime::now(), PATIENCE).await.unwrap();
+        assert_eq!(!due.is_empty(), mail_waits, "{new:?}");
     }
 }
 
