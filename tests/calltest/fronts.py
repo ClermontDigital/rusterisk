@@ -130,12 +130,16 @@ def the_largest(office):
 
 
 def lines(path):
-    """Whoever writes it may be in the middle of the last one."""
+    """Whoever writes it may be in the middle of the last one. So all of it is read before it is
+    cut into lines: read line by line, the rest of that one could arrive in time to look like a
+    line of its own.
+    """
     try:
         with open(path) as f:
-            return [json.loads(line) for line in f if line.endswith("\n")]
+            whole = f.read()
     except FileNotFoundError:
         return []
+    return [json.loads(line) for line in whole.split("\n")[:-1]]
 
 
 def crowd():
