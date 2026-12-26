@@ -521,7 +521,7 @@ pub struct Asks {
 
 impl Asks {
     /// The engine says this. After a yes, the connection is one that the front passes on.
-    pub fn is_told(self, answer: Answer) -> Passed {
+    pub fn hears(self, answer: Answer) -> Passed {
         let Self { stream, first, .. } = self;
         let mut passed = Passed { stream, first };
         passed.send(answer.line().as_bytes());
