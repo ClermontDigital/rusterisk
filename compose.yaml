@@ -52,6 +52,9 @@ services:
       - engine:/var/lib/engine
       # What callers leave. The server reads it.
       - voicemail:/voicemail
+      # Where a front for pages brings apps and pages that want to be phones. Nothing here starts
+      # one yet, and without the folder the engine would say with each start that it is missing.
+      - apps:/run/apps
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -157,6 +160,13 @@ networks:
   server:
 
 volumes:
+  # In memory, like the other two that hold nothing but a socket. It is the engine's.
+  apps:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10002,gid=10002
   engine:
   # In memory, so that the server can connect whatever is wrong with the disk. Otherwise a disk that
   # hangs would hold up the engine as well.
