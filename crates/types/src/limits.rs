@@ -98,6 +98,16 @@ pub const GROUP_RINGS: usize = 5;
 /// How long a call waits for the first phone to ring. A push needs a while to wake an app. Not
 /// measured, the phone decides.
 pub const RINGS_WITHIN: Duration = Duration::from_secs(15);
+/// For so long an app that a push can wake rings only where it has signed in since the call began
+/// to ring, because one that sleeps can look as if it were there. Two thirds of the time in which
+/// a phone has to ring.
+pub const AWAKE_ONLY: Duration = Duration::from_secs(RINGS_WITHIN.as_secs() * 2 / 3);
+
+/// The same for a call that rings for `rings`: two thirds of that, and never longer than
+/// `AWAKE_ONLY`.
+pub fn awake_only(rings: Duration) -> Duration {
+    (rings * 2 / 3).min(AWAKE_ONLY)
+}
 /// After this long a phone stops ringing by itself, in case every message to it gets lost. It is a
 /// little longer than the exchange ever lets it ring. Not for calls to the outside: someone there
 /// can take longer to answer.
