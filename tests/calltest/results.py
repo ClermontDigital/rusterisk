@@ -6,10 +6,12 @@ import os
 import re
 import threading
 import time
+import traceback
 from datetime import datetime
 
 WORK = "/work"
 RESULTS = f"{WORK}/results.jsonl"
+OURS = os.path.dirname(__file__)  # where the files of these tests are
 
 # By the name of the run that they belong to. See suite.py.
 CALLS = {
@@ -231,7 +233,15 @@ def say(text):
 
 
 def reason(error):
-    return str(error) if isinstance(error, Failed) else f"{type(error).__name__}: {error}"
+    """What a test says that has failed. An error that no test raises itself also says where it came
+    from, because its words alone seldom do.
+    """
+    if isinstance(error, Failed):
+        return str(error)
+    ours = [s for s in traceback.extract_tb(error.__traceback__) if OURS in s.filename]
+    steps = reversed(ours[-3:])
+    came = ", from ".join(f"{os.path.basename(s.filename)}:{s.lineno} in {s.name}" for s in steps)
+    return f"{type(error).__name__}: {error}\nat {came}"
 
 
 def run(test, function, *args):

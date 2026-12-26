@@ -27,7 +27,7 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
         (Weather::EveryThird, 40 * times, 100),
         (Weather::Storm, 100 * times, enough),
     ] {
-        let (mut good, mut broken) = (0, Vec::new());
+        let (mut good, mut bad, mut broken) = (0, Vec::new(), Vec::new());
         for seed in 0..seeds {
             // A few are enough to see what they have in common.
             if broken.len() == 5 {
@@ -41,7 +41,14 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
             };
             match catch_unwind(AssertUnwindSafe(|| test(setup))) {
                 Ok(true) => good += 1,
-                Ok(false) => {}
+                Ok(false) => {
+                    // Where everything has to work, the first one that did not says what happened.
+                    if percent == 100 && bad.is_empty() {
+                        let story = office::last_story();
+                        eprintln!("\n{weather:?}, seed {seed} did not go well:\n{story}\n");
+                    }
+                    bad.push(seed);
+                }
                 Err(_) => broken.push(seed),
             }
         }
@@ -51,7 +58,7 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
         );
         assert!(
             good * 100 >= seeds * percent,
-            "{weather:?}: only {good} of {seeds} went well"
+            "{weather:?}: only {good} of {seeds} went well, and not {bad:?}"
         );
     }
 }

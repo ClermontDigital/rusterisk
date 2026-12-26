@@ -12,7 +12,7 @@ use std::{
 
 use ::link::{Allow, EngineStatus, Entry, Event, Order, Store};
 use tempfile::TempDir;
-use types::{DatabaseId, DeviceId, Secret, SipDigest};
+use types::{DatabaseId, DeviceId, DeviceKind, KeyHash, Secret, SipDigest};
 
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
@@ -1101,6 +1101,48 @@ fn a_phone_that_is_removed_loses_its_call_at_once() {
     second.is_refused();
     first.call("103");
     third.expect("INVITE ");
+    office.close();
+}
+
+/// The engine cannot send a push itself. So the server hears whose app one has to wake, and when
+/// that is over.
+#[test]
+fn the_server_hears_whose_app_a_push_has_to_wake_and_that_the_call_was_taken() {
+    let mut site = site(1, &["101", "102"]);
+    let extension = site.extensions[1].id;
+    let mut app = site.extensions[1].devices[0].clone();
+    app.id = DeviceId::parse(&id_of("109")).unwrap();
+    app.kind = DeviceKind::App;
+    app.connection_key = Some(KeyHash::of("the key of an app"));
+    app.can_wake = true;
+    site.extensions[1].devices.push(app);
+    ::link::check(&site).unwrap();
+
+    let office = Office::open(Some(site));
+    let (mut server, _) = office.server();
+    let [mut first, mut second] = ["101", "102"].map(|number| {
+        let mut phone = Phone::new(number, office.phones);
+        phone.sign_in();
+        phone
+    });
+    // The answer comes after the exchange has heard that the server is there.
+    ask(&mut server);
+    connect(&mut first, &mut second);
+    let Some(Event::Ring {
+        call,
+        extension: whose,
+    }) = server.hear()
+    else {
+        panic!("nobody is to be woken");
+    };
+    assert_eq!(whose, extension);
+    let answered = true;
+    assert_eq!(server.hear(), Some(Event::RingOver { call, answered }));
+
+    // Without the server nobody can be woken, and the next one hears nothing of the call before.
+    drop(server);
+    let (mut server, _) = office.server();
+    assert_eq!(ask(&mut server).legs, 2);
     office.close();
 }
 
