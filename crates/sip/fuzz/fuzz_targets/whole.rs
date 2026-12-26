@@ -496,7 +496,7 @@ impl World {
                 let mut head = self.goes_on(method, via, contact);
                 if method == "REFER" {
                     head += &self.signature(phone.id, method, "sip:192.168.1.2");
-                    head += &self.goes_to(*input.choose(&["103", "000", "anna"])?, input)?;
+                    head += &self.goes_to(input.choose(&["103", "000", "anna"])?, input)?;
                 }
                 (self.other_end(input)?, head)
             }
