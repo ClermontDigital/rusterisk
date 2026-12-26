@@ -1515,6 +1515,11 @@ impl Office {
         if is_chosen {
             arrivals.clear();
         }
+        let fate = match arrivals.len() {
+            0 => " (lost)",
+            1 => "",
+            _ => " (twice)",
+        };
         // A phone may send from any port. A provider gets empty packets as well, see `keeps_open`.
         if is_signal && packet.bytes != b"\r\n\r\n" {
             let message = Message::read_any(&packet.bytes);
@@ -1530,13 +1535,17 @@ impl Office {
                 }
             }
             let what = message.map_or_else(|e| e, |m| m.summary());
-            let fate = match arrivals.len() {
-                0 => " (lost)",
-                1 => "",
-                _ => " (twice)",
-            };
             self.say(format_args!(
                 "{} > {}  {what}{fate}",
+                place(from),
+                place(to)
+            ));
+        } else if let Some(what) = before_sealed_sound(&packet.bytes) {
+            // Sound itself would fill everything. This is little, and without it nobody sees why
+            // a call has no sound.
+            let bytes = packet.bytes.len();
+            self.say(format_args!(
+                "{} > {}  {what}, {bytes} bytes{fate}",
                 place(from),
                 place(to)
             ));
@@ -1627,6 +1636,15 @@ fn place(address: SocketAddr) -> String {
     match address.port() {
         SIP_PORT => format!(".{last}"),
         port => format!(".{last}:{port}"),
+    }
+}
+
+/// What a packet is about that comes before sealed sound and beside it (RFC 7983), if it is one.
+fn before_sealed_sound(bytes: &[u8]) -> Option<&'static str> {
+    match bytes.first()? {
+        0..=3 => Some("about the way"),
+        20..=63 => Some("about the keys"),
+        _ => None,
     }
 }
 
