@@ -206,8 +206,9 @@ become phones, and each has heard the tone of the sound check before it says tha
 calls the other, who answers, and each hears the other: sound is counted in both ways, and it is
 G.711. They hold the call and go on, and hang up. A call is refused. 000 is not dialled. A third
 page becomes a phone, one of the two gives its call to it without asking first, and those two hear
-each other. A newer page takes the place of an older one, and a page that goes away ends its call.
-Anything that Chrome complains about in its console fails the run.
+each other. A page calls somebody who has no phone, leaves a message, and ends it with the hash key.
+A newer page takes the place of an older one, and a page that goes away ends its call. Anything that
+Chrome complains about in its console fails the run.
 
 The same job has a third page, `real/app.js`, which stands for a mobile app. It does not use this
 script: it uses JsSIP, as an app would. `real/phone.mjs` pairs it as a phone of somebody who also has
@@ -218,8 +219,8 @@ counted in both ways each time.
 
 What that does not show: the microphone is one that Chrome makes up, browser and engine are on one
 machine, and Chrome is told to take a certificate that nobody has signed. A transfer after asking
-first and the keypad are tried only against the made-up engine so far. The page that stands for an
-app is no mobile phone: nothing wakes it, and its network never changes.
+first is tried only against the made-up engine so far, and so is every key but the hash key. The
+page that stands for an app is no mobile phone: nothing wakes it, and its network never changes.
 
 ## What is not there yet
 
