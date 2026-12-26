@@ -33,7 +33,7 @@ const API = "http://localhost:8080";
 const OFFICE = "https://office.test:9443";
 const PASSWORD = "seven green bottles hanging";
 const SECOND = 1_000;
-const PEOPLE = { 101: "Alice", 102: "Ben" };
+const PEOPLE = { 101: "Alice", 102: "Ben", 103: "Cara" };
 
 const here = (name) => new URL(name, import.meta.url);
 const compose = (...options) =>
@@ -136,7 +136,7 @@ async function office() {
     name: "Platform",
     rights: ["people"],
     first_number: "101",
-    last_number: "102",
+    last_number: "103",
     confirm: await confirm(),
   });
   const secret = added.secret;
@@ -533,15 +533,38 @@ async function appSteps(alice, ben, app) {
   });
 }
 
+/** Each of these pages has no call any more, also none that has ended and is still shown. */
+async function idle(...pages) {
+  for (const page of pages) {
+    await until(page, (now) => now.calls.length === 0, "a page has no call any more");
+  }
+}
+
 async function run(browser) {
   let alice = null;
   let ben = null;
+  let cara = null;
 
   await step("two pages become phones", async () => {
     alice = await open(browser, "101");
     ben = await open(browser, "102");
   });
   if (!alice || !ben) return [alice, ben];
+
+  await step("each page has heard the sound check before it became a phone", async () => {
+    for (const [page, who] of [
+      [alice, "101"],
+      [ben, "102"],
+    ]) {
+      const first = await page.evaluate(() => {
+        const [peer] = window.peers;
+        return peer ? { had: peer.hadWay === true, now: peer.connectionState } : null;
+      });
+      // The engine has answered it, and its sound had a way. The page has hung up since.
+      assert.deepEqual(first, { had: true, now: "closed" }, `the sound check of ${who}`);
+      assert.deepEqual((await stateOf(page)).calls, [], `${who} shows it as a call`);
+    }
+  });
 
   await step("one calls the other, who answers, and each hears the other", async () => {
     const dialled = await alice.evaluate(() => window.phone.call("102"));
@@ -600,6 +623,37 @@ async function run(browser) {
     assert.equal((await sound(alice)).sent, before.sent);
   });
 
+  await step("a third page becomes a phone", async () => {
+    cara = await open(browser, "103");
+  });
+
+  if (cara) {
+    await step("a page gives its call to a third, and those two hear each other", async () => {
+      await idle(alice, ben, cara);
+      await alice.evaluate(() => window.phone.call("102"));
+      const rings = await call(ben, "ringing", "the page of 102 rings");
+      await ben.evaluate((id) => window.phone.answer(id), rings.id);
+      const hers = await call(alice, "talking", "101 talks");
+      const his = await call(ben, "talking", "102 talks");
+      await ben.evaluate((id) => window.phone.transfer(id, "103"), his.id);
+      // An ended call is shown for a few seconds only, so this is watched from here on.
+      const given = call(ben, "ended", "102 is out of the call");
+      given.catch(() => {});
+      const third = await call(cara, "ringing", "the page of 103 rings");
+      assert.equal(third.direction, "in");
+      await cara.evaluate((id) => window.phone.answer(id), third.id);
+      await call(cara, "talking", "103 talks");
+      assert.equal((await given).why, "transferred");
+      // For 101 it is the call that it has made, and it goes on.
+      const still = await call(alice, "talking", "101 talks on");
+      assert.equal(still.id, hers.id);
+      await hears(alice, "101, with 103", await sound(alice));
+      await hears(cara, "103, with 101", await sound(cara));
+      await cara.evaluate((id) => window.phone.hangUp(id), third.id);
+      assert.equal((await call(alice, "ended", "the call of 101 is over")).why, "ended");
+    });
+  }
+
   let app = null;
   await step("a mobile app with JsSIP pairs, and signs in with its key", async () => {
     await until(ben, (now) => now.calls.length === 0, "102 has no call any more");
@@ -632,6 +686,7 @@ async function run(browser) {
     await call(ben, "ended", "the call of 102 is over");
   });
 
+  if (cara) await cara.context().close();
   return [alice, ben];
 }
 

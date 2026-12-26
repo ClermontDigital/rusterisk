@@ -9,6 +9,10 @@ window.RTCPeerConnection = class extends Peer {
   constructor(...options) {
     super(...options);
     peers.push(this);
+    // Whether its sound has ever had a way, which nobody can ask once it is closed.
+    this.addEventListener("connectionstatechange", () => {
+      if (this.connectionState === "connected") this.hadWay = true;
+    });
   }
 };
 
