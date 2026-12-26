@@ -580,7 +580,9 @@ async fn a_damaged_extension_still_rings() {
         let [extension] = &described.site.extensions[..] else {
             panic!("{sql}");
         };
-        assert_eq!((extension.seconds, &extension.then), (seconds, &None));
+        // Whoever calls there leaves a message, which is better than a call that ends.
+        let messages = Some(link::Target::Messages(extension.id));
+        assert_eq!((extension.seconds, &extension.then), (seconds, &messages));
         assert_eq!(extension.devices.len(), 1);
         add(&db, "110").await.unwrap();
     }

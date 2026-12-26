@@ -34,6 +34,8 @@ const OFFICE = "https://office.test:9443";
 const PASSWORD = "seven green bottles hanging";
 const SECOND = 1_000;
 const PEOPLE = { 101: "Alice", 102: "Ben", 103: "Cara" };
+/** Has no page and no phone. Whoever calls there leaves a message, as with every new extension. */
+const AWAY = "104";
 
 const here = (name) => new URL(name, import.meta.url);
 const compose = (...options) =>
@@ -136,7 +138,7 @@ async function office() {
     name: "Platform",
     rights: ["people"],
     first_number: "101",
-    last_number: "103",
+    last_number: AWAY,
     confirm: await confirm(),
   });
   const secret = added.secret;
@@ -147,7 +149,13 @@ async function office() {
     const page = `/api/v1/extensions/${number}/browser`;
     const can = await must(200, "PUT", page, undefined, secret);
     assert.equal(can.applied, true, `the page of ${number} reaches the engine`);
+    // Without messages, a call that nobody wants there is over, and the steps below count on that.
+    const mailbox = `/api/v1/extensions/${number}/voicemail`;
+    const none = await must(200, "PATCH", mailbox, { on: false });
+    assert.equal(none.applied, true, `the engine hears that ${number} takes no messages`);
   }
+  const away = await must(201, "POST", "/api/v1/extensions", { number: AWAY, name: "Dan" }, secret);
+  assert.equal(away.applied, true, `${AWAY} reaches the engine`);
   return secret;
 }
 
@@ -653,6 +661,21 @@ async function run(browser) {
       assert.equal((await call(alice, "ended", "the call of 101 is over")).why, "ended");
     });
   }
+
+  await step(
+    "a page leaves a message for somebody without a phone, and its hash key ends that",
+    async () => {
+      await idle(alice);
+      await alice.evaluate((away) => window.phone.call(away), AWAY);
+      const hers = await call(alice, "talking", `the phone system takes a message for ${AWAY}`);
+      // The tone is over by then, and what 101 says is being kept.
+      await pause(2 * SECOND);
+      await call(alice, "talking", "101 still leaves its message");
+      await alice.evaluate((id) => window.phone.keypad(id, "#"), hers.id);
+      // The phone system has heard the key, and has ended the call itself.
+      assert.equal((await call(alice, "ended", "the key ends the message")).why, "ended");
+    },
+  );
 
   let app = null;
   await step("a mobile app with JsSIP pairs, and signs in with its key", async () => {

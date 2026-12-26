@@ -266,7 +266,10 @@ async fn an_extension_hands_its_calls_on() {
         let first = extensions.json()[0].clone();
         assert_eq!((&first["seconds"], &first["next"]), (&json!(12), &next));
         let told = test.extension("101").unwrap();
-        assert_eq!((told.seconds, told.then.is_some()), (12, !next.is_null()));
+        // Without a next one, whoever calls there leaves a message.
+        let messages = Some(link::Target::Messages(told.id));
+        assert_eq!((told.seconds, told.then == messages), (12, next.is_null()));
+        assert!(told.then.is_some());
     }
     for (path, body, status, expected) in [
         (
