@@ -35,6 +35,7 @@ mod sound;
 #[cfg(test)]
 mod test_support;
 mod voicemail;
+mod wakes;
 mod watchdog;
 mod world;
 
@@ -70,6 +71,7 @@ use crate::{
     settings::{Mark, Settings, StartError, mark},
     sockets::Sockets,
     sound::{Bridge, Ports, SoundThread},
+    wakes::Wakes,
     watchdog::{APPS, EXCHANGE, LINK, LOOK_EVERY, LOOKS, NETWORK, Pulse, SOUND, Watchdog},
     world::{Clock, SystemRandom},
 };
@@ -623,6 +625,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
         // The link ends when the exchange has ended, also by a panic.
         let (keep_link, end_link) = oneshot::channel();
 
+        let wakes = Wakes::default();
         let exchange = ExchangeThread {
             rules: self.rules,
             clock: self.clock,
@@ -638,6 +641,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             disk: self.disk.clone(),
             hours: Hours::of(self.link.site.clone()),
             voicemail: voicemail.clone(),
+            wakes: wakes.clone(),
         };
         let sound = SoundThread {
             bridge: self.bridge,
@@ -690,6 +694,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             memory: memory.clone(),
             disk: self.disk.clone(),
             journal: self.journal,
+            wakes,
             voicemail,
             tickets,
         };

@@ -24,6 +24,7 @@ use crate::{
     network,
     queue::{Full, Message, Receiver, Sender},
     voicemail::Voicemail,
+    wakes::Wakes,
     watchdog::{self, Pulse},
     world::Clock,
 };
@@ -119,6 +120,8 @@ pub struct ExchangeThread<R> {
     pub disk: Disk,
     pub hours: Hours,
     pub voicemail: Voicemail,
+    /// What the server has to hear at once, if it is there.
+    pub wakes: Wakes,
 }
 
 impl<R: Rules> ExchangeThread<R> {
@@ -297,7 +300,8 @@ impl<R: Rules> ExchangeThread<R> {
                 None
             }
             Output::Tell(event) => {
-                debug!(event = ?Discreet(event), "for the server");
+                debug!(event = ?Discreet(&event), "for the server");
+                self.wakes.add(event);
                 None
             }
         }
@@ -524,6 +528,7 @@ mod tests {
                 disk: disk::begin(Duration::ZERO).0,
                 hours: Hours::of(None),
                 voicemail: voicemail::begin().0,
+                wakes: Wakes::default(),
             };
             let bench = Self {
                 thread,
@@ -916,6 +921,27 @@ mod tests {
             let mut lines = log.lines().filter(|line| line.contains(said));
             assert!(lines.any(|line| line.contains("d3f9...")), "{said}: {log}");
         }
+    }
+
+    /// The thread that talks to the server takes it from there.
+    #[test]
+    fn what_the_rules_have_for_the_server_waits_for_the_link() {
+        let call = types::CallId::parse("0b7e5f1c-3f5e-4c3f-9a51-6f0a1d2c3b4e").unwrap();
+        let extension = types::ExtensionId::parse(&"7".repeat(32)).unwrap();
+        let told = [
+            link::Event::Ring { call, extension },
+            link::Event::RingOver {
+                call,
+                answered: false,
+            },
+        ];
+        let mut bench = Bench::new(1, None);
+        bench.thread.rules.answers = told.iter().cloned().map(Output::Tell).collect();
+        bench.signal(Lane::Ordinary, 1);
+        let wakes = bench.thread.wakes.clone();
+        bench.run();
+        let waits: Vec<_> = std::iter::from_fn(|| wakes.next()).collect();
+        assert_eq!(waits, told);
     }
 
     #[test]
