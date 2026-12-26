@@ -6,21 +6,21 @@ use types::{OfferId, Rejection, Side, limits};
 use super::*;
 use crate::auth::Wish;
 
-const HOLD: &str = "v=0\r\no=x 1 2 IN IP4 192.168.1.11\r\na=sendonly\r\n";
-const HELD: &str = "v=0\r\no=y 1 2 IN IP4 192.168.1.12\r\na=recvonly\r\n";
+pub const HOLD: &str = "v=0\r\no=x 1 2 IN IP4 192.168.1.11\r\na=sendonly\r\n";
+pub const HELD: &str = "v=0\r\no=y 1 2 IN IP4 192.168.1.12\r\na=recvonly\r\n";
 
 /// A phone in a call, and what it writes into its requests.
-struct Talker {
-    at: &'static str,
-    leg: LegId,
-    from: String,
-    to: String,
-    call: String,
-    contact: String,
+pub struct Talker {
+    pub at: &'static str,
+    pub leg: LegId,
+    pub from: String,
+    pub to: String,
+    pub call: String,
+    pub contact: String,
     /// The number of its last request.
-    n: u32,
+    pub n: u32,
     /// How many rounds it has begun.
-    rounds: u32,
+    pub rounds: u32,
 }
 
 impl Talker {
@@ -29,7 +29,7 @@ impl Talker {
         Self::who_called(caller.leg, &ok)
     }
 
-    fn who_called(leg: LegId, ok: &Got) -> Self {
+    pub fn who_called(leg: LegId, ok: &Got) -> Self {
         let (number, _) = ok.header("CSeq").split_once(' ').unwrap();
         Self {
             at: ANNA_AT,
@@ -43,7 +43,7 @@ impl Talker {
         }
     }
 
-    fn ben(world: &mut World) -> Self {
+    pub fn ben(world: &mut World) -> Self {
         let (leg, ack) = talk_to_ben(world, 1);
         Self {
             at: BEN_AT,
@@ -57,7 +57,7 @@ impl Talker {
         }
     }
 
-    fn says(&self, method: &str, branch: &str, body: &str) -> String {
+    pub fn says(&self, method: &str, branch: &str, body: &str) -> String {
         let Self {
             at,
             from,
@@ -85,7 +85,7 @@ impl Talker {
     }
 
     /// Of a yes. It has a branch of its own.
-    fn ack(&self, body: &str) -> String {
+    pub fn ack(&self, body: &str) -> String {
         self.says("ACK", &format!("ack{}", self.n), body)
     }
 
@@ -93,14 +93,14 @@ impl Talker {
         self.about_round("ACK", "")
     }
 
-    fn bye(&mut self) -> String {
+    pub fn bye(&mut self) -> String {
         self.n += 1;
         self.says("BYE", "bye", "")
     }
 
     /// The exchange hears of a new offer, or of the wish for one.
     #[track_caller]
-    fn offers(&mut self, world: &mut World, body: &str) -> OfferId {
+    pub fn offers(&mut self, world: &mut World, body: &str) -> OfferId {
         self.n += 1;
         world.send(self.at, &self.invite(body));
         world.got_one(self.at, "100");
@@ -132,7 +132,7 @@ impl Talker {
 
     /// A whole round, to show that the call is still as it should be.
     #[track_caller]
-    fn still_talks(&mut self, world: &mut World) {
+    pub fn still_talks(&mut self, world: &mut World) {
         let id = self.offers(world, HOLD);
         accept(world, self.leg, id, HELD);
         assert_eq!(world.got_one(self.at, "200").body(), HELD);
@@ -144,7 +144,7 @@ impl Talker {
 
     /// Hangs up, and nothing is left.
     #[track_caller]
-    fn leaves(mut self, world: &mut World) {
+    pub fn leaves(mut self, world: &mut World) {
         world.send(self.at, &self.bye());
         world.got_one(self.at, "200");
         assert_eq!(world.event(), gone(self.leg, Gone::HungUp));
@@ -188,7 +188,7 @@ fn offer(world: &mut World, leg: LegId, n: u32, body: &str) {
     world.order(SignalOrder::Offer { leg, id, sdp });
 }
 
-fn accept(world: &mut World, leg: LegId, id: OfferId, body: &str) {
+pub fn accept(world: &mut World, leg: LegId, id: OfferId, body: &str) {
     let sdp = sdp(body);
     world.order(SignalOrder::Accept { leg, id, sdp });
 }

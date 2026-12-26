@@ -3,15 +3,14 @@ use types::{
     ContactState, FullNumber, KeyHash, OfficeId, PhoneModel, Refusal, Registration, TrunkId,
 };
 
-use super::*;
-use crate::{
-    message::{Parsed, parse},
-    registrar::Change,
+use super::{
+    connections::{Far, PAGE, with_a_page},
+    *,
 };
 
-const SERVER: &str = "sip:192.168.1.2";
+pub const SERVER: &str = "sip:192.168.1.2";
 
-fn to(id: &str) -> String {
+pub fn to(id: &str) -> String {
     format!("<sip:{id}@192.168.1.2>")
 }
 
@@ -24,7 +23,7 @@ fn register(world: &mut World, phone: &mut Phone, headers: &str) -> Got {
     got.remove(0)
 }
 
-fn unregistered(id: &str) -> SignalEvent {
+pub fn unregistered(id: &str) -> SignalEvent {
     let device = DeviceId::parse(id).unwrap();
     SignalEvent::Unregistered { device }
 }
@@ -821,105 +820,7 @@ fn a_call_without_a_password() {
 
 // Pages in a browser, which have no password.
 
-const PEOPLE: &[(&str, &str)] = &[(ANNA, "anna's"), (BEN, "ben's")];
-const PAGE: &str = "d00000000000000c3";
-const PAGE_AT: Path = Path::App { connection: 9 };
-
-/// Ben has one beside his phone.
-fn with_a_page() -> Arc<Site> {
-    let mut site = Site::clone(&site(PEOPLE));
-    site.extensions[1].devices.push(Device {
-        id: DeviceId::parse(PAGE).unwrap(),
-        kind: DeviceKind::Browser,
-        digest: None,
-        connection_key: None,
-        can_wake: false,
-        office: None,
-    });
-    Arc::new(site)
-}
-
-/// No message gets in through a connection yet, so this goes past the gate, and so does the next.
-fn page_is_here(world: &mut World) -> ContactId {
-    let mut page = Phone::new(PAGE, "", "192.0.2.1:9");
-    let headers = "Contact: <sip:page@192.0.2.1>\r\n";
-    let request = page.request("REGISTER", SERVER, &to(PAGE), headers);
-    let Ok(Parsed::Request(request)) = parse(request.as_bytes(), None) else {
-        panic!("not a request");
-    };
-    let device = DeviceId::parse(PAGE).unwrap();
-    let Sip {
-        registrar, random, ..
-    } = &mut world.sip;
-    let change = registrar.register(world.now, &device, PAGE_AT, &request, &mut **random);
-    let (was_at, anew) = (None, false);
-    assert_eq!(change, Ok(Change::Here { was_at, anew }));
-    registrar.find(&device).unwrap().id
-}
-
-fn page_says(world: &mut World, reply: &str) {
-    let Ok(Parsed::Response(reply)) = parse(reply.as_bytes(), None) else {
-        panic!("not a reply");
-    };
-    world.act(|sip, now, out| sip.response(now.since_start, PAGE_AT, &reply, out));
-}
-
-#[track_caller]
-fn page_got(world: &mut World, what: &str) -> Got {
-    let (at, got) = world.packets.pop_front().expect("a packet");
-    assert_eq!((at, got.what()), (PAGE_AT, what));
-    world.nothing_went_out();
-    got
-}
-
-#[test]
-fn a_page_that_is_removed_loses_its_connection_and_its_call() {
-    let mut world = World::with(with_a_page());
-    let contact = page_is_here(&mut world);
-    let page = DeviceId::parse(PAGE).unwrap();
-    let device = page.clone();
-    world.order(SignalOrder::Call {
-        leg: leg(1),
-        record: record(),
-        to: Destination::Contact { device, contact },
-        shown: Shown {
-            number: Some("101".into()),
-            name: None,
-        },
-        call: None,
-        may_be_help: false,
-        sdp: sdp(OFFER),
-    });
-    let invite = page_got(&mut world, "INVITE");
-    page_says(&mut world, &invite.reply("200 OK", "page", ANSWER));
-    page_got(&mut world, "ACK");
-    assert!(matches!(world.event(), SignalEvent::Answered { .. }));
-    let (bens, _) = talk_to_ben(&mut world, 2);
-
-    let now = Now {
-        since_start: world.now,
-        wall: Timestamp::UNIX_EPOCH,
-    };
-    let mut out = Out::default();
-    world.sip.site(now, site(PEOPLE), &mut out);
-    assert_eq!(out.close, [9]);
-    let lost = gone(leg(1), Gone::Lost);
-    assert_eq!(out.events, [unregistered(PAGE), lost]);
-    let [(at, bye)] = &out.packets[..] else {
-        panic!("{out:?}");
-    };
-    assert_eq!(*at, PAGE_AT);
-    assert!(bye.starts_with(b"BYE "));
-    assert!(world.sip.registrar.find(&page).is_none());
-
-    // Ben's phone has not noticed anything.
-    let ben = DeviceId::parse(BEN).unwrap();
-    assert!(world.sip.registrar.find(&ben).is_some());
-    world.end(bens, Cause::HungUp);
-    world.got_one(BEN_AT, "BYE");
-    world.no_event();
-}
-
+pub const PEOPLE: &[(&str, &str)] = &[(ANNA, "anna's"), (BEN, "ben's")];
 #[test]
 fn a_device_of_another_kind_has_to_sign_in_again() {
     use DeviceKind::{App, Browser, Desk};
@@ -1020,24 +921,13 @@ fn only_a_new_password_or_kind_signs_a_phone_out() {
     }
 }
 
-/// Its connection says by itself when it is over.
-#[test]
-fn a_page_is_not_asked_whether_it_is_there() {
-    let mut world = World::with(with_a_page());
-    world.phones_say_yes = false;
-    page_is_here(&mut world);
-    world.wait(299.0);
-    world.nothing_went_out();
-    world.no_event();
-}
-
 /// Its connection does not survive a restart.
 #[test]
 fn a_page_is_not_kept_for_a_restart() {
     let mut world = World::with(with_a_page());
-    page_is_here(&mut world);
+    Far::page().is_here(&mut world);
     world.act(|sip, now, _| assert_eq!(sip.registrations(now), []));
-    assert_eq!(world.phones(), []);
+    assert_eq!(world.phones().len(), 1);
 
     let was_here = |id: &str, signed_with| Registration {
         device: DeviceId::parse(id).unwrap(),

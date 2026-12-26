@@ -24,12 +24,19 @@ publish = false
 [workspace.dependencies]
 calls = { path = "crates/calls" }
 link = { path = "crates/link" }
+messages = { path = "crates/messages" }
 names = { path = "crates/names" }
+sealed = { path = "crates/sealed" }
 sip = { path = "crates/sip" }
 sound = { path = "crates/sound" }
 steady = { path = "crates/steady" }
 types = { path = "crates/types" }
+webs = { path = "crates/webs" }
 
+aes = "0.9"
+ctr = "0.10"
+# DTLS, with ciphers in Rust, so that nothing in the engine builds C.
+dimpl = { version = "0.10", default-features = false, features = ["rcgen", "rust-crypto"] }
 getrandom = "0.4"
 hmac = "0.13"
 # Without its defaults, which ask the machine for its list of roots. An image of ours has none.
@@ -41,6 +48,7 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 rustix = { version = "1.1", default-features = false, features = ["fs", "net", "process", "std", "time"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha1 = "0.11"
 sha2 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
 subtle = "2.6"

@@ -18,7 +18,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use preface::{Preface, problem::Problems};
+use preface::{
+    Preface,
+    app::{self, Answer, Who},
+    problem::Problems,
+};
 use rustix::{
     net::{AddressFamily, SocketFlags, SocketType, bind, connect, socket_with, sockopt},
     process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, setrlimit},
@@ -195,6 +199,12 @@ impl Site {
         self.folder.path().join("behind.sock")
     }
 
+    /// Where the engine listens for apps and pages that want to be phones. Only the front for
+    /// pages looks there.
+    pub fn apps_socket(&self) -> PathBuf {
+        self.folder.path().join("apps.sock")
+    }
+
     /// A file in the folder in which the front writes about its certificate.
     pub fn problem_file(&self, file: &str) -> PathBuf {
         self.folder.path().join("problem").join(file)
@@ -238,6 +248,7 @@ impl Site {
             .env("RUSTERISK_PHONES_NAME", PHONES_NAME)
             .env("RUSTERISK_TEST_LISTEN", "127.0.0.1:0")
             .env("RUSTERISK_TEST_SOCKET", self.socket())
+            .env("RUSTERISK_TEST_APPS_SOCKET", self.apps_socket())
             .env("RUSTERISK_TEST_TLS", self.folder.path().join("tls"))
             .env("RUSTERISK_TEST_PROBLEM", self.folder.path().join("problem"))
             .stdin(Stdio::null())
@@ -498,11 +509,61 @@ pub struct Passed {
     pub first: Preface,
 }
 
+/// Somebody who wants to be a phone, as the engine gets it: after the line that says who that is,
+/// and before the engine has answered.
+pub struct Asks {
+    stream: UnixStream,
+    /// Where the client is, as the front has seen it.
+    pub first: Preface,
+    /// What the client shows of itself.
+    pub who: Who,
+}
+
+impl Asks {
+    /// The engine says this. After a yes, the connection is one that the front passes on.
+    pub fn hears(self, answer: Answer) -> Passed {
+        let Self { stream, first, .. } = self;
+        let mut passed = Passed { stream, first };
+        passed.send(answer.line().as_bytes());
+        passed
+    }
+}
+
 impl Behind {
     pub fn new(site: &Site) -> Self {
         let listener = UnixListener::bind(site.socket()).unwrap();
         listener.set_nonblocking(true).unwrap();
         Self { listener }
+    }
+
+    /// Stands where the engine listens for apps and pages that want to be phones.
+    pub fn for_apps(site: &Site) -> Self {
+        let listener = UnixListener::bind(site.apps_socket()).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        Self { listener }
+    }
+
+    /// The next one that the front asks about.
+    pub fn next_asks(&self) -> Asks {
+        let stream = self.accept(LONG).expect("the front asks the engine");
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(LONG)).unwrap();
+        stream.set_write_timeout(Some(LONG)).unwrap();
+        // Byte by byte, so that nothing of what the client sends later is taken with the line.
+        let mut line = Vec::new();
+        let visitor = loop {
+            let mut byte = [0];
+            (&stream).read_exact(&mut byte).unwrap();
+            line.push(byte[0]);
+            if let Some(visitor) = app::read(&line).unwrap() {
+                break visitor;
+            }
+        };
+        Asks {
+            stream,
+            first: visitor.preface,
+            who: visitor.who,
+        }
     }
 
     fn accept(&self, within: Duration) -> Option<UnixStream> {

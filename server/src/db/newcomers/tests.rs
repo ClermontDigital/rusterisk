@@ -31,7 +31,7 @@ fn extension(it: &str, minutes_a_day: Option<Option<u32>>) -> Newcomer {
     Newcomer::Extension {
         number: number(it),
         name: called("Kitchen"),
-        desk: desk(),
+        desk: Some(desk()),
         minutes_a_day,
     }
 }
@@ -257,7 +257,10 @@ async fn whoever_is_confirmed_is_in_the_record_and_in_a_mail() {
         zone: TimeZone::UTC,
     };
     let new = extension("103", Some(Some(60)));
-    let Newcomer::Extension { desk, .. } = &new else {
+    let Newcomer::Extension {
+        desk: Some(desk), ..
+    } = &new
+    else {
         unreachable!();
     };
     let of_103 = desk.username.clone();

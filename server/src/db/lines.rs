@@ -20,6 +20,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use super::{
     Action, Caller, Db, DbError,
     changes::{Changed, LineIs, Made, NewPort, What},
+    connections::ConnectionId,
     extension_id_from, found, from_unix_seconds,
     groups::{Use, User, Uses, Why},
     hours::{self, HoursError},
@@ -254,6 +255,8 @@ pub(super) struct Given<'a> {
     pub session: Option<&'a SecretHash>,
     /// That of their account, or nothing.
     pub name: &'a str,
+    /// The connection of another system that makes it, which acts on its own extensions alone.
+    pub connection: Option<ConnectionId>,
     pub now: SystemTime,
     pub engine_says: &'a (dyn Fn() -> EngineSays + Send + Sync),
 }
@@ -466,6 +469,7 @@ impl Db {
             vault: self.vault(),
             session: by.session.as_ref(),
             name: by.who.name(),
+            connection: by.who.connection(),
             now,
             engine_says: &*self.engine_says,
         }

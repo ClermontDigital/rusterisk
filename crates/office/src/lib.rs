@@ -12,14 +12,17 @@
 //! prints everything that has happened.
 
 pub mod line;
+pub mod mailbox;
 pub mod message;
 pub mod network;
 mod office;
+pub mod page;
 pub mod phone;
 mod referee;
 pub mod talk;
 
 pub use line::{Asks, Line, Moods, Names, Nonces, Provider};
+pub use mailbox::{Keeps, Left};
 pub use network::Weather;
-pub use office::{LineId, Office, Open, PhoneId, Setup, Way, Who};
-pub use phone::{End, Habits, Phone, State, TakesCalls};
+pub use office::{LineId, Office, Open, PageIs, PhoneId, Setup, Way, Who};
+pub use phone::{End, GivenAway, Habits, Phone, State, TakesCalls};

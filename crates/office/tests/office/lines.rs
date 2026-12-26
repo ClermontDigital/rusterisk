@@ -14,9 +14,12 @@ use types::{
     DisplayName, FullNumber, OfficeId, Secret, TrunkId, TrunkState, limits::SENTENCE_AFTER,
 };
 
-use crate::common::{
-    SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open_with,
-    pick_up,
+use crate::{
+    common::{
+        SECOND, both_talk, check_sound, close, connect, has_ended, has_left_a_message,
+        in_all_weathers, is, open_with, pick_up, speaks_after_the_tone, takes_messages,
+    },
+    transfers::{give, waits_and_talks},
 };
 
 /// Whoever is at the other end of the first line, and of the second one.
@@ -201,6 +204,8 @@ for_each_kind! {
     a_line_takes_a_call_for_help
     a_phone_without_a_password_reaches_help
     help_calls_back
+    somebody_outside_leaves_a_message
+    somebody_outside_is_passed_on
 }
 
 /// Whether an entry for emergency services says that somebody has answered, and on which line.
@@ -268,6 +273,122 @@ fn somebody_outside_calls(kind: Kind) {
             };
             office.hang_up(who);
             ends(&mut office, 0, OUTSIDE);
+        }
+        close(office);
+        is_good
+    });
+}
+
+fn somebody_outside_leaves_a_message(kind: Kind) {
+    with_a_line(kind, |setup| {
+        let weather = setup.weather;
+        let setup = Setup {
+            change: Box::new(|mut site| {
+                takes_messages(&mut site, "101");
+                site
+            }),
+            ..setup
+        };
+        let mut office = open(setup);
+        office.call_in(0, Some(CALLER), &main_number(0));
+        let is_good = speaks_after_the_tone(&mut office, OUTSIDE);
+        if is_good {
+            office.hang_up(OUTSIDE);
+            let left = has_left_a_message(&mut office, OUTSIDE, weather);
+            // As people dial it here, and as the phones show it.
+            assert_eq!(left.number.as_deref(), Some("0491570157"));
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// By the one who has called them, or by the one they have called.
+fn somebody_outside_is_passed_on(kind: Kind) {
+    with_a_line(kind, |setup| {
+        let (weather, seed) = (setup.weather, setup.seed);
+        let mut office = open(setup);
+        let mut is_good = if seed % 2 == 0 {
+            connect(&mut office, 0, MOBILE, OUTSIDE)
+        } else {
+            office.call_in(0, Some(CALLER), &main_number(0));
+            pick_up(&mut office, OUTSIDE, 0)
+        };
+        if is_good {
+            give(&mut office, 0, 0, |it, now| it.transfer(now, 0, "102"));
+            is_good = waits_and_talks(&mut office, OUTSIDE, 1, weather);
+        }
+        if is_good {
+            let shown = &office.call(1).unwrap().shown;
+            let number = if seed % 2 == 0 { MOBILE } else { "0491570157" };
+            assert!(shown.contains(number), "{shown}");
+            check_sound(&mut office, 1, OUTSIDE, weather);
+            let who = if seed / 2 % 2 == 0 {
+                OUTSIDE
+            } else {
+                Who::Phone(1)
+            };
+            office.hang_up(who);
+            ends(&mut office, 1, OUTSIDE);
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// 101 talks to 102, and gives the call to a number outside.
+#[test]
+fn a_colleague_is_passed_on_to_somebody_outside() {
+    in_all_weathers(|given| {
+        let (weather, seed) = (given.weather, given.seed);
+        let kind = KINDS[seed as usize % 4];
+        let mut office = open(setup(given, vec![provider(0, kind)]));
+        let mut is_good = connect(&mut office, 0, "102", 1);
+        if is_good {
+            let giver = seed as usize / 4 % 2;
+            give(&mut office, giver, 0, |it, now| it.transfer(now, 0, MOBILE));
+            is_good = waits_and_talks(&mut office, 1 - giver, OUTSIDE, weather);
+            if is_good {
+                check_sound(&mut office, 1 - giver, OUTSIDE, weather);
+            }
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// Two people outside have called, and 101 lets them talk to each other. As soon as one of them
+/// hangs up, the other line is free as well.
+#[test]
+fn two_lines_are_joined() {
+    in_all_weathers(|given| {
+        let (weather, seed) = (given.weather, given.seed);
+        let kinds = [KINDS[seed as usize % 4], KINDS[(seed as usize / 4 + 1) % 4]];
+        let fine = Setup {
+            weather: Weather::Fine,
+            ..given
+        };
+        let providers = vec![provider(0, kinds[0]), provider(1, kinds[1])];
+        let mut office = open(setup(fine, providers));
+        for (line, who) in [(0, OUTSIDE), (1, OTHER)] {
+            office.call_in(line, Some(CALLER), &main_number(line));
+            assert!(pick_up(&mut office, who, 0));
+            office.run(SECOND);
+        }
+        office.weather(weather);
+        let (call, other) = if seed % 2 == 0 { (0, 1) } else { (1, 0) };
+        give(&mut office, 0, call, |it, now| it.join(now, call, other));
+        let patience = office.patience();
+        let hear =
+            |office: &Office| office.heard(OUTSIDE, OTHER) > 0 && office.heard(OTHER, OUTSIDE) > 0;
+        office.wait("the two to hear each other", patience, |office| {
+            hear(office) || has_ended(office, OUTSIDE) || has_ended(office, OTHER)
+        });
+        let is_good = hear(&office) && both_talk(&office, OUTSIDE, OTHER);
+        if is_good {
+            check_sound(&mut office, OUTSIDE, OTHER, weather);
+            office.hang_up([OUTSIDE, OTHER][seed as usize / 2 % 2]);
+            ends(&mut office, OUTSIDE, OTHER);
         }
         close(office);
         is_good
@@ -395,7 +516,8 @@ fn wants(office: &mut Office, who: Who, change: Change) {
     office.run(2 * SECOND);
 }
 
-/// The other side hears nothing of it, apart from the silence, and hears everything again after it.
+/// The other side hears music, on whichever side of the line it is, and hears everything again after
+/// it.
 #[test]
 fn both_sides_can_hold_a_call_on_a_line() {
     for kind in KINDS {
@@ -408,19 +530,41 @@ fn both_sides_can_hold_a_call_on_a_line() {
                 Direction::NEITHER,
                 "{kind:?} {who:?}"
             );
-            let heard = office.heard(OUTSIDE, 0);
+            let other = if who == OUTSIDE {
+                Who::Phone(0)
+            } else {
+                OUTSIDE
+            };
+            let heard = |office: &Office| (office.heard(other, who), office.heard_recording(other));
+            let before = heard(&office);
             office.run(10 * SECOND);
-            if who == Who::Phone(0) {
-                let ear = &office.call(OUTSIDE).unwrap().ear;
-                assert_eq!(office.heard(OUTSIDE, 0), heard);
-                assert!(ear.silent > 300, "{} packets of silence", ear.silent);
-            }
+            let after = heard(&office);
+            assert_eq!(after.0, before.0);
+            let music = after.1 - before.1;
+            assert!((498..=502).contains(&music), "{music} packets of music");
             wants(&mut office, who, Change::GoOn);
             check_sound(&mut office, 0, OUTSIDE, Weather::Fine);
             assert_eq!(office.call(who).unwrap().later_offers, [200, 200]);
             close(office);
         }
     }
+}
+
+/// Somebody outside puts us on hold, and a company has music of its own. That is what we hear.
+#[test]
+fn the_music_of_somebody_outside_comes_through() {
+    let mut office = open(setup(Setup::default(), vec![provider(0, KINDS[0])]));
+    assert!(connect(&mut office, 0, MOBILE, OUTSIDE));
+    wants(&mut office, OUTSIDE, Change::Hold);
+    assert_eq!(office.call(OUTSIDE).unwrap().terms.way, Direction::SENDS);
+    let before = office.heard(0, OUTSIDE);
+    office.run(10 * SECOND);
+    let heard = office.heard(0, OUTSIDE) - before;
+    assert!((498..=502).contains(&heard), "{heard} packets");
+    assert_eq!(office.heard_recording(0), 0);
+    wants(&mut office, OUTSIDE, Change::GoOn);
+    check_sound(&mut office, 0, OUTSIDE, Weather::Fine);
+    close(office);
 }
 
 /// How the engine gets on with what providers do. Each of them takes the call in the end.

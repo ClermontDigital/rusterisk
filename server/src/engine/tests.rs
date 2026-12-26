@@ -21,10 +21,14 @@ use crate::{
         ConnectionKey, DeviceId, DeviceName, DisplayName, Host, MailAddress, Platform, SecretHash,
         SipDigest, new_device_id, new_password,
     },
-    voicemail::office::{number, until},
+    voicemail::{
+        VoicemailRules,
+        office::{number, until},
+    },
 };
 
 mod journal;
+mod wishes;
 
 const QUICK: EngineTiming = EngineTiming {
     wait: Duration::from_secs(20),
@@ -34,6 +38,7 @@ const QUICK: EngineTiming = EngineTiming {
     alive_every: Duration::from_millis(20),
     silent_after: Duration::from_millis(500),
     answer_within: Duration::from_millis(500),
+    done_within: Duration::from_secs(20),
     ask_every: Duration::from_millis(20),
     settled_after: Duration::from_secs(60),
     relapse_first: Duration::from_secs(60),
@@ -54,6 +59,7 @@ struct Setup {
     db: Db,
     fake: FakeEngine,
     gate: Gate,
+    messages: Arc<Voicemail>,
     engine: Engine,
     wakes: mpsc::Receiver<WakeEvent>,
     task: JoinHandle<()>,
@@ -71,7 +77,6 @@ fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
         facts: Facts {
             zone: "Australia/Brisbane".into(),
             reach: Reach::default(),
-            has_voicemail: false,
             uses_lines: false,
             most_minutes_a_day: None,
         },
@@ -82,6 +87,7 @@ fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
             zone: TimeZone::UTC,
         }),
         gate: Gate::for_tests(fake.socket().parent().unwrap(), None),
+        messages: Arc::new(Voicemail::new(VoicemailRules::default())),
     }
 }
 
@@ -101,10 +107,11 @@ impl Setup {
         fs::create_dir(dir.path().join("trial")).unwrap();
         let fake = FakeEngine::stopped(dir.path());
         let settings = settings(&fake, start_empty);
-        let gate = settings.gate.clone();
+        let (gate, messages) = (settings.gate.clone(), settings.messages.clone());
         let (engine, wakes, task) = Engine::start(db.clone(), settings, timing);
         Self {
             dir,
+            messages,
             db,
             fake,
             gate,

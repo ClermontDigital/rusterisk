@@ -51,7 +51,8 @@ const PROBLEMS_LOGGED: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoicemailState {
-    /// The engine takes no messages yet.
+    /// The engine takes no messages: it is from before it could, or cannot use its folder. Only the
+    /// engine knows that, and not what is said here about the files.
     Off,
     Ready,
     /// No messages are taken.
@@ -88,11 +89,7 @@ pub struct Voicemail {
 impl Voicemail {
     pub fn new(rules: VoicemailRules) -> Self {
         // Until the first look, nothing is known.
-        let state = if rules.is_available {
-            VoicemailState::Unreadable
-        } else {
-            VoicemailState::Off
-        };
+        let state = VoicemailState::Unreadable;
         Self {
             store: Store::new(rules.dir.clone()),
             rules,
@@ -116,6 +113,12 @@ impl Voicemail {
     /// Call this when the database says that something is wanted. Nobody has to wait for it.
     pub fn look_soon(&self) {
         self.look.notify_one();
+    }
+
+    /// Comes back once somebody has asked for a look.
+    #[cfg(test)]
+    pub async fn is_told(&self) {
+        self.look.notified().await;
     }
 
     pub async fn open(&self, place: &MessagePlace) -> Result<Recording, StoreError> {
@@ -159,15 +162,6 @@ pub enum NotDone {
 pub trait CarryOut: Send + Sync {
     /// Comes back when it is done, and the change is on the disk. The same again does no harm.
     fn carry_out(&self, task: Task) -> BoxFuture<'_, Result<(), NotDone>>;
-}
-
-/// The engine as it is now: it takes no messages, and there is no order about them.
-pub struct NotYet;
-
-impl CarryOut for NotYet {
-    fn carry_out(&self, _: Task) -> BoxFuture<'_, Result<(), NotDone>> {
-        Box::pin(async { Err(NotDone::Impossible) })
-    }
 }
 
 pub struct Keeper {

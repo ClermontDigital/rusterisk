@@ -72,6 +72,7 @@ export function whoElse(number: string, voicemail: Voicemail): string {
 /** What someone loses for good when the number goes to a new person. */
 export function whatGoes({ devices, name }: Extension, voicemail: Voicemail | null): string[] {
   const mobiles = devices.filter(({ kind }) => kind === "mobile").length;
+  const hasPage = devices.some(({ kind }) => kind === "browser");
   const fresh = voicemail === null ? 0 : newMessages(voicemail.messages);
   const unheard = fresh === 0 ? "" : ". Nobody has heard the new ones";
   return [
@@ -86,6 +87,7 @@ export function whatGoes({ devices, name }: Extension, voicemail: Voicemail | nu
       ? "Pairing codes that nobody has used yet"
       : `${mobiles === 1 ? "The mobile phone" : `All ${mobiles} mobile phones`} of ${apart(name)}, ` +
         "and pairing codes that nobody has used yet",
+    ...(hasPage ? [`The page in a browser with which ${apart(name)} calls`] : []),
   ];
 }
 

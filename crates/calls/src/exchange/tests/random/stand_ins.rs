@@ -102,6 +102,8 @@ pub struct Sip {
     known: Lanes<BTreeSet<LegId>>,
     /// These make room for a call for help.
     leaves: BTreeSet<LegId>,
+    /// These want to transfer their call and have heard nothing yet.
+    pub transfers: BTreeSet<LegId>,
     said: u32,
 }
 
@@ -172,6 +174,7 @@ impl Sip {
 
     pub fn end(&mut self, leg: LegId, event: SignalEvent) {
         self.legs.remove(&leg);
+        self.transfers.remove(&leg);
         self.say(event, leg);
     }
 
@@ -217,7 +220,8 @@ impl Sip {
                 self.reply(leg, reply);
             }
             (Does::TakeBack, State::Talks) => self.take_back(leg),
-            (Does::Transfer, State::Talks) => self.transfer(leg),
+            // Nobody has this number.
+            (Does::Transfer, State::Talks) => self.transfer(leg, "555", None),
             _ => {}
         }
     }
@@ -229,10 +233,13 @@ impl Sip {
         }
     }
 
-    fn transfer(&mut self, leg: LegId) {
-        let to = Dialled::parse("103").unwrap();
-        let joining = None;
-        self.say(SignalEvent::Transfer { leg, to, joining }, leg);
+    /// There is one at a time.
+    pub fn transfer(&mut self, leg: LegId, to: &str, joining: Option<LegId>) {
+        let is_up = self.legs[&leg].state == State::Talks;
+        if is_up && self.transfers.insert(leg) {
+            let to = Dialled::parse(to).unwrap();
+            self.say(SignalEvent::Transfer { leg, to, joining }, leg);
+        }
     }
 
     fn take_back(&mut self, leg: LegId) {
@@ -327,6 +334,11 @@ impl Sip {
             // Its own news about the end of this leg may be on the way.
             SignalOrder::End { leg, .. } => {
                 self.legs.remove(&leg);
+                self.transfers.remove(&leg);
+            }
+            SignalOrder::TransferResult { leg, .. } => {
+                let has_asked = self.transfers.remove(&leg);
+                assert!(has_asked || !self.legs.contains_key(&leg), "{leg:?}");
             }
             SignalOrder::Check { lane: which, legs } => {
                 for leg in &legs {
@@ -397,7 +409,7 @@ impl Sip {
                     self.go_on(leg);
                 }
             }
-            // Whatever comes of it, that alone ends no call.
+            // Whatever comes of it, that alone ends no call for help.
             SignalOrder::Ask { leg } => {
                 if self.legs.contains_key(&leg) {
                     self.said += 1;
@@ -410,9 +422,7 @@ impl Sip {
                     self.say(SignalEvent::Asked { leg, phone }, leg);
                 }
             }
-            SignalOrder::Progress { .. }
-            | SignalOrder::TransferResult { .. }
-            | SignalOrder::LetThrough { .. } => {}
+            SignalOrder::Progress { .. } | SignalOrder::LetThrough { .. } => {}
         }
     }
 }
@@ -435,6 +445,8 @@ pub struct SoundLeg {
     is_ready: bool,
     /// Whoever called has our answer, which is said once.
     has_started: bool,
+    /// Whether the phone sends and hears, as the exchange was told last.
+    way: Option<(bool, bool)>,
 }
 
 #[derive(Debug)]
@@ -506,6 +518,28 @@ impl SoundLeg {
         }
     }
 
+    /// What the phone does with its sound by its last words that count. Now and then one holds the
+    /// call, in one of the two ways.
+    fn says_way(&self) -> Option<(bool, bool)> {
+        let theirs = self.agreed_last()?.theirs.as_ref()?;
+        let n = theirs
+            .as_str()
+            .rsplit(' ')
+            .next()
+            .and_then(|n| n.parse().ok());
+        Some(match n.unwrap_or(0) % 5_u32 {
+            1 => (true, false),
+            2 => (false, false),
+            _ => (true, true),
+        })
+    }
+
+    /// A line that speaks while it does not listen has its own music.
+    fn holds(&self) -> bool {
+        self.way
+            .is_some_and(|(sends, hears)| !(hears || self.is_line && sends))
+    }
+
     /// What the phone has said last, agreed or not.
     fn can(&self) -> Option<String> {
         let mut rounds = self.round.iter().chain(&self.before);
@@ -547,10 +581,28 @@ impl SoundLeg {
 pub struct Sound {
     pub legs: BTreeMap<LegId, SoundLeg>,
     pub says: Lanes<SoundEvent>,
-    said: u32,
+    pub said: u32,
+    /// It tells the exchange who holds a call.
+    pub tells_who_holds: bool,
 }
 
 impl Sound {
+    /// Of two who talk, one hears music if the other one holds the call, and only then.
+    pub fn check_music(&self, call: &Call) {
+        if !call.is_joined() {
+            return;
+        }
+        let is_ordinary = call.lane() == Lane::Ordinary;
+        let legs: Vec<_> = call.parties().map(|it| &self.legs[&it.leg.id]).collect();
+        let [one, other] = legs[..] else {
+            panic!("{legs:?}");
+        };
+        for (one, other) in [(one, other), (other, one)] {
+            let hears_music = is_ordinary && other.holds() && !one.holds();
+            assert_eq!(one.plays, hears_music, "{one:?} {other:?}");
+        }
+    }
+
     pub fn fails(&mut self, leg: LegId) {
         let it = self.legs.get_mut(&leg).unwrap();
         if !it.has_failed {
@@ -568,6 +620,15 @@ impl Sound {
     pub fn does(&mut self, order: SoundOrder) -> bool {
         let leg = order.leg();
         let is_good = self.carry_out(order);
+        if let Some(leg) = leg.filter(|_| self.tells_who_holds)
+            && let Some(it) = self.legs.get_mut(&leg)
+            && !it.has_failed
+            && let Some(way) = it.says_way()
+            && it.way.replace(way).unwrap_or((true, true)) != way
+        {
+            let (sends, hears) = way;
+            self.says[lane(leg)].push_back(SoundEvent::Direction { leg, sends, hears });
+        }
         if let Some(leg) = leg
             && let Some(it) = self.legs.get_mut(&leg)
             && it.plays
@@ -624,7 +685,7 @@ impl Sound {
                 self.legs.get_mut(&leg).unwrap().withdraw(id);
                 return true;
             }
-            SoundOrder::Play { leg, .. } => {
+            SoundOrder::Play { leg, .. } | SoundOrder::TakeMessage { leg } => {
                 let it = self.legs.get_mut(&leg).unwrap();
                 it.plays = true;
                 it.is_ready = false;
@@ -680,8 +741,8 @@ impl Sound {
     }
 
     /// A line can say something before it answers, and something else when it does. What is of no
-    /// use changes nothing: our first offer stays open, and what was agreed still counts. An offer
-    /// that the line has asked for gets one answer, so a useless one ends that round.
+    /// use changes nothing: our first offer stays open, and what was agreed still counts. If it was
+    /// they who began, nothing more comes, and that is the end of it.
     fn takes_from_line(&mut self, leg: LegId, id: OfferId, sdp: Sdp) -> bool {
         let it = self.legs.get_mut(&leg).unwrap();
         let has_agreed = it.has_agreed();

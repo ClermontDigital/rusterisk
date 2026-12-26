@@ -44,7 +44,7 @@ it, and what Docker starts from it.
 
 The folders with data are no volumes of Docker. They lie below `/var/lib/rusterisk`, and systemd
 makes them from `machine/rusterisk.conf`. Docker makes none of them, so a folder that is missing
-stops its service. At the next start of the machine systemd makes an empty one. A server whose
+stops its service. The one exception is `voicemail`, because calls go on without it. At the next start of the machine systemd makes an empty one. A server whose
 data is lost then says `other_database`, and changes no phone.
 
 Only `compose.yaml` and `.env` count. `.env` names the compose file, so Compose reads no second

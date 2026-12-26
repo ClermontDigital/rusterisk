@@ -1,24 +1,55 @@
+aead
+aes
+aes-gcm
+arrayvec
+autocfg
+base16ct
+base64ct
 bitflags
 block-buffer
 bytes
 calls []
+ccm
 cfg-if
+chacha20
+chacha20poly1305
+cipher
 cmov
 const-oid
+cpubits
 cpufeatures
+crypto-bigint
 crypto-common
+ctr
 ctutils
+curve25519-dalek
+curve25519-dalek-derive
+der
+der_derive
+deranged
 digest
+dimpl
+ecdsa
+elliptic-curve
 engine []
 errno
+ff
+fiat-crypto
+flagset
 getrandom
+ghash
+group
+hkdf
 hmac
 hybrid-array
+inout
 itoa
 jiff
 jiff-core
 jiff-static
 jiff-tzdb
+keccak
+kem
 lazy_static
 libc
 link []
@@ -26,31 +57,65 @@ linux-raw-sys
 log
 md-5
 memchr
+messages []
 mio
+ml-kem
+module-lattice
 names []
+nom
+num-conv
+num-traits
+once_cell
+p256
+p384
+pem-rfc7468
 pin-project-lite
+pkcs8
+poly1305
+polyval
 portable-atomic
 portable-atomic-util
+powerfmt
+preface []
+primefield
+primeorder
 proc-macro2
 quote
 r-efi
+rand
+rand_core
+rcgen
+rfc6979
+rustc_version
 rustix
+rustls-pki-types
+sealed []
+sec1
+semver
 serde
 serde_core
 serde_derive
 serde_json
+sha1
 sha2
+sha3
+shake
 sharded-slab
 signal-hook-registry
+signature
 sip []
 socket2
 sound []
+spki
+sponge-cursor
 steady []
 subtle
 syn
 thiserror
 thiserror-impl
 thread_local
+time
+time-core
 tinyvec
 tokio
 tokio-macros
@@ -62,7 +127,14 @@ typenum
 types []
 unicode-ident
 unicode-normalization
+universal-hash
 wasi
+webs []
 windows-link
 windows-sys
+wnaf
+x25519-dalek
+x509-cert
+yasna
+zeroize
 zmij

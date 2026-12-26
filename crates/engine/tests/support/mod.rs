@@ -32,6 +32,7 @@ pub struct Site {
     phone_port: u16,
     pub sound_ports: String,
     line_ports: String,
+    pub app_sound_port: u16,
     never_dials: bool,
 }
 
@@ -114,12 +115,13 @@ impl Site {
         fs::create_dir(folder.path().join("data")).unwrap();
         // This does not try whether they are free: a program that starts at that moment would get a
         // copy of the open port, and keep it for longer than this.
-        let first = claims::claim(8);
+        let first = claims::claim(9);
         Self {
             folder,
             phone_port: first + 4,
             sound_ports: format!("{first}-{}", first + 3),
             line_ports: format!("{}-{}", first + 6, first + 7),
+            app_sound_port: first + 8,
             never_dials,
         }
     }
@@ -136,6 +138,11 @@ impl Site {
     /// Where the server would connect.
     pub fn socket(&self) -> PathBuf {
         self.folder.path().join("engine.sock")
+    }
+
+    /// Where the front would bring apps and pages.
+    pub fn apps_socket(&self) -> PathBuf {
+        self.folder.path().join("ws.sock")
     }
 
     /// What the engine keeps. `has_kept` puts a site there. Nobody checks what a test writes there
@@ -188,7 +195,12 @@ impl Site {
             .env("RUSTERISK_TEST_PHONE_PORT", self.phone_port.to_string())
             .env("RUSTERISK_TEST_SOUND_PORTS", &self.sound_ports)
             .env("RUSTERISK_TEST_LINE_PORTS", &self.line_ports)
+            .env(
+                "RUSTERISK_TEST_APP_SOUND_PORT",
+                self.app_sound_port.to_string(),
+            )
             .env("RUSTERISK_TEST_SOCKET", self.socket())
+            .env("RUSTERISK_TEST_APPS_SOCKET", self.apps_socket())
             .env("RUSTERISK_TEST_DATA", self.data())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

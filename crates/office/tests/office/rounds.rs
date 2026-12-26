@@ -1,8 +1,8 @@
 //! What phones want during a call: to hold it, to go on, another place, another codec or longer
-//! packets for their sound. The office answers for itself, because all sound goes through it. So a phone that holds
-//! the call says so to the office only, and the other phone hears nothing of it. That one is asked
-//! only if its packets need another length, because nobody cuts them or puts them together on the
-//! way. The two kinds of G.711 are exchanged, so a phone changes from one to the other alone.
+//! packets for their sound. The office answers for itself, because all sound goes through it. So a
+//! phone that holds the call says so to the office only, and the other one hears music. That one is
+//! asked only if its packets need another length, because nobody cuts them or puts them together on
+//! the way. The two kinds of G.711 are exchanged, so a phone changes from one to the other alone.
 
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ const BOTH: Direction = Direction::BOTH;
 const SENDS: Direction = Direction::SENDS;
 const NEITHER: Direction = Direction::NEITHER;
 
-/// Who wants what, what the two phones do after that, and who hears the other one.
+/// Who wants what, what the two phones do after that, and who hears something.
 type Step = (PhoneId, Change, [Direction; 2], [bool; 2]);
 
 /// 101 talks with 102. `None` if a storm was in the way.
@@ -83,10 +83,20 @@ fn codecs(office: &Office) -> [u8; 2] {
     [0, 1].map(|phone| office.call(phone).unwrap().voice.as_ref().unwrap().codec)
 }
 
-/// Checks which of the two hears the other one: everything that the network has not lost, or
-/// nothing. `false` if a storm has ended the call meanwhile.
+/// How much each of them has heard of the other one, and of the music.
+fn heard(office: &Office) -> [[u32; 2]; 2] {
+    [0, 1].map(|phone| {
+        [
+            office.heard(phone, 1 - phone),
+            office.heard_recording(phone),
+        ]
+    })
+}
+
+/// Checks which of the two hears something: everything that the network has not lost, or nothing. If
+/// the other one holds the call that is music, and nothing else. `false` if a storm has ended the
+/// call meanwhile.
 fn hears(office: &mut Office, weather: Weather, expected: [bool; 2]) -> bool {
-    let heard = |office: &Office| [office.heard(0, 1), office.heard(1, 0)];
     let before = heard(office);
     office.run(2 * SECOND);
     let after = heard(office);
@@ -99,10 +109,22 @@ fn hears(office: &mut Office, weather: Weather, expected: [bool; 2]) -> bool {
     // A storm lets about 51 of 100 packets through, and fewer than 12 once in 10^13 times. With
     // packets of 40 ms it is once in 10^9 times.
     let least = if weather == Weather::Storm { 12 } else { 25 };
-    let hears = [0, 1].map(|phone| match after[phone] - before[phone] {
-        0 => false,
-        count if count >= least => true,
-        few => panic!("phone {phone} has heard {few} packets"),
+    let ways = ways(office);
+    let hears = [0, 1].map(|phone| {
+        let [voice, music] = [0, 1].map(|what| after[phone][what] - before[phone][what]);
+        let (right, wrong) = match ways[1 - phone].hears {
+            true => (voice, music),
+            false => (music, voice),
+        };
+        assert_eq!(
+            wrong, 0,
+            "phone {phone} has heard {voice} and {music} of music"
+        );
+        match right {
+            0 => false,
+            count if count >= least => true,
+            few => panic!("phone {phone} has heard {few} packets"),
+        }
     });
     assert_eq!(hears, expected);
     true
@@ -151,7 +173,7 @@ fn hold_and_resume() {
         (0, Change::Hold, [SENDS, SENDS], [false, false]),
         (1, Change::GoOn, [SENDS, BOTH], [false, true]),
         (1, Change::Pause, [SENDS, NEITHER], [false, false]),
-        (0, Change::GoOn, [BOTH, NEITHER], [false, false]),
+        (0, Change::GoOn, [BOTH, NEITHER], [true, false]),
         (1, Change::GoOn, [BOTH, BOTH], [true, true]),
     ]);
 }
@@ -252,9 +274,9 @@ fn both_want_something_at_once() {
     });
 }
 
-/// In the moment in which one phone holds the call, the other one wants longer packets of its music.
-/// If the two offers meet on the way, the first phone hears of that only after the next try, two
-/// seconds later at the latest. Until then the music goes on as before.
+/// In the moment in which one phone holds the call, the other one wants longer packets. If the two
+/// offers meet on the way, the first phone hears of that only after the next try, two seconds later
+/// at the latest. Until then the other one goes on hearing it, and then it hears music.
 #[test]
 fn one_holds_and_the_other_wants_longer_packets() {
     let mut crossed = 0;
@@ -279,13 +301,14 @@ fn one_holds_and_the_other_wants_longer_packets() {
             office.run(Duration::from_micros(250 * step.abs_diff(16)));
             wants(&mut office, both[1].0, both[1].1);
 
-            let (mut heard, mut last) = (office.heard(other, who), office.now());
+            let (mut before, mut last) = (heard(&office)[other], office.now());
             let mut pause = Duration::ZERO;
             for _ in 0..800 {
                 office.run(Duration::from_millis(10));
-                if office.heard(other, who) > heard {
+                let now = heard(&office)[other];
+                if now != before {
                     pause = pause.max(office.now() - last);
-                    (heard, last) = (office.heard(other, who), office.now());
+                    (before, last) = (now, office.now());
                 }
             }
             let what = format!("phone {who} holds, step {step}");
@@ -294,7 +317,8 @@ fn one_holds_and_the_other_wants_longer_packets() {
             let codes = &office.call(who).unwrap().later_offers;
             crossed += u32::from(codes.contains(&491));
             assert_eq!([0, 1].map(|phone| replies(&office, phone)), [[200], [200]]);
-            assert_eq!(lengths(&office)[other], 40, "{what}");
+            let music = office.call(other).unwrap().ear.recording.as_ref();
+            assert_eq!(music.unwrap().length, 40, "{what}");
             assert!(hears(&mut office, Weather::Fine, [who != 0, who != 1]));
             close(office);
         }
@@ -376,7 +400,7 @@ fn the_other_phone_refuses_and_the_change_is_made_all_the_same() {
             (who, Change::Move, [BOTH, BOTH], [true, true]),
             (who, Change::Hold, ways(SENDS), hears),
             (who, Change::GoOn, [BOTH, BOTH], [true, true]),
-            (who, Change::Pause, ways(NEITHER), [false, false]),
+            (who, Change::Pause, ways(NEITHER), hears),
             (who, Change::GoOn, [BOTH, BOTH], [true, true]),
         ]
     };

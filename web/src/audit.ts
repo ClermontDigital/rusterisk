@@ -93,6 +93,8 @@ function who({ who }: AuditEntry): string {
       return "Someone with a pairing code";
     case "mail-link":
       return "Someone with a link from an email";
+    case "connection":
+      return `The other system ${who.name ?? ""}`.trim();
     case "command":
       return "Someone at the server";
     case "system":
@@ -114,6 +116,9 @@ export function describe(entry: AuditEntry): Line {
 
 /** Where it means something that there is nothing. */
 const NOTHING: Record<string, string> = {
+  connection: "none",
+  number_range: "none",
+  comes_from: "anywhere",
   shows: "the main number of the line",
   office_of_phones: "nobody knew",
   own_minutes_a_day: "as many as everybody",
@@ -184,8 +189,8 @@ function change(entry: AuditEntry): string {
       return `${by} reset the account ${account}`;
     case "restored":
       return (
-        `${by} ended the wait after a restore. Every session, app, code, link and password from ` +
-        "before is gone. Desk phones that were kept still work"
+        `${by} ended the wait after a restore. Every session, app, page in a browser, code, ` +
+        "link and password from before is gone. Desk phones that were kept still work"
       );
     case "delete_account":
       return own ? `${account} removed their own account` : `${by} removed the account ${account}`;
@@ -211,6 +216,22 @@ function change(entry: AuditEntry): string {
       return `${by} confirmed the email address for the voicemail of ${extension}`;
     case "change_unanswered":
       return `${by} changed what happens when nobody answers ${extension}`;
+    case "allow_browser":
+      return `${by} let ${extension} call with a page in a browser, as ${device}`;
+    case "end_browser":
+      return `${by} ended the calls in a browser of ${extension}, which were ${device}`;
+    case "add_origin":
+      return `${by} added an address of pages that can be phones`;
+    case "remove_origin":
+      return `${by} removed an address of pages that can be phones`;
+    case "add_connection":
+      return `${by} added a connection for another system`;
+    case "new_connection_secret":
+      return `${by} made a new secret for the connection of another system`;
+    case "remove_connection":
+      return `${by} took back the connection of another system`;
+    case "hand_over":
+      return `${by} said which other system ${extension} belongs to`;
     case "change_outside":
       return `${by} changed how ${extension} calls the outside`;
     case "add_group":
@@ -297,6 +318,8 @@ function refusal(entry: AuditEntry): string {
       return "Someone tried a link to voicemail that does not work, or not any more";
     case "device_sign_in":
       return "A mobile phone tried to sign in but is not known, or was removed";
+    case "connection_sign_in":
+      return "Another system tried a secret that does not work, or not from there";
     default:
       return `Something was refused: ${entry.action.replaceAll("_", " ")}`;
   }

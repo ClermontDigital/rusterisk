@@ -28,6 +28,8 @@ pub struct Record {
     /// Those have a journal of their own, and what is in there was written at the beginning.
     pub is_for_help: bool,
     began: Duration,
+    /// Since when nobody is called any more, because the engine itself has taken the call.
+    rang_until: Option<Duration>,
     answered: Option<Duration>,
 }
 
@@ -38,6 +40,7 @@ impl Record {
             id,
             is_for_help: false,
             began,
+            rang_until: None,
             answered: None,
         }
     }
@@ -65,22 +68,35 @@ impl Record {
         }
     }
 
-    pub fn answered(&mut self, now: Duration, by: Party) -> Entry {
-        self.answered = Some(now);
+    /// `instead_of`: who has transferred the call. The time of the first answer stays.
+    pub fn answered(&mut self, now: Duration, by: Party, instead_of: Option<Party>) -> Entry {
+        self.answered.get_or_insert(now);
         Entry::Answered {
             record: self.id,
             by,
-            // Nothing can be transferred yet.
-            instead_of: None,
+            instead_of,
         }
     }
 
+    /// The two calls of whoever has transferred are one now, and this one goes on.
+    pub fn joined(&self, other: &Self) -> Entry {
+        Entry::Joined {
+            record: other.id,
+            into: self.id,
+        }
+    }
+
+    pub fn stops_ringing(&mut self, now: Duration) {
+        self.rang_until = Some(now);
+    }
+
+    /// Whoever speaks to nobody has not talked.
     pub fn ended(&self, now: Duration, why: Cause) -> Option<Entry> {
-        let rang_until = self.answered.unwrap_or(now);
+        let rang_until = self.answered.or(self.rang_until).unwrap_or(now);
         (!self.is_for_help).then(|| Entry::Ended {
             record: self.id,
             rang: seconds(self.began, rang_until),
-            talked: seconds(rang_until, now),
+            talked: self.answered.map_or(0, |since| seconds(since, now)),
             why,
         })
     }

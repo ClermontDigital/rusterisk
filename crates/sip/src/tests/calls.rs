@@ -3,6 +3,7 @@ use types::{FullNumber, OfferId, Refusal, Rejection, Side, ToSend, TrunkId};
 use super::{lines::urgent, *};
 use crate::{
     asking::Outside,
+    dialog::Us,
     leg::{Context, Leg, NewCall, Party},
     lines::Reach,
     message::{Parsed, parse},
@@ -585,7 +586,7 @@ fn who_is_called_again_after_a_100() {
         let mut out = Out::default();
         let mut context = Context {
             now: Duration::ZERO,
-            us: OFFICE.parse().unwrap(),
+            us: Us::At(OFFICE.parse().unwrap()),
             random: &mut Repeatable::new(1),
             out: &mut out,
         };
@@ -1233,7 +1234,7 @@ fn a_request_that_we_do_not_know() {
     let refused = world.got_one(ANNA_AT, "405");
     assert_eq!(
         refused.header("Allow"),
-        "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER"
+        "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER, REFER"
     );
     world.no_event();
     world.send(ANNA_AT, &caller.within("BYE", &ok, ""));
@@ -1444,13 +1445,14 @@ fn a_leg_is_called_once() {
 }
 
 #[test]
-fn an_order_from_a_later_stage_ends_the_leg() {
+fn a_result_that_no_phone_waits_for_changes_nothing() {
     let mut world = World::new();
     let (leg, _) = talk_to_ben(&mut world, 1);
-    let result = Ok(());
-    world.order(SignalOrder::TransferResult { leg, result });
-    assert_eq!(world.event(), gone(leg, Gone::Broken));
-    world.got_one(BEN_AT, "BYE");
+    for result in [Ok(()), Err(Cause::NotAllowed)] {
+        world.order(SignalOrder::TransferResult { leg, result });
+    }
+    world.nothing_went_out();
+    world.no_event();
 }
 
 // Limits.
@@ -1697,7 +1699,7 @@ fn ends_a_call(world: &mut World, id: LegId, peer: types::Caller) {
     let mut out = Out::default();
     let mut context = Context {
         now: world.now,
-        us: OFFICE.parse().unwrap(),
+        us: Us::At(OFFICE.parse().unwrap()),
         random: &mut Repeatable::new(1),
         out: &mut out,
     };
