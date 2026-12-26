@@ -141,6 +141,10 @@ impl Exchange {
         };
         let address = address.ok_or(Cause::NotAllowed)?;
         let plan = plan(&self.site, ordinary, address, None)?;
+        // Whoever was handed over to a sound check would hear a tone, and then the call would end.
+        if plan.first == Step::Check {
+            return Err(Cause::NotAllowed);
+        }
         Ok(How::To(plan.first, plan.called))
     }
 

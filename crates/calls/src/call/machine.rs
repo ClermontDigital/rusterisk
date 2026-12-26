@@ -3,11 +3,15 @@
 //! Whoever keeps the messages is asked first, and only then the call is answered. Without a yes in
 //! time the call ends as if there was nobody to ask. So a slow disk costs the caller a moment, and
 //! nothing else.
+//!
+//! The same end answers a phone that checks its sound. That one hears a tone for a few seconds and
+//! nothing else, and nobody is asked and nothing is kept.
 
 use std::{mem, time::Duration};
 
 use types::{
-    Cause, ExtensionId, Lane, LegId, MessageOrder, Presence, Sdp, SignalOrder, SoundOrder, limits,
+    Cause, Clip, ExtensionId, Lane, LegId, MessageOrder, Presence, Sdp, SignalOrder, SoundOrder,
+    limits,
 };
 
 use super::{Call, Outcome, Reply};
@@ -21,8 +25,8 @@ const END_KEY: u8 = b'#';
 
 #[derive(Debug)]
 pub struct Machine {
-    /// Whose messages these are.
-    pub extension: ExtensionId,
+    /// Whose messages these are. `None`: it takes none, and only plays the tone of a sound check.
+    pub extension: Option<ExtensionId>,
     stage: Stage,
     /// Then this stage is over.
     pub until: Duration,
@@ -79,11 +83,41 @@ impl Call {
         });
         let until = office.now.saturating_add(limits::MESSAGES_REPLY_WITHIN);
         self.machine = Some(Machine {
-            extension,
+            extension: Some(extension),
             stage: Stage::Asks,
             until,
         });
         true
+    }
+
+    /// Whoever calls wants to hear whether sound gets through. Nobody rings and nobody is asked: it
+    /// is answered at once.
+    pub(super) fn checks_sound(&mut self, office: &mut Office) -> Outcome {
+        // That lane is for calls for help, and this is none. Whoever is there has no other place
+        // left, and has one again when another call of theirs is over.
+        if self.lane() == Lane::Emergency {
+            return Err(Cause::Offline);
+        }
+        self.machine = Some(Machine {
+            extension: None,
+            stage: Stage::Asks,
+            until: office.now.saturating_add(ROUND_TIME),
+        });
+        self.answers(office)
+    }
+
+    fn takes_message(&self) -> bool {
+        let machine = self.machine.as_ref();
+        machine.is_some_and(|machine| machine.extension.is_some())
+    }
+
+    /// How long what is played after the answer goes on. No greeting is as long as a round, and
+    /// whoever checks the sound hears the tone for as long as a page waits for it.
+    fn plays_for(&self) -> Duration {
+        match self.takes_message() {
+            true => ROUND_TIME,
+            false => limits::SOUND_CHECK_WITHIN,
+        }
     }
 
     fn is_at(&mut self, stage: Stage, time: Duration, office: &Office) {
@@ -164,16 +198,24 @@ impl Call {
     pub(super) fn greets(&mut self, office: &mut Office) {
         if self.stage() == Some(Stage::Reaches) {
             let leg = self.caller.leg.id;
-            office.sound(SoundOrder::TakeMessage { leg });
+            office.sound(match self.takes_message() {
+                true => SoundOrder::TakeMessage { leg },
+                // Until its time is over. A page hangs up as soon as it has sound, and somebody at
+                // a desk phone when they have heard enough.
+                false => SoundOrder::Play {
+                    leg,
+                    clips: vec![Clip::Check],
+                    repeat: true,
+                },
+            });
             self.caller.has_heard_enough();
-            // No greeting is as long as that.
-            self.is_at(Stage::Greets, ROUND_TIME, office);
+            self.is_at(Stage::Greets, self.plays_for(), office);
         }
     }
 
     /// The tone is over.
     pub fn played(&mut self, office: &mut Office) -> Outcome {
-        if self.stage() == Some(Stage::Greets) {
+        if self.stage() == Some(Stage::Greets) && self.takes_message() {
             self.is_at(Stage::Listens, limits::LONGEST_MESSAGE, office);
         }
         Ok(())
@@ -225,7 +267,11 @@ impl Call {
             }
             // Sound has never said whether it can do this.
             Stage::Waits | Stage::Answers => Err(Cause::Broken),
-            Stage::Reaches | Stage::Greets | Stage::Listens => Err(self.unanswered),
+            Stage::Reaches | Stage::Greets | Stage::Listens if self.takes_message() => {
+                Err(self.unanswered)
+            }
+            // The time of a sound check is over, and that is how it ends.
+            Stage::Reaches | Stage::Greets | Stage::Listens => Err(Cause::HungUp),
         })
     }
 }
