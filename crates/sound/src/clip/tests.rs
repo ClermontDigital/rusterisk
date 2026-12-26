@@ -1,4 +1,4 @@
-use types::limits::SENTENCE_HEARD_AFTER;
+use types::limits::{SENTENCE_HEARD_AFTER, SOUND_CHECK_LENGTH};
 
 use super::*;
 
@@ -61,6 +61,20 @@ fn a_ringing_tone_has_its_rhythm() {
     tones.truncate(2);
     tones.sort();
     assert_eq!(tones, [400, 450]);
+}
+
+#[test]
+fn the_tone_of_the_sound_check_is_no_other_one() {
+    let (sound, pause) = recording(Clip::Check).unwrap();
+    assert_eq!((sound.len(), pause), (bytes(SOUND_CHECK_LENGTH), 0));
+    for second in sound.chunks(SECOND) {
+        assert!(turns(second).abs_diff(2 * 440) <= 2);
+    }
+    // Nothing else that a phone can hear from us begins like it.
+    for other in [Clip::NoEmergency, Clip::Ringing, Clip::Tone, Clip::Hold] {
+        let (other, _) = recording(other).unwrap();
+        assert_ne!(other.get(..800), sound.get(..800));
+    }
 }
 
 /// How much of a tone is in this sound, by its signs alone.

@@ -430,6 +430,16 @@ pub const APP_ADDRESSES_PER_LEG: usize = 20;
 /// go on to somebody who has the address by then (RFC 7675).
 pub const APP_ADDRESS_GOOD_FOR: Duration = Duration::from_secs(30);
 
+// The sound check.
+
+/// The tone that a phone hears when it has dialled the sound check is as long as this, and begins
+/// again and again.
+pub const SOUND_CHECK_LENGTH: Duration = Duration::from_secs(2);
+/// So long the tone goes on once the phone has our answer. A page that has no sound by then says
+/// that its network lets none through. It is as long as a page waits for the sound of any call: a
+/// network that loses a third of all packets can take seconds to agree on the keys.
+pub const SOUND_CHECK_WITHIN: Duration = Duration::from_secs(10);
+
 // Voicemail.
 
 pub const LONGEST_MESSAGE: Duration = Duration::from_secs(3 * 60);
@@ -716,6 +726,7 @@ mod tests {
             &[
                 "AWAY_FROM_TIME",
                 "CATCH_UP",
+                "CHECK_TONE",
                 "CHORDS",
                 "CLOCK",
                 "COMPLAIN_EVERY",
