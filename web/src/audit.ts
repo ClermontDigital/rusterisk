@@ -1,6 +1,8 @@
 // The audit record in plain words.
 
 import type { AuditEntry, EmergencyCall } from "./api.ts";
+import { FIELDS, recorded } from "./lines.ts";
+import { shownNumber } from "./our-numbers.ts";
 import { dateAndTime, day, startOfDay } from "./time.ts";
 
 export type Kind = "change" | "refused" | "emergency";
@@ -102,12 +104,40 @@ function who({ who }: AuditEntry): string {
 
 /** Every entry can be read on its own, so nothing here depends on the one before it. */
 export function describe(entry: AuditEntry): Line {
-  const notes = entry.clock_wrong ? [withoutTime(entry)] : [];
+  const notes = [...(entry.clock_wrong ? [withoutTime(entry)] : []), ...whatChanged(entry)];
   if (entry.refused) return { kind: "refused", text: refusal(entry), notes };
   if (entry.action.startsWith("emergency_")) {
     return { kind: "emergency", text: emergency(entry), notes: [...notes, ...aboutCall(entry)] };
   }
   return { kind: "change", text: change(entry), notes };
+}
+
+/** Where it means something that there is nothing. */
+const NOTHING: Record<string, string> = {
+  shows: "the main number of the line",
+  office_of_phones: "nobody knew",
+  own_minutes_a_day: "as many as everybody",
+  when_closed: "the same way",
+};
+
+/** Each part of a change that somebody has confirmed, such as "Calls at once: 4, now 10." */
+function whatChanged({ changes, numbers }: AuditEntry): string[] {
+  const names = numbers
+    ? { ...FIELDS, target: "Where calls to them go", when_closed: "Where they go while closed" }
+    : FIELDS;
+  return (changes ?? []).map(({ what, from, to }) => {
+    const name = names[what] ?? what.replaceAll("_", " ");
+    const nothing = NOTHING[what];
+    if (nothing !== undefined) {
+      const said = (value: string | null) => (value === null ? nothing : recorded(what, value));
+      return `${name}: ${said(from)}, now ${said(to)}.`;
+    }
+    // The server says only that it is another one, such as with a password.
+    if (from === null && to === null) return `${name}: a new one, which is not shown.`;
+    if (from === null) return `${name}: ${recorded(what, to)}.`;
+    if (to === null) return `${name}: ${recorded(what, from)}, now nothing.`;
+    return `${name}: ${recorded(what, from)}, now ${recorded(what, to)}.`;
+  });
 }
 
 function withoutTime(entry: AuditEntry): string {
@@ -122,6 +152,10 @@ function change(entry: AuditEntry): string {
   const extension = `extension ${entry.extension ?? "?"}`;
   const device = entry.device ?? "?";
   const account = entry.account ?? "?";
+  const group = entry.group ?? "?";
+  const hours = entry.hours ?? "?";
+  const line = entry.line ?? "?";
+  const numbers = entry.numbers?.replace(/\+[0-9]+/g, shownNumber) ?? "?";
   const own = entry.who.kind === "account" && entry.who.name === entry.account;
   switch (entry.action) {
     case "create_extension":
@@ -175,6 +209,60 @@ function change(entry: AuditEntry): string {
       return `${by} changed the voicemail settings of ${extension}`;
     case "confirm_mail":
       return `${by} confirmed the email address for the voicemail of ${extension}`;
+    case "change_unanswered":
+      return `${by} changed what happens when nobody answers ${extension}`;
+    case "change_outside":
+      return `${by} changed how ${extension} calls the outside`;
+    case "add_group":
+      return `${by} added the group ${group}`;
+    case "change_group":
+      return `${by} changed the group ${group}`;
+    case "remove_group":
+      return `${by} removed the group ${group}`;
+    case "add_hours":
+      return `${by} added the hours ${hours}`;
+    case "change_hours":
+      return `${by} changed the hours ${hours}`;
+    case "remove_hours":
+      return `${by} removed the hours ${hours}`;
+    case "add_office":
+      return `${by} added the office ${entry.office ?? "?"}`;
+    case "remove_office":
+      return `${by} removed the office ${entry.office ?? "?"}`;
+    case "place_desk_phones":
+      return `${by} said where desk phones stand`;
+    case "change_office":
+      return `${by} changed the office ${entry.office ?? "?"}`;
+    case "rename_office":
+      return `${by} renamed the office ${entry.office ?? "?"}`;
+    case "add_line":
+      return `${by} added the phone line ${line}`;
+    case "change_line":
+      return `${by} changed the phone line ${line}`;
+    case "rename_line":
+      return `${by} renamed the phone line ${line}`;
+    case "remove_line":
+      return `${by} removed the phone line ${line}`;
+    case "set_emergency_route":
+      return `${by} chose who is rung when emergency services call back on the phone line ${line}`;
+    case "remove_emergency_route":
+      return `${by} removed who is rung when emergency services call back on the phone line ${line}`;
+    case "prove_line":
+      return `${by} said that the phone line ${line} was tried, and that all was right`;
+    case "take_back_proof":
+      return `${by} took back that the phone line ${line} was tried`;
+    case "order_lines":
+      return `${by} changed the order of the phone lines`;
+    case "add_numbers":
+      return `${by} added ${numbers} to the phone line ${line}`;
+    case "change_numbers":
+      return `${by} changed ${numbers}`;
+    case "rename_number":
+      return `${by} changed the name of ${numbers}`;
+    case "remove_numbers":
+      return `${by} removed ${numbers}`;
+    case "change_limits":
+      return `${by} changed the limits for calls to the outside`;
     case "use_recovery_code":
       return `${by} used a recovery code instead of the authenticator`;
     case "try_site_again":

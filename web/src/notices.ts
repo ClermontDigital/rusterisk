@@ -1,17 +1,22 @@
 // What every page has to say about the state of the phone system.
 
 import type { Extension, Platform, Problem, ServiceState, Status } from "./api.ts";
-import { CANNOT_TELL } from "./emergency.ts";
+import { CANNOT_TELL, officeNames } from "./emergency.ts";
 import {
   APPS,
+  GROUP,
+  HOURS,
   hasNoNumber,
   isAboutAside,
   isUnderstood,
+  NUMBER,
   smallProblem,
-  THEN,
   triesAgain,
   usesAllChanges,
+  wholeRow,
 } from "./engine.ts";
+import { apart } from "./extensions.ts";
+import { shownNumber } from "./our-numbers.ts";
 import type { Removal } from "./removals.ts";
 import { sentenceList } from "./sentence.ts";
 import { shortTime } from "./time.ts";
@@ -114,6 +119,9 @@ export function notices(
   return [
     ...serious,
     ...problems(known),
+    ...linePasswords(known),
+    ...callsBack(known),
+    ...notReady(known),
     ...journal(known),
     ...settings(known),
     ...waking(known, paired),
@@ -133,13 +141,12 @@ const UNREADABLE: Notice = {
 function otherOffice({ emergency }: Status): Notice[] {
   const offices = (emergency ?? []).filter(({ state }) => state === "other_office");
   if (offices.length === 0) return [];
-  const names = sentenceList(offices.map(({ office }) => String(office)));
   return [
     {
       id: "other-office",
       title: "Emergency services may send help to the wrong address",
       text:
-        `No phone line of ${offices.length === 1 ? "office" : "offices"} ${names} answers. Calls ` +
+        `No phone line of ${officeNames(offices)} answers. Calls ` +
         "to emergency services from there go out on a line of another office, and show its " +
         "address. Whoever calls has to say where they are.",
       isAboutHelp: true,
@@ -331,18 +338,14 @@ export function whoIsCalling(status: Status | null): string {
   const said = status !== null && isUnderstood(status) ? status.engine_status : null;
   if (said === null) return "This page does not know whether anybody is on the phone.";
   const { legs: others, emergency_legs: urgent } = said;
-  if (urgent === 0) {
-    if (others === 0) return "Nobody is on the phone now.";
-    return others === 1 ? "1 phone is in a call now." : `${others} phones are in calls now.`;
-  }
-  // This comes first, because it decides.
-  const forHelp =
-    urgent === 1
-      ? "1 phone is in a call to emergency services now"
-      : `${urgent} phones are in calls to emergency services now`;
-  if (others === 0) return `${forHelp}.`;
-  const andOthers = others === 1 ? "1 other is in a call" : `${others} others are in calls`;
-  return `${forHelp}, and ${andOthers}.`;
+  const forHelp = urgent > 0 ? "Somebody is in a call to emergency services now." : "";
+  if (others === 0) return forHelp || "Nobody is on the phone now.";
+  // A call to the outside has a phone in it, and a phone line.
+  const all = others === 1 ? "" : ` ${others} phones and phone lines are in calls.`;
+  // Calls for help come first, because they decide.
+  return forHelp
+    ? `${forHelp} Others are on the phone as well.`
+    : `Somebody is on the phone now.${all}`;
 }
 
 const KEEPS_TRYING = "The server keeps trying.";
@@ -452,11 +455,18 @@ function rows(id: "problems" | "small-problems", all: Problem[], text: string): 
     items.push(`${all.length - MOST_ITEMS} more, which are in the server's log`);
   }
   const isSmall = id === "small-problems";
-  const title =
-    all.length === 1
-      ? `${rowName(first.row)} does not work${isSmall ? " as it should" : ""}`
-      : `Some extensions or phones do not work${isSmall ? " as they should" : ""}`;
+  const isOne = all.length === 1 && !first.row.startsWith(HOURS);
+  const title = isOne
+    ? `${rowName(first.row)} does not work${isSmall ? " as it should" : ""}`
+    : `${someOf(all)} do not work${isSmall ? " as they should" : ""}`;
   return [{ id, title, text, items }];
+}
+
+function someOf(all: Problem[]): string {
+  if (all.every(({ row }) => row.startsWith(NUMBER))) return "Some numbers";
+  if (all.every(({ row }) => row.startsWith(HOURS))) return "Some opening hours";
+  const hasGroup = all.some(({ row }) => wholeRow(row).startsWith(GROUP));
+  return hasGroup ? "Some extensions, groups or phones" : "Some extensions or phones";
 }
 
 /** What it means for the people there comes first. The rule is for whoever runs the server. */
@@ -471,7 +481,11 @@ function whatIsWrong(problem: Problem): string {
   return `${rowName(row)}: ${rule}`;
 }
 
-const ROWS: Record<string, string> = { device: "The phone", trunk: "The phone line" };
+const ROWS: Record<string, string> = {
+  device: "The phone",
+  trunk: "The phone line",
+  hours: "Opening hours",
+};
 
 /**
  * Such as "The phone d1234" for "device d1234", and "Extension 101" for both "extension 101" and
@@ -479,8 +493,58 @@ const ROWS: Record<string, string> = { device: "The phone", trunk: "The phone li
  */
 function rowName(row: string): string {
   if (hasNoNumber(row)) return "An extension whose number is not known";
-  const [kind = "", ...name] = row.replace(THEN, "").split(" ");
+  const [kind = "", ...name] = wholeRow(row).split(" ");
+  if (row.startsWith(NUMBER)) return `Number ${shownNumber(name.join(" "))}`;
   return [ROWS[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1), ...name].join(" ");
+}
+
+/** The engine has them, so this ends no call yet. Nobody can see from here whether it loses them. */
+function linePasswords({ line_password }: Status): Notice[] {
+  const lines = line_password ?? [];
+  if (lines.length === 0) return [];
+  return [
+    {
+      id: "line-passwords",
+      title: "The password of a phone line has to be entered again",
+      text:
+        "The server cannot read any more what these lines sign in with. Enter the password with " +
+        '"Change" on the page of each. It is in the letter of the provider. Or ask whoever runs ' +
+        "the server to put its file totp-key back from a backup. The call engine goes on with the " +
+        "password that it has, as long as it has one. If it loses that, nobody can call on these " +
+        "lines any more, and calls to emergency services may not get through.",
+      items: lines.map(({ name }) => apart(name)),
+    },
+  ];
+}
+
+function callsBack({ callback_without_phone }: Status): Notice[] {
+  const lines = callback_without_phone ?? [];
+  if (lines.length === 0) return [];
+  return [
+    {
+      id: "calls-back",
+      title: "The extension for calls back from emergency services has no phone",
+      text: 'Add a phone to it, or choose another one on the page "Calls to 000".',
+      items: lines.map(({ name, extension }) => `${apart(name)}: extension ${extension}`),
+    },
+  ];
+}
+
+/** A line answers there, and that alone says little. */
+function notReady({ emergency }: Status): Notice[] {
+  const offices = (emergency ?? []).filter(
+    ({ state, ready }) => state === "line_answers" && ready !== true,
+  );
+  if (offices.length === 0) return [];
+  return [
+    {
+      id: "not-ready",
+      title: "Do not count on calls to 000 yet",
+      text:
+        `A phone line of ${officeNames(offices)} answers, but something is still missing there. ` +
+        'The page "Calls to 000" says what it is. Never try it by calling 000.',
+    },
+  ];
 }
 
 function journal({ journal }: Status): Notice[] {

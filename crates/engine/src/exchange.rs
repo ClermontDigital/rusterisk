@@ -9,13 +9,15 @@ use std::{
     time::Duration,
 };
 
-use calls::{Exchange, Input, Output};
+use calls::{Exchange, Input, OnLines, Output, UsedUp};
 use link::{Entry, Tried};
 use tracing::{debug, error, warn};
 use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
 use crate::{
     complaints::{Complaints, Discreet},
+    disk::Disk,
+    hours::Hours,
     journal::Journal,
     link::{Seen, Task},
     memory::Memory,
@@ -29,6 +31,10 @@ use crate::{
 #[cfg(any(test, feature = "faults"))]
 pub const STALL: &str = "*993";
 
+/// How often the disk hears how many minutes to the outside are used up. If the engine fails, the
+/// next one does not know of the last ones.
+const MINUTES_EVERY: Duration = Duration::from_secs(60);
+
 const HELP: &str = "somebody calls for help";
 /// There may have been a line that nobody has tried.
 const NOT_CONNECTED: &str = "somebody calls for help and is not connected: no line was tried";
@@ -38,6 +44,14 @@ pub trait Rules: Send + 'static {
     fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>);
     fn next_due(&self) -> Option<Duration>;
     fn legs(&self, lane: Lane) -> usize;
+    /// How many minutes to the outside are used up, if there are more than when this was last asked.
+    /// A stand-in has none.
+    fn used_up(&mut self, _: Duration) -> Option<Vec<UsedUp>> {
+        None
+    }
+    fn on_lines(&mut self, _: Duration) -> OnLines {
+        OnLines::default()
+    }
 }
 
 impl Rules for Exchange {
@@ -51,6 +65,14 @@ impl Rules for Exchange {
 
     fn legs(&self, lane: Lane) -> usize {
         Exchange::legs(self, lane)
+    }
+
+    fn used_up(&mut self, now: Duration) -> Option<Vec<UsedUp>> {
+        Exchange::used_up(self, now)
+    }
+
+    fn on_lines(&mut self, now: Duration) -> OnLines {
+        Exchange::on_lines(self, now)
     }
 }
 
@@ -92,6 +114,8 @@ pub struct ExchangeThread<R> {
     pub to_sound: Sender<SoundOrder>,
     pub memory: Memory,
     pub journal: Journal,
+    pub disk: Disk,
+    pub hours: Hours,
 }
 
 impl<R: Rules> ExchangeThread<R> {
@@ -101,9 +125,15 @@ impl<R: Rules> ExchangeThread<R> {
         let mut out = Vec::new();
         let mut lost = Complaints::default();
         let mut sound_first = false;
+        let mut told_disk = Duration::ZERO;
         let mut result = Ok(());
         while !self.from_network.is_over() && !self.from_sound.is_over() {
             pulse.beat();
+            // Before anything else, so that no call goes by what was so before.
+            let now = self.clock.now();
+            if let Some(closed) = self.hours.news(now) {
+                self.rules.handle(now, Input::Closed(closed), &mut out);
+            }
             let due = self.rules.next_due();
             let is_due = due.is_some_and(|due| self.clock.until(due).is_zero());
             if is_due {
@@ -121,12 +151,18 @@ impl<R: Rules> ExchangeThread<R> {
                 self.rules.handle(self.clock.now(), input, &mut out);
             }
             if stops && out.is_empty() {
+                self.tell_the_disk();
                 return Ok(());
             }
             if let Some(task) = task {
                 self.work_on(task, &mut out);
             }
             self.carry_out(&mut out, &mut lost);
+            let now = self.clock.now().since_start;
+            if now.saturating_sub(told_disk) >= MINUTES_EVERY {
+                self.tell_the_disk();
+                told_disk = now;
+            }
             if is_idle {
                 let (legs, now) = (self.legs(), self.clock.now().since_start);
                 if self.memory.has_to_end(now, legs.legs, legs.emergency_legs) {
@@ -142,7 +178,15 @@ impl<R: Rules> ExchangeThread<R> {
         // Phones can still hear that their calls are over, unless it was the network that failed.
         self.rules.handle(self.clock.now(), Input::Stop, &mut out);
         self.carry_out(&mut out, &mut lost);
+        self.tell_the_disk();
         result
+    }
+
+    fn tell_the_disk(&mut self) {
+        let now = self.clock.now();
+        if let Some(parts) = self.rules.used_up(now.since_start) {
+            self.disk.minutes(now, parts);
+        }
     }
 
     /// Without what only the network knows.
@@ -176,13 +220,18 @@ impl<R: Rules> ExchangeThread<R> {
                 // what it says when it uses the new one comes only after this.
                 let order = network::Order::Site(Arc::clone(&site), from, use_it.clone());
                 if self.to_network.send(order).is_ok() {
+                    self.hours.uses(Arc::clone(&site));
                     self.rules.handle(self.clock.now(), Input::Site(site), out);
                     let _ = use_it.try_send(());
                 }
             }
             Task::Look(say) => {
                 // If there is no room for it, the server gets no answer and asks again.
-                let _ = self.to_network.send(network::Order::Look(self.legs(), say));
+                let seen = Seen {
+                    on_lines: self.rules.on_lines(self.clock.now().since_start),
+                    ..self.legs()
+                };
+                let _ = self.to_network.send(network::Order::Look(seen, say));
             }
         }
     }
@@ -302,22 +351,26 @@ mod tests {
         net::Ipv4Addr,
         sync::atomic::{AtomicUsize, Ordering},
         thread,
+        time::Instant,
     };
 
-    use link::Store;
+    use link::{Budget, Store};
+    use tokio::sync::oneshot;
     use tracing::Level;
     use types::{
-        Caller, DeviceId, Dialled, FullNumber, RecordId, Repeatable, Sdp, Timestamp, TrunkId,
-        WayIn, Where,
+        Caller, DeviceId, Dialled, FullNumber, RecordId, Repeatable, ScheduleId, Sdp, Timestamp,
+        TrunkId, WayIn, Where,
     };
 
     use super::*;
     use crate::{
         disk,
+        files::made_up::MadeUp,
+        kept::{Kept, minutes},
         link::ComesFrom,
         memory::Meter,
         queue::{Crowd, queue},
-        test_support::{self, Diary, LANES, leg, log_of, log_with, record},
+        test_support::{self, Diary, LANES, LONG, leg, log_of, log_with, record},
     };
 
     /// Keeps what it is told, and lets the thread end after `most` of it.
@@ -329,6 +382,7 @@ mod tests {
         other_ends: Option<(Sender<Input>, Sender<Input>)>,
         legs: usize,
         emergency_legs: usize,
+        used_up: Option<Vec<UsedUp>>,
     }
 
     impl Rules for StandIn {
@@ -349,6 +403,17 @@ mod tests {
             match lane {
                 Lane::Ordinary => self.legs,
                 Lane::Emergency => self.emergency_legs,
+            }
+        }
+
+        fn used_up(&mut self, _: Duration) -> Option<Vec<UsedUp>> {
+            self.used_up.take()
+        }
+
+        fn on_lines(&mut self, _: Duration) -> OnLines {
+            OnLines {
+                minutes: 7,
+                ..OnLines::default()
             }
         }
     }
@@ -393,6 +458,7 @@ mod tests {
                 other_ends: None,
                 legs: 0,
                 emergency_legs: 0,
+                used_up: None,
             };
             let (mut bench, other_ends) = Bench::with(rules);
             bench.thread.rules.other_ends = Some(other_ends);
@@ -442,6 +508,8 @@ mod tests {
                 to_sound,
                 memory: Memory::default(),
                 journal: test_support::journal(&disk::begin(Duration::ZERO).0),
+                disk: disk::begin(Duration::ZERO).0,
+                hours: Hours::of(None),
             };
             let bench = Self {
                 thread,
@@ -566,6 +634,93 @@ mod tests {
         // What the phone says to that still has to be heard.
         bench.sound(Lane::Ordinary, 1);
         assert_eq!(bench.run(), [Input::Stop, sound(Lane::Ordinary, 1)]);
+    }
+
+    fn used_up() -> Vec<UsedUp> {
+        let left = Duration::from_secs(4000);
+        let minutes = vec![(Budget::Site, 7)];
+        vec![UsedUp { left, minutes }]
+    }
+
+    /// What the next engine would know.
+    fn on_disk(files: &MadeUp) -> Vec<(Budget, u32)> {
+        let parts = minutes::read(files, Clock::start().now().wall).unwrap();
+        parts.into_iter().flat_map(|part| part.minutes).collect()
+    }
+
+    /// However it ends, or the next engine would begin the minutes anew.
+    #[test]
+    fn the_disk_hears_at_the_end_what_is_used_up() {
+        for is_asked in [false, true] {
+            let mut bench = Bench::new(2, None);
+            let files = MadeUp::default();
+            let kept = Kept::open_somewhere(files.clone());
+            let (disk, disk_thread) = disk::disk(kept, bench.thread.clock);
+            bench.thread.disk = disk;
+            bench.thread.rules.used_up = Some(used_up());
+            if is_asked {
+                let (network, _) = bench.thread.rules.other_ends.as_ref().unwrap();
+                network.send(Input::Stop).unwrap();
+            } else {
+                bench.signal(Lane::Ordinary, 1);
+                bench.signal(Lane::Ordinary, 2);
+            }
+            bench.run();
+            disk_thread.run();
+            assert_eq!(on_disk(&files), [(Budget::Site, 7)]);
+        }
+    }
+
+    /// The engine can also end without having the time to say anything.
+    #[test]
+    fn the_disk_hears_each_minute_what_is_used_up() {
+        let mut bench = Bench::new(9, None);
+        let files = MadeUp::default();
+        let kept = Kept::open_somewhere(files.clone());
+        bench.thread.clock = Clock::started(MINUTES_EVERY);
+        let (disk, disk_thread) = disk::disk(kept, bench.thread.clock);
+        bench.thread.disk = disk;
+        bench.thread.rules.used_up = Some(used_up());
+        let other_ends = bench.thread.rules.other_ends.take();
+        let all = [
+            thread::spawn(|| disk_thread.run()),
+            thread::spawn(|| bench.thread.run(&Pulse::default()).unwrap()),
+        ];
+        let start = Instant::now();
+        while on_disk(&files).is_empty() {
+            assert!(start.elapsed() < LONG);
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(other_ends);
+        for thread in all {
+            thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn whoever_looks_sees_what_the_exchange_knows() {
+        let mut bench = Bench::new(1, None);
+        let rules = &mut bench.thread.rules;
+        (rules.legs, rules.emergency_legs) = (4, 2);
+        let (say, _seen) = oneshot::channel();
+        bench.link.send(Task::Look(say)).unwrap();
+        bench.signal(Lane::Ordinary, 1);
+        let network = bench.network;
+        bench.thread.run(&Pulse::default()).unwrap();
+        let Some(network::Order::Look(seen, _)) = network.next() else {
+            panic!("nobody has asked the network");
+        };
+        let on_lines = OnLines {
+            minutes: 7,
+            ..OnLines::default()
+        };
+        let expected = Seen {
+            legs: 4,
+            emergency_legs: 2,
+            on_lines,
+            ..Seen::default()
+        };
+        assert_eq!(seen, expected);
     }
 
     #[test]
@@ -781,6 +936,39 @@ mod tests {
                 assert_eq!((says, passed_on), ([false, true], vec![]));
             }
         }
+    }
+
+    /// A call that waits already goes by the hours of now, and not by those of before.
+    #[test]
+    fn the_rules_hear_which_schedules_are_closed_before_the_next_call() {
+        let never_open = |schedules: u32| {
+            let mut site = test_support::site();
+            let mut schedule = site.schedules.remove(0);
+            schedule.week.clear();
+            schedule.special.clear();
+            let all = (1..=schedules).map(|n| link::Schedule {
+                id: ScheduleId(n),
+                ..schedule.clone()
+            });
+            site.schedules = all.collect();
+            Arc::new(site)
+        };
+        let mut bench = Bench::new(5, None);
+        bench.thread.hours = Hours::of(Some(never_open(1)));
+        let site = never_open(2);
+        let (use_it, _in_use) = tokio::sync::mpsc::channel(2);
+        let task = Task::Site(Arc::clone(&site), ComesFrom::Server, use_it);
+        bench.link.send(task).unwrap();
+        bench.signal(Lane::Ordinary, 1);
+        bench.signal(Lane::Ordinary, 2);
+        let expected = [
+            Input::Closed(vec![ScheduleId(1)]),
+            signal(Lane::Ordinary, 1),
+            Input::Site(site),
+            Input::Closed(vec![ScheduleId(1), ScheduleId(2)]),
+            signal(Lane::Ordinary, 2),
+        ];
+        assert_eq!(bench.run(), expected);
     }
 
     #[test]

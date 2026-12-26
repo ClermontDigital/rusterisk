@@ -13,12 +13,15 @@ use std::{
     time::Duration,
 };
 
+use calls::UsedUp;
 use link::{Broken, DeskPhones, FORMAT, KeptSite, Renumbered, Site};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 use types::{FileSum, Now, Timestamp, limits};
 
 use self::{
+    machine::{Past, Whose},
+    minutes::Minutes,
     phones::Phones,
     record::{LeavesOut, Named, Record, Trying},
 };
@@ -27,10 +30,15 @@ use crate::{
     files::{self, Files},
 };
 
+mod machine;
+pub mod minutes;
 mod phones;
 mod record;
 
-pub use self::phones::Places;
+pub use self::{
+    machine::{Id, Machine},
+    phones::Places,
+};
 
 /// A site is good once the engine has run with it for this long.
 const GOOD_AFTER: Duration = Duration::from_secs(60);
@@ -266,7 +274,9 @@ pub struct Kept<F> {
     /// When a site that was left out gets another try.
     try_at: Option<Duration>,
     can_try: bool,
+    whose: Whose,
     phones: Phones,
+    minutes: Minutes,
     /// While the engine does not know which phones there are, that says nothing about where they
     /// are.
     has_phones: bool,
@@ -360,7 +370,9 @@ impl<F: Files> Kept<F> {
             again: None,
             try_at: None,
             can_try: false,
+            whose: Whose::default(),
             phones: Phones::default(),
+            minutes: Minutes::default(),
             has_phones: true,
         }
     }
@@ -384,6 +396,47 @@ impl<F: Files> Kept<F> {
         let in_use = self.in_use.as_ref()?;
         in_use.say_what_is_missing();
         Some(Arc::clone(&in_use.site))
+    }
+
+    /// Whether lines may sign in from this machine, or whether it is a copy of the one that does.
+    /// Comes after `choose`.
+    pub fn may_sign_in(&mut self, machine: &Machine) -> bool {
+        let past = match &self.in_use {
+            Some(in_use) => {
+                let has_none = !in_use.source.is_small() && in_use.site.trunks.is_empty();
+                has_none.then_some(Past::HadNoLine)
+            }
+            None => self.never_had_site().then_some(Past::HadNoLine),
+        };
+        let past = past.unwrap_or(Past::MayHaveLines);
+        let may = self.whose.decide(&self.files, machine, past);
+        let in_use = self.in_use.as_ref();
+        let has_lines = in_use.is_some_and(|it| !it.site.trunks.is_empty());
+        if let Some(warning) = self.whose.warning.filter(|_| has_lines || !may) {
+            warn!("{warning}");
+        }
+        // Nothing else yet, because the site that is in use can be from elsewhere.
+        if let Err(error) = self.whose.save(&self.files) {
+            self.falls_behind(Duration::ZERO, &error);
+        }
+        may
+    }
+
+    /// Also none of the format before.
+    fn never_had_site(&self) -> bool {
+        let formats = [FORMAT, FORMAT - 1];
+        let mut all = formats
+            .iter()
+            .flat_map(|format| Place::ALL.map(|place| place.path_in(*format)))
+            .chain(asides());
+        // If the disk does not say, there may be one.
+        !all.any(|path| self.is_there(&path).unwrap_or(true))
+    }
+
+    /// What is wrong with the ID of this machine, or whether it is a copy. That matters only if
+    /// there are lines.
+    pub fn about_machine(&self) -> Option<&'static str> {
+        self.whose.warning
     }
 
     /// The disk was so slow that the engine has begun without what `choose` has found. Unless the
@@ -793,6 +846,22 @@ impl<F: Files> Kept<F> {
         }
     }
 
+    /// How many minutes to the outside the last engine has counted. Also an engine that reads as
+    /// little as it can reads these, or whoever makes it fail would have new ones.
+    pub fn read_minutes(&self, now: Timestamp) -> Vec<UsedUp> {
+        let read = || minutes::read(&self.files, now).map(Some);
+        let parts = with_care(minutes::FILE, read);
+        parts.ok().flatten().unwrap_or_default()
+    }
+
+    /// How many there are now.
+    pub fn set_minutes(&mut self, now: Now, parts: Vec<UsedUp>) {
+        self.minutes.set(now, parts);
+        if self.again.is_none() {
+            self.catch_up(now.since_start);
+        }
+    }
+
     pub fn end(&mut self, now: Duration) {
         self.is_ending = true;
         if self.counts {
@@ -904,6 +973,7 @@ impl<F: Files> Kept<F> {
     /// disk never has a site whose phones nobody has compared with it.
     fn catch_up(&mut self, now: Duration) {
         let results = [
+            self.whose.save(&self.files),
             self.trust(),
             self.save_list(),
             self.save_site(),
@@ -914,16 +984,20 @@ impl<F: Files> Kept<F> {
                 self.save_record()
             },
             self.phones.save(&self.files),
+            self.minutes.save(&self.files),
         ];
-        let failed = results.into_iter().find_map(Result::err);
-        match &failed {
-            Some(error) if self.again.is_none() => {
-                error!(%error, "the engine cannot write to its disk. It tries again");
-            }
-            None if self.again.is_some() => info!("everything is on the disk again"),
-            _ => {}
+        match results.into_iter().find_map(Result::err) {
+            Some(error) => self.falls_behind(now, &error),
+            None if self.again.take().is_some() => info!("everything is on the disk again"),
+            None => {}
         }
-        self.again = failed.map(|_| now.saturating_add(TRY_AGAIN));
+    }
+
+    fn falls_behind(&mut self, now: Duration, error: &io::Error) {
+        if self.again.is_none() {
+            error!(%error, "the engine cannot write to its disk. It tries again");
+        }
+        self.again = Some(now.saturating_add(TRY_AGAIN));
     }
 
     /// The sites that were left out are of no more use once a whole one is good. A new start does

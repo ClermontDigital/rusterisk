@@ -13,7 +13,7 @@ use super::{
 };
 use crate::types::{
     CallerNumber, DeviceId, DisplayName, ExtensionId, ExtensionNumber, MailAddress, MessageId,
-    SecretHash, new_extension_id,
+    SecretHash,
 };
 
 #[derive(Debug, Clone)]
@@ -245,48 +245,6 @@ impl Db {
             .await?;
         }
         let action = Action::ChangeVoicemail;
-        self.record(tx, by, action, number.as_str(), None).await?;
-        site_change.commit().await
-    }
-
-    /// Gives the number to someone else, who is an extension of their own to the engine. Everything
-    /// that belonged to the person before goes, and the desk phones stay.
-    pub async fn new_person(
-        &self,
-        by: &Caller,
-        number: &ExtensionNumber,
-        name: &DisplayName,
-    ) -> Result<(), DbError> {
-        let mut site_change = self.begin_site_change(by).await?;
-        let tx = &mut site_change.tx;
-        let row = sqlx::query(
-            "SELECT id, number, name, mail_to, mail_confirmed FROM extensions WHERE number = ?",
-        )
-        .bind(number.as_str())
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(DbError::NotFound)?;
-        let id: &str = row.try_get("id")?;
-        erase_mailbox_of(tx, number).await?;
-        add_notice(tx, &row).await?;
-        for sql in [
-            "DELETE FROM voicemail WHERE extension_id = ?",
-            "DELETE FROM devices WHERE extension_id = ? AND kind = 'mobile'",
-            "DELETE FROM pairing_codes WHERE extension_id = ?",
-        ] {
-            sqlx::query(sql).bind(id).execute(&mut **tx).await?;
-        }
-        sqlx::query(
-            "UPDATE extensions SET id = ?, name = ?, mail_to = NULL, mail_confirmed = 0, \
-             mail_key_hash = NULL, mail_key_expires_at = NULL, mail_recording = 0, mail_link = 1 \
-             WHERE id = ?",
-        )
-        .bind(new_extension_id().to_string())
-        .bind(name.as_str())
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
-        let action = Action::NewPerson;
         self.record(tx, by, action, number.as_str(), None).await?;
         site_change.commit().await
     }

@@ -1,12 +1,17 @@
 // What is around every page once someone is signed in.
 
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api, type SessionState } from "./api.ts";
 import { notices } from "./notices.ts";
-import { AccountPage } from "./pages/account.tsx";
-import { ActivityPage } from "./pages/activity.tsx";
-import { ExtensionPage } from "./pages/extension.tsx";
 import { ExtensionsPage } from "./pages/extensions.tsx";
 import { UnknownPage } from "./pages/unknown.tsx";
 import type { Route } from "./route.ts";
@@ -17,6 +22,7 @@ import { EmergencyWarning } from "./ui/emergency.tsx";
 import { FormError } from "./ui/form.tsx";
 import { useAction } from "./ui/hooks.ts";
 import { DoneIcon } from "./ui/icons.tsx";
+import { later } from "./ui/later.tsx";
 import { Link, usePath } from "./ui/navigation.tsx";
 import { Notices } from "./ui/notices.tsx";
 import type { Farewell } from "./visitor.tsx";
@@ -36,14 +42,30 @@ interface Message {
 
 const PAGES = [
   { path: "/", label: "Extensions", pages: ["extensions", "extension"] },
+  { path: "/groups", label: "Groups", pages: ["groups"] },
+  { path: "/lines", label: "Lines", pages: ["lines", "line", "add-line", "offices"] },
+  { path: "/numbers", label: "Numbers", pages: ["numbers", "hours"] },
+  { path: "/emergency", label: "Calls to 000", pages: ["emergency"] },
   { path: "/activity", label: "Activity", pages: ["activity"] },
   { path: "/account", label: "Account", pages: ["account"] },
 ];
 
+const AccountPage = later(async () => (await import("./pages/account.tsx")).AccountPage);
+const ActivityPage = later(async () => (await import("./pages/activity.tsx")).ActivityPage);
+const ExtensionPage = later(async () => (await import("./pages/extension.tsx")).ExtensionPage);
+const GroupsPage = later(async () => (await import("./pages/groups.tsx")).GroupsPage);
+const LinePages = later(async () => (await import("./pages/line-pages.tsx")).LinePages);
+
+/** Each extension and each line has a page of its own, which begins anew. */
+function keyOf(route: Route): string {
+  if (route.page === "extension") return route.number;
+  return route.page === "line" ? `line ${route.id}` : route.page;
+}
+
 export function Shell({ route, session, onAsk, onLeave }: Props) {
   const { status, answers, removals, paired, refresh, watchRemoval } = useStatus();
   const [message, setMessage] = useState<Message | null>(null);
-  const page = route.page === "extension" ? route.number : route.page;
+  const page = keyOf(route);
   const account = session.account.name;
 
   const say = useCallback((text: string, isInUse = false) => {
@@ -139,7 +161,9 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
             </p>
           )}
         </div>
-        <Page key={page} route={route} />
+        <Suspense key={page} fallback={<p className="loading">Loading</p>}>
+          <Page route={route} />
+        </Suspense>
         {status?.engine_status && (
           <footer className="hint">Call engine {status.engine_status.version}</footer>
         )}
@@ -155,6 +179,16 @@ function Page({ route }: { route: Route }) {
       return <ExtensionsPage />;
     case "extension":
       return <ExtensionPage number={route.number} />;
+    case "groups":
+      return <GroupsPage />;
+    case "lines":
+    case "line":
+    case "add-line":
+    case "numbers":
+    case "hours":
+    case "offices":
+    case "emergency":
+      return <LinePages route={route} />;
     case "activity":
       return <ActivityPage />;
     case "account":

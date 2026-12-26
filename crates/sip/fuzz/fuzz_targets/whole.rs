@@ -16,14 +16,14 @@ use libfuzzer_sys::{
     arbitrary::{self, Unstructured},
     fuzz_target,
 };
-use link::{Device, Extension, NumberFormat, ShownIn, Site, Trunk};
+use link::{Device, Extension, NumberFormat, ShownIn, Site, Trunk, TrunkPassword, TrunkSignIn};
 use md5::{Digest, Md5};
-use sip::{Out, Path, Settings, Sip};
+use sip::{NewCalls, Out, Path, Settings, Sip};
 use types::{
-    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, Dialled, DigestSum,
+    Caller, Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, Dialled, DigestSum,
     DisplayName, ExtensionId, ExtensionNumber, FullNumber, Lane, LegId, Maker, Net, Now, OfferId,
-    OfficeId, REALM, RecordId, Registration, Rejection, Repeatable, Sdp, Shown, Side, SignalEvent,
-    SignalOrder, SipDigest, Timestamp, ToSend, TrunkId, Where,
+    OfficeId, REALM, RecordId, Registration, Rejection, Repeatable, Sdp, Secret, Shown, Side,
+    SignalEvent, SignalOrder, SipDigest, Timestamp, ToSend, TrunkId, Where,
 };
 
 #[derive(Clone, Copy)]
@@ -90,6 +90,12 @@ fn on_the_line(address: &str) -> Path {
     Path::Udp { socket: 1, remote }
 }
 
+/// The line that signs in. Nobody calls on it.
+fn on_the_other_line(address: &str) -> Path {
+    let remote = address.parse().unwrap();
+    Path::Udp { socket: 2, remote }
+}
+
 /// The reply of a phone, if this only asks whether it is there.
 fn yes(packet: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(packet);
@@ -127,9 +133,9 @@ fn provider() -> Net {
     "203.0.113.0/24".parse().unwrap()
 }
 
-/// Whether the provider can be there, on the port of its line.
+/// Whether the provider can be there, on the port of one of its lines.
 fn is_provider(path: Path) -> bool {
-    matches!(path, Path::Udp { socket: 1, remote } if provider().contains(remote.ip()))
+    matches!(path, Path::Udp { socket: 1 | 2, remote } if provider().contains(remote.ip()))
 }
 
 /// Anywhere at all.
@@ -144,6 +150,8 @@ fn place(input: &mut Unstructured<'_>) -> arbitrary::Result<Path> {
         Path::Udp { socket: 1, remote },
         on_the_line(SERVER),
         on_the_line(MACHINE),
+        on_the_other_line(SERVER),
+        on_the_other_line(MACHINE),
         Path::App { connection: 1 },
     ];
     input.choose(&places).copied()
@@ -189,7 +197,20 @@ fn line() -> Trunk {
     }
 }
 
-fn site(bens_digest: &str, has_line: bool) -> Arc<Site> {
+fn line_that_signs_in() -> Trunk {
+    Trunk {
+        id: TrunkId(2),
+        our_port: 5063,
+        sign_in: Some(TrunkSignIn {
+            user: "office".into(),
+            password: TrunkPassword::This(Secret::parse("example").unwrap()),
+            register: true,
+        }),
+        ..line()
+    }
+}
+
+fn site(bens_digest: &str, has_lines: bool) -> Arc<Site> {
     let mut ids = Repeatable::new(2);
     let mut extension = |number: &str, id: &str, digest: &str| {
         let number = ExtensionNumber::parse(number).unwrap();
@@ -219,7 +240,10 @@ fn site(bens_digest: &str, has_line: bool) -> Arc<Site> {
             extension("101", ANNA.id, DIGEST),
             extension("102", BEN.id, bens_digest),
         ],
-        trunks: has_line.then(line).into_iter().collect(),
+        trunks: match has_lines {
+            true => vec![line(), line_that_signs_in()],
+            false => Vec::new(),
+        },
         ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     })
 }
@@ -230,6 +254,7 @@ fn new_sip(site: Arc<Site>) -> Sip {
         public: Some([198, 51, 100, 7].into()),
         local: vec![local()],
         emergency_without_sign_in: true,
+        signs_in: true,
     };
     Sip::new(settings, site, Box::new(Repeatable::new(7)))
 }
@@ -244,6 +269,8 @@ struct World {
     headers: BTreeMap<String, String>,
     /// Where phones have shown that they are, by signing something.
     known: BTreeSet<IpAddr>,
+    /// The machines of a provider from which a call has come in on a line.
+    callers: Vec<Path>,
     /// Where the request comes from that is looked at now.
     from: Option<IpAddr>,
     /// Where the last packet went, and whether it was a reply.
@@ -265,12 +292,14 @@ impl World {
             legs: Vec::new(),
             headers: BTreeMap::new(),
             known: BTreeSet::new(),
+            callers: Vec::new(),
             from: None,
             path: at(BEN.at),
             is_reply: false,
             phones_say_yes: true,
             n: 0,
         };
+        world.begin();
         world.restore(vec![Registration {
             device: DeviceId::parse(BEN.id).unwrap(),
             contact: format!("sip:ben@{}", BEN.at).into(),
@@ -279,6 +308,11 @@ impl World {
             signed_with: Some(DigestSum::of(&SipDigest::parse(DIGEST).unwrap())),
         }]);
         world
+    }
+
+    /// Something is due from the start on.
+    fn begin(&mut self) {
+        self.act(|sip, now, out| sip.due(now, out));
     }
 
     fn act(&mut self, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
@@ -291,9 +325,11 @@ impl World {
         for (path, packet) in &out.packets {
             let names_the_call = String::from_utf8_lossy(packet).contains("\r\nX-Rusterisk-Call: ");
             if is_provider(*path) {
-                // Each of its machines gets replies. What we begin goes to its server.
+                // Each of its machines gets replies. What we begin goes to its server, and in a
+                // call that one of its machines has begun, to that machine.
                 let is_reply = packet.starts_with(b"SIP/2.0 ");
-                let is_right = is_reply || *path == on_the_line(SERVER);
+                let servers = [on_the_line(SERVER), on_the_other_line(SERVER)];
+                let is_right = is_reply || servers.contains(path) || self.callers.contains(path);
                 assert!(is_right, "a request for {path:?}");
                 assert!(!names_the_call, "a provider hears how we name a call");
                 self.remember(*path, packet);
@@ -389,20 +425,26 @@ impl World {
     fn receive(&mut self, path: Path, bytes: &[u8]) {
         self.from = ip(path);
         let out = self.act(|sip, now, out| sip.received(now, path, bytes, out));
-        if is_provider(path) {
-            let is_of_a_phone = |event: &SignalEvent| {
-                matches!(
-                    event,
-                    SignalEvent::Called { .. }
-                        | SignalEvent::Registered { .. }
-                        | SignalEvent::Unregistered { .. }
-                )
+        if let Path::Udp { socket, .. } = path
+            && is_provider(path)
+        {
+            // Each line has its own port. A call that comes in there is that line's, and never a
+            // phone's or another line's.
+            let line = Caller::Trunk(TrunkId(socket.into()));
+            let is_of_a_phone = |event: &SignalEvent| match event {
+                SignalEvent::Called { from, .. } => *from != line,
+                SignalEvent::Registered { .. } | SignalEvent::Unregistered { .. } => true,
+                _ => false,
             };
             assert!(
                 !out.events.iter().any(is_of_a_phone),
                 "a provider did what only a phone can do"
             );
             assert!(out.packets.iter().all(|(to, _)| is_provider(*to)));
+            let has_called = |event: &SignalEvent| matches!(event, SignalEvent::Called { .. });
+            if out.events.iter().any(has_called) && !self.callers.contains(&path) {
+                self.callers.push(path);
+            }
         } else if !is_in_office(path) {
             assert!(out == Out::default(), "someone outside got in");
         }
@@ -461,9 +503,22 @@ impl World {
                     "481 Call Does Not Exist",
                     "486 Busy Here",
                     "491 Request Pending",
+                    "401 Unauthorized",
+                    "423 Interval Too Brief",
+                    "503 Service Unavailable",
                 ])?;
                 let contact = *input.choose(&CONTACTS)?;
-                (self.other_end(input)?, self.replies(status, contact))
+                let more = *input.choose(&[
+                    "",
+                    "Expires: 60\r\n",
+                    "Expires: 0\r\n",
+                    "Min-Expires: 600\r\n",
+                    "Retry-After: 99999999999999999999\r\n",
+                    "WWW-Authenticate: Digest realm=\"a\", nonce=\"b\"\r\n",
+                    "WWW-Authenticate: Digest realm=\"a\", nonce=\"b\", stale=true\r\n",
+                ])?;
+                let head = self.replies(status, contact) + more;
+                (self.other_end(input)?, head)
             }
         };
         let body = match input.int_in_range(0..=4u8)? {
@@ -477,7 +532,10 @@ impl World {
     /// Whoever got the last packet, or another machine of the same provider.
     fn other_end(&self, input: &mut Unstructured<'_>) -> arbitrary::Result<Path> {
         match is_provider(self.path) && input.ratio(1u8, 4u8)? {
-            true => Ok(on_the_line(MACHINE)),
+            true => {
+                let line = *input.choose(&[on_the_line as fn(&str) -> Path, on_the_other_line])?;
+                Ok(line(MACHINE))
+            }
             false => Ok(self.path),
         }
     }
@@ -669,12 +727,15 @@ impl World {
 
     fn look_after(&mut self, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
         match input.int_in_range(0..=6u8)? {
-            0 => self.sip.busy(false),
-            1 => self.sip.busy(true),
+            0 => self.sip.take(NewCalls::All),
+            1 => {
+                let few = [NewCalls::CallsBack, NewCalls::OnlyForHelp];
+                self.sip.take(*input.choose(&few)?);
+            }
             6 => {
                 let last = *input.choose(&[None, Some(7u8), Some(8)])?;
-                self.sip
-                    .public(last.map(|last| [198, 51, 100, last].into()));
+                let address = last.map(|last| [198, 51, 100, last].into());
+                self.act(|sip, now, _| sip.public(now, address));
             }
             5 => self.phones_say_yes = !self.phones_say_yes,
             2 => {
@@ -689,6 +750,7 @@ impl World {
                 self.sip = new_sip(self.site.clone());
                 self.legs.clear();
                 self.known.clear();
+                self.begin();
                 self.restore(kept.clone());
                 assert_eq!(self.sip.registrations(self.moment()), kept);
                 let phones = self.sip.phones(self.moment());
@@ -728,6 +790,9 @@ impl World {
         }
         // Those that reply would only stay longer, and take most of the time that a run has.
         self.phones_say_yes = false;
+        // A line is asked for as long as it is there.
+        let site = site(DIGEST, false);
+        self.act(|sip, now, out| sip.site(now, site, out));
         self.wait(LONG);
         assert_eq!(self.sip.next_due(), None, "something stays for ever");
         let left = self.sip.legs(Lane::Ordinary) + self.sip.legs(Lane::Emergency);

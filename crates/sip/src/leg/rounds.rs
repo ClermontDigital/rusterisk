@@ -90,7 +90,7 @@ impl Leg {
             let code = match why {
                 Rejection::NotAcceptable => 488,
                 Rejection::Crossed { .. } => 491,
-                Rejection::NoReply | Rejection::TooOften => 500,
+                Rejection::NoReply | Rejection::TooOften => self.not_now(),
             };
             self.say_no(code, cx);
         }
@@ -192,13 +192,16 @@ impl Leg {
         let last = self.rounds.their_cseq;
         if last.is_some_and(|last| request.cseq <= last) {
             let code = self.rounds.turned_away;
-            return Some(code.filter(|_| last == Some(request.cseq)).unwrap_or(500));
+            let code = code.filter(|_| last == Some(request.cseq));
+            return Some(code.unwrap_or(self.not_now()));
         }
         let code = match &self.invite {
             Invite::Sent(invite) if !invite.is_done() => 491,
-            Invite::Received(invite) if invite.is_waiting() => 500,
+            Invite::Received(invite) if invite.is_waiting() => self.not_now(),
             // We do not know yet what the phone answers to our offer.
-            Invite::Received(invite) if invite.is_accepted() && self.rounds.is_late => 500,
+            Invite::Received(invite) if invite.is_accepted() && self.rounds.is_late => {
+                self.not_now()
+            }
             _ if matches!(request.content, Content::Other(_)) => 415,
             _ => return None,
         };

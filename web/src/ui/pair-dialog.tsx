@@ -9,6 +9,7 @@ import { keepLooking } from "../seen.ts";
 import { useSite } from "../site.ts";
 import { LOOK_AGAIN, useStatusNow } from "../status.ts";
 import { clockTime, timeLeft } from "../time.ts";
+import { CanCallOutside, ConfirmStep, useTwoSteps } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, FormError } from "./form.tsx";
 import { useAction, useServerNow } from "./hooks.ts";
@@ -63,8 +64,8 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
     };
   }, [number]);
 
-  const show = useAction(async () => {
-    const pairing = await api.offerPairing(number);
+  const steps = useTwoSteps(async (confirm) => {
+    const pairing = await api.offerPairing(number, confirm);
     shown.current = pairing.code;
     if (!isOpen.current) {
       abandon(number, shown);
@@ -74,7 +75,9 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
     // is new whichever code of this dialog it came with.
     const names = async () => (await phonesOf(number, false)).map(({ username }) => username);
     setOffer({ ...pairing, known: offer?.known ?? new Set(await names()) });
+    steps.back();
   });
+  const show = steps.first;
   const close = useAction(async () => {
     const code = shown.current;
     // The second time it closes anyway, because the first time said what that means.
@@ -119,50 +122,61 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
     );
   }
   return (
-    <Dialog
-      key="pair"
-      title={`Pair a mobile phone with ${number}`}
-      onClose={close.submit}
-      busy={show.busy || close.busy}
-    >
-      {offer === null ? (
-        <>
-          <p>
-            Have the phone ready with the Rusterisk app on it. The code you get works once, for 10
-            minutes. Whoever scans it gets a phone of {number}, so show it only to the person who
-            will use that phone.
-          </p>
-          <FormError error={show.error} />
-          <div className="buttons">
-            <Button look="main" onClick={() => show.submit()} aria-disabled={show.busy}>
-              Show the code
-            </Button>
-            <CloseButton>Cancel</CloseButton>
-          </div>
-        </>
-      ) : (
-        <>
-          <Code
-            key={offer.code}
-            number={number}
-            offer={offer}
-            onPaired={(device) => {
-              setPaired(device);
-              onPaired();
-              site.refreshStatus();
-            }}
-            onAgain={() => show.submit()}
-          />
-          <FormError error={show.error} />
-          {notCancelled}
-          <div className="buttons">
-            <CloseButton>
-              {close.error === null ? "Cancel the code and close" : "Close"}
-            </CloseButton>
-          </div>
-        </>
-      )}
-    </Dialog>
+    <>
+      <Dialog
+        key="pair"
+        title={`Pair a mobile phone with ${number}`}
+        onClose={close.submit}
+        busy={show.busy || close.busy}
+      >
+        {offer === null ? (
+          <>
+            <p>
+              Have the phone ready with the Rusterisk app on it. The code you get works once, for 10
+              minutes. Whoever scans it gets a phone of {number}, so show it only to the person who
+              will use that phone.
+            </p>
+            <FormError error={show.error} />
+            <div className="buttons">
+              <Button look="main" onClick={() => show.submit()} aria-disabled={show.busy}>
+                Show the code
+              </Button>
+              <CloseButton>Cancel</CloseButton>
+            </div>
+          </>
+        ) : (
+          <>
+            <Code
+              key={offer.code}
+              number={number}
+              offer={offer}
+              onPaired={(device) => {
+                setPaired(device);
+                onPaired();
+                site.refreshStatus();
+              }}
+              onAgain={() => show.submit()}
+            />
+            <FormError error={show.error} />
+            {notCancelled}
+            <div className="buttons">
+              <CloseButton>
+                {close.error === null ? "Cancel the code and close" : "Close"}
+              </CloseButton>
+            </div>
+          </>
+        )}
+      </Dialog>
+      <ConfirmStep
+        steps={steps}
+        title={`Show a code for ${number}?`}
+        act="Show the code"
+        busy="Making it"
+      >
+        <CanCallOutside number={number} />
+        <p>Whoever scans the code can do that.</p>
+      </ConfirmStep>
+    </>
   );
 }
 

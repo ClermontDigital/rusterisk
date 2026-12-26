@@ -10,8 +10,10 @@ ARG CARGO_BUILD_JOBS
 # Set for a release. The build then fails as long as something is missing that a release has to have,
 # or something is in it that only tests may have.
 ARG RUSTERISK_RELEASE
-# This takes longer to build, and makes a smaller program.
-ENV CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+# This takes longer to build, and makes a smaller program. What sets a call up is built to be small.
+# What works on every packet of sound is built to be fast: that is the `--config` below.
+ENV CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=s
 WORKDIR /src
 
 # Build the dependencies on their own first, so that a change to our code does not repeat it.
@@ -33,12 +35,14 @@ COPY crates/types/Cargo.toml crates/types/
 COPY server/Cargo.toml server/
 RUN for crate in crates/* server; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
  && echo 'fn main() {}' > crates/engine/src/main.rs \
- && cargo build --release --locked --package engine
+ && cargo build --release --locked --config 'profile.release.package.sound.opt-level=3' \
+      --package engine
 
 COPY crates ./crates
 # Cargo goes by file times, and these files can be older than the placeholders above.
 RUN find crates -name '*.rs' -exec touch {} + \
- && cargo build --release --locked --package engine
+ && cargo build --release --locked --config 'profile.release.package.sound.opt-level=3' \
+      --package engine
 # A new volume takes over the owner of the folder that it is mounted at.
 RUN install -d -o 10002 -g 10002 -m 0755 /empty
 

@@ -14,8 +14,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use ::types::{DatabaseId, JournalId, limits};
-use link::{Allow, Broken, EngineStatus, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
+use ::types::{DatabaseId, JournalId, Where, limits};
+use link::{
+    Allow, Broken, EngineStatus, Event, FrameError, LineStatus, Order, PROTOCOL, Reader, Unreadable,
+};
 use thiserror::Error;
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt},
@@ -35,11 +37,11 @@ use tracing::{debug, info, warn};
 use crate::{
     backoff::Backoff,
     complaints::Complaints,
-    db::{Db, DbError},
+    db::{CallsNow, Db, DbError, EngineSays, PhonesAt},
     mail::Caretaker,
     push::Reach,
     shut::{Gate, NO_FOLDER, Trial, Waits},
-    site::{Facts, Numbers, describe, format_for},
+    site::{Facts, Names, describe, format_for},
     types::{DeviceId, DeviceKind, ExtensionNumber},
     wake::WakeEvent,
 };
@@ -147,6 +149,9 @@ enum Trouble {
     OtherDatabase,
     #[error("it refused {}: {}", .0.row, .0.rule)]
     Refused(Broken),
+    /// Something in the database is wrong that cannot be left out.
+    #[error("it gets no site, because {} is not right: {}", .0.row, .0.rule)]
+    Unusable(Broken),
     #[error("the site cannot be sent: {0}")]
     Write(FrameError),
     #[error("it has failed with this site at every start, and has set it aside")]
@@ -180,6 +185,7 @@ impl Trouble {
             Self::Nonsense(_) => "unknown",
             Self::Db(_)
             | Self::Refused(_)
+            | Self::Unusable(_)
             | Self::Write(_)
             | Self::SetAside(_)
             | Self::GoesBack(..)
@@ -250,6 +256,13 @@ impl Trouble {
                 .into();
             }
             Self::OlderCopy => Waits::OlderCopy.text(),
+            Self::Unusable(Broken { row, rule }) => {
+                return format!(
+                    "The call engine gets no changes, because {row} in the server's database is \
+                     not right: {rule} Ask whoever runs the server to repair it."
+                )
+                .into();
+            }
             Self::Refused(Broken { row, rule }) => {
                 return format!("The call engine refused the changes, because of {row}: {rule}")
                     .into();
@@ -261,6 +274,14 @@ impl Trouble {
 const TELLING: &str = "The call engine is being told now.";
 const NOT_SAVED: &str = "The call engine uses the changes, but cannot save them to its disk. If it \
                          restarts, removed phones may work again until this server reaches it.";
+
+/// What the engine says of the lines.
+#[derive(Debug, Clone, Default)]
+pub struct LinesNow {
+    pub lines: Vec<LineStatus>,
+    /// Of all calls to the outside in the last 24 hours together.
+    pub minutes: u32,
+}
 
 /// Changes are counted. One is in effect once the count that was applied reaches it.
 #[derive(Debug)]
@@ -280,6 +301,10 @@ struct Progress {
     reach: Reach,
     problems: Vec<Broken>,
     set_aside: Option<SetAside>,
+    /// What the engine has said when it was connected. `None` while it is not.
+    uses_lines: Option<bool>,
+    /// Of the site that the engine has taken last. `None` while it is not connected.
+    revision: Option<u64>,
     /// What the engine has said last on this connection, and when it was asked for that.
     status: Option<(Box<EngineStatus>, Instant)>,
     /// Whether the last entries of the engine's journal could not be saved.
@@ -301,6 +326,8 @@ impl Progress {
             reach,
             problems: Vec::new(),
             set_aside: None,
+            uses_lines: None,
+            revision: None,
             status: None,
             journal_fails: false,
         }
@@ -320,6 +347,8 @@ impl Progress {
             self.lost = [Some(Instant::now()), newest, second];
         }
         self.set_link(false);
+        self.uses_lines = None;
+        self.revision = None;
         self.status = None;
     }
 
@@ -430,9 +459,15 @@ pub struct Engine {
     /// Somebody wants to know now how things are.
     look: Arc<Notify>,
     wait: Duration,
+    zone: Box<str>,
 }
 
 impl Engine {
+    /// The time zone of the site, as the engine is told it.
+    pub fn zone(&self) -> &str {
+        &self.zone
+    }
+
     /// The calls for which phones have to be woken come out of the second one.
     pub fn start(
         db: Db,
@@ -445,6 +480,7 @@ impl Engine {
             progress: progress.clone(),
             look: look.clone(),
             wait: timing.wait,
+            zone: settings.facts.zone.clone(),
         };
         let (wakes, wake_events) = mpsc::channel(WAITING_WAKES);
         let worker = Worker {
@@ -458,7 +494,7 @@ impl Engine {
             tried_at: Instant::now(),
             in_use: None,
             refused: Vec::new(),
-            numbers: Numbers::default(),
+            names: Names::default(),
             untold: None,
             relapses: Relapses::default(),
             settles: None,
@@ -483,7 +519,8 @@ impl Engine {
         self.apply_with(&rows).await
     }
 
-    async fn apply_with(&self, rows: &[String]) -> bool {
+    /// The same for these rows, as `site` names them.
+    pub async fn apply_with(&self, rows: &[String]) -> bool {
         let mut mine = 0;
         self.progress.send_modify(|progress| mine = progress.want());
         let mut progress = self.progress.subscribe();
@@ -575,10 +612,60 @@ impl Engine {
         self.progress.borrow().set_aside
     }
 
+    /// Whether it makes and takes calls on lines. `None` while nobody knows.
+    pub fn uses_lines(&self) -> Option<bool> {
+        self.progress.borrow().uses_lines
+    }
+
     /// What the engine says about itself, unless it is gone or was not asked yet.
     pub fn status(&self) -> Option<Box<EngineStatus>> {
         let progress = self.progress.borrow();
         progress.status.as_ref().map(|(status, _)| status.clone())
+    }
+
+    /// How the lines are. `None` if the engine uses none, or if nobody knows: what it has said before
+    /// it had the newest change can be about another provider.
+    pub fn lines(&self) -> Option<LinesNow> {
+        let progress = self.progress.borrow();
+        let (status, _) = progress.status.as_ref()?;
+        let is_new = progress.applied == progress.wanted
+            && progress.revision == Some(status.revision)
+            && progress.uses_lines == Some(true);
+        is_new.then(|| LinesNow {
+            lines: status.lines.clone(),
+            minutes: status.minutes,
+        })
+    }
+
+    /// What a change to lines or offices goes by.
+    pub fn says(&self) -> EngineSays {
+        let calls = match (self.uses_lines(), self.lines()) {
+            (Some(false), _) => CallsNow::NoLines,
+            (_, None) => CallsNow::NotKnown,
+            (_, Some(now)) => {
+                let calls = now.lines.iter().map(|line| (line.trunk, line.calls));
+                CallsNow::On(calls.collect())
+            }
+        };
+        EngineSays {
+            phones_at: self.phones_at(),
+            calls,
+        }
+    }
+
+    /// Where those are that are signed in from our own networks. Nothing while nobody knows. An
+    /// address that the front has said is not among them, because it says nothing about an office.
+    fn phones_at(&self) -> PhonesAt {
+        let progress = self.progress.borrow();
+        let phones = progress
+            .status
+            .iter()
+            .flat_map(|(status, _)| &status.phones);
+        let direct = phones.filter_map(|phone| match phone.address {
+            Where::Direct(address) => Some((phone.device.to_string(), address)),
+            Where::Front(_) => None,
+        });
+        direct.collect()
     }
 
     /// Those that are signed in over an encrypted connection. `None` if nobody knows.
@@ -621,6 +708,7 @@ impl Engine {
             progress: Arc::new(watch::Sender::new(Progress::new(Reach::default()))),
             look: Arc::default(),
             wait: Duration::ZERO,
+            zone: "UTC".into(),
         }
     }
 
@@ -650,8 +738,17 @@ impl Engine {
             .send_modify(|progress| progress.link_trouble = trouble);
     }
 
-    /// These are signed in.
+    /// These are signed in. It uses no lines.
     pub fn has_phones(&self, phones: Vec<link::PhoneStatus>) {
+        self.has_status(false, phones, Vec::new());
+    }
+
+    /// It has the newest change, and uses these lines.
+    pub fn has_lines(&self, lines: Vec<LineStatus>) {
+        self.has_status(true, Vec::new(), lines);
+    }
+
+    fn has_status(&self, uses_lines: bool, phones: Vec<link::PhoneStatus>, lines: Vec<LineStatus>) {
         let status = EngineStatus {
             version: "0.1.0".into(),
             revision: 1,
@@ -662,16 +759,19 @@ impl Engine {
             memory_kb: 0,
             processor_ms: 0,
             phones,
-            lines: Vec::new(),
+            lines,
             offices: Vec::new(),
             minutes: 0,
             overseas_minutes: 0,
             dropped: Vec::new(),
             warnings: Vec::new(),
         };
-        let status = Some((Box::new(status), Instant::now()));
-        self.progress
-            .send_modify(|progress| progress.status = status);
+        self.progress.send_modify(|progress| {
+            progress.applied = progress.wanted;
+            progress.uses_lines = Some(uses_lines);
+            progress.revision = Some(status.revision);
+            progress.status = Some((Box::new(status), Instant::now()));
+        });
     }
 }
 
@@ -689,8 +789,8 @@ struct Worker {
     in_use: Option<SiteId>,
     /// Rows that the engine did not take, since the last change.
     refused: Vec<Broken>,
-    /// Of the extensions in the last site.
-    numbers: Numbers,
+    /// Of what is in the last site.
+    names: Names,
     untold: Option<Untold>,
     relapses: Relapses,
     /// When the site that is in use has worked for long enough.
@@ -730,6 +830,8 @@ struct Greeting {
     revision: u64,
     set_aside: Option<u64>,
     journal: JournalId,
+    /// Whether it makes and takes calls on lines. Until it says so, no line is in its site.
+    uses_lines: bool,
 }
 
 impl Greeting {
@@ -882,6 +984,7 @@ impl Worker {
         self.progress.send_modify(|progress| {
             progress.set_link(true);
             progress.link_trouble = None;
+            progress.uses_lines = Some(greeting.uses_lines);
             if !has_it && progress.applied == progress.wanted {
                 progress.want();
             }
@@ -1011,7 +1114,12 @@ impl Worker {
                 && let Some(asked) = connection.asked.take()
             {
                 match answer {
-                    Ok(is_saved) => self.applied(asked.target, asked.id, is_saved),
+                    Ok(is_saved) => {
+                        // The next site can go before it says how it is, and must not say once
+                        // more what was meant only for this one.
+                        greeting.revision = asked.id.revision;
+                        self.applied(asked.target, asked.id, is_saved);
+                    }
                     Err(why) => again = self.refused(asked.target, why),
                 }
             }
@@ -1037,7 +1145,7 @@ impl Worker {
             self.settings.gate.older_copy_found();
             return Err(Trouble::OlderCopy);
         }
-        let mut stored = self.db.extensions().await?;
+        let mut stored = self.db.stored().await?;
         if waits {
             // Desk phones have to reach emergency services. An app could be anywhere by now.
             for extension in &mut stored.extensions {
@@ -1046,23 +1154,40 @@ impl Worker {
         }
         let facts = Facts {
             reach: self.progress.borrow().reach,
+            uses_lines: to.uses_lines,
             ..self.settings.facts.clone()
         };
+        let removed = stored.route_removed;
         let allow = Allow {
             // Somebody has removed them all, or they wait. If they were only left out, it is an
             // accident.
             remove_all_phones: start_empty || waits || !stored.has_phones,
             other_database: start_empty,
-            remove_emergency: start_empty,
+            // One that uses none gets a site without them, so without routes. It can have kept one
+            // with a route from a release that used them, and would then refuse every change. That
+            // the data waits is no reason: if the copy has fewer routes, the engine keeps its site.
+            remove_emergency: start_empty || !to.uses_lines || removed.is_new_for(to.revision),
         };
         let mut described = describe(database, stored, &facts);
+        // What is wrong with the site as a whole can come from the settings. The engine says that.
+        let unusable = described.unusable.iter().find(|row| &*row.row != "site");
+        if let Some(row) = unusable.cloned() {
+            described.unusable.append(&mut described.left_out);
+            self.tell_problems(described.unusable);
+            return Err(Trouble::Unusable(row));
+        }
+        let has_passwords = described.open_passwords(self.db.vault());
+        if has_passwords {
+            self.db.passwords_are_there().await?;
+        }
         // The number is for what the engine should have, whatever it does not like of it.
         let content = described.content().map_err(FrameError::Write);
         let content = content.map_err(Trouble::Write)?;
-        let revision = self.db.revision_of(&content, to.revision, to.set_aside);
+        let known = (to.revision, to.set_aside);
+        let revision = self.db.revision_of(&content, removed, known.0, known.1);
         let revision = revision.await?;
         described.leave_out(&self.refused);
-        self.numbers = described.numbers;
+        self.names = described.names;
         self.tell_problems(described.left_out);
         let id = SiteId { database, revision };
         if to.set_aside == Some(revision) {
@@ -1078,6 +1203,10 @@ impl Worker {
         {
             self.is_set_aside(revision, to.uses(), Some(until)).await;
             return Err(Trouble::GoesBack(to.uses(), until));
+        }
+        if !has_passwords && let Err(problem) = self.db.passwords_are_missing().await {
+            // Phones do not wait for that. The password then comes with the next change.
+            warn!(%problem, "cannot save that a line was sent without its password");
         }
         described.site.revision = revision;
         let site = Box::new(described.site);
@@ -1160,12 +1289,15 @@ impl Worker {
         self.progress.send_modify(|progress| {
             progress.tried = target;
             progress.applied = target;
+            progress.revision = Some(id.revision);
             progress.reason = None;
             progress.set_aside = None;
             // Anything still waiting came in since this was sent.
             progress.since = SystemTime::now();
         });
         self.is_saved(is_saved);
+        // What it has said before was about the site before this one.
+        self.look.notify_one();
     }
 
     /// Whether this is the site with all changes.
@@ -1206,7 +1338,7 @@ impl Worker {
             self.refused = why;
             return Some(Instant::now());
         }
-        let again = self.failed(target, &Trouble::Refused(self.numbers.name(first)));
+        let again = self.failed(target, &Trouble::Refused(self.names.name(first)));
         // It may only have had no time. To a row it would say no again.
         is_about_all.then_some(again)
     }
@@ -1350,6 +1482,7 @@ impl Wire {
                 revision,
                 set_aside,
                 journal,
+                uses_lines,
                 ..
             }) => Ok(Greeting {
                 formats,
@@ -1357,6 +1490,7 @@ impl Wire {
                 revision,
                 set_aside,
                 journal,
+                uses_lines,
             }),
             _ => Err(Trouble::Nonsense("it did not begin with Hello".into())),
         }

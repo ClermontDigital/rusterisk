@@ -7,20 +7,10 @@ import { ifUnanswered } from "../errors.ts";
 import { useSite } from "../site.ts";
 import { dateAndTime } from "../time.ts";
 import { AddAuthenticator, type LastStep, useLastStep } from "./authenticator.tsx";
+import { useConfirm } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
-import {
-  Button,
-  ConfirmFields,
-  type ConfirmState,
-  confirmation,
-  FormError,
-  isStillGood,
-  NO_CODE,
-  NOT_CONFIRMED,
-  PasswordField,
-  Submit,
-} from "./form.tsx";
-import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
+import { Button, ConfirmFields, FormError, NOT_CONFIRMED, PasswordField, Submit } from "./form.tsx";
+import { useWarnBeforeLeaving } from "./hooks.ts";
 import { closeAndFocusTitle } from "./navigation.tsx";
 import { useOnce } from "./once.tsx";
 import { RecoveryCodesList } from "./recovery-codes.tsx";
@@ -28,23 +18,6 @@ import { SecretLine, ShownOnce } from "./secret.tsx";
 
 interface Props {
   onClose: () => void;
-}
-
-/** The password can be tried again. The code goes, unless it is still good. */
-function useConfirm(run: (confirm: ReturnType<typeof confirmation>) => Promise<void>) {
-  const [state, setState] = useState<ConfirmState>(NOT_CONFIRMED);
-  const action = useAction(async () => {
-    const confirm = confirmation(state);
-    try {
-      await run(confirm);
-    } catch (error) {
-      if (!isStillGood(state.code, error)) {
-        setState((state) => ({ ...state, code: { ...NO_CODE, recovery: state.code.recovery } }));
-      }
-      throw error;
-    }
-  });
-  return { state, setState, action };
 }
 
 export function ChangePassword({ onClose }: Props) {

@@ -10,7 +10,12 @@ mod credentials;
 mod device;
 pub mod door;
 mod error;
+mod groups;
+mod hours;
 pub mod limit;
+mod lines;
+mod numbers;
+mod offices;
 mod session;
 mod setup;
 mod voicemail;
@@ -18,19 +23,20 @@ pub mod web;
 
 use std::{
     future::{Future, ready},
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use ::types::OfficeId;
 use axum::{
     Json, Router,
     extract::{FromRequest, Request, State, rejection::JsonRejection},
     http::{Method, StatusCode},
     middleware::{from_fn_with_state, map_response},
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use tokio::sync::Semaphore;
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 use tracing::{error, warn};
@@ -44,7 +50,7 @@ use self::{
 };
 use crate::{
     calls::{self, Answer},
-    db::{Db, NewDevice, Refusal},
+    db::{Db, DeskPhone, NewDevice, Refusal},
     engine::Engine,
     mail::{Caretaker, Mailer},
     push::Pusher,
@@ -82,6 +88,8 @@ pub struct Service {
     pub sign_in: SignIn,
     pub web: WebFiles,
     pub ws_url: Option<String>,
+    /// Where the internet reaches the call engine, for the provider of a line.
+    pub external_address: Option<Ipv4Addr>,
     pub host: OwnHost,
     /// Those that are not valid. The log says what is wrong with them.
     pub ignored_settings: Vec<&'static str>,
@@ -97,9 +105,11 @@ pub struct Service {
     pub pairings: Semaphore,
     pub links: Semaphore,
     /// Requests of each client, from the first look at who is asking until there is an answer.
-    pub at_once: AtOnce,
+    pub at_once: AtOnce<IpAddr>,
     /// Those of them that are still arriving. They have no room yet.
-    pub arriving: AtOnce,
+    pub arriving: AtOnce<IpAddr>,
+    /// Changes that somebody tries out, by the ID of the session. Each has the database to itself.
+    pub trials: AtOnce<String>,
     pub push_changes: Budget<DeviceId>,
     /// Who plays which message, once it is in the audit record.
     pub playing: Recent<(String, MessageId)>,
@@ -127,7 +137,8 @@ pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
 
 fn routes() -> Routes {
     use Access::{
-        Admin, AdminIfAllowed, Anyone, Confirmed, Device, MailLink, Own, PairingCode, SetupCode,
+        Admin, AdminIfAllowed, Anyone, Confirmed, ConfirmedIfOutside, Device, MailLink, Own,
+        PairingCode, SetupCode,
     };
     Routes::default()
         .add(Anyone, Method::GET, "/healthz", healthz)
@@ -140,7 +151,12 @@ fn routes() -> Routes {
             admin::try_site_again,
         )
         .add(Admin, Method::GET, "/api/v1/extensions", admin::list)
-        .add(Admin, Method::POST, "/api/v1/extensions", admin::create)
+        .add(
+            ConfirmedIfOutside,
+            Method::POST,
+            "/api/v1/extensions",
+            admin::create,
+        )
         .add(
             Admin,
             Method::DELETE,
@@ -154,13 +170,13 @@ fn routes() -> Routes {
             admin::rename,
         )
         .add(
-            Admin,
+            ConfirmedIfOutside,
             Method::POST,
             "/api/v1/extensions/{number}/devices",
             admin::add_desk_phone,
         )
         .add(
-            Admin,
+            ConfirmedIfOutside,
             Method::POST,
             "/api/v1/extensions/{number}/pairing",
             admin::start_pairing,
@@ -178,7 +194,7 @@ fn routes() -> Routes {
             admin::revoke_device,
         )
         .add(
-            Admin,
+            ConfirmedIfOutside,
             Method::POST,
             "/api/v1/extensions/{number}/new-person",
             voicemail::new_person,
@@ -287,6 +303,114 @@ fn routes() -> Routes {
             device::call_state,
         )
         .add(Device, Method::DELETE, "/api/v1/device", device::sign_out)
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/extensions/{number}/unanswered",
+            groups::change_unanswered,
+        )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/extensions/{number}/outside",
+            numbers::change_outside,
+        )
+        .add(Admin, Method::GET, "/api/v1/groups", groups::list)
+        .add(Admin, Method::POST, "/api/v1/groups", groups::create)
+        .add(Admin, Method::PATCH, "/api/v1/groups/{id}", groups::change)
+        .add(Admin, Method::DELETE, "/api/v1/groups/{id}", groups::delete)
+        .add(Admin, Method::GET, "/api/v1/offices", offices::list)
+        .add(Confirmed, Method::POST, "/api/v1/offices", offices::create)
+        .add(
+            Confirmed,
+            Method::PATCH,
+            "/api/v1/offices/{id}",
+            offices::change,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/offices/{id}",
+            offices::delete,
+        )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/desk-phones/office",
+            offices::place_desk_phones,
+        )
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/offices/{id}/name",
+            offices::rename,
+        )
+        .add(Admin, Method::GET, "/api/v1/hours", hours::list)
+        .add(Admin, Method::POST, "/api/v1/hours", hours::create)
+        .add(Admin, Method::PUT, "/api/v1/hours/{id}", hours::change)
+        .add(Admin, Method::DELETE, "/api/v1/hours/{id}", hours::delete)
+        .add(Admin, Method::GET, "/api/v1/lines", lines::list)
+        .add(Confirmed, Method::POST, "/api/v1/lines", lines::create)
+        .add(Confirmed, Method::PUT, "/api/v1/lines/order", lines::order)
+        .add(
+            Confirmed,
+            Method::PATCH,
+            "/api/v1/lines/{id}",
+            lines::change,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/lines/{id}",
+            lines::delete,
+        )
+        .add(Admin, Method::PUT, "/api/v1/lines/{id}/name", lines::rename)
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/lines/{id}/emergency",
+            lines::set_route,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/lines/{id}/emergency",
+            lines::remove_route,
+        )
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/lines/{id}/proof",
+            lines::prove,
+        )
+        .add(
+            Admin,
+            Method::DELETE,
+            "/api/v1/lines/{id}/proof",
+            lines::take_back_proof,
+        )
+        .add(Admin, Method::GET, "/api/v1/numbers", numbers::list)
+        .add(Confirmed, Method::POST, "/api/v1/numbers", numbers::create)
+        .add(Confirmed, Method::PATCH, "/api/v1/numbers", numbers::change)
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/numbers",
+            numbers::delete,
+        )
+        .add(
+            Admin,
+            Method::PUT,
+            "/api/v1/numbers/{number}/name",
+            numbers::rename,
+        )
+        .add(Admin, Method::GET, "/api/v1/limits", lines::limits)
+        .add(
+            Confirmed,
+            Method::PUT,
+            "/api/v1/limits",
+            lines::change_limits,
+        )
         .add(Admin, Method::GET, "/api/v1/audit", audit::list)
         .add(Anyone, Method::GET, "/api/v1/session", session::show)
         .add(
@@ -332,6 +456,13 @@ fn routes() -> Routes {
         .add(Anyone, Method::GET, "/", web::page)
         .add(Anyone, Method::GET, "/setup", web::page)
         .add(Anyone, Method::GET, "/extensions/{number}", web::page)
+        .add(Anyone, Method::GET, "/groups", web::page)
+        .add(Anyone, Method::GET, "/numbers", web::page)
+        .add(Anyone, Method::GET, "/hours", web::page)
+        .add(Anyone, Method::GET, "/offices", web::page)
+        .add(Anyone, Method::GET, "/lines", web::page)
+        .add(Anyone, Method::GET, "/lines/{line}", web::page)
+        .add(Anyone, Method::GET, "/emergency", web::page)
         .add(Anyone, Method::GET, "/activity", web::page)
         .add(Anyone, Method::GET, "/account", web::page)
         .add(Anyone, Method::GET, "/pair", web::page)
@@ -442,6 +573,17 @@ impl NewCredentials {
     }
 }
 
+impl NewCredentials {
+    /// The office is where it stands, if somebody has said it.
+    fn phone(&self, office: Option<u32>) -> DeskPhone {
+        DeskPhone {
+            username: self.username.clone(),
+            digest: self.digest.clone(),
+            office: office.map(OfficeId),
+        }
+    }
+}
+
 impl<'a> From<&'a NewCredentials> for NewDevice<'a> {
     fn from(new: &'a NewCredentials) -> Self {
         Self {
@@ -465,24 +607,29 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
                 "invalid_json",
                 "The body is not valid JSON.",
             )),
-            Err(JsonRejection::JsonDataError(_)) => Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_body",
-                "The body is missing a field, or a field has the wrong type.",
-            )),
+            Err(JsonRejection::JsonDataError(_)) => Err(ApiError::INVALID_FIELDS),
             Err(other) => Err(ApiError::from_status(other.status())),
         }
     }
 }
 
+/// For a field that can be `null`, which is something else than one that is not there.
+fn even_null<'de, D, T>(from: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(from).map(Some)
+}
+
 /// Runs a change to its end even if the caller hangs up. Otherwise the database could be changed
 /// without anyone telling the engine.
-async fn to_the_end<T: Send + 'static>(
-    change: impl Future<Output = Result<T, ApiError>> + Send + 'static,
-) -> Result<T, ApiError> {
+async fn to_the_end<T: Send + 'static, E: From<ApiError> + Send + 'static>(
+    change: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Result<T, E> {
     tokio::spawn(change)
         .await
-        .unwrap_or(Err(ApiError::INTERNAL))
+        .unwrap_or_else(|_| Err(ApiError::INTERNAL.into()))
 }
 
 #[cfg(test)]
@@ -533,6 +680,8 @@ mod tests {
                     fcm: true,
                 },
                 has_voicemail: true,
+                uses_lines: false,
+                most_minutes_a_day: None,
             },
             start_empty: false,
             caretaker: None,
@@ -610,7 +759,9 @@ mod tests {
             url: Some("http://localhost:8080".parse().unwrap()),
             ..Config::default()
         };
-        let mut sign_in = SignIn::start(&config, &db, Trial::Off).await;
+        let vault = crate::signin::vault(&config, Trial::Off);
+        let db = db.with_vault(vault.as_ref().ok().cloned());
+        let mut sign_in = SignIn::start(&config, &db, vault, Trial::Off).await;
         sign_in.admin_token = Some(SecretHash::of("admin"));
         fs::create_dir_all(data_dir.join("trial")).unwrap();
         Arc::new(Service {
@@ -634,6 +785,7 @@ mod tests {
             sign_in,
             web: WebFiles::default(),
             ws_url: Some("wss://pbx.example/ws".into()),
+            external_address: None,
             host: OwnHost {
                 name: "test".parse().ok(),
                 any_port: false,
@@ -650,6 +802,7 @@ mod tests {
             links: Semaphore::new(16),
             at_once: AtOnce::new(64),
             arriving: AtOnce::new(32),
+            trials: AtOnce::new(1),
             push_changes: Budget::new(10),
             playing: Recent::new(ONE_PLAY),
         })

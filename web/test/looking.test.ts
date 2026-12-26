@@ -22,8 +22,8 @@ import {
 } from "./page.ts";
 
 /** Better than any server says yet: a phone line answers. */
-const WELL: Status = { ...FINE, emergency: [{ office: 1, state: "line_answers" }] };
-const NONE = "These phones cannot call emergency services.";
+const WELL: Status = { ...FINE, emergency: [{ office: 1, state: "line_answers", ready: true }] };
+const UNKNOWN = "This page does not know whether these phones can call emergency services.";
 const ALARM = "The Rusterisk server does not answer as it should";
 const TIME = "2026-01-31T09:30:00Z";
 const never = () => new Promise(() => {});
@@ -60,7 +60,7 @@ async function openWell() {
     }),
   );
   await page.sees("Reception");
-  await until("the warning is gone", () => !page.says(NONE));
+  await until("the warning is gone", () => !page.says(UNKNOWN));
   return { page, says };
 }
 
@@ -73,15 +73,15 @@ test("good news goes when it is too old, also while an answer is still due", asy
   pass(2_500);
   await aLittle();
   assert.equal(says.looks, 2);
-  assert.ok(!page.says(NONE), "it is not too old yet");
+  assert.ok(!page.says(UNKNOWN), "it is not too old yet");
   pass(500);
   await page.sees(ALARM);
   assert.ok(page.says("This page cannot tell whether calls work."));
-  assert.ok(page.says(NONE));
+  assert.ok(page.says(UNKNOWN));
 
   says.now = () => WELL;
   page.comeBack();
-  await until("all is well again", () => !page.says(ALARM) && !page.says(NONE));
+  await until("all is well again", () => !page.says(ALARM) && !page.says(UNKNOWN));
 });
 
 test("a slow server is no reason for an alarm, and one that has stopped is", async (t) => {
@@ -96,7 +96,7 @@ test("a slow server is no reason for an alarm, and one that has stopped is", asy
   for (let steps = 0; steps < 10; steps += 1) await half();
   for (let steps = 0; looks < 4 && steps < 200; steps += 1) {
     await half();
-    assert.ok(!page.says(ALARM) && !page.says(NONE), `after ${steps} steps`);
+    assert.ok(!page.says(ALARM) && !page.says(UNKNOWN), `after ${steps} steps`);
   }
   assert.equal(looks, 4);
 
@@ -108,7 +108,7 @@ test("a slow server is no reason for an alarm, and one that has stopped is", asy
     await half();
     steps += 1;
   }
-  assert.ok(page.says(NONE));
+  assert.ok(page.says(UNKNOWN));
   assert.ok(steps / 2 <= 22, `the alarm came after ${steps / 2} seconds`);
 });
 
@@ -123,20 +123,20 @@ test("a refusal is an alarm as soon as the last good news is old", async (t) => 
     let answer: unknown = WELL;
     const page = open("/", server({ "GET status": () => answer }));
     for (let steps = 0; steps < 4; steps += 1) await half();
-    assert.ok(!page.says(ALARM) && !page.says(NONE), refusal.code);
+    assert.ok(!page.says(ALARM) && !page.says(UNKNOWN), refusal.code);
     answer = refusal;
     let steps = 4;
     while (!page.says(ALARM) && steps < 200) {
       await half();
       steps += 1;
     }
-    assert.ok(page.says(NONE), refusal.code);
+    assert.ok(page.says(UNKNOWN), refusal.code);
     const seconds = steps / 2;
     assert.ok(seconds >= 18 && seconds < 20, `${refusal.code}: after ${seconds} seconds`);
     // The page does not leave people with the alarm for as long as the server asks it to wait.
     answer = WELL;
     for (let steps = 0; steps < 32; steps += 1) await half();
-    assert.ok(!page.says(ALARM) && !page.says(NONE), `${refusal.code}: 16 seconds later`);
+    assert.ok(!page.says(ALARM) && !page.says(UNKNOWN), `${refusal.code}: 16 seconds later`);
   }
 });
 
@@ -152,7 +152,7 @@ test("one lost answer is no alarm when the next look is about to begin", async (
   for (let steps = 0; steps < 4; steps += 1) await half();
   for (let steps = 4; steps < 60; steps += 1) {
     await half();
-    assert.ok(!page.says(ALARM) && !page.says(NONE), `after ${steps / 2} seconds`);
+    assert.ok(!page.says(ALARM) && !page.says(UNKNOWN), `after ${steps / 2} seconds`);
   }
   assert.ok(looks > 2);
 });
@@ -180,7 +180,7 @@ test("one lost answer is an alarm only when the page knows nothing else", async 
   pass(10_000);
   page.comeBack();
   await until("the page has asked", () => says.looks === 2);
-  assert.ok(!page.says(ALARM) && !page.says(NONE));
+  assert.ok(!page.says(ALARM) && !page.says(UNKNOWN));
   says.now = () => WELL;
   page.comeBack();
   await until("the page has asked again", () => says.looks === 3);
@@ -188,7 +188,7 @@ test("one lost answer is an alarm only when the page knows nothing else", async 
   says.now = () => NO_ANSWER;
   pass(20_000);
   await page.sees(ALARM);
-  assert.ok(page.says(NONE));
+  assert.ok(page.says(UNKNOWN));
   await aLittle();
   assert.equal(says.looks, 4, "a server in trouble is not asked all the time");
 });
@@ -200,12 +200,12 @@ test("a busy server is an alarm only when what the page knows is too old", async
   says.now = () => new Refused(429, "too_many_requests", 1);
   pass(17_000);
   await until("the page has asked again and again", () => says.looks > looks + 20);
-  assert.ok(!page.says(ALARM) && !page.says(NONE));
+  assert.ok(!page.says(ALARM) && !page.says(UNKNOWN));
   pass(1_000);
   await page.sees(ALARM);
-  assert.ok(page.says(NONE));
+  assert.ok(page.says(UNKNOWN));
   says.now = () => WELL;
-  await until("all is well again", () => !page.says(ALARM) && !page.says(NONE));
+  await until("all is well again", () => !page.says(ALARM) && !page.says(UNKNOWN));
 });
 
 test("the page waits for as long as a busy server asks it to", async (t) => {
@@ -230,7 +230,7 @@ test("what was so before a laptop slept is not shown for long after it", async (
     // Nothing tells the page that it was asleep, and the engine may only be gone for a moment.
     says.now = () => ({ ...WELL, engine: "unreachable" });
     sleep(by);
-    await page.sees(NONE);
+    await page.sees(UNKNOWN);
     assert.ok(!page.says(ALARM), "the server does answer");
   }
 });

@@ -16,6 +16,8 @@ const MB: usize = 1024 * 1024;
 /// beginning and ending in turns.
 const TIGHT: (usize, usize) = (300 * MB, 250 * MB);
 const SHORT: (usize, usize) = (380 * MB, 330 * MB);
+/// Above this, there is only room for calls for help.
+const VERY_SHORT: (usize, usize) = (400 * MB, 370 * MB);
 /// How long ordinary calls can keep the engine from starting again.
 const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
 /// If a new start does not help, the next one would not help either.
@@ -26,14 +28,19 @@ pub enum Level {
     #[default]
     Fine,
     Tight,
-    /// No new ordinary calls, and a new start as soon as no call is up.
+    /// No new ordinary calls, but for a few that emergency services may be making, and a new start
+    /// as soon as no call is up.
     Short,
+    /// Not even those.
+    VeryShort,
 }
 
 impl Level {
     fn next(self, used: usize) -> Self {
         let is_on = |level, (above, below)| used > above || (self >= level && used >= below);
-        if is_on(Self::Short, SHORT) {
+        if is_on(Self::VeryShort, VERY_SHORT) {
+            Self::VeryShort
+        } else if is_on(Self::Short, SHORT) {
             Self::Short
         } else if is_on(Self::Tight, TIGHT) {
             Self::Tight
@@ -47,7 +54,7 @@ impl Level {
         match self {
             Self::Fine => None,
             Self::Tight => Some("The engine uses more memory than it should."),
-            Self::Short => Some(
+            Self::Short | Self::VeryShort => Some(
                 "The engine is short of memory. It refuses new calls, but not those for help, and \
                  starts again as soon as it can.",
             ),
@@ -92,7 +99,7 @@ impl Memory {
         let mut state = self.state();
         let old = state.level;
         state.level = old.next(used);
-        if state.level != Level::Short {
+        if state.level < Level::Short {
             state.short_since = None;
         } else if state.short_since.is_none() {
             state.short_since = Some(now);
@@ -136,11 +143,12 @@ impl Meter {
         if old == new {
             return;
         }
-        if new == Level::Short {
-            self.crowd.begin();
-        } else if old == Level::Short {
-            self.crowd.end();
+        match (old >= Level::Short, new >= Level::Short) {
+            (false, true) => self.crowd.begin(),
+            (true, false) => self.crowd.end(),
+            (true, true) | (false, false) => {}
         }
+        self.crowd.is_last(new == Level::VeryShort);
     }
 }
 
@@ -160,6 +168,7 @@ fn anonymous(status: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use sip::NewCalls;
     use types::limits;
 
     use super::*;
@@ -178,11 +187,15 @@ mod tests {
         let sum = legs + apps + keyless + journal + 60 * MB;
         assert!(sum < TIGHT.1, "{} MB", sum / MB);
         assert!(SHORT.0 + 100 * MB < limits::MEMORY_BYTES);
+        // Each of these can ring as many phones as there can be, and somebody else needs help.
+        let calls_back = limits::CALL_BACKS_LET_THROUGH * (1 + limits::PHONES_PER_CALL);
+        let last = (calls_back + limits::EMERGENCY_LEGS) * limits::LEG_BYTES;
+        assert!(VERY_SHORT.0 + last < limits::MEMORY_BYTES);
     }
 
     #[test]
     fn a_level_begins_above_one_line_and_is_over_below_another() {
-        use Level::{Fine, Short, Tight};
+        use Level::{Fine, Short, Tight, VeryShort};
         let mut level = Fine;
         for (used, expected) in [
             (0, Fine),
@@ -193,7 +206,10 @@ mod tests {
             (250 * MB - 1, Fine),
             (299 * MB, Fine),
             (380 * MB + 1, Short),
-            (usize::MAX, Short),
+            (400 * MB, Short),
+            (usize::MAX, VeryShort),
+            (370 * MB, VeryShort),
+            (370 * MB - 1, Short),
             (330 * MB, Short),
             (330 * MB - 1, Tight),
             (380 * MB, Tight),
@@ -268,20 +284,23 @@ mod tests {
             clock: Clock::start(),
             used: || None,
         };
-        let steps: [(Used, _, _); 6] = [
-            (|| None, Level::Fine, false),
-            (|| Some(301 * MB), Level::Tight, false),
-            (|| Some(381 * MB), Level::Short, true),
-            (|| Some(382 * MB), Level::Short, true),
-            (|| Some(329 * MB), Level::Tight, false),
-            (|| Some(0), Level::Fine, false),
+        let steps: [(Used, _, _); 9] = [
+            (|| None, Level::Fine, NewCalls::All),
+            (|| Some(301 * MB), Level::Tight, NewCalls::All),
+            (|| Some(381 * MB), Level::Short, NewCalls::CallsBack),
+            (|| Some(382 * MB), Level::Short, NewCalls::CallsBack),
+            (|| Some(401 * MB), Level::VeryShort, NewCalls::OnlyForHelp),
+            (|| Some(369 * MB), Level::Short, NewCalls::CallsBack),
+            (|| Some(329 * MB), Level::Tight, NewCalls::All),
+            (|| Some(401 * MB), Level::VeryShort, NewCalls::OnlyForHelp),
+            (|| Some(0), Level::Fine, NewCalls::All),
         ];
-        for (used, level, is_crowded) in steps {
+        for (used, level, new_calls) in steps {
             meter.used = used;
             meter.look();
             assert_eq!(
-                (meter.memory.level(), meter.crowd.is_here()),
-                (level, is_crowded)
+                (meter.memory.level(), meter.crowd.new_calls()),
+                (level, new_calls)
             );
             assert_eq!(level.warning().is_some(), level != Level::Fine);
         }

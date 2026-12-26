@@ -4,6 +4,7 @@ use axum::{
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{AppState, error::ApiError};
 use crate::{
@@ -37,6 +38,23 @@ struct EntryView {
     extension: Option<String>,
     device: Option<String>,
     account: Option<String>,
+    /// The name that it had then.
+    office: Option<String>,
+    office_id: Option<i64>,
+    /// The name that it had before this.
+    group: Option<String>,
+    group_id: Option<i64>,
+    /// The same for hours.
+    hours: Option<String>,
+    hours_id: Option<i64>,
+    /// The same for a line to the outside.
+    line: Option<String>,
+    line_id: Option<i64>,
+    /// Null unless this is a confirmed change.
+    changes: Option<Value>,
+    /// Numbers of ours in the public network: five at most, and how many more.
+    numbers: Option<String>,
+    /// An emergency number.
     number: Option<String>,
     /// Null if this is not about a call to emergency services, or if the server cannot read it.
     call: Option<CallView>,
@@ -74,6 +92,16 @@ impl From<AuditEntry> for EntryView {
             extension: entry.extension,
             device: entry.device,
             account: entry.account,
+            office: entry.office,
+            office_id: entry.office_id,
+            group: entry.group,
+            group_id: entry.group_id,
+            hours: entry.hours,
+            hours_id: entry.hours_id,
+            line: entry.line,
+            line_id: entry.line_id,
+            changes: entry.changes,
+            numbers: entry.numbers,
             number: entry.number,
             call: entry.counted.map(CallView::from),
         }

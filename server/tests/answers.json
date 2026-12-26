@@ -5,6 +5,24 @@
   "DELETE extensions/101": {
     "applied": true
   },
+  "DELETE groups/1": {
+    "applied": true
+  },
+  "DELETE hours/1": {
+    "applied": true
+  },
+  "DELETE lines/1/emergency": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
+  "DELETE lines/1/proof": {
+    "applied": true,
+    "lines": "used"
+  },
+  "DELETE numbers": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
   "GET accounts": [
     {
       "created_at": "2026-01-31T09:30:00Z",
@@ -20,11 +38,21 @@
         "address": null,
         "at": "2026-01-31T09:30:00Z",
         "call": null,
+        "changes": null,
         "clock_wrong": false,
         "device": null,
         "extension": null,
+        "group": null,
+        "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 6,
+        "line": null,
+        "line_id": null,
         "number": null,
+        "numbers": null,
+        "office": null,
+        "office_id": null,
         "refused": false,
         "who": {
           "kind": "unknown",
@@ -42,11 +70,21 @@
           "more_connected": 0,
           "more_tried": 0
         },
+        "changes": null,
         "clock_wrong": true,
         "device": null,
         "extension": null,
+        "group": null,
+        "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 5,
+        "line": null,
+        "line_id": null,
         "number": "000",
+        "numbers": null,
+        "office": null,
+        "office_id": null,
         "refused": false,
         "who": {
           "kind": "unknown",
@@ -64,11 +102,21 @@
           "more_connected": 0,
           "more_tried": 0
         },
+        "changes": null,
         "clock_wrong": false,
         "device": null,
         "extension": null,
+        "group": null,
+        "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 4,
+        "line": null,
+        "line_id": null,
         "number": "000",
+        "numbers": null,
+        "office": null,
+        "office_id": null,
         "refused": false,
         "who": {
           "kind": "unknown",
@@ -86,11 +134,21 @@
           "more_connected": 1,
           "more_tried": 0
         },
+        "changes": null,
         "clock_wrong": false,
         "device": "d1",
         "extension": "101",
+        "group": null,
+        "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 3,
+        "line": null,
+        "line_id": null,
         "number": "000",
+        "numbers": null,
+        "office": null,
+        "office_id": null,
         "refused": false,
         "who": {
           "kind": "device",
@@ -108,11 +166,21 @@
           "more_connected": 0,
           "more_tried": 1
         },
+        "changes": null,
         "clock_wrong": false,
         "device": "d1",
         "extension": "101",
+        "group": null,
+        "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 2,
+        "line": null,
+        "line_id": null,
         "number": "000",
+        "numbers": null,
+        "office": null,
+        "office_id": null,
         "refused": false,
         "who": {
           "kind": "device",
@@ -125,11 +193,21 @@
         "address": "127.0.0.1",
         "at": "2026-01-31T09:30:00Z",
         "call": null,
+        "changes": null,
         "clock_wrong": false,
         "device": "d1",
         "extension": "101",
+        "group": null,
+        "group_id": null,
+        "hours": null,
+        "hours_id": null,
         "id": 1,
+        "line": null,
+        "line_id": null,
         "number": null,
+        "numbers": null,
+        "office": null,
+        "office_id": null,
         "refused": false,
         "who": {
           "kind": "admin-token",
@@ -146,6 +224,7 @@
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "desk",
           "name": null,
+          "office": null,
           "platform": null,
           "username": "d2"
         },
@@ -153,13 +232,141 @@
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "mobile",
           "name": "Sam’s iPhone",
+          "office": null,
           "platform": "ios",
           "username": "d3"
         }
       ],
+      "minutes_a_day": null,
       "name": "Reception",
       "nearly_full": false,
-      "number": "101"
+      "next": null,
+      "number": "101",
+      "seconds": 30,
+      "shows": null
+    }
+  ],
+  "GET extensions, one goes to a group": [
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": null,
+          "platform": null,
+          "username": "d4"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": {
+        "group": 1,
+        "kind": "group"
+      },
+      "number": "101",
+      "seconds": 25,
+      "shows": null
+    },
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": null,
+          "platform": null,
+          "username": "d5"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "102",
+      "seconds": 30,
+      "shows": null
+    }
+  ],
+  "GET extensions, one in another office": [
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": 2,
+          "platform": null,
+          "username": "d6"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "101",
+      "seconds": 30,
+      "shows": null
+    },
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": null,
+          "platform": null,
+          "username": "d7"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "102",
+      "seconds": 30,
+      "shows": null
+    }
+  ],
+  "GET extensions, one shows a number": [
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": null,
+          "platform": null,
+          "username": "d8"
+        }
+      ],
+      "minutes_a_day": 0,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "101",
+      "seconds": 30,
+      "shows": "+61755501235"
+    },
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": null,
+          "platform": null,
+          "username": "d9"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "102",
+      "seconds": 30,
+      "shows": null
     }
   ],
   "GET extensions/101/voicemail": {
@@ -184,6 +391,583 @@
     "nearly_full": false,
     "on": true
   },
+  "GET groups": [
+    {
+      "id": 1,
+      "members": [
+        "101",
+        "102"
+      ],
+      "name": "Orders",
+      "next": {
+        "extension": "102",
+        "kind": "extension"
+      },
+      "number": "600",
+      "seconds": 20
+    }
+  ],
+  "GET hours": {
+    "items": [
+      {
+        "id": 1,
+        "is_open": true,
+        "name": "Office",
+        "special": [
+          {
+            "date": "2026-01-26",
+            "name": "Australia Day",
+            "open": [
+              {
+                "from": "09:00",
+                "to": "12:00"
+              }
+            ]
+          }
+        ],
+        "week": [
+          {
+            "day": "monday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "tuesday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "wednesday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "thursday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "friday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "saturday",
+            "from": "00:00",
+            "to": "24:00"
+          },
+          {
+            "day": "sunday",
+            "from": "00:00",
+            "to": "24:00"
+          }
+        ],
+        "zone": null
+      }
+    ],
+    "zone": "UTC"
+  },
+  "GET limits": {
+    "allowed": [
+      "landline",
+      "mobile"
+    ],
+    "extension_minutes_a_day": 200,
+    "minutes_a_day": 1000
+  },
+  "GET lines": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 10,
+        "domain": null,
+        "emergency_missing": [
+          "not_used_yet",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": null,
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
+        "state": "not_used_yet",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "not_used_yet",
+    "minutes_used": null,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, nobody can be rung": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 4,
+        "domain": null,
+        "emergency_missing": [
+          "not_used_yet",
+          "callback_has_no_phone",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": null,
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
+        "state": "not_used_yet",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "not_used_yet",
+    "minutes_used": null,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, one in trouble": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 4,
+        "domain": null,
+        "emergency_missing": [
+          "held_back",
+          "signed_in_elsewhere",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": {
+          "calls": 2,
+          "held_back": true,
+          "minutes": 31,
+          "seen_at": "198.51.100.7",
+          "seen_port": 5062,
+          "signed_in_elsewhere": true,
+          "since": "2026-01-31T09:30:00Z",
+          "unknown": [
+            "0755509999"
+          ],
+          "unlisted": [
+            "192.0.2.77"
+          ],
+          "why_failed": "The provider says 403."
+        },
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
+        "state": "ready",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "used",
+    "minutes_used": 31,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, one signs in": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 10,
+        "domain": null,
+        "emergency_missing": [
+          "not_used_yet",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": null,
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": {
+          "password": "set",
+          "password_since": "2026-01-31T09:30:00Z",
+          "register": true,
+          "user": "0755501234"
+        },
+        "state": "not_used_yet",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "not_used_yet",
+    "minutes_used": null,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, one that was tried": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 4,
+        "domain": null,
+        "emergency_missing": [],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": {
+          "calls": 2,
+          "held_back": false,
+          "minutes": 31,
+          "seen_at": null,
+          "seen_port": null,
+          "signed_in_elsewhere": false,
+          "since": "2026-01-31T09:30:00Z",
+          "unknown": [],
+          "unlisted": [],
+          "why_failed": null
+        },
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": {
+          "at": "2026-01-31T09:30:00Z",
+          "by": "alice"
+        },
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
+        "state": "ready",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "used",
+    "minutes_used": 31,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, one with a lost password": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 10,
+        "domain": null,
+        "emergency_missing": [
+          "not_used_yet",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": null,
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": {
+          "password": "unreadable",
+          "password_since": "2026-01-31T09:30:00Z",
+          "register": true,
+          "user": "0755509999"
+        },
+        "state": "not_used_yet",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "not_used_yet",
+    "minutes_used": null,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, one without a route": {
+    "items": [
+      {
+        "callback": null,
+        "calls": 4,
+        "domain": null,
+        "emergency_missing": [
+          "not_used_yet",
+          "route",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": null,
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
+        "state": "not_used_yet",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "not_used_yet",
+    "minutes_used": null,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, without the settings": {
+    "items": [],
+    "lines": "not_used_yet",
+    "minutes_used": null,
+    "most_minutes_a_day": null,
+    "next_port": 5062,
+    "our_address": null,
+    "settings_missing": [
+      "RUSTERISK_WARNING_MAIL",
+      "RUSTERISK_SMTP_SERVER",
+      "RUSTERISK_MOST_MINUTES_A_DAY"
+    ]
+  },
+  "GET numbers": [
+    {
+      "is_main": false,
+      "line": 1,
+      "name": null,
+      "number": "+611300975707",
+      "shown_by": [],
+      "target": {
+        "kind": "closed"
+      },
+      "when_closed": null
+    },
+    {
+      "is_main": true,
+      "line": 1,
+      "name": null,
+      "number": "+61755501234",
+      "shown_by": [],
+      "target": {
+        "extension": "101",
+        "kind": "extension"
+      },
+      "when_closed": null
+    },
+    {
+      "is_main": false,
+      "line": 1,
+      "name": "Repairs",
+      "number": "+61755501235",
+      "shown_by": [],
+      "target": {
+        "extension": "102",
+        "kind": "messages"
+      },
+      "when_closed": null
+    }
+  ],
+  "GET numbers, one is shown": [
+    {
+      "is_main": true,
+      "line": 1,
+      "name": null,
+      "number": "+61755501234",
+      "shown_by": [],
+      "target": {
+        "extension": "101",
+        "kind": "extension"
+      },
+      "when_closed": null
+    },
+    {
+      "is_main": false,
+      "line": 1,
+      "name": null,
+      "number": "+61755501235",
+      "shown_by": [
+        "101"
+      ],
+      "target": {
+        "extension": "101",
+        "kind": "extension"
+      },
+      "when_closed": null
+    }
+  ],
+  "GET numbers, one with hours": [
+    {
+      "is_main": true,
+      "line": 1,
+      "name": null,
+      "number": "+61755501234",
+      "shown_by": [],
+      "target": {
+        "extension": "101",
+        "kind": "extension"
+      },
+      "when_closed": {
+        "hours": 1,
+        "target": {
+          "extension": "102",
+          "kind": "messages"
+        }
+      }
+    }
+  ],
+  "GET offices": [
+    {
+      "area_code": "07",
+      "desk_phones": 0,
+      "id": 1,
+      "lines": [],
+      "name": "Office",
+      "networks": []
+    }
+  ],
+  "GET offices, one with a line": [
+    {
+      "area_code": "07",
+      "desk_phones": 0,
+      "id": 1,
+      "lines": [
+        1
+      ],
+      "name": "Office",
+      "networks": []
+    }
+  ],
+  "GET offices, several": [
+    {
+      "area_code": "07",
+      "desk_phones": 0,
+      "id": 1,
+      "lines": [
+        1
+      ],
+      "name": "Office",
+      "networks": [
+        "192.168.1.0/24"
+      ]
+    },
+    {
+      "area_code": "03",
+      "desk_phones": 1,
+      "id": 2,
+      "lines": [
+        1
+      ],
+      "name": "North",
+      "networks": [
+        "192.168.7.0/24"
+      ]
+    }
+  ],
   "GET session": {
     "off": {
       "state": "off"
@@ -204,24 +988,33 @@
   },
   "GET status": {
     "busy": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "line_answers"
         },
         {
+          "name": null,
           "office": 2,
+          "ready": false,
           "state": "other_office"
         },
         {
+          "name": null,
           "office": 3,
+          "ready": false,
           "state": "no_line_answers"
         },
         {
+          "name": null,
           "office": 4,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -231,6 +1024,7 @@
         "emergency_legs": 0,
         "legs": 2,
         "memory_kb": 300000,
+        "phones": 0,
         "processor_ms": 5000,
         "takes_apps": true,
         "version": "0.1.0",
@@ -241,6 +1035,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "ready",
       "older_copy": null,
       "pending": null,
@@ -259,13 +1054,22 @@
         "state": "ready"
       }
     },
-    "emergency_only": {
+    "callback_without_phone": {
+      "callback_without_phone": [
+        {
+          "extension": "102",
+          "id": 1,
+          "name": "Reception"
+        }
+      ],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -280,6 +1084,59 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
+        "processor_ms": 1500,
+        "takes_apps": false,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "line_password": [],
+      "mail": "failing",
+      "older_copy": null,
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "second_places": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "emergency_only": {
+      "callback_without_phone": [],
+      "disk": {
+        "free_percent": 50
+      },
+      "emergency": [
+        {
+          "name": "Office",
+          "office": 1,
+          "ready": false,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -290,6 +1147,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -317,12 +1175,15 @@
       }
     },
     "failing": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -337,6 +1198,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -347,6 +1209,7 @@
         "RUSTERISK_WS_URL"
       ],
       "journal": "failing",
+      "line_password": [],
       "mail": "failing",
       "older_copy": null,
       "pending": null,
@@ -366,12 +1229,15 @@
       }
     },
     "fine": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -386,6 +1252,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -394,6 +1261,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "ready",
       "older_copy": null,
       "pending": null,
@@ -413,12 +1281,15 @@
       }
     },
     "goes_back": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -433,6 +1304,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -441,6 +1313,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -468,12 +1341,15 @@
       }
     },
     "held": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -488,6 +1364,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -496,6 +1373,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -519,12 +1397,15 @@
       }
     },
     "left_out": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -539,6 +1420,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -547,6 +1429,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "ready",
       "older_copy": null,
       "pending": null,
@@ -570,13 +1453,16 @@
         "state": "ready"
       }
     },
-    "no_voicemail": {
+    "line_password": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -591,6 +1477,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -599,6 +1486,168 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [
+        {
+          "id": 1,
+          "name": "Reception"
+        }
+      ],
+      "mail": "failing",
+      "older_copy": null,
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "second_places": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "line_tried": {
+      "callback_without_phone": [],
+      "disk": {
+        "free_percent": 50
+      },
+      "emergency": [
+        {
+          "name": "Office",
+          "office": 1,
+          "ready": true,
+          "state": "line_answers"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "phones": 1,
+        "processor_ms": 1500,
+        "takes_apps": false,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "line_password": [],
+      "mail": "failing",
+      "older_copy": null,
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "second_places": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "line_untried": {
+      "callback_without_phone": [],
+      "disk": {
+        "free_percent": 50
+      },
+      "emergency": [
+        {
+          "name": "Office",
+          "office": 1,
+          "ready": false,
+          "state": "line_answers"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "phones": 1,
+        "processor_ms": 1500,
+        "takes_apps": false,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "line_password": [],
+      "mail": "failing",
+      "older_copy": null,
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "second_places": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "no_voicemail": {
+      "callback_without_phone": [],
+      "disk": {
+        "free_percent": 50
+      },
+      "emergency": [
+        {
+          "name": "Office",
+          "office": 1,
+          "ready": false,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "phones": 0,
+        "processor_ms": 1500,
+        "takes_apps": false,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": null,
@@ -618,6 +1667,7 @@
       }
     },
     "nonsense": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -630,6 +1680,7 @@
       },
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -653,6 +1704,7 @@
       }
     },
     "not_known_yet": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -662,6 +1714,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -685,12 +1738,15 @@
       }
     },
     "not_taken": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -705,6 +1761,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -713,6 +1770,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "ready",
       "older_copy": null,
       "pending": {
@@ -741,12 +1799,15 @@
       }
     },
     "older_copy": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -761,6 +1822,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -769,6 +1831,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": {
         "since": "2026-01-31T09:30:00Z"
@@ -790,12 +1853,15 @@
       }
     },
     "other_database": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -810,6 +1876,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -821,6 +1888,7 @@
       },
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -844,6 +1912,7 @@
       }
     },
     "other_version": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -859,6 +1928,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -872,6 +1942,7 @@
       },
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -895,12 +1966,15 @@
       }
     },
     "previous": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -915,6 +1989,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 2,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -925,6 +2000,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -941,11 +2017,11 @@
       "removed_phones": [
         {
           "extension": "102",
-          "username": "d4"
+          "username": "d10"
         },
         {
           "extension": null,
-          "username": "d5"
+          "username": "d11"
         }
       ],
       "second_places": [],
@@ -961,12 +2037,15 @@
       }
     },
     "second_places": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -981,6 +2060,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 3,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -989,6 +2069,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": null,
@@ -1004,19 +2085,19 @@
           "address": "203.0.113.9",
           "also_at": "198.51.100.7",
           "extension": "101",
-          "username": "d6"
+          "username": "d12"
         },
         {
           "address": "198.51.100.7",
           "also_at": "203.0.113.9",
           "extension": "102",
-          "username": "d7"
+          "username": "d13"
         },
         {
           "address": "192.0.2.20",
           "also_at": "2001:db8::7",
           "extension": "103",
-          "username": "d8"
+          "username": "d14"
         }
       ],
       "set_aside": null,
@@ -1027,6 +2108,7 @@
       }
     },
     "silent": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1039,6 +2121,7 @@
       },
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
@@ -1062,6 +2145,7 @@
       }
     },
     "unreachable": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1074,6 +2158,7 @@
       },
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "ready",
       "older_copy": null,
       "pending": {
@@ -1097,12 +2182,15 @@
       }
     },
     "unreadable": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1117,6 +2205,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1125,6 +2214,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "not_configured",
       "older_copy": null,
       "pending": null,
@@ -1144,12 +2234,15 @@
       }
     },
     "unsaved": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
       "emergency": [
         {
+          "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1164,6 +2257,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1174,6 +2268,7 @@
       "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "ready",
       "older_copy": null,
       "pending": {
@@ -1197,6 +2292,7 @@
       }
     },
     "wrong_user": {
+      "callback_without_phone": [],
       "disk": {
         "free_percent": 50
       },
@@ -1209,6 +2305,7 @@
       },
       "ignored_settings": [],
       "journal": "ready",
+      "line_password": [],
       "mail": "ready",
       "older_copy": null,
       "pending": {
@@ -1256,6 +2353,21 @@
   "PATCH extensions/101/voicemail": {
     "applied": true
   },
+  "PATCH groups/1": {
+    "applied": true
+  },
+  "PATCH lines/1": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
+  "PATCH numbers": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
+  "PATCH offices/1": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
   "POST account/authenticator/finish": {
     "recovery_codes": [
       "secret",
@@ -1292,12 +2404,22 @@
     "name": "Reception",
     "number": "101"
   },
+  "POST extensions, one that calls outside": {
+    "applied": true,
+    "device": {
+      "password": "secret",
+      "realm": "rusterisk",
+      "username": "d15"
+    },
+    "name": "Kitchen",
+    "number": "103"
+  },
   "POST extensions/101/devices": {
     "applied": true,
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d9"
+      "username": "d16"
     }
   },
   "POST extensions/101/new-person": {
@@ -1307,10 +2429,1308 @@
     "code": "secret",
     "expires_at": "2026-01-31T09:30:00Z"
   },
+  "POST groups": {
+    "applied": true,
+    "id": 1
+  },
+  "POST hours": {
+    "applied": true,
+    "id": 1
+  },
+  "POST lines": {
+    "applied": true,
+    "id": 1,
+    "lines": "not_used_yet",
+    "our_port": 5062
+  },
+  "POST numbers": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
+  "POST offices": {
+    "applied": true,
+    "id": 2,
+    "lines": "not_used_yet"
+  },
+  "PUT desk-phones/office": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
+  "PUT extensions/101/outside": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
+  "PUT extensions/101/unanswered": {
+    "applied": true
+  },
+  "PUT hours/1": {
+    "applied": true
+  },
+  "PUT lines/1/emergency": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
+  "PUT lines/1/proof": {
+    "applied": true,
+    "lines": "used"
+  },
+  "PUT numbers/+61755501235/name": {
+    "applied": true
+  },
+  "audit entries of calls to the outside": [
+    {
+      "account": null,
+      "action": "change_outside",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "+61755501235",
+          "what": "shows"
+        },
+        {
+          "from": null,
+          "to": "0",
+          "what": "own_minutes_a_day"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": "101",
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 10,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "change_outside",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "+61755501235",
+          "to": null,
+          "what": "shows"
+        },
+        {
+          "from": "0",
+          "to": null,
+          "what": "own_minutes_a_day"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": "101",
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 11,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entries of hours": [
+    {
+      "account": null,
+      "action": "add_hours",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": "Office",
+      "hours_id": 1,
+      "id": 5,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "change_hours",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": "Office",
+      "hours_id": 1,
+      "id": 6,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "change_numbers",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "voicemail of extension 102, by the hours Office",
+          "what": "when_closed"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 7,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": "+61755501234",
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "remove_hours",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": "Office",
+      "hours_id": 1,
+      "id": 9,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entries of numbers": [
+    {
+      "account": null,
+      "action": "add_numbers",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "voicemail of extension 102, closed",
+          "what": "target"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 5,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": "+61755501235, +611300975707",
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "change_numbers",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "voicemail of extension 102, closed",
+          "to": "not in use",
+          "what": "target"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 6,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": "+61755501235, +611300975707",
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "rename_number",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 7,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": "+61755501235",
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "remove_numbers",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "Reception",
+          "to": null,
+          "what": "line"
+        },
+        {
+          "from": "not in use",
+          "to": null,
+          "what": "target"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 8,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": "+61755501235, +611300975707",
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entries of offices": [
+    {
+      "account": null,
+      "action": "add_office",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "03",
+          "what": "area_code"
+        },
+        {
+          "from": null,
+          "to": "192.168.7.0/24",
+          "what": "phone_networks"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 6,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": "North",
+      "office_id": 2,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "place_desk_phones",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "101 (d1)",
+          "what": "desk_phones"
+        },
+        {
+          "from": null,
+          "to": "North",
+          "what": "office_of_phones"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 8,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": "North",
+      "office_id": 2,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entries of phones that call outside": [
+    {
+      "account": null,
+      "action": "create_extension",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "0",
+          "to": null,
+          "what": "own_minutes_a_day"
+        }
+      ],
+      "clock_wrong": false,
+      "device": "d15",
+      "extension": "103",
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 12,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "add_desk_phone",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": "d17",
+      "extension": "103",
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 13,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entries of proofs": [
+    {
+      "account": null,
+      "action": "prove_line",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 5,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "alice"
+      }
+    },
+    {
+      "account": null,
+      "action": "take_back_proof",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 6,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "alice"
+      }
+    }
+  ],
+  "audit entries of routes": [
+    {
+      "account": null,
+      "action": "set_emergency_route",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "102",
+          "what": "callback"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 5,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": null,
+      "office": "Office",
+      "office_id": 1,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "remove_emergency_route",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "102",
+          "to": null,
+          "what": "callback"
+        },
+        {
+          "from": "Office",
+          "to": null,
+          "what": "emergency_offices"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 7,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": null,
+      "office": "Office",
+      "office_id": 1,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
+  "audit entry of groups/1": {
+    "account": null,
+    "action": "remove_group",
+    "address": "127.0.0.1",
+    "at": "2026-01-31T09:30:00Z",
+    "call": null,
+    "changes": null,
+    "clock_wrong": false,
+    "device": null,
+    "extension": null,
+    "group": "Orders",
+    "group_id": 1,
+    "hours": null,
+    "hours_id": null,
+    "id": 7,
+    "line": null,
+    "line_id": null,
+    "number": null,
+    "numbers": null,
+    "office": null,
+    "office_id": null,
+    "refused": false,
+    "who": {
+      "kind": "admin-token",
+      "name": null
+    }
+  },
+  "audit entry of lines/1": {
+    "account": null,
+    "action": "change_line",
+    "address": "127.0.0.1",
+    "at": "2026-01-31T09:30:00Z",
+    "call": null,
+    "changes": [
+      {
+        "from": "4",
+        "to": "10",
+        "what": "calls"
+      }
+    ],
+    "clock_wrong": false,
+    "device": null,
+    "extension": null,
+    "group": null,
+    "group_id": null,
+    "hours": null,
+    "hours_id": null,
+    "id": 5,
+    "line": "Reception",
+    "line_id": 1,
+    "number": null,
+    "numbers": null,
+    "office": "Office",
+    "office_id": 1,
+    "refused": false,
+    "who": {
+      "kind": "account",
+      "name": "anna"
+    }
+  },
+  "audit entry of lines/1, which signs in now": {
+    "account": null,
+    "action": "change_line",
+    "address": "127.0.0.1",
+    "at": "2026-01-31T09:30:00Z",
+    "call": null,
+    "changes": [
+      {
+        "from": "no",
+        "to": "yes",
+        "what": "sign_in"
+      },
+      {
+        "from": null,
+        "to": "yes",
+        "what": "register"
+      }
+    ],
+    "clock_wrong": false,
+    "device": null,
+    "extension": null,
+    "group": null,
+    "group_id": null,
+    "hours": null,
+    "hours_id": null,
+    "id": 6,
+    "line": "Reception",
+    "line_id": 1,
+    "number": null,
+    "numbers": null,
+    "office": "Office",
+    "office_id": 1,
+    "refused": false,
+    "who": {
+      "kind": "account",
+      "name": "anna"
+    }
+  },
+  "audit entry of lines/1, with another password": {
+    "account": null,
+    "action": "change_line",
+    "address": "127.0.0.1",
+    "at": "2026-01-31T09:30:00Z",
+    "call": null,
+    "changes": [
+      {
+        "from": null,
+        "to": null,
+        "what": "user"
+      },
+      {
+        "from": null,
+        "to": null,
+        "what": "password"
+      }
+    ],
+    "clock_wrong": false,
+    "device": null,
+    "extension": null,
+    "group": null,
+    "group_id": null,
+    "hours": null,
+    "hours_id": null,
+    "id": 7,
+    "line": "Reception",
+    "line_id": 1,
+    "number": null,
+    "numbers": null,
+    "office": "Office",
+    "office_id": 1,
+    "refused": false,
+    "who": {
+      "kind": "account",
+      "name": "anna"
+    }
+  },
+  "audit entry of offices/1": {
+    "account": null,
+    "action": "change_office",
+    "address": "127.0.0.1",
+    "at": "2026-01-31T09:30:00Z",
+    "call": null,
+    "changes": [
+      {
+        "from": null,
+        "to": "07",
+        "what": "area_code"
+      }
+    ],
+    "clock_wrong": false,
+    "device": null,
+    "extension": null,
+    "group": null,
+    "group_id": null,
+    "hours": null,
+    "hours_id": null,
+    "id": 2,
+    "line": null,
+    "line_id": null,
+    "number": null,
+    "numbers": null,
+    "office": "Office",
+    "office_id": 1,
+    "refused": false,
+    "who": {
+      "kind": "account",
+      "name": "anna"
+    }
+  },
   "error": {
     "error": {
       "code": "not_found",
       "message": "There is no such thing here."
     }
-  }
+  },
+  "errors about calls to the outside": [
+    {
+      "error": {
+        "code": "number_not_found",
+        "field": "shows",
+        "message": "This number is on none of the lines."
+      }
+    },
+    {
+      "error": {
+        "code": "too_many_minutes",
+        "field": "minutes_a_day",
+        "message": "This is more than RUSTERISK_MOST_MINUTES_A_DAY allows on this machine.",
+        "most": 2000
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": "101",
+            "kind": "extension",
+            "name": "Reception",
+            "why": "shown"
+          }
+        ]
+      }
+    },
+    {
+      "error": {
+        "can_call_outside": {
+          "extensions": 1,
+          "phones": 1
+        },
+        "code": "confirm_needed",
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    }
+  ],
+  "errors about groups": [
+    {
+      "error": {
+        "code": "name_exists",
+        "field": "name",
+        "message": "There already is a group with this name."
+      }
+    },
+    {
+      "error": {
+        "at": 1,
+        "code": "invalid_member",
+        "field": "members",
+        "message": "Each member of a group is the number of an extension."
+      }
+    },
+    {
+      "error": {
+        "code": "invalid_seconds",
+        "field": "seconds",
+        "message": "Phones ring for 5 to 120 seconds."
+      }
+    },
+    {
+      "error": {
+        "code": "breaks_rule",
+        "message": "The call engine would refuse this, so nothing was changed.",
+        "row": "then of group Orders",
+        "rule": "A call can take at most 5 steps, and cannot come back to where it was."
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": "101",
+            "kind": "extension",
+            "name": "Reception",
+            "why": "next"
+          }
+        ]
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": 1,
+            "kind": "group",
+            "name": "Orders",
+            "why": "member"
+          },
+          {
+            "id": 1,
+            "kind": "group",
+            "name": "Orders",
+            "why": "next"
+          }
+        ]
+      }
+    }
+  ],
+  "errors about hours": [
+    {
+      "error": {
+        "code": "name_exists",
+        "field": "name",
+        "message": "There already are hours with this name."
+      }
+    },
+    {
+      "error": {
+        "at": 7,
+        "code": "invalid_opening",
+        "field": "week",
+        "message": "An opening ends after it has begun, on the same day, and no two of a day overlap. Past midnight it needs two: until 24:00, and from 00:00 on the next day."
+      }
+    },
+    {
+      "error": {
+        "at": 1,
+        "code": "day_twice",
+        "field": "special",
+        "message": "The request has this day more than once."
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": "+61755501234",
+            "kind": "number",
+            "name": "+61755501234",
+            "why": "hours"
+          }
+        ]
+      }
+    }
+  ],
+  "errors about lines": [
+    {
+      "error": {
+        "can_call_outside": {
+          "extensions": 2,
+          "phones": 2
+        },
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [],
+          "phones": [],
+          "proofs": []
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "at": 1,
+        "code": "private_network",
+        "field": "networks",
+        "message": "This is in a private network, such as that of an office. Only a provider whose box stands in the office can be there, and then \"inside\" has to say so."
+      }
+    },
+    {
+      "error": {
+        "code": "too_many_minutes",
+        "field": "limits.minutes_a_day",
+        "message": "This is more than RUSTERISK_MOST_MINUTES_A_DAY allows on this machine.",
+        "most": 2000
+      }
+    },
+    {
+      "error": {
+        "code": "password_needed",
+        "field": "sign_in.password",
+        "message": "Enter the password that the provider has given you for this line. The one that is stored goes only to the server that it was entered for, or it cannot be read any more."
+      }
+    }
+  ],
+  "errors about numbers": [
+    {
+      "error": {
+        "code": "invalid_numbers",
+        "field": "numbers",
+        "message": "This is for 1 to 100 numbers at once."
+      }
+    },
+    {
+      "error": {
+        "at": 0,
+        "code": "invalid_number",
+        "field": "numbers.number",
+        "message": "This is not a number that a line can have."
+      }
+    },
+    {
+      "error": {
+        "at": 0,
+        "code": "number_exists",
+        "field": "numbers.number",
+        "message": "This number is on a line already."
+      }
+    },
+    {
+      "error": {
+        "at": 0,
+        "code": "invalid_target",
+        "field": "numbers.target",
+        "message": "A call to a number can go to an extension, to its messages or to a group, if that exists, or the number is closed or not in use."
+      }
+    },
+    {
+      "error": {
+        "at": 0,
+        "code": "number_not_found",
+        "field": "numbers",
+        "message": "This number is on none of the lines."
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": 1,
+            "kind": "line",
+            "name": "Reception",
+            "why": "main_number"
+          }
+        ]
+      }
+    }
+  ],
+  "errors about offices": [
+    {
+      "error": {
+        "code": "office_without_area_code",
+        "message": "With several offices, each needs an area code. Without one, nobody knows where a number with eight digits is that somebody dials there.",
+        "office": {
+          "id": 1,
+          "name": "Office"
+        }
+      }
+    },
+    {
+      "error": {
+        "at": 1,
+        "code": "network_taken",
+        "field": "networks",
+        "message": "Some of this network belongs to another office already.",
+        "office": {
+          "id": 1,
+          "name": "Office"
+        }
+      }
+    },
+    {
+      "error": {
+        "at": 0,
+        "code": "public_network",
+        "field": "networks",
+        "message": "This is on the internet and not in an office. Phones are known by the address that they have in their own network, such as 192.168.1.0/24."
+      }
+    },
+    {
+      "error": {
+        "code": "last_office",
+        "message": "This is the only office, and a site has to have one."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [],
+          "offices": [],
+          "phones": [
+            {
+              "id": 2,
+              "name": "North",
+              "phones": 1
+            }
+          ],
+          "proofs": []
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": 1,
+            "kind": "line",
+            "name": "Sales",
+            "why": "office"
+          },
+          {
+            "id": "101",
+            "kind": "extension",
+            "name": "Reception",
+            "why": "desk_phone"
+          }
+        ]
+      }
+    }
+  ],
+  "errors about proofs": [
+    {
+      "error": {
+        "code": "not_proven",
+        "message": "A line is only proven if all three are so."
+      }
+    },
+    {
+      "error": {
+        "code": "no_test_call",
+        "message": "Since this line was changed last, and within 24 hours, nobody has called over it so that its main number was shown, somebody answered and was heard. Hang up first."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [],
+          "phones": [],
+          "proofs": [
+            "Reception"
+          ]
+        },
+        "ends_calls": 2,
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    }
+  ],
+  "errors about routes": [
+    {
+      "error": {
+        "code": "invalid_callback",
+        "field": "callback",
+        "message": "Emergency services can only call back to an extension that exists."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [],
+          "phones": [],
+          "proofs": []
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [],
+          "phones": [],
+          "proofs": []
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "code": "last_route",
+        "message": "This takes away the last route for calls to emergency services of an office. Nothing was changed.",
+        "offices": [
+          {
+            "id": 1,
+            "kind": "office",
+            "name": "Office",
+            "shown": {
+              "id": 1,
+              "name": "Office"
+            },
+            "why": "route_removed"
+          }
+        ]
+      }
+    },
+    {
+      "error": {
+        "code": "last_route",
+        "message": "This takes away the last route for calls to emergency services of an office. Nothing was changed.",
+        "offices": [
+          {
+            "id": 1,
+            "kind": "office",
+            "name": "Office",
+            "shown": null,
+            "why": "line_removed"
+          }
+        ]
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [
+            {
+              "id": 1,
+              "name": "Office",
+              "shown": {
+                "id": 1,
+                "name": "Office"
+              }
+            }
+          ],
+          "phones": [],
+          "proofs": []
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [
+            {
+              "id": 1,
+              "name": "Office",
+              "shown": null
+            }
+          ],
+          "phones": [],
+          "proofs": []
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    }
+  ],
+  "errors of offices/1": [
+    {
+      "error": {
+        "code": "invalid_area_code",
+        "field": "area_code",
+        "message": "The area code is \"02\", \"03\", \"07\" or \"08\"."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    }
+  ]
 }

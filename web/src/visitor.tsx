@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, knowsAllEndings, onSignedOut, type SessionState } from "./api.ts";
 import { serverNow } from "./clock.ts";
+import { forgetDraft } from "./draft.ts";
 import { loadAgainAfter } from "./errors.ts";
 import { AlreadySignedIn } from "./pages/already-signed-in.tsx";
 import { LoadingPage, NoAnswerPage, SignInOffPage } from "./pages/no-session.tsx";
@@ -63,6 +64,8 @@ export function Visitor() {
 
   const leave = useCallback((why: Farewell) => {
     latest.current += 1;
+    // After the end of a session it stays, for the same person.
+    if (why === "signed-out") forgetDraft();
     setFarewell(why);
     setSession({ state: "signed_out" });
   }, []);

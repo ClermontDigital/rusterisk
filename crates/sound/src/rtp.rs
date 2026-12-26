@@ -254,6 +254,8 @@ pub struct Outgoing {
     at: Duration,
     ticks: u32,
     speaker: Option<Speaker>,
+    /// The last key that went out.
+    key: Option<Key>,
     /// The last packet was from a clip.
     is_clip: bool,
     packets: u32,
@@ -269,6 +271,17 @@ struct Speaker {
     timestamp: u32,
 }
 
+/// All packets of a key have one timestamp, and by that the other end knows that it is one key.
+/// Some gateways send keys with a source of their own and sound in between. Each change of the
+/// source is a new run, and yet the key has to stay the same.
+#[derive(Debug, Clone, Copy)]
+struct Key {
+    source: u32,
+    timestamp: u32,
+    /// What we have made of it.
+    ours: u32,
+}
+
 impl Outgoing {
     /// All of it is random, as RFC 3550 wants.
     pub fn new(now: Duration, source: u32, sequence: u16, timestamp: u32) -> Self {
@@ -279,6 +292,7 @@ impl Outgoing {
             at: now,
             ticks: 0,
             speaker: None,
+            key: None,
             is_clip: false,
             packets: 0,
             bytes: 0,
@@ -309,11 +323,16 @@ impl Outgoing {
     pub fn pass(&mut self, now: Duration, frame: &Frame, number: u8) -> Option<Header> {
         let Frame { place, header, .. } = frame;
         let known = self.speaker.filter(|speaker| speaker.run == place.run);
+        let is_key = frame.codec == Codec::Digits;
+        let key = self.key.filter(|key| {
+            is_key && (key.source, key.timestamp) == (header.source, header.timestamp)
+        });
         let speaker = known.unwrap_or_else(|| {
             // The next packet, and as much later as it really is.
             let passed = ticks(now.saturating_sub(self.at)).max(self.ticks);
             let sequence = self.sequence.wrapping_add(1);
             let timestamp = self.timestamp.wrapping_add(passed);
+            let timestamp = key.map_or(timestamp, |key| key.ours);
             Speaker {
                 run: place.run,
                 first: place.sequence,
@@ -327,6 +346,14 @@ impl Outgoing {
         self.speaker = Some(speaker);
         let sequence = header.sequence.wrapping_add(speaker.sequence);
         let timestamp = header.timestamp.wrapping_add(speaker.timestamp);
+        if is_key {
+            let (source, theirs) = (header.source, header.timestamp);
+            self.key = Some(Key {
+                source,
+                timestamp: theirs,
+                ours: timestamp,
+            });
+        }
         if sequence.wrapping_sub(self.sequence).cast_signed() > 0 {
             self.sequence = sequence;
         }
@@ -338,7 +365,7 @@ impl Outgoing {
         self.is_clip = false;
         self.count(frame.sound.len());
         Some(Header {
-            marker: header.marker || known.is_none(),
+            marker: header.marker || known.is_none() && key.is_none(),
             number,
             sequence,
             timestamp,

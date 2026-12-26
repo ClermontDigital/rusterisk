@@ -128,9 +128,10 @@ END
 chmod 0644 "$files/site.json"
 
 say "Starting it."
-# Another program can have the usual ports, such as a softphone that is already open.
+# Another program can have the usual ports, such as a softphone that is already open. Inside, the
+# engine has 5062 to 5081 for phone lines.
 started=
-for ports in "5060 10000" "5070 11000" "5080 12000" "5090 13000"; do
+for ports in "5060 10000" "5160 11000" "5260 12000" "5360 13000"; do
   read -r port sound <<<"$ports"
   sounds="$sound-$((sound + 39))"
   docker create --name "$name" --memory 512m --pids-limit 64 --cap-drop ALL \

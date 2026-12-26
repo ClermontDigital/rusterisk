@@ -286,6 +286,50 @@ fn digits_keep_the_timestamp_of_the_key() {
     assert!(!next.marker);
 }
 
+/// Otherwise the other end would take one key for many, such as at a menu or at 000.
+#[test]
+fn a_key_with_a_source_of_its_own_is_one_key() {
+    for sound_first in [true, false] {
+        let mut bench = Bench::new();
+        let mut last = None;
+        let mut sent = |bench: &mut Bench, codec, sequence, timestamp, source| {
+            bench.codec = codec;
+            let header = bench.pass(sequence, timestamp, source).unwrap();
+            let before = last.replace(header).unwrap_or(header);
+            (from(before, header).0, header)
+        };
+        if sound_first {
+            sent(&mut bench, Codec::Pcma, 100, 0, 7);
+        }
+        let mut keys = Vec::new();
+        let mut sounds = Vec::new();
+        // Two keys of 200 milliseconds each, and the phone goes on sending sound.
+        for n in 1..=20_u16 {
+            bench.now += FRAME;
+            let pressed = if n <= 10 { 50_000 } else { 53_000 };
+            let (next, key) = sent(&mut bench, Codec::Digits, 900 + n, pressed, 8);
+            assert_eq!(next, i16::from(sound_first || n > 1));
+            assert_eq!(key.marker, n == 1 || n == 11, "{n}");
+            keys.push(key);
+            let at = u32::from(n) * 160;
+            let (next, sound) = sent(&mut bench, Codec::Pcma, 100 + n, at, 7);
+            assert_eq!(next, 1);
+            sounds.push(sound);
+        }
+        let (one, two) = keys.split_at(10);
+        for keys in [one, two] {
+            for key in keys {
+                assert_eq!(from(keys[0], *key).1, 0);
+            }
+        }
+        assert!(from(one[9], two[0]).1 >= 10 * 160);
+        // The sound goes on in its own time.
+        for (n, sound) in sounds.iter().enumerate() {
+            assert_eq!(from(sounds[0], *sound).1, 160 * i32::try_from(n).unwrap());
+        }
+    }
+}
+
 #[test]
 fn another_speaker_goes_on_where_the_last_one_stopped() {
     let mut bench = Bench::new();

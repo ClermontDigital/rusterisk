@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::ErrorKind,
     net::SocketAddrV4,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -356,9 +357,19 @@ impl Response {
         let json = self.json();
         let error = json["error"].as_object().expect("an error");
         assert_eq!(json.as_object().unwrap().len(), 1);
-        assert_eq!(error.len(), 2);
         assert!(error["message"].as_str().is_some_and(|m| !m.is_empty()));
+        // Besides those two, only what it is about.
+        let known = ["code", "message", "field", "row", "rule"];
+        assert!(error.keys().all(|name| known.contains(&&**name)), "{json}");
         error["code"].as_str().unwrap().to_owned()
+    }
+
+    /// The code of an error, with what stands beside it.
+    pub fn refusal(&self) -> (u16, Value) {
+        let mut error = self.json()["error"].clone();
+        let message = error.as_object_mut().unwrap().remove("message").unwrap();
+        assert!(message.as_str().unwrap().ends_with('.'), "{message}");
+        (self.status, error)
     }
 }
 
@@ -370,9 +381,12 @@ pub fn first_line(client: &str) -> String {
     })
 }
 
-/// Sends bytes exactly as given, so that tests can send what no HTTP client would.
+/// Sends bytes exactly as given, so that tests can send what no HTTP client would. The server does
+/// not wait for the rest of what it refuses, and then its answer is there all the same.
 pub async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &[u8]) -> Response {
-    stream.write_all(request).await.unwrap();
+    if let Err(error) = stream.write_all(request).await {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe, "{error}");
+    }
     read_answer(stream).await
 }
 

@@ -10,8 +10,10 @@ import { type ComponentType, createElement } from "react";
 import type {
   Account,
   Extension,
+  LineList,
   LinkedMessage,
   Message,
+  Office,
   SessionState,
   Status,
   Voicemail,
@@ -96,9 +98,11 @@ export const ANNA: Extract<SessionState, { state: "signed_in" }> = {
   account: { name: "anna" },
   expires_at: new Date(Date.now() + 1_800_000).toISOString(),
 };
-/** As the server says it, but with what wakes phones. */
+const { fine } = REAL["GET status"];
+/** As the server says it, but with phones that are signed in, and with what wakes others. */
 export const FINE: Status = {
-  ...(REAL["GET status"].fine as Status),
+  ...(fine as Status),
+  engine_status: { ...fine.engine_status, phones: 2 } as Status["engine_status"],
   push: { apns: "ready", fcm: "ready" },
 };
 export const RECEPTION: Extension = {
@@ -114,6 +118,8 @@ export const RECEPTION: Extension = {
     },
   ],
   nearly_full: false,
+  seconds: 30,
+  next: null,
 };
 export const MESSAGE: Message = {
   id: "v1",
@@ -137,6 +143,25 @@ export const LINKED: LinkedMessage = {
   message: MESSAGE,
   expires_at: "2026-02-07T09:30:00Z",
 };
+/** A site has at least one. */
+export const HEAD_OFFICE: Office = {
+  id: 1,
+  name: "Head office",
+  area_code: "07",
+  networks: [],
+  lines: [],
+  desk_phones: 0,
+};
+/** While nobody has added one, on a machine that has all it needs. */
+export const NO_LINES: LineList = {
+  lines: "not_used_yet",
+  settings_missing: [],
+  most_minutes_a_day: 2000,
+  our_address: "198.51.100.7",
+  next_port: 5062,
+  minutes_used: null,
+  items: [],
+};
 const ACCOUNT: Account = {
   name: "anna",
   created_at: "2026-01-30T09:30:00Z",
@@ -149,10 +174,13 @@ export class Refused {
   readonly code: string;
   /** Seconds. */
   readonly retryAfter: number | null;
-  constructor(status: number, code: string, retryAfter: number | null = null) {
+  /** What stands beside the code. */
+  readonly details: Record<string, unknown>;
+  constructor(status: number, code: string, retryAfter: number | null = null, details = {}) {
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
+    this.details = details;
   }
 }
 
@@ -173,6 +201,12 @@ export function server(answers: Server = {}): Server {
     "GET session": () => ANNA,
     "GET status": () => FINE,
     "GET extensions": () => [RECEPTION],
+    "GET groups": () => [],
+    "GET lines": () => NO_LINES,
+    "GET limits": () => null,
+    "GET numbers": () => [],
+    "GET hours": () => ({ zone: "Australia/Brisbane", items: [] }),
+    "GET offices": () => [HEAD_OFFICE],
     "GET extensions/101/voicemail": () => VOICEMAIL,
     "GET accounts": () => [ACCOUNT],
     "GET audit": () => ({ entries: [], more: false }),
@@ -311,6 +345,28 @@ export class Page {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  /** Puts a tick into a box, or takes it away. */
+  tick(label: string): void {
+    this.field(label).click();
+  }
+
+  list(label: string): HTMLSelectElement {
+    const found = this.#find("label", label) as HTMLLabelElement | undefined;
+    const list = document.getElementById(found?.htmlFor ?? "");
+    assert.ok(list instanceof window.HTMLSelectElement, `there is a list "${label}"`);
+    return list as unknown as HTMLSelectElement;
+  }
+
+  /** Takes one of the choices in a list. */
+  choose(label: string, choice: string): void {
+    const list = this.list(label);
+    const found = [...list.options].find((option) => words(option) === choice);
+    assert.ok(found, `"${label}" has the choice "${choice}"`);
+    const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(list), "value")?.set;
+    set?.call(list, found.value);
+    list.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
   /** What every change to an account asks for again. */
   async confirm(): Promise<void> {
     await until("the form", () => this.dialog());
@@ -365,9 +421,9 @@ afterEach(() => {
   slept = 0;
 });
 
-function refuse({ status, code, retryAfter }: Refused): Response {
+function refuse({ status, code, retryAfter, details }: Refused): Response {
   const headers: Record<string, string> = {};
   if (retryAfter !== null) headers["Retry-After"] = String(retryAfter);
-  const error = { code, message: `The server says ${code}.` };
+  const error = { code, message: `The server says ${code}.`, ...details };
   return Response.json({ error }, { status, headers });
 }

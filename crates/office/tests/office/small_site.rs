@@ -1,22 +1,27 @@
 //! What the engine has when it cannot use any site as it is: the small one that it keeps for calls to
 //! emergency services, and the list of desk phones. That has to be enough, whatever the site was.
 
+use std::{collections::BTreeSet, net::IpAddr};
+
 use link::{
     DeskPhones, Site, Store,
     sample::{largest, random},
 };
 use office::{Setup, Weather};
-use types::{DeviceKind, FileSum};
+use types::{DeviceKind, FileSum, limits::SENTENCE_AFTER};
 
-use crate::common::{close, hears_that_there_is_no_line, open};
+use crate::common::{SECOND, close, hears_the_engine, open};
 
 /// Two phones of `newest` call for help, one of its first extension and one of its last. The small
 /// site comes from `older`, which can be the same.
 ///
-/// The engine opens no line yet, so each of them is tried in vain. That has an entry for each phone
-/// and line, or one for each phone if there is no line.
+/// Nobody looks up the names of lines here, so those are tried in vain. That has an entry for each
+/// phone and line, or one for each phone if there is no line. Where a line has an address, our call
+/// goes there, and nobody replies.
 fn both_can_call_for_help(older: Site, mut newest: Site) {
     let entries = 2 * older.trunks.len().max(1);
+    let mut servers = older.trunks.iter().map(|line| &line.server);
+    let has_address = servers.any(|it| it.parse::<IpAddr>().is_ok());
     let change = move |office: Site| {
         let last = newest.extensions.len() - 1;
         for (place, ours) in [0, last].into_iter().zip(office.extensions) {
@@ -32,11 +37,27 @@ fn both_can_call_for_help(older: Site, mut newest: Site) {
     });
     let uri = "sip:000@192.168.1.2";
     for phone in [0, 1] {
-        let hears = hears_that_there_is_no_line(&mut office, phone, uri, Weather::Fine);
-        assert!(hears, "phone {phone}");
+        office.call_for_help(phone, uri);
+        let patience = SENTENCE_AFTER + SECOND;
+        office.wait("the voice", patience, |it| it.heard_recording(phone) > 0);
+        assert!(hears_the_engine(&mut office, phone, Weather::Fine));
     }
     let stores = office.journal.iter().map(|(store, _)| *store);
-    assert_eq!(stores.collect::<Vec<_>>(), vec![Store::Emergency; entries]);
+    let written = stores.filter(|store| *store == Store::Emergency).count();
+    let sent = office.to_lines.iter();
+    let calls = sent.filter(|(_, message)| message.starts_with(b"INVITE sip:000@"));
+    let names = calls.filter_map(|(_, message)| {
+        let text = String::from_utf8_lossy(message);
+        let mut lines = text.lines().map(str::to_ascii_lowercase);
+        lines.find(|line| line.starts_with("call-id:"))
+    });
+    let names: BTreeSet<_> = names.collect();
+    if has_address {
+        assert!(written >= 2, "{written} entries");
+        assert!(names.len() >= 2, "{names:?}");
+    } else {
+        assert_eq!((written, names.len()), (entries, 0));
+    }
     close(office);
 }
 

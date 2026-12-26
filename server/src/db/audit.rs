@@ -8,10 +8,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use ::types::{FullNumber, GroupId, OfficeId, ScheduleId, TrunkId};
 use serde::Deserialize;
+use serde_json::Value;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
-use super::{Db, DbError, from_unix_seconds, mail::insert_notice, unix_seconds};
+use super::{Db, DbError, changes::Changed, from_unix_seconds, mail::insert_notice, unix_seconds};
 use crate::{
     mail::Letter,
     types::{AccountName, DeviceId, MailAddress, SecretHash},
@@ -58,6 +60,11 @@ pub enum Who {
 }
 
 impl Who {
+    /// Nothing for somebody without one.
+    pub fn name(&self) -> &str {
+        self.kind_and_name().1.unwrap_or_default()
+    }
+
     /// The kind keeps names apart: an account can be called "unknown", or like a device.
     fn kind_and_name(&self) -> (&'static str, Option<&str>) {
         match self {
@@ -77,7 +84,7 @@ const COMMAND: (&str, Option<&str>) = ("command", None);
 const SYSTEM: (&str, Option<&str>) = ("system", None);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Action {
+pub enum Action {
     CreateExtension,
     RenameExtension,
     DeleteExtension,
@@ -114,6 +121,43 @@ pub(super) enum Action {
     TrySiteAgain,
     /// Whatever lets somebody in was taken out of an older copy.
     Restored,
+    AddOffice,
+    ChangeOffice,
+    RenameOffice,
+    RemoveOffice,
+    /// In which office they stand.
+    PlaceDeskPhones,
+    AddLine,
+    ChangeLine,
+    /// Nobody has to confirm that.
+    RenameLine,
+    RemoveLine,
+    /// Who is rung when emergency services call back.
+    SetEmergencyRoute,
+    RemoveEmergencyRoute,
+    /// Somebody says that they have tried it with a call to a mobile phone.
+    ProveLine,
+    /// Nobody has to confirm that either.
+    TakeBackProof,
+    OrderLines,
+    /// What can be called, and for how long.
+    ChangeLimits,
+    /// The same for one extension, and the number that it shows.
+    ChangeOutside,
+    /// Numbers of the public network.
+    AddNumbers,
+    ChangeNumbers,
+    /// The same as with the name of a line.
+    RenameNumber,
+    RemoveNumbers,
+    AddGroup,
+    ChangeGroup,
+    RemoveGroup,
+    AddHours,
+    ChangeHours,
+    RemoveHours,
+    /// How long an extension rings, and where a call goes then.
+    ChangeUnanswered,
 }
 
 impl Action {
@@ -144,14 +188,65 @@ impl Action {
             Self::DeleteVoicemail => "delete_voicemail",
             Self::TrySiteAgain => "try_site_again",
             Self::Restored => "restored",
+            Self::AddOffice => "add_office",
+            Self::ChangeOffice => "change_office",
+            Self::RenameOffice => "rename_office",
+            Self::RemoveOffice => "remove_office",
+            Self::PlaceDeskPhones => "place_desk_phones",
+            Self::AddLine => "add_line",
+            Self::ChangeLine => "change_line",
+            Self::RenameLine => "rename_line",
+            Self::RemoveLine => "remove_line",
+            Self::SetEmergencyRoute => "set_emergency_route",
+            Self::RemoveEmergencyRoute => "remove_emergency_route",
+            Self::ProveLine => "prove_line",
+            Self::TakeBackProof => "take_back_proof",
+            Self::OrderLines => "order_lines",
+            Self::ChangeLimits => "change_limits",
+            Self::ChangeOutside => "change_outside",
+            Self::AddNumbers => "add_numbers",
+            Self::ChangeNumbers => "change_numbers",
+            Self::RenameNumber => "rename_number",
+            Self::RemoveNumbers => "remove_numbers",
+            Self::AddGroup => "add_group",
+            Self::ChangeGroup => "change_group",
+            Self::RemoveGroup => "remove_group",
+            Self::AddHours => "add_hours",
+            Self::ChangeHours => "change_hours",
+            Self::RemoveHours => "remove_hours",
+            Self::ChangeUnanswered => "change_unanswered",
         }
     }
 
+    /// Somebody gets a phone, or an extension.
+    pub fn is_about_a_newcomer(self) -> bool {
+        matches!(
+            self,
+            Self::CreateExtension | Self::AddDeskPhone | Self::OfferPairing | Self::NewPerson
+        )
+    }
+
     /// People sign in and listen to messages every day, and that must not push out what they
-    /// changed.
+    /// changed. Whatever always needs a confirmation is counted apart too, see `record_changed`.
     fn kind(self) -> &'static str {
         match self {
             Self::SignIn => SIGN_IN,
+            Self::AddOffice
+            | Self::ChangeOffice
+            | Self::RemoveOffice
+            | Self::PlaceDeskPhones
+            | Self::AddLine
+            | Self::ChangeLine
+            | Self::RemoveLine
+            | Self::SetEmergencyRoute
+            | Self::RemoveEmergencyRoute
+            | Self::ProveLine
+            | Self::OrderLines
+            | Self::ChangeLimits
+            | Self::ChangeOutside
+            | Self::AddNumbers
+            | Self::ChangeNumbers
+            | Self::RemoveNumbers => LINE,
             Self::PlayVoicemail | Self::MarkVoicemail | Self::DeleteVoicemail => VOICEMAIL,
             _ => CHANGE,
         }
@@ -262,6 +357,7 @@ pub(super) struct Keep {
     pub emergencies: u32,
     pub sign_ins: u32,
     pub voicemail: u32,
+    pub lines: u32,
     /// Of the engine's journal: calls, and as many uses of lines.
     pub journal: u32,
     pub journal_emergencies: u32,
@@ -278,6 +374,7 @@ impl Default for Keep {
             emergencies: 1_000,
             sign_ins: 1_000,
             voicemail: 10_000,
+            lines: 10_000,
             journal: 500_000,
             journal_emergencies: 50_000,
             journals_seen: 1_000,
@@ -291,6 +388,8 @@ const SERIOUS_REFUSAL: &str = "serious-refusal";
 const EMERGENCY: &str = "emergency";
 const SIGN_IN: &str = "sign-in";
 const VOICEMAIL: &str = "voicemail";
+/// Confirmed changes to lines, and to all that they need.
+const LINE: &str = "line";
 
 /// Everything but who and what is only there when it applies.
 #[derive(Default)]
@@ -304,6 +403,15 @@ struct Entry<'a> {
     extension: Option<&'a str>,
     device: Option<&'a str>,
     account: Option<&'a str>,
+    /// Its ID, and its name before this change.
+    group: Option<(GroupId, &'a str)>,
+    /// The same.
+    hours: Option<(ScheduleId, &'a str)>,
+    /// The same.
+    line: Option<(TrunkId, &'a str)>,
+    office: Option<(OfficeId, &'a str)>,
+    changed: Option<&'a Changed>,
+    numbers: Option<&'a str>,
     number: Option<&'a str>,
     counted: Option<Counted>,
 }
@@ -339,6 +447,19 @@ pub struct AuditEntry {
     pub extension: Option<String>,
     pub device: Option<String>,
     pub account: Option<String>,
+    pub office: Option<String>,
+    pub office_id: Option<i64>,
+    pub group: Option<String>,
+    pub group_id: Option<i64>,
+    pub hours: Option<String>,
+    pub hours_id: Option<i64>,
+    pub line: Option<String>,
+    pub line_id: Option<i64>,
+    /// Only for confirmed changes.
+    pub changes: Option<Value>,
+    /// Our numbers that this is about, as text. Of many, only the first five.
+    pub numbers: Option<String>,
+    /// An emergency number.
     pub number: Option<String>,
     /// Only for calls to emergency services.
     pub counted: Option<Counted>,
@@ -379,6 +500,134 @@ impl Db {
             action: action.as_str(),
             who: by.who.kind_and_name(),
             address: Some(by.address),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for a group.
+    pub(super) async fn record_group(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        id: GroupId,
+        name: &str,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            group: Some((id, name)),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for hours.
+    pub(super) async fn record_hours(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        id: ScheduleId,
+        name: &str,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            hours: Some((id, name)),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for a line, if nobody had to confirm it.
+    pub(super) async fn record_line(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        id: TrunkId,
+        name: &str,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            line: Some((id, name)),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for one of our numbers.
+    pub(super) async fn record_number(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        number: &FullNumber,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            numbers: Some(number.as_str()),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for an office.
+    pub(super) async fn record_office(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+        id: OfficeId,
+        name: &str,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            office: Some((id, name)),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for what can need a confirmation. Whatever has needed one is counted apart, because
+    /// somebody could make many changes without one to hide it.
+    pub(super) async fn record_changed(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        changed: &Changed,
+    ) -> Result<(), DbError> {
+        let numbers = changed.some_numbers();
+        let entry = Entry {
+            kind: if changed.needs_confirmation {
+                LINE
+            } else {
+                changed.action.kind()
+            },
+            action: changed.action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
+            extension: changed.extension.as_ref().map(|(number, _)| &**number),
+            device: changed.device.as_ref().map(DeviceId::as_str),
+            line: changed.line.as_ref().map(|line| (line.id, &*line.name)),
+            office: changed.office.as_ref().map(|(id, name)| (*id, &**name)),
+            changed: Some(changed),
+            numbers: numbers.as_deref(),
             ..Entry::default()
         };
         self.write(connection, &entry).await
@@ -567,6 +816,16 @@ impl Db {
                 extension: row.try_get("extension")?,
                 device: row.try_get("device")?,
                 account: row.try_get("account")?,
+                office: row.try_get("office")?,
+                office_id: row.try_get("office_id")?,
+                group: row.try_get("group_name")?,
+                group_id: row.try_get("group_id")?,
+                hours: row.try_get("hours")?,
+                hours_id: row.try_get("hours_id")?,
+                line: row.try_get("line")?,
+                line_id: row.try_get("line_id")?,
+                changes: changes(row)?,
+                numbers: row.try_get("numbers")?,
                 number: row.try_get("number")?,
                 counted: counted(row)?,
             })
@@ -585,11 +844,13 @@ impl Db {
             entry.kind == EMERGENCY,
             entry.action.starts_with("emergency_")
         );
+        let changes = entry.changed.and_then(Changed::to_json);
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
-                                device, account, number, called_at, more, more_tried, \
-                                more_connected) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                device, account, office, office_id, group_name, group_id, hours, \
+                                hours_id, line, line_id, changes, numbers, number, called_at, \
+                                more, more_tried, more_connected) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
@@ -600,6 +861,16 @@ impl Db {
         .bind(entry.extension)
         .bind(entry.device)
         .bind(entry.account)
+        .bind(entry.office.map(|(_, name)| name))
+        .bind(entry.office.map(|(id, _)| id.0))
+        .bind(entry.group.map(|(_, name)| name))
+        .bind(entry.group.map(|(id, _)| id.0))
+        .bind(entry.hours.map(|(_, name)| name))
+        .bind(entry.hours.map(|(id, _)| id.0))
+        .bind(entry.line.map(|(_, name)| name))
+        .bind(entry.line.map(|(id, _)| id.0))
+        .bind(changes)
+        .bind(entry.numbers)
         .bind(entry.number)
         .bind(entry.counted.and_then(|call| call.at).map(unix_seconds))
         .bind(entry.counted.map(|call| call.more))
@@ -613,6 +884,7 @@ impl Db {
             EMERGENCY => self.keep.emergencies,
             SIGN_IN => self.keep.sign_ins,
             VOICEMAIL => self.keep.voicemail,
+            LINE => self.keep.lines,
             _ => self.keep.changes,
         };
         // Finds nothing until there are more than `keep`. Of calls to emergency services, the
@@ -634,6 +906,12 @@ impl Db {
         .await?;
         Ok(())
     }
+}
+
+/// Nothing if it makes no sense, as after a change by hand.
+fn changes(row: &SqliteRow) -> Result<Option<Value>, sqlx::Error> {
+    let changes: Option<String> = row.try_get("changes")?;
+    Ok(changes.and_then(|changes| serde_json::from_str(&changes).ok()))
 }
 
 fn counted(row: &SqliteRow) -> Result<Option<Counted>, sqlx::Error> {
@@ -970,7 +1248,7 @@ mod tests {
         let (_dir, db) = open().await;
         let desk = add(&db, "101").await.unwrap();
         let code = new_code(&db, "101", MINUTE).await;
-        let before = db.extensions().await.unwrap().extensions;
+        let before = db.stored().await.unwrap().extensions;
         sqlx::query("DROP TABLE audit")
             .execute(&db.pool)
             .await
@@ -982,6 +1260,6 @@ mod tests {
         assert!(db.delete_extension(&by, &number("101")).await.is_err());
         let renamed = db.rename_extension(&by, &number("101"), &new_name()).await;
         assert!(renamed.is_err());
-        assert_eq!(db.extensions().await.unwrap().extensions, before);
+        assert_eq!(db.stored().await.unwrap().extensions, before);
     }
 }

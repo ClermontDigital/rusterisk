@@ -31,6 +31,7 @@ pub struct Site {
     folder: TempDir,
     phone_port: u16,
     pub sound_ports: String,
+    line_ports: String,
     never_dials: bool,
 }
 
@@ -118,6 +119,7 @@ impl Site {
             folder,
             phone_port: first + 4,
             sound_ports: format!("{first}-{}", first + 3),
+            line_ports: format!("{}-{}", first + 6, first + 7),
             never_dials,
         }
     }
@@ -185,6 +187,7 @@ impl Site {
             .env("RUSTERISK_LOCAL_NETS", "127.0.0.0/8")
             .env("RUSTERISK_TEST_PHONE_PORT", self.phone_port.to_string())
             .env("RUSTERISK_TEST_SOUND_PORTS", &self.sound_ports)
+            .env("RUSTERISK_TEST_LINE_PORTS", &self.line_ports)
             .env("RUSTERISK_TEST_SOCKET", self.socket())
             .env("RUSTERISK_TEST_DATA", self.data())
             .stdin(Stdio::null())

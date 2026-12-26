@@ -60,25 +60,48 @@ export const SMALL_PROBLEMS: Record<string, () => string> = {
   "Shows its number:": () =>
     "Other phones show its number, because its name is not valid. Give it a new name.",
   "Shown without its name": () => "It works, but these pages cannot show its name.",
+  "Rings as long as others:": () =>
+    "Its phones ring for 30 seconds, because the time that was set is not valid. Set it again.",
   "Not woken:": () =>
     APPS.canConnect ? "It does not ring while its app is closed." : "The server cannot wake it.",
 };
 
-/** Such a row is only about where a call goes next. Whoever has it stays, with all phones. */
-export const THEN = "then of ";
+/** Such a row is only about a part of what its name says. Whoever has it stays, with all phones. */
+const PARTS: Record<string, string> = {
+  "then of ": "Calls that nobody takes there end, and do not go on to where they should.",
+  "shown by ": "People who are called from there see the main number of the line, and not its own.",
+  "minutes of ": "It cannot call people outside for as long as somebody has set.",
+};
+
+/** The row that such a part belongs to, such as "extension 101" for "then of extension 101". */
+export function wholeRow(row: string): string {
+  const part = Object.keys(PARTS).find((part) => row.startsWith(part)) ?? "";
+  return row.slice(part.length);
+}
+
+/** Whoever is in it can still call and be called, each with a number of their own. */
+export const GROUP = "group ";
+
+/** One of ours in the public network. Its line stays, and so do all phones. */
+export const NUMBER = "number ";
+
+/** When somebody is there. Without them, calls to a number go one way at all times. */
+export const HOURS = "hours ";
 
 /** What a small problem means, or null for one that keeps phones from working. */
 export function smallProblem({ row, rule }: Problem): string | null {
-  if (row.startsWith(THEN)) {
-    return `Calls that nobody takes there end, and do not go on to where they should. ${rule}`;
-  }
+  if (row.startsWith(GROUP)) return `Calls to it may not ring everybody who is in it. ${rule}`;
+  const part = Object.entries(PARTS).find(([part]) => row.startsWith(part));
+  if (part !== undefined) return `${part[1]} ${rule}`;
+  if (row.startsWith(HOURS)) return `Calls go as if somebody was always there. ${rule}`;
+  if (row.startsWith(NUMBER)) return `Calls to it do not go where they should. ${rule}`;
   const known = Object.entries(SMALL_PROBLEMS).find(([start]) => rule.startsWith(start));
   return known?.[1]() ?? null;
 }
 
 /** An extension whose number the server cannot say. It gives the ID then, which nobody knows. */
 export function hasNoNumber(row: string): boolean {
-  return /^extension "?[0-9a-f]{32}"?$/.test(row.replace(THEN, ""));
+  return /^extension "?[0-9a-f]{32}"?$/.test(wholeRow(row));
 }
 
 /**
@@ -101,6 +124,7 @@ const isText = (value: unknown) => typeof value === "string";
 /** One that was removed. Nobody may know any more whose it was. */
 const isPhone = (one: { username: string; extension: string | null }) =>
   isText(one?.username) && (one.extension === null || isText(one.extension));
+const isNamed = (one: { name: string }) => isText(one?.name);
 const isSecondPlace = (one: SecondPlace) =>
   [one?.username, one?.extension, one?.address, one?.also_at].every(isText);
 
@@ -112,12 +136,13 @@ export function isUnderstood(status: Status): boolean {
   const { engine_trouble: trouble, engine_status: said, emergency, pending } = status;
   const { set_aside: aside, older_copy: older, removed_phones: removed } = status;
   const places = status.second_places ?? [];
+  const lines = [status.line_password ?? [], status.callback_without_phone ?? []];
   return (
     ["connected", "unreachable"].includes(status.engine) &&
     (trouble === null || (isText(trouble?.kind) && isText(trouble.reason))) &&
     (said === null ||
       (isText(said?.version) &&
-        [said.legs, said.emergency_legs].every(Number.isInteger) &&
+        [said.legs, said.emergency_legs, said.phones].every(Number.isInteger) &&
         Array.isArray(said.warnings) &&
         said.warnings.every(isText))) &&
     (emergency === null ||
@@ -136,6 +161,7 @@ export function isUnderstood(status: Status): boolean {
       : Array.isArray(removed) && removed.every(isPhone)) &&
     Array.isArray(places) &&
     places.every(isSecondPlace) &&
+    lines.every((some) => Array.isArray(some) && some.every(isNamed)) &&
     ["ready", "failing"].includes(status.journal) &&
     [status.push?.apns, status.push?.fcm, status.mail].every((state) => SERVICE.includes(state)) &&
     ["ready", "full", "unreadable", "off"].includes(status.voicemail?.state) &&

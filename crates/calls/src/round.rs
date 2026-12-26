@@ -104,7 +104,12 @@ impl Party {
 
     /// Gives it a place in sound.
     pub fn open(&mut self, office: &mut Office) {
-        self.leg.open(self.end.sound.clone(), office);
+        self.leg.open(self.end.sound.clone(), false, office);
+    }
+
+    /// The same, but it hears nothing until it has our answer.
+    pub fn open_and_wait(&mut self, office: &mut Office) {
+        self.leg.open(self.end.sound.clone(), true, office);
     }
 
     // The first round, which is a part of calling and answering.

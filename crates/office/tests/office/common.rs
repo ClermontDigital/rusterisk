@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use office::{Office, PhoneId, Setup, State, Weather};
+use office::{Office, PhoneId, Setup, State, Weather, Who};
 
 pub const SECOND: Duration = Duration::from_secs(1);
 
@@ -55,15 +55,15 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
     }
 }
 
-pub fn is(office: &Office, phone: PhoneId, state: State) -> bool {
+pub fn is(office: &Office, phone: impl Into<Who>, state: State) -> bool {
     office.state(phone) == Some(state)
 }
 
-pub fn has_ended(office: &Office, phone: PhoneId) -> bool {
+pub fn has_ended(office: &Office, phone: impl Into<Who>) -> bool {
     matches!(office.state(phone), None | Some(State::Ended(_)))
 }
 
-pub fn both_talk(office: &Office, a: PhoneId, b: PhoneId) -> bool {
+pub fn both_talk(office: &Office, a: impl Into<Who>, b: impl Into<Who>) -> bool {
     is(office, a, State::Talking) && is(office, b, State::Talking)
 }
 
@@ -86,9 +86,15 @@ pub fn open(setup: Setup) -> Office {
 }
 
 /// One phone calls the other, and both talk. `false` if a storm was in the way.
-pub fn connect(office: &mut Office, caller: PhoneId, number: &str, callee: PhoneId) -> bool {
-    let patience = office.patience();
+pub fn connect(office: &mut Office, caller: PhoneId, number: &str, callee: impl Into<Who>) -> bool {
     office.dial(caller, number);
+    pick_up(office, caller, callee)
+}
+
+/// The same once somebody has dialled.
+pub fn pick_up(office: &mut Office, caller: impl Into<Who>, callee: impl Into<Who>) -> bool {
+    let (caller, callee) = (caller.into(), callee.into());
+    let patience = office.patience();
     office.wait("the phone to ring, or the call to fail", patience, |o| {
         is(o, callee, State::Ringing) || has_ended(o, caller)
     });
@@ -146,11 +152,25 @@ pub fn close(mut office: Office) {
     for phone in 0..office.phones.len() {
         office.hang_up(phone);
     }
+    for line in 0..office.lines.len() {
+        office.hang_up(Who::Outside(line));
+    }
     office.close();
 }
 
 /// Both hear each other, without gaps apart from those that the network makes.
-pub fn check_sound(office: &mut Office, a: PhoneId, b: PhoneId, weather: Weather) {
+pub fn check_sound(office: &mut Office, a: impl Into<Who>, b: impl Into<Who>, weather: Weather) {
+    let (a, b) = (a.into(), b.into());
+    // Whoever calls in on a line hears nothing before its `ACK` is here, and that can get lost.
+    if [a, b].iter().any(|who| matches!(who, Who::Outside(_))) {
+        let hear_each_other = office.wait("both to hear each other", 5 * SECOND, |office| {
+            office.heard(a, b) > 0 && office.heard(b, a) > 0
+        });
+        // That happens only in a storm.
+        if !hear_each_other {
+            return;
+        }
+    }
     let before = [office.heard(a, b), office.heard(b, a)];
     office.run(10 * SECOND);
     let after = [office.heard(a, b), office.heard(b, a)];

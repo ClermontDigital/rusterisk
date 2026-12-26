@@ -71,6 +71,13 @@ export function errorFor(error: unknown, codes: string[]): unknown {
   return error instanceof ApiError && codes.includes(error.code) ? error : null;
 }
 
+export const NUMBER_ERRORS = [
+  "invalid_number",
+  "emergency_number",
+  "outside_number",
+  "extension_exists",
+  "number_exists",
+];
 export const NAME_ERRORS = ["invalid_name", "name_too_long"];
 /** The server's rule for the name of an extension, for before anyone breaks it. */
 export const NAME_RULE = "Up to 40 letters, digits, spaces, dots, apostrophes and hyphens.";
@@ -151,12 +158,104 @@ export function Field({
         aria-describedby={described.join(" ") || undefined}
       />
       {children}
-      {isWrong && (
-        <p id={`${id}-error`} className="error" role="alert">
-          <WarningIcon />
-          <span>{explain(error)}</span>
+      <FieldError id={`${id}-error`} error={error} />
+    </div>
+  );
+}
+
+/** What is wrong with one part of a form. */
+export function FieldError({ id, error }: { id?: string; error: unknown }) {
+  if (error === null || error === undefined) return null;
+  return (
+    <p id={id} className="error" role="alert">
+      <WarningIcon />
+      <span>{explain(error)}</span>
+    </p>
+  );
+}
+
+type LongFieldProps = Pick<
+  FieldProps,
+  "label" | "value" | "onChange" | "hint" | "error" | "required"
+>;
+
+/** For something that can have several lines, or be copied out of a letter. */
+export function LongField(props: LongFieldProps) {
+  const { label, value, onChange, hint, error, required = true } = props;
+  const id = useId();
+  const element = useRef<HTMLTextAreaElement>(null);
+  const isWrong = error !== null && error !== undefined;
+  useEffect(() => {
+    if (isWrong) element.current?.focus();
+  }, [isWrong]);
+  const described = [hint ? `${id}-hint` : "", isWrong ? `${id}-error` : ""].filter(Boolean);
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {hint && (
+        <p id={`${id}-hint`} className="hint">
+          {hint}
         </p>
       )}
+      <textarea
+        required={required}
+        spellCheck={false}
+        autoCapitalize="none"
+        autoComplete="off"
+        rows={3}
+        ref={element}
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={isWrong}
+        aria-describedby={described.join(" ") || undefined}
+      />
+      <FieldError id={`${id}-error`} error={error} />
+    </div>
+  );
+}
+
+interface SelectProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  error?: unknown;
+  hint?: ReactNode;
+  /** One of the choices has to be taken, and the first one is none. */
+  required?: boolean;
+  /** The choices. */
+  children: ReactNode;
+}
+
+export function Select(props: SelectProps) {
+  const { label, value, onChange, error, hint, required = false, children } = props;
+  const id = useId();
+  const element = useRef<HTMLSelectElement>(null);
+  const isWrong = error !== null && error !== undefined;
+  useEffect(() => {
+    if (isWrong) element.current?.focus();
+  }, [isWrong]);
+  const described = [hint ? `${id}-hint` : "", isWrong ? `${id}-error` : ""].filter(Boolean);
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {hint && (
+        <p id={`${id}-hint`} className="hint">
+          {hint}
+        </p>
+      )}
+      <select
+        required={required}
+        ref={element}
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={isWrong}
+        aria-describedby={described.join(" ") || undefined}
+      >
+        {children}
+      </select>
+      <FieldError id={`${id}-error`} error={error} />
     </div>
   );
 }
@@ -168,11 +267,14 @@ interface PasswordProps {
   autoComplete: "current-password" | "new-password";
   hint?: ReactNode;
   error?: unknown;
+  required?: boolean;
+  /** Whether somebody else has made it, who has rules of their own for how long it is. */
+  isForeign?: boolean;
 }
 
-export function PasswordField(props: PasswordProps) {
+export function PasswordField({ isForeign = false, ...props }: PasswordProps) {
   const [visible, setVisible] = useState(false);
-  const isNew = props.autoComplete === "new-password";
+  const isNew = props.autoComplete === "new-password" && !isForeign;
   return (
     <Field
       {...props}

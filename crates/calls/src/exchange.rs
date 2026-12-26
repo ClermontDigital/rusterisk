@@ -1,33 +1,39 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     time::Duration,
 };
 
-use link::{Entry, Event, Site, Store};
+use link::{Budget, Entry, Event, Site, Store, Trunk, Way};
 use types::{
-    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, Gone,
-    Lane, LegId, Now, OfferId, Random, RecordId, Rejection, ScheduleId, SignalEvent, SignalOrder,
-    SipDigest, SoundEvent, SoundOrder, TrunkId, WayIn, Where, limits,
+    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, FullNumber,
+    GivenName, Gone, Lane, LegId, Maker, Now, OfferId, Random, RecordId, Rejection, ScheduleId,
+    SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, TrunkId, TrunkState,
+    Unusable, UseId, WayIn, Where, limits,
 };
 
 use crate::{
+    back::{Back, CalledForHelp},
     call::{Arrival, Call, Outcome, cause_of},
     complaints::{Complaints, Reports},
     emergency::{About, Dial, Help, Try},
     help,
-    leg::{End, Leg, Office, Place},
+    leg::{End, Leg, LineNow, Office, Place},
+    minutes::{Minutes, OnLine, OnLines, UsedUp},
     places::{Listener, New, Room, Stage, Who},
     plan::{
         ForHelp, OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner,
-        plan,
+        plan, written,
     },
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
     redials::Redials,
-    room::Rooms,
+    room::{Made, Rooms},
     round::Party,
+    strange::Strange,
+    uses::{Begins, Uses},
 };
 
 /// How often signalling and sound are told which legs there are.
@@ -39,6 +45,11 @@ pub struct Settings {
     /// How long phones ring, in place of what the site says.
     pub ring: Option<Duration>,
     pub longest_call: Duration,
+    /// How many minutes of calls to the outside there can be in 24 hours, whatever the site says.
+    /// Whoever sets this can sign in to the machine. Without it only calls for help go out.
+    pub most_minutes: u32,
+    /// The same for calls to other countries. They count in `most_minutes` as well.
+    pub most_overseas_minutes: u32,
 }
 
 impl Default for Settings {
@@ -46,6 +57,8 @@ impl Default for Settings {
         Self {
             ring: None,
             longest_call: limits::LONGEST_CALL,
+            most_minutes: 0,
+            most_overseas_minutes: 0,
         }
     }
 }
@@ -67,6 +80,9 @@ pub enum Input {
     /// on and calls back find their way. It comes once and all in one, the oldest first: a call
     /// whose entries came apart would count twice.
     Attempts(Vec<Earlier>),
+    /// The minutes to the outside that an earlier engine has used up. They count as well as those of
+    /// this one.
+    UsedUp(Vec<UsedUp>),
     Drain(bool),
     /// The program is about to end. Every call ends now, also one to emergency services, because a
     /// phone that knows it can dial again at once. No new call begins.
@@ -88,23 +104,29 @@ struct Known {
     leg: Leg,
     /// Whose place it takes, if it is on a line.
     line: Option<TrunkId>,
+    /// See `End::pays`.
+    pays: Vec<Budget>,
     /// The offer of the phone that has no answer yet.
     asks: Option<OfferId>,
     /// The round that is open in sound.
     opens: Option<OfferId>,
     /// It has said where it listens, so whoever it talks to can be heard there.
     has_agreed: bool,
+    /// See `Call::is_confirmed`.
+    is_confirmed: bool,
 }
 
 impl Known {
-    fn new(call: u64, party: &Party) -> Self {
+    fn new(call: u64, party: &Party, is_confirmed: bool) -> Self {
         Self {
             call,
+            is_confirmed,
             leg: party.leg.clone(),
             line: match party.end.who {
                 link::Party::Line { trunk, .. } => Some(trunk),
                 link::Party::Extension { .. } | link::Party::Stranger(_) => None,
             },
+            pays: party.end.pays.clone(),
             asks: party.asks(),
             opens: party.opens(),
             has_agreed: party.now().is_some(),
@@ -117,11 +139,19 @@ impl Known {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LineState {
+    state: TrunkState,
+    /// Now, or at any time before.
+    was_ready: bool,
+}
+
 /// Each of these can come again and again, and the log has to have room for the rest.
 #[derive(Default)]
 struct Faults {
     same_leg: Complaints,
     too_many_phones: Complaints,
+    turned_away: Complaints,
     no_answer: Complaints,
     call_ends: Complaints,
     record_begins_anew: Complaints,
@@ -165,6 +195,10 @@ trait Kept: Sized {
     fn until(&self) -> Duration;
     /// Two of them talk, and there is no other one.
     fn is_joined(&self) -> bool;
+    /// Whoever calls is there for sure.
+    fn is_confirmed(&self) -> bool;
+    /// Whether its next step may be to call on a line, so that it has to know how those are.
+    fn may_need_a_line(&self) -> bool;
 }
 
 impl Kept for Call {
@@ -190,6 +224,14 @@ impl Kept for Call {
 
     fn is_joined(&self) -> bool {
         self.is_joined()
+    }
+
+    fn is_confirmed(&self) -> bool {
+        self.is_confirmed()
+    }
+
+    fn may_need_a_line(&self) -> bool {
+        self.may_need_a_line()
     }
 }
 
@@ -217,6 +259,16 @@ impl Kept for Help {
     fn is_joined(&self) -> bool {
         self.is_joined()
     }
+
+    /// No line makes such a call, and its lane has a room of its own.
+    fn is_confirmed(&self) -> bool {
+        true
+    }
+
+    /// It has a look of its own at them. See `look_at_lines`.
+    fn may_need_a_line(&self) -> bool {
+        false
+    }
 }
 
 /// Every call is in `calls` or in `help`, except while it takes a step. Then it is taken out with
@@ -226,9 +278,18 @@ pub struct Exchange {
     /// See `with_sentence`.
     has_sentence: bool,
     site: Arc<Site>,
+    /// The schedules that are closed now. All others are open.
+    closed: BTreeSet<ScheduleId>,
     random: Box<dyn Random>,
     /// The phones that have signed in.
     places: BTreeMap<DeviceId, Place>,
+    /// How the lines are, as far as signalling knows.
+    states: BTreeMap<TrunkId, LineState>,
+    minutes: Minutes,
+    uses: Uses,
+    strange: Strange,
+    /// What the clock of the world said when the last input came. Only for the journal.
+    wall: Timestamp,
     calls: BTreeMap<u64, Call>,
     /// Calls to emergency services. The two tables share their numbers.
     help: BTreeMap<u64, Help>,
@@ -247,6 +308,10 @@ pub struct Exchange {
     redials: Redials,
     /// What was made for them on full lines.
     rooms: Rooms,
+    /// Whom emergency services may call back.
+    called_for_help: CalledForHelp,
+    /// See `SignalOrder::LetThrough`. This is what signalling was told last.
+    let_through: Vec<FullNumber>,
     has_stopped: bool,
     caught: u64,
     faults: Faults,
@@ -276,8 +341,14 @@ impl Exchange {
             settings,
             has_sentence: false,
             site,
+            closed: BTreeSet::new(),
             random,
             places: BTreeMap::new(),
+            states: BTreeMap::new(),
+            minutes: Minutes::default(),
+            uses: Uses::default(),
+            strange: Strange::default(),
+            wall: Timestamp::UNIX_EPOCH,
             calls: BTreeMap::new(),
             help: BTreeMap::new(),
             pairs: BTreeMap::new(),
@@ -287,6 +358,8 @@ impl Exchange {
             crowd: Crowd::default(),
             redials: Redials::default(),
             rooms: Rooms::default(),
+            called_for_help: CalledForHelp::default(),
+            let_through: Vec::new(),
             has_stopped: false,
             caught: 0,
             faults: Faults::default(),
@@ -318,6 +391,7 @@ impl Exchange {
             since_start: now,
             wall,
         } = now;
+        self.wall = wall;
         match input {
             Input::Due => self.due(now, out),
             Input::Signal(event) => self.signal(now, event, out),
@@ -325,10 +399,17 @@ impl Exchange {
             Input::Site(site) => self.change_site(now, site, out),
             Input::Stop => self.stop(now, out),
             Input::Attempts(entries) => {
+                self.called_for_help.remember(now, wall, &entries);
+                self.lets_through(now, false, out);
                 self.count(now, out, |crowd, _| crowd.remember(now, wall, entries));
             }
-            // For later stages. No call goes by the hours yet, so nobody asks which are closed.
-            Input::Closed(_) | Input::ServerHere(_) | Input::Drain(_) => {}
+            Input::UsedUp(earlier) => {
+                self.minutes.go_on(now, earlier);
+                self.look_at_minutes(now, out);
+            }
+            Input::Closed(closed) => self.closed = closed.into_iter().collect(),
+            // For later stages.
+            Input::ServerHere(_) | Input::Drain(_) => {}
         }
     }
 
@@ -337,12 +418,39 @@ impl Exchange {
         let timer = self.timers.first().map(|(until, _)| *until);
         let check = (!self.has_stopped).then_some(self.next_check);
         let entry = self.crowd.next_due();
-        [timer, check, entry].into_iter().flatten().min()
+        let minute = self.minutes.next_due();
+        [timer, check, entry, minute].into_iter().flatten().min()
     }
 
     /// How many legs this lane has.
     pub fn legs(&self, lane: Lane) -> usize {
         self.legs.keys().filter(|leg| leg.lane == lane).count()
+    }
+
+    /// What the next engine has to know of the minutes that are used up, if there are more than when
+    /// somebody last asked.
+    pub fn used_up(&mut self, now: Duration) -> Option<Vec<UsedUp>> {
+        self.minutes.for_the_disk(now)
+    }
+
+    /// How much there is on the lines of the site.
+    pub fn on_lines(&mut self, now: Duration) -> OnLines {
+        self.minutes.forget(now);
+        let lines = self.site.trunks.iter().map(|line| {
+            let (unknown, unlisted) = self.strange.of(line.id);
+            OnLine {
+                trunk: line.id,
+                calls: self.calls_on(line.id).count(),
+                minutes: self.minutes.used(&Budget::Line(line.id)),
+                unknown,
+                unlisted,
+            }
+        });
+        OnLines {
+            minutes: self.minutes.used(&Budget::Site),
+            overseas_minutes: self.minutes.used(&Budget::Overseas),
+            lines: lines.collect(),
+        }
     }
 
     /// How often something has broken here and was caught, so that at most one call has noticed it.
@@ -364,9 +472,14 @@ impl Exchange {
         if self.crowd.next_due().is_some_and(|due| due <= now) {
             self.count(now, out, |crowd, written| crowd.due(now, written));
         }
+        if self.minutes.next_due().is_some_and(|due| due <= now) {
+            self.minutes.due(now);
+            self.look_at_minutes(now, out);
+        }
         if !self.has_stopped && self.next_check <= now {
             self.next_check = now.saturating_add(CHECK_EVERY);
             self.check(out);
+            self.lets_through(now, true, out);
             let asked = self.pairs.values_mut();
             let asked = asked.flat_map(|pair| pair.reach.asks(true, now));
             out.extend(asked.map(|leg| Output::Signal(SignalOrder::Ask { leg })));
@@ -394,6 +507,16 @@ impl Exchange {
         }
     }
 
+    /// Which calls signalling takes although memory is short. This is said once more now and then as
+    /// well, as long as there are any.
+    fn lets_through(&mut self, now: Duration, once_more: bool, out: &mut Vec<Output>) {
+        let numbers = self.called_for_help.numbers(now);
+        if numbers != self.let_through || once_more && !numbers.is_empty() {
+            self.let_through.clone_from(&numbers);
+            out.push(Output::Signal(SignalOrder::LetThrough { numbers }));
+        }
+    }
+
     fn stop(&mut self, now: Duration, out: &mut Vec<Output>) {
         self.has_stopped = true;
         let calls: Vec<_> = self.calls.keys().copied().collect();
@@ -413,13 +536,16 @@ impl Exchange {
     }
 
     fn signal(&mut self, now: Duration, event: SignalEvent, out: &mut Vec<Output>) {
-        self.note(&event);
+        self.note(now, &event);
         let is_new = matches!(event, SignalEvent::Called { .. });
         let leg = event.leg().filter(|_| !is_new);
         if let Some(help) = leg.and_then(|leg| self.take_help(leg)) {
             return self.step_help(now, help, out, |help, office| help.signal(event, office));
         }
         self.look_at_pair(now, leg, out, |reach| reach.signal(&event, now));
+        if let SignalEvent::Answered { leg, .. } = &event {
+            self.pays(now, *leg, out);
+        }
         match event {
             SignalEvent::Called {
                 leg,
@@ -428,10 +554,13 @@ impl Exchange {
                 address,
                 is_at_home,
                 dialled,
-                unknown: _,
+                unknown,
                 shown,
                 sdp,
             } => {
+                if let (Caller::Trunk(trunk), Some(number)) = (&from, unknown) {
+                    self.strange.number(*trunk, number);
+                }
                 let arrival = Arrival {
                     leg,
                     record,
@@ -452,8 +581,19 @@ impl Exchange {
                     call.answered(leg, sdp, office)
                 });
             }
-            SignalEvent::Refused { leg, why, .. } => {
-                self.leg(now, leg, out, |call, office| call.refused(leg, why, office));
+            SignalEvent::Refused { leg, code, why } => {
+                self.leg(now, leg, out, |call, office| {
+                    call.refused(leg, code, why, office)
+                });
+            }
+            SignalEvent::Trying { leg } => {
+                self.leg(now, leg, out, |call, office| call.trying(leg, office));
+            }
+            SignalEvent::Trunk { trunk, state } => {
+                let before = self.states.get(&trunk);
+                let was_ready = before.is_some_and(|it| it.was_ready);
+                let was_ready = was_ready || state == TrunkState::Ready;
+                self.states.insert(trunk, LineState { state, was_ready });
             }
             SignalEvent::Gone { leg, why } => {
                 self.leg(now, leg, out, |call, office| call.gone(leg, why, office));
@@ -518,17 +658,50 @@ impl Exchange {
                 let result = Err(Cause::NotAllowed);
                 out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
             }
-            SignalEvent::Trying { .. }
-            | SignalEvent::Confirmed { .. }
-            | SignalEvent::Asked { .. }
-            | SignalEvent::Trunk { .. }
-            | SignalEvent::Transfer { .. } => {}
+            // Each phone says this after our answer, and only of a line does anything wait for it.
+            SignalEvent::Confirmed { leg } => {
+                let known = self.legs.get(&leg);
+                if known.is_some_and(|known| !known.is_confirmed) {
+                    self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
+                }
+            }
+            SignalEvent::Asked { .. } | SignalEvent::Transfer { .. } => {}
+        }
+    }
+
+    /// Somebody has answered, and from now on that costs something if it is on a line.
+    fn pays(&mut self, now: Duration, leg: LegId, out: &mut Vec<Output>) {
+        let known = self.legs.get(&leg);
+        if let Some(known) = known.filter(|known| !known.pays.is_empty()) {
+            self.minutes.begins(now, leg, &known.pays);
+            self.look_at_minutes(now, out);
+        }
+    }
+
+    /// Some minutes have begun. Says so if many are used up, and ends the calls that may not go on.
+    fn look_at_minutes(&mut self, now: Duration, out: &mut Vec<Output>) {
+        for (what, percent) in self.minutes.news(&self.site, &self.settings) {
+            tracing::warn!(
+                ?what,
+                percent,
+                "minutes of calls to the outside are used up"
+            );
+            let entry = Entry::Spent { what, percent };
+            out.push(Output::Journal(Store::Lines, entry));
+        }
+        for leg in self.minutes.too_long(&self.site, &self.settings) {
+            self.leg(now, leg, out, |_, _| Err(Cause::LimitReached));
         }
     }
 
     /// What a leg needs to be ended without its call. This is known also if the step breaks that
     /// comes of it.
-    fn note(&mut self, event: &SignalEvent) {
+    fn note(&mut self, now: Duration, event: &SignalEvent) {
+        match event {
+            SignalEvent::Answered { leg, .. } => self.uses.answered(*leg, now, self.wall),
+            SignalEvent::Refused { leg, code, .. } => self.uses.refused(*leg, *code),
+            _ => {}
+        }
         let known = event.leg().and_then(|leg| self.legs.get_mut(&leg));
         let Some(known) = known else {
             return;
@@ -544,6 +717,19 @@ impl Exchange {
     }
 
     fn sound(&mut self, now: Duration, event: SoundEvent, out: &mut Vec<Output>) {
+        match &event {
+            SoundEvent::FirstSound { leg } => self.uses.has_heard(*leg),
+            SoundEvent::Unlisted { leg, address }
+            | SoundEvent::Unusable {
+                leg,
+                why: Unusable::Unlisted(address),
+                ..
+            } => {
+                self.uses.is_unlisted(*leg, *address);
+                self.is_unlisted(*leg, *address);
+            }
+            _ => {}
+        }
         let leg = event.leg();
         if let Some(mut help) = leg.and_then(|leg| self.take_help(leg)) {
             // The sentence begins, perhaps not for the first time. Whether the place is kept until
@@ -578,6 +764,12 @@ impl Exchange {
             SoundEvent::Unusable { leg, id, .. } => {
                 self.leg(now, leg, out, |call, office| call.unusable(leg, id, office));
             }
+            SoundEvent::Agreed { leg, id } => {
+                self.leg(now, leg, out, |call, office| {
+                    call.agreed(leg, id, office);
+                    Ok(())
+                });
+            }
             SoundEvent::Failed { leg } => {
                 self.leg(now, leg, out, |call, office| {
                     call.lost(leg, Cause::Broken, office)
@@ -585,8 +777,7 @@ impl Exchange {
                 self.end_pair(now, leg, Cause::Broken, out);
             }
             // For later stages.
-            SoundEvent::Agreed { .. }
-            | SoundEvent::Unlisted { .. }
+            SoundEvent::Unlisted { .. }
             | SoundEvent::Direction { .. }
             | SoundEvent::FirstSound { .. }
             | SoundEvent::Quiet { .. }
@@ -596,7 +787,7 @@ impl Exchange {
         }
     }
 
-    fn called(&mut self, now: Duration, arrival: Arrival, out: &mut Vec<Output>) {
+    fn called(&mut self, now: Duration, mut arrival: Arrival, out: &mut Vec<Output>) {
         let leg = arrival.leg;
         if self.legs.contains_key(&leg) {
             if let Some(left_out) = self.faults.same_leg.add(now) {
@@ -617,20 +808,41 @@ impl Exchange {
         if crate::plan::breaks_an_office(&arrival.dialled) {
             self.breaks_an_office = true;
         }
+        let trunk = match arrival.from {
+            Caller::Trunk(trunk) => Some(trunk),
+            Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => None,
+        };
+        if trunk.is_some() && leg.lane == Lane::Emergency {
+            // That lane is for those who call for help, and nobody does that on a line.
+            return self.turn_away(now, &arrival, Cause::NotAllowed, out);
+        }
         let mut from = party(&arrival, None);
+        let mut dialled = arrival.dialled.clone();
         let plan = self.ask(now, arrival.record, "where it goes", |exchange| {
             from = party(&arrival, Some(&exchange.site));
-            plan(&exchange.site, ordinary)
+            dialled = written(&exchange.site, ordinary, arrival.address);
+            let shown = arrival.shown.as_ref();
+            let plan = plan(&exchange.site, ordinary, arrival.address, shown)?;
+            Ok(
+                match trunk.and_then(|trunk| exchange.may_be_help(now, trunk, &dialled)) {
+                    Some(back) => plan.may_be_help(back),
+                    None => plan,
+                },
+            )
         });
+        arrival.dialled = dialled;
         match plan.unwrap_or(Err(Cause::Broken)) {
             _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
             // This comes before the question whether the engine is full, because the phone itself
             // can do something about it.
-            Ok(_) if !self.can_start(&arrival) => {
+            Ok(plan) if !self.can_start(&arrival, plan.goes_out()) => {
                 self.refuse(now, arrival, from, Cause::DeviceFull, out);
             }
-            Ok(_) if self.room(leg.lane) == 0 => {
+            Ok(_) if self.room_for(leg.lane, trunk.is_none()) == 0 => {
                 self.refuse(now, arrival, from, Cause::Full, out);
+            }
+            Ok(plan) if trunk.is_some_and(|trunk| !self.can_come_in(now, trunk, &plan)) => {
+                self.refuse(now, arrival, from, Cause::Busy, out);
             }
             Ok(plan) => self.begin(now, arrival, from, plan, out),
             Err(why) => self.refuse(now, arrival, from, why, out),
@@ -638,8 +850,9 @@ impl Exchange {
     }
 
     /// Whether whoever calls has started so few calls that there can be one more. Those that a phone
-    /// receives do not count, and neither does anything in the lane for emergency calls.
-    fn can_start(&self, arrival: &Arrival) -> bool {
+    /// receives do not count, and neither does anything in the lane for emergency calls. Of those to
+    /// the outside there can be fewer.
+    fn can_start(&self, arrival: &Arrival, goes_out: bool) -> bool {
         let device = match &arrival.from {
             Caller::Device(device) => device,
             Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
@@ -648,7 +861,14 @@ impl Exchange {
         };
         let calls = self.calls.values();
         let calls = calls.filter(|call| call.lane() == Lane::Ordinary && call.is_caller(device));
-        arrival.leg.lane == Lane::Emergency || calls.count() < limits::CALLS_STARTED_PER_DEVICE
+        let (mut all, mut outside) = (0, 0);
+        for call in calls {
+            all += 1;
+            outside += usize::from(call.goes_out());
+        }
+        let is_full = all >= limits::CALLS_STARTED_PER_DEVICE
+            || goes_out && outside >= limits::OUTSIDE_CALLS_PER_DEVICE;
+        arrival.leg.lane == Lane::Emergency || !is_full
     }
 
     /// Asks `what` about a call. `None`: that broke. Then only this call has to do without the
@@ -821,7 +1041,7 @@ impl Exchange {
         let end = End::of_device(party(&arrival, None), kind, arrival.address.ip());
         let caller = Party::new(Leg::of_caller(arrival.leg), end, 0);
         let help = Help::new(record, caller, listener, about);
-        self.know(&help);
+        self.know(&help, out);
         self.step_help(now, help, out, |help, office| {
             help.begin(arrival.sdp, office)
         });
@@ -865,6 +1085,9 @@ impl Exchange {
         if !is_over {
             for new in &report.tries {
                 self.takes_room(now, *new, (n, is_signed), out);
+            }
+            if let Some(help) = self.help.get(&n) {
+                self.rooms.hears(n, |trunk| help.does(trunk));
             }
         } else if !self.pairs.contains_key(&n) {
             self.rooms.over(now, n);
@@ -932,6 +1155,10 @@ impl Exchange {
                     room,
                     can_guess: can_make,
                     has_just_ended: exchange.rooms.has_just_ended(now, trunk.id),
+                    is_silent: exchange
+                        .states
+                        .get(&trunk.id)
+                        .is_some_and(|it| it.was_ready && it.state == TrunkState::NoReply),
                 }
             })
         });
@@ -951,10 +1178,11 @@ impl Exchange {
     /// not count, because it never has two at once.
     fn is_full(&self, now: Duration, trunk: TrunkId, n: u64) -> bool {
         let others = self.calls_on(trunk).filter(|other| *other != n).count();
-        others >= self.most_on(trunk) && !self.rooms.is_kept(now, trunk)
+        let most = self.rooms.most(now, trunk, self.most_on(trunk));
+        others >= most && !self.rooms.is_kept(now, trunk)
     }
 
-    /// How many calls this line can have.
+    /// How many calls this line can have, as the site says.
     fn most_on(&self, trunk: TrunkId) -> usize {
         let mut lines = self.site.trunks.iter();
         let line = lines.find(|line| line.id == trunk);
@@ -972,9 +1200,39 @@ impl Exchange {
         self.calls_on(trunk).filter(|n| self.calls.contains_key(n))
     }
 
-    /// A call for help is tried on this line now. If that needs room, the newest ordinary call
-    /// there ends. Our message for the new one goes out in a later step, so the provider hears of
-    /// the end first.
+    /// Which of two ordinary calls ends first if a call for help needs room: the greater one, and
+    /// that is the newest. One that may be from emergency services goes after all others, and among
+    /// those one that nobody has answered.
+    fn gives_way(&self, now: Duration, n: u64) -> (bool, bool, u64) {
+        let call = self.calls.get(&n).filter(|call| call.is_kept(now));
+        let is_joined = call.is_some_and(Call::is_joined);
+        (call.is_none(), !is_joined, n)
+    }
+
+    /// Who rings before all others if emergency services may be calling this number of ours. So many
+    /// of those calls at once on a line are kept.
+    fn may_be_help(&self, now: Duration, trunk: TrunkId, number: &Dialled) -> Option<Back> {
+        let mut back = self.called_for_help.who(now, number.as_str())?;
+        let calls = self.ordinary_on(trunk);
+        let kept = calls.filter(|n| self.calls.get(n).is_some_and(|call| call.is_kept(now)));
+        let kept: BTreeSet<_> = kept.collect();
+        if kept.len() >= limits::CALL_BACKS_FIRST {
+            back.first_until = Duration::ZERO;
+        }
+        Some(back)
+    }
+
+    /// Whether there is a place for a call that has come in on this line. The one that is kept for
+    /// calls for help is good for whoever may be calling back.
+    fn can_come_in(&self, now: Duration, trunk: TrunkId, plan: &OrdinaryPlan) -> bool {
+        let back = plan.back.as_ref();
+        let is_kept = back.is_some_and(|back| back.first_until > now);
+        let most = self.rooms.most(now, trunk, self.most_on(trunk));
+        self.has_room(now, trunk) || is_kept && self.calls_on(trunk).count() < most
+    }
+
+    /// A call for help is tried on this line now. If that needs room, an ordinary call there ends.
+    /// Our message for the new one goes out in a later step, so the provider hears of the end first.
     fn takes_room(
         &mut self,
         now: Duration,
@@ -983,11 +1241,15 @@ impl Exchange {
         out: &mut Vec<Output>,
     ) {
         let Try { trunk, makes_room } = new;
-        let newest = self.ordinary_on(trunk).max().filter(|_| makes_room);
-        let made = newest.map(|_| {
-            let is_full = self.is_full(now, trunk, n);
-            self.rooms.made(now, trunk, is_full, is_signed);
-            self.calls_on(trunk).filter(|other| *other != n).count()
+        let newest = self
+            .ordinary_on(trunk)
+            .max_by_key(|n| self.gives_way(now, *n))
+            .filter(|_| makes_room);
+        let made = newest.map(|_| Made {
+            by: n,
+            is_signed,
+            is_full: self.is_full(now, trunk, n),
+            calls: self.calls_on(trunk).filter(|other| *other != n).count(),
         });
         self.rooms.takes(now, trunk, n, made);
         if let Some(call) = newest.and_then(|n| self.take_out(n)) {
@@ -996,14 +1258,35 @@ impl Exchange {
     }
 
     /// Whether an ordinary call can have a place on this line.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no ordinary call goes out on a line yet")
-    )]
     fn has_room(&self, now: Duration, trunk: TrunkId) -> bool {
         let calls = (self.calls_on(trunk).count(), self.most_on(trunk));
         let is_there = |n| self.calls_on(trunk).any(|call| call == n);
         self.rooms.is_open(now, trunk, calls, is_there)
+    }
+
+    /// A line wants its sound at an address that the site does not have. Whoever has called us and
+    /// has not confirmed our answer can be anybody, so what they say does not count.
+    fn is_unlisted(&mut self, leg: LegId, address: IpAddr) {
+        let known = self.legs.get(&leg);
+        let known = known.filter(|it| it.is_confirmed || leg.maker == Maker::Exchange);
+        if let Some(trunk) = known.and_then(|known| known.line) {
+            self.strange.address(trunk, address);
+        }
+    }
+
+    /// How all lines are, for an ordinary call.
+    fn lines_now(&self, now: Duration) -> BTreeMap<TrunkId, LineNow> {
+        let lines = self.site.trunks.iter().map(|line| {
+            let line_now = LineNow {
+                has_room: self.has_room(now, line.id),
+                is_down: self
+                    .states
+                    .get(&line.id)
+                    .is_some_and(|it| it.state != TrunkState::Ready),
+            };
+            (line.id, line_now)
+        });
+        lines.collect()
     }
 
     /// The oldest call for help that only hears the sentence, and has a leg that others may need.
@@ -1122,6 +1405,17 @@ impl Exchange {
             entries,
             is_over,
         } = heard;
+        let hears = || {
+            for Attempt { by, tried, .. } in &entries {
+                if let Some(tried) = tried {
+                    self.called_for_help.hears(now, Duration::ZERO, by, tried);
+                }
+            }
+        };
+        if catch_unwind(AssertUnwindSafe(hears)).is_err() {
+            self.no_answer(now, record, "who may be called back");
+        }
+        self.lets_through(now, false, out);
         let Some(whose) = whose else {
             return write_down(entries, now, out);
         };
@@ -1202,6 +1496,21 @@ impl Exchange {
         result
     }
 
+    /// A call on a line that gets no place here. That is a line in the log and no entry.
+    fn turn_away(&mut self, now: Duration, arrival: &Arrival, why: Cause, out: &mut Vec<Output>) {
+        let leg = arrival.leg;
+        out.push(Output::Signal(SignalOrder::End { leg, why }));
+        if let Some(left_out) = self.faults.turned_away.add(now) {
+            tracing::warn!(
+                record = %arrival.record,
+                from = ?arrival.from,
+                ?why,
+                left_out,
+                "a call on a phone line gets no place"
+            );
+        }
+    }
+
     /// Without ever having a leg here.
     fn refuse(
         &mut self,
@@ -1211,6 +1520,9 @@ impl Exchange {
         why: Cause,
         out: &mut Vec<Output>,
     ) {
+        if matches!(arrival.from, Caller::Trunk(_)) {
+            return self.turn_away(now, &arrival, why, out);
+        }
         let leg = arrival.leg;
         out.push(Output::Signal(SignalOrder::End { leg, why }));
         let record = Record::new(self.new_call(), arrival.record, now);
@@ -1230,18 +1542,25 @@ impl Exchange {
         let Arrival {
             leg,
             record,
-            address,
             dialled,
             sdp,
             ..
         } = arrival;
         let record = Record::new(self.new_call(), record, now);
+        // Of a phone it says nothing about a line.
+        let ours = FullNumber::parse(dialled.as_str()).ok();
         let began = record.began(from.clone(), dialled);
         out.push(Output::Journal(Store::Calls, began));
-        let caller = End::of_device(from, plan.kind, address.ip());
-        let caller = Party::new(Leg::of_caller(leg), caller, 0);
+        // It costs nothing to be called.
+        let end = End {
+            who: from,
+            sound: plan.sound.clone(),
+            pays: Vec::new(),
+            ours,
+        };
+        let caller = Party::new(Leg::of_caller(leg), end, 0);
         let call = Call::new(record, caller, plan);
-        self.know(&call);
+        self.know(&call, out);
         self.step(now, call, out, |call, office| call.begin(sdp, office));
     }
 
@@ -1261,7 +1580,8 @@ impl Exchange {
 
     /// A phone that was removed is out of its calls at once, except out of an emergency call. So is
     /// one with a new password, because someone else may have the old one, or the phone, and one that
-    /// is of another kind now. A line that was removed is out of them in the same way.
+    /// is of another kind now. A line that was removed is out of them in the same way, and so is one
+    /// that has another provider now.
     fn change_site(&mut self, now: Duration, site: Arc<Site>, out: &mut Vec<Output>) {
         let old = std::mem::replace(&mut self.site, Arc::clone(&site));
         let before = sign_ins(&old);
@@ -1270,19 +1590,29 @@ impl Exchange {
         self.places.retain(|device, _| devices.contains_key(device));
         let all = devices.keys().copied().collect();
         let lines = site.trunks.iter().map(|trunk| trunk.id).collect();
+        let loses_its_calls = |trunk: &&Trunk| {
+            let mut before = old.trunks.iter().filter(|it| it.id == trunk.id);
+            before.any(|it| it.loses_its_calls(trunk))
+        };
+        let unchanged = site.trunks.iter().filter(|it| !loses_its_calls(it));
+        let unchanged = unchanged.map(|trunk| trunk.id).collect();
         devices.retain(|device, now| before.get(device).is_none_or(|old| *old == *now));
         let devices: BTreeSet<_> = devices.into_keys().collect();
         self.count(now, out, |crowd, written| {
             crowd.keep_only(now, &all, &lines, written);
         });
+        self.called_for_help.keep_only(&lines, &all);
+        self.lets_through(now, false, out);
         self.rooms.keep_only(&lines);
+        self.states.retain(|line, _| lines.contains(line));
+        self.strange.keep_only(&site);
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
         for n in calls {
             if let Some(call) = self.take_out(n) {
                 self.step(now, call, out, |call: &mut Call, office| {
-                    call.keep_only(&devices, &lines, office)
+                    call.keep_only(&devices, &unchanged, office)
                 });
             }
         }
@@ -1309,10 +1639,56 @@ impl Exchange {
         most.saturating_sub(self.legs(lane))
     }
 
-    fn know(&mut self, call: &impl Kept) {
-        let n = call.record().n;
-        let legs = call.parties().map(|it| (it.leg.id, Known::new(n, it)));
-        self.legs.extend(legs);
+    /// How many more legs a call can have there. Those on lines that have not confirmed our answer
+    /// have a share for all of them together, so that the others always find a place.
+    fn room_for(&self, lane: Lane, is_confirmed: bool) -> usize {
+        let room = self.room(lane);
+        if is_confirmed {
+            return room;
+        }
+        let unconfirmed = self.legs.values().filter(|known| !known.is_confirmed);
+        room.min(limits::UNCONFIRMED_LEGS.saturating_sub(unconfirmed.count()))
+    }
+
+    fn know(&mut self, call: &impl Kept, out: &mut Vec<Output>) {
+        let (record, is_confirmed) = (call.record(), call.is_confirmed());
+        for party in call.parties() {
+            let known = Known::new(record.n, party, is_confirmed);
+            self.legs.insert(party.leg.id, known);
+            self.begins_to_use(&record, party, out);
+        }
+    }
+
+    /// If this is a line that nobody has written down yet, that is done now.
+    fn begins_to_use(&mut self, record: &Record, party: &Party, out: &mut Vec<Output>) {
+        let leg = party.leg.id;
+        let link::Party::Line { trunk, number } = &party.end.who else {
+            return;
+        };
+        let Some(ours) = party.end.ours.clone().filter(|_| !self.uses.knows(leg)) else {
+            return;
+        };
+        let mut pays = party.end.pays.iter();
+        let extension = pays.find_map(|budget| match budget {
+            Budget::Extension(id) => Some(*id),
+            _ => None,
+        });
+        let begins = Begins {
+            leg,
+            record: record.id,
+            trunk: *trunk,
+            way: match leg.maker {
+                Maker::Signalling => Way::In,
+                Maker::Exchange => Way::Out,
+            },
+            outside: number.clone(),
+            ours,
+            extension,
+            is_for_help: record.is_for_help,
+        };
+        let id = UseId::generate(&mut *self.random);
+        let entry = self.uses.begins(id, begins);
+        out.push(Output::Journal(Store::Lines, entry));
     }
 
     /// Gives an event to the call that this leg belongs to. After `End` or `Gone` there is none:
@@ -1353,17 +1729,29 @@ impl Exchange {
     ) -> After {
         let n = call.record().n;
         let was_joined = call.is_joined();
-        let room = self.room(call.lane());
+        let was_confirmed = call.is_confirmed();
+        let room = self.room_for(call.lane(), was_confirmed);
+        let (mut lines, mut passed_on) = (BTreeMap::new(), BTreeSet::new());
+        if call.may_need_a_line() {
+            self.minutes.forget(now);
+            lines = self.lines_now(now);
+            passed_on.extend(self.calls.values().flat_map(Call::passed_on));
+        }
         let mut done = Vec::new();
         let mut office = Office {
             now,
             settings: &self.settings,
             site: &self.site,
+            closed: &self.closed,
             places: &self.places,
+            lines: &lines,
+            passed_on: &passed_on,
+            minutes: &self.minutes,
             random: &mut *self.random,
             room,
             last_leg: &mut self.last_leg,
             out: &mut done,
+            ended: Vec::new(),
             has_caught: false,
             #[cfg(test)]
             fuse: &mut self.fuse,
@@ -1382,14 +1770,32 @@ impl Exchange {
             return After::Broken;
         };
         #[cfg(test)]
-        let left = office.room;
+        let room_left = office.room;
+        let ended: BTreeMap<_, _> = office.ended.into_iter().collect();
         let before = self.take_legs(n);
+        for output in &done {
+            if let Output::Signal(SignalOrder::Answer { leg, .. }) = output {
+                self.uses.answered(*leg, now, self.wall);
+            }
+        }
         out.append(&mut done);
-        let after = match outcome {
+        let left: BTreeSet<_> = match outcome {
+            Ok(()) => call.parties().map(|party| party.leg.id).collect(),
+            Err(_) => BTreeSet::new(),
+        };
+        for (leg, known) in before.iter().filter(|(leg, _)| !left.contains(leg)) {
+            // A leg that the step has not ended itself is over because the call is.
+            let why = ended.get(leg).copied().or(outcome.err());
+            self.has_ended(now, *leg, known, why.unwrap_or(Cause::HungUp), out);
+        }
+        match outcome {
             Ok(()) => {
-                self.know(&call);
+                self.know(&call, out);
                 #[cfg(test)]
-                assert_eq!(left, self.room(call.lane()), "a leg was not counted");
+                if call.is_confirmed() == was_confirmed {
+                    let room = self.room_for(call.lane(), was_confirmed);
+                    assert_eq!(room_left, room, "a leg was not counted");
+                }
                 self.timers.insert((call.until(), n));
                 C::table(self).insert(n, call);
                 After::GoesOn
@@ -1402,13 +1808,7 @@ impl Exchange {
                 out.extend(entry.map(|entry| Output::Journal(Store::Calls, entry)));
                 After::Over
             }
-        };
-        for (leg, known) in &before {
-            if !self.legs.contains_key(leg) {
-                self.has_ended(now, known);
-            }
         }
-        after
     }
 
     fn take_legs(&mut self, n: u64) -> Vec<(LegId, Known)> {
@@ -1417,7 +1817,17 @@ impl Exchange {
     }
 
     /// This leg is over. If it was on a line that has not said so itself, that hears of it now.
-    fn has_ended(&mut self, now: Duration, known: &Known) {
+    fn has_ended(
+        &mut self,
+        now: Duration,
+        leg: LegId,
+        known: &Known,
+        why: Cause,
+        out: &mut Vec<Output>,
+    ) {
+        self.minutes.ends(leg);
+        let entry = self.uses.ends(leg, now, why);
+        out.extend(entry.map(|entry| Output::Journal(Store::Lines, entry)));
         if let Some(trunk) = known.line.filter(|_| known.leg.in_signalling) {
             self.rooms.has_ended(now, trunk);
         }
@@ -1512,8 +1922,8 @@ impl Exchange {
 
     /// Ends all the legs of a call that is not in any table.
     fn end(&mut self, now: Duration, record: &Record, why: Cause, out: &mut Vec<Output>) {
-        for (_, known) in self.take_legs(record.n) {
-            self.has_ended(now, &known);
+        for (leg, known) in self.take_legs(record.n) {
+            self.has_ended(now, leg, &known, why, out);
             known.leg.end(why, out);
         }
         let entry = record.ended(now, why);
@@ -1527,7 +1937,8 @@ fn write_down(attempts: Vec<Attempt>, now: Duration, out: &mut Vec<Output>) {
     }
 }
 
-/// Who is calling, as the journal has it. Without the site, a phone is one that nobody knows.
+/// Who is calling, as the journal has it. Without the site, a phone is one that nobody knows, and
+/// nobody says who calls on a line.
 fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
     match &arrival.from {
         Caller::Device(id) => match site.and_then(|site| owner(site, id)) {
@@ -1544,7 +1955,7 @@ fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
         },
         Caller::Stranger(way) => link::Party::Stranger(way.clone()),
         Caller::Trunk(trunk) => {
-            let shown = arrival.shown.as_ref();
+            let shown = site.and(arrival.shown.as_ref());
             let number = shown.and_then(|shown| shown.number.as_deref());
             link::Party::Line {
                 trunk: *trunk,

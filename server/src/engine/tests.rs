@@ -3,7 +3,9 @@
 
 use std::{fs, time::Duration};
 
+use ::types::{Secret, TrunkId};
 use jiff::tz::TimeZone;
+use link::TrunkPassword;
 use sqlx::{ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 
@@ -12,9 +14,11 @@ use crate::{
     calls::{self, LastEmergency},
     db::{Caller, DueNotice, NewDevice, NewMobile, Patience},
     fake_engine::{FakeEngine, Fault, phone},
+    random,
+    signin::vault::Vault,
     test_log::capture,
     types::{
-        ConnectionKey, DeviceId, DeviceName, DisplayName, MailAddress, Platform, SecretHash,
+        ConnectionKey, DeviceId, DeviceName, DisplayName, Host, MailAddress, Platform, SecretHash,
         SipDigest, new_device_id, new_password,
     },
     voicemail::office::{number, until},
@@ -68,6 +72,8 @@ fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
             zone: "Australia/Brisbane".into(),
             reach: Reach::default(),
             has_voicemail: false,
+            uses_lines: false,
+            most_minutes_a_day: None,
         },
         start_empty,
         caretaker: Some(Caretaker {
@@ -126,6 +132,25 @@ impl Setup {
     async fn add(&self, extension: &str) -> bool {
         self.store(extension).await;
         self.engine.apply_to(&number(extension), None).await
+    }
+
+    /// Adds a line that signs in with the password `example`, and tells nobody.
+    async fn store_line(&self, vault: &Vault) {
+        let server = Host::parse("sip.provider.example").unwrap();
+        let password = Secret::parse("example").unwrap();
+        let sealed = vault.seal_password(TrunkId(7), &server, &password);
+        let sealed = random::to_hex(sealed.as_bytes());
+        self.sql(&format!(
+            "BEGIN; \
+             INSERT INTO lines (id, place, name, office, server, networks, inside, user, password, \
+              password_since, register, shown_in, sends, our_port, main_number, calls, \
+              minutes_a_day, as_it_is_since) \
+             VALUES (7, 1, 'Reception', 1, '{server}', '203.0.113.0/24', 0, '0755501234', \
+              x'{sealed}', 0, 1, 'from', 'national', 5062, '+61755501234', 4, 300, 0); \
+             INSERT INTO numbers (number, line, goes_to) VALUES ('+61755501234', 7, 'closed'); \
+             COMMIT"
+        ))
+        .await;
     }
 
     async fn pair(&self, extension: &str) -> DeviceId {
@@ -701,7 +726,10 @@ async fn a_server_that_starts_sends_everything() {
 
 #[tokio::test]
 async fn all_phones_go_only_when_someone_removes_them() {
-    let setup = Setup::new().await;
+    let setup = Setup::with(QUICK, false).await;
+    setup.fake.uses_lines(true);
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
     let desk = devices(&setup.fake.site().unwrap())[0].clone();
     // They are all broken, which nobody has asked for.
     setup.sql("UPDATE devices SET digest = 'x'").await;
@@ -715,6 +743,161 @@ async fn all_phones_go_only_when_someone_removes_them() {
     assert!(devices(&setup.fake.site().unwrap()).is_empty());
     let (_, allow) = setup.fake.asked().pop().unwrap();
     assert!(allow.remove_all_phones && !allow.other_database && !allow.remove_emergency);
+}
+
+/// An older release can come back that has kept a site with a route. The lines are left out for it,
+/// and that is no accident.
+#[tokio::test]
+async fn routes_go_only_from_an_engine_that_uses_no_lines() {
+    let setup = Setup::new().await;
+    for uses_lines in [false, true, false] {
+        setup.fake.stop();
+        setup.until_connected(false).await;
+        setup.fake.uses_lines(uses_lines);
+        let asked = setup.fake.asked().len();
+        setup.fake.start_again();
+        setup.until_connected(true).await;
+        assert!(setup.engine.apply().await);
+        let asked = setup.fake.asked().split_off(asked);
+        assert!(!asked.is_empty());
+        for (_, allow) in asked {
+            assert_eq!(allow.remove_emergency, !uses_lines);
+            assert!(!allow.remove_all_phones && !allow.other_database);
+        }
+    }
+}
+
+/// A site that has lost one by accident is refused, and the engine keeps its own.
+#[tokio::test]
+async fn an_office_loses_its_last_route_only_when_somebody_has_said_so() {
+    const NOBODY: &str = "UPDATE lines SET callback = NULL";
+    const SOMEBODY: &str =
+        "UPDATE lines SET callback = (SELECT id FROM extensions WHERE number = '101')";
+    const REFUSED: &str = "the last route to emergency services of office 1";
+    let mut setup = Setup::with(QUICK, false).await;
+    setup.fake.uses_lines(true);
+    setup.fake.start_again();
+    setup.store("101").await;
+    setup.store_line(&Vault::new([1; 32])).await;
+    setup
+        .sql(
+            "UPDATE lines SET user = NULL, password = NULL, password_since = NULL, register = NULL",
+        )
+        .await;
+    setup.sql(SOMEBODY).await;
+    assert!(setup.engine.apply().await);
+    let with_route = setup.fake.site().unwrap();
+    let routes = |setup: &Setup| setup.fake.site().unwrap().emergency.len();
+    let allowed = |setup: &Setup| setup.fake.asked().pop().unwrap().1;
+    assert_eq!((routes(&setup), allowed(&setup)), (1, Allow::default()));
+
+    setup.sql(NOBODY).await;
+    setup.engine.update();
+    setup.until_reason(REFUSED).await;
+    assert_eq!((routes(&setup), allowed(&setup)), (1, Allow::default()));
+    // That the data waits says nothing about routes.
+    setup.starts_anew(Some(Waits::NoMachine));
+    setup.until_reason(REFUSED).await;
+    assert!(!allowed(&setup).remove_emergency);
+    assert_eq!(routes(&setup), 1);
+
+    setup.starts_anew(None);
+    setup.sql(SOMEBODY).await;
+    assert!(setup.engine.apply().await);
+    let mark = "UPDATE site SET route_removed = -1";
+    setup.sql(&format!("{NOBODY}; {mark}")).await;
+    assert!(setup.engine.apply().await);
+    let meant = Allow {
+        remove_emergency: true,
+        ..Allow::default()
+    };
+    assert_eq!((routes(&setup), allowed(&setup)), (0, meant));
+    // The engine has it now, so whatever comes next is an accident again.
+    assert!(setup.add("102").await);
+    assert_eq!(allowed(&setup), Allow::default());
+
+    // It goes back to an older site, while this server is away as well.
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.has(Some(with_route));
+    setup.starts_anew(None);
+    setup.fake.start_again();
+    until(|| async { (routes(&setup) == 0).then_some(()) }).await;
+    assert_eq!(allowed(&setup), meant);
+
+    setup.sql(SOMEBODY).await;
+    assert!(setup.engine.apply().await);
+    setup.sql(NOBODY).await;
+    setup.engine.update();
+    setup.until_reason(REFUSED).await;
+    assert_eq!((routes(&setup), allowed(&setup)), (1, Allow::default()));
+}
+
+/// The key is read when this server starts. While it is gone, everything else goes on, and once it
+/// is back, the engine gets the password without a change that somebody makes.
+#[tokio::test]
+async fn a_line_goes_without_its_password_only_while_nobody_can_read_it() {
+    let vault = Arc::new(Vault::new([1; 32]));
+    let mut setup = Setup::with(QUICK, false).await;
+    setup.fake.uses_lines(true);
+    setup.fake.start_again();
+    setup.store("101").await;
+    setup.store_line(&vault).await;
+    assert!(setup.engine.apply().await);
+    let told = |setup: &Setup| {
+        let site = setup.fake.site().unwrap();
+        let sign_in = site.trunks[0].sign_in.clone();
+        (site.revision, sign_in.unwrap().password)
+    };
+    let real = TrunkPassword::This(Secret::parse("example").unwrap());
+
+    let (first, password) = told(&setup);
+    assert_eq!(password, TrunkPassword::Kept);
+    assert_eq!(setup.engine.problems(), []);
+    assert!(setup.add("102").await, "phones do not wait for it");
+    let (second, _) = told(&setup);
+    assert!(second > first);
+
+    for (has_key, is_new) in [
+        (false, false),
+        (true, true),
+        // Not again and again.
+        (true, false),
+        // The engine keeps the one that it has, so this is nothing new.
+        (false, false),
+        (true, true),
+    ] {
+        let (before, _) = told(&setup);
+        let vault = has_key.then(|| vault.clone());
+        setup.db = setup.db.clone().with_vault(vault);
+        setup.starts_anew(None);
+        setup.until_nothing_waits().await;
+        let (after, password) = told(&setup);
+        assert_eq!(after > before, is_new, "{has_key}");
+        assert_eq!(password == real, has_key);
+    }
+}
+
+/// Not with a site that lacks it, and not with one that the engine would refuse. It goes on by
+/// itself once somebody has repaired the row.
+#[tokio::test]
+async fn with_an_office_that_is_broken_the_engine_gets_nothing() {
+    let setup = Setup::new().await;
+    let asked = setup.fake.asked().len();
+    setup.sql("UPDATE offices SET name = ''").await;
+    setup.store("102").await;
+    setup.engine.update();
+    setup.until_reason("because office 1 in the server's").await;
+    let problems = setup.engine.problems();
+    let rows: Vec<_> = problems.iter().map(|broken| &*broken.row).collect();
+    assert_eq!(rows, ["office 1"]);
+    assert_eq!(setup.fake.asked().len(), asked);
+    assert!(setup.engine.is_connected() && setup.engine.link_trouble().is_none());
+
+    setup.sql("UPDATE offices SET name = 'Office'").await;
+    setup.until_nothing_waits().await;
+    assert!(has(&setup.fake.site().unwrap(), "102"));
+    assert_eq!(setup.engine.problems(), []);
 }
 
 /// The change is in use, and the engine goes on trying to save it.
@@ -1305,7 +1488,10 @@ async fn a_number_that_nothing_can_follow_is_told() {
 /// server allows has to stay as it was.
 #[tokio::test]
 async fn phones_that_the_engine_refuses_are_not_removed() {
-    let setup = Setup::new().await;
+    let setup = Setup::with(QUICK, false).await;
+    setup.fake.uses_lines(true);
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
     let site = setup.fake.site().unwrap();
     setup.fake.dislikes(&["extension 101"]);
     let asked = setup.fake.asked().len();

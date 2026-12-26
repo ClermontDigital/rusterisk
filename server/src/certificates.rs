@@ -189,7 +189,7 @@ impl Fronts {
         self.phones.0.keys().find_map(gone_since)?;
         let (mut gone, mut first) = (Vec::new(), now);
         // If this fails, the next look asks again.
-        for extension in db.extensions().await.ok()?.extensions {
+        for extension in db.stored().await.ok()?.extensions {
             let desk_phones = extension.devices.iter();
             let desk_phones = desk_phones.filter(|it| it.kind == DeviceKind::Desk);
             let since = desk_phones.filter_map(|it| gone_since(&it.username)).min();

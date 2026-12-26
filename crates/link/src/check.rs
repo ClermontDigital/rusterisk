@@ -33,9 +33,9 @@ use crate::{
 /// `extension 4f1d7c0a92be4e35a8d6b3097c21e5f8`, `device d3f9c2a81b7e4d605`, `trunk 1`,
 /// `number +61733334444`, `group 1`, `schedule 1`. For the route to emergency services it is
 /// `emergency route 1`, counted from 1. `then of extension ...` and `then of group 1` are only the
-/// `then` of that row: without it, the phones stay. When two rows have the same thing that only one
-/// can have, this is the later one. So a site without the named rows follows the rules, unless
-/// another row needs one of them.
+/// `then` of that row, and `shown by extension ...` is only the number that it shows: without it,
+/// the phones stay. When two rows have the same thing that only one can have, this is the later
+/// one. So a site without the named rows follows the rules, unless another row needs one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Broken {
     pub row: Box<str>,
@@ -369,7 +369,11 @@ impl Check<'_> {
                 format_args!("An extension rings for {least} to {most} seconds."),
             );
             if let Some(number) = &extension.shows {
-                self.shows(site, number, row);
+                self.shows(
+                    site,
+                    number,
+                    format_args!("shown by extension {}", extension.id),
+                );
             }
             let mut has_browser = false;
             for device in &extension.devices {
@@ -741,7 +745,8 @@ fn are_different<T: Eq + Hash>(values: &[T]) -> bool {
     values.iter().all(|value| once.is_new(value))
 }
 
-fn is_host(server: &str) -> bool {
+/// Whether this can stand for a machine of a provider: a host name or an IPv4 address.
+pub fn is_host(server: &str) -> bool {
     let is_label = |label: &str| {
         (1..=63).contains(&label.len())
             && label
@@ -782,8 +787,8 @@ fn leads_nowhere(trunk: &Trunk) -> Option<&'static str> {
     )
 }
 
-/// It is put between quotes and into addresses.
-fn is_user(user: &str) -> bool {
+/// Whether a line can sign in with this name. It is put between quotes and into addresses.
+pub fn is_user(user: &str) -> bool {
     (1..=128).contains(&user.len())
         && user
             .bytes()
