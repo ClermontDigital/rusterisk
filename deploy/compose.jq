@@ -77,6 +77,7 @@ def list: {
         + (folder("/run/rusterisk"; "/run/rusterisk"; true) | only_read)
         + own("run"; "/run/engine")
         + own("phones"; "/run/phones")
+        + own("apps"; "/run/apps")
       )
     }),
     phones: (front("phones"; 10004; "5") + {
@@ -86,7 +87,7 @@ def list: {
     web: (front("web"; 10003; "3") + {
       oom_score_adj: 300,
       environment: settings(["RUSTERISK_NAME", "RUSTERISK_PHONES_NAME"])
-    }),
+    } | .volumes += others("apps"; "/run/apps")),
     server: (every + memory(512) + log("3") + {
       image: "${SERVER_IMAGE}",
       user: "10001:10001",
@@ -125,7 +126,8 @@ def list: {
     phones: in_memory(10002),
     web: in_memory(10001),
     "problem-phones": in_memory(10004),
-    "problem-web": in_memory(10003)
+    "problem-web": in_memory(10003),
+    apps: in_memory(10002)
   },
   secrets: (keys_of_the_server | with_entries(.value = {file: "/etc/rusterisk/\(.value)"}))
 };
