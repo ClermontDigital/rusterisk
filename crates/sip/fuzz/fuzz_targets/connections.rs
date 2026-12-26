@@ -235,6 +235,10 @@ struct World {
     /// Somebody on a connection has written our address in the office. From then on it can come
     /// back in what we reply.
     office_was_named: bool,
+    /// The calls of which we have said something in the office that has our address there. An app
+    /// is at home in the office too, and what a call has said to it there is repeated to it
+    /// as it was said, also when it has gone out and is on a connection again.
+    said_in_office: BTreeSet<String>,
     /// The number of the step, so that nothing comes twice by accident.
     n: u32,
 }
@@ -258,6 +262,7 @@ impl World {
             is_reply: false,
             phone_says_yes: true,
             office_was_named: false,
+            said_in_office: BTreeSet::new(),
             n: 0,
         };
         world.begin();
@@ -299,9 +304,10 @@ impl World {
                     );
                     continue;
                 };
-                self.calls.entry(open.device).or_default().insert(call);
-                let is_told = names_the_office(&text) && !self.office_was_named;
+                let is_known = self.office_was_named || self.said_in_office.contains(&call);
+                let is_told = names_the_office(&text) && !is_known;
                 assert!(!is_told, "{path:?} hears where the office is");
+                self.calls.entry(open.device).or_default().insert(call);
                 self.remember(*path, packet);
                 continue;
             }
@@ -313,6 +319,9 @@ impl World {
                 is_annas || to == from,
                 "nobody at {path:?} has said anything"
             );
+            if names_the_office(&text) {
+                self.said_in_office.insert(call_of(&text));
+            }
             if let Some(reply) = yes(packet).filter(|_| self.phone_says_yes) {
                 replies.push((*path, reply));
                 continue;
