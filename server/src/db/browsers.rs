@@ -205,7 +205,6 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::db::tests::open;
 
     #[tokio::test]

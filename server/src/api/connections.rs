@@ -255,6 +255,8 @@ pub struct Ticket {
     ticket: String,
     expires_at: String,
     ws_url: String,
+    /// What the page calls itself in `From`. It is no secret.
+    device: String,
     extension: String,
     name: String,
 }
@@ -276,7 +278,10 @@ pub async fn ticket(
     let ticket = URL_SAFE_NO_PAD.encode(random::bytes::<32>());
     // From before the engine is asked, so that it never ends later than the engine says.
     let expires_at = SystemTime::now() + TICKET_TIME;
-    let asked = state.engine.ticket(page, KeyHash::of(&ticket)).await;
+    let asked = state
+        .engine
+        .ticket(page.clone(), KeyHash::of(&ticket))
+        .await;
     asked.map_err(|not_done| match not_done {
         NotDone::Unreachable => ApiError::ENGINE_UNREACHABLE,
         NotDone::Impossible | NotDone::Failed(_) => ApiError::TICKET_REFUSED,
@@ -285,6 +290,7 @@ pub async fn ticket(
         ticket,
         expires_at: rfc3339(expires_at),
         ws_url,
+        device: page.as_str().to_owned(),
         extension: number.to_string(),
         name: name.to_string(),
     }))
