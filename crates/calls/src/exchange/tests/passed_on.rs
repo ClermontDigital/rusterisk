@@ -119,6 +119,30 @@ impl Bench {
     }
 }
 
+/// Whether anybody can be reached is asked of those to whom the hours lead now.
+#[test]
+fn the_hours_say_who_could_be_reached() {
+    let by_hours = |open: &str, closed: &str| Target::ByHours {
+        schedule: ScheduleId(1),
+        open: Box::new(person(open)),
+        closed: Box::new(person(closed)),
+    };
+    // Of the two, only 101 is there.
+    for (open, closed, is_closed, is_reached) in [
+        ("101", "102", false, true),
+        ("101", "102", true, false),
+        ("102", "101", false, false),
+        ("102", "101", true, true),
+    ] {
+        let mut bench = Bench::offline(site_for(by_hours(open, closed), 2), &["101"]);
+        let now_closed = Vec::from_iter(is_closed.then_some(ScheduleId(1)));
+        assert_eq!(bench.handle(Input::Closed(now_closed)), []);
+        bench.comes(A);
+        let expected = if is_reached { "101" } else { ON_LINE_1 };
+        assert_eq!(bench.goes_to(), [expected], "{open} {closed} {is_closed}");
+    }
+}
+
 /// It shows the number that was called, and pays for itself.
 #[test]
 fn if_nobody_is_there_the_mobile_is_called_at_once() {
