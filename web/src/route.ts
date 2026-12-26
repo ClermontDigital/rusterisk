@@ -12,6 +12,7 @@ export type Route =
   | { page: "hours" }
   | { page: "offices" }
   | { page: "emergency" }
+  | { page: "systems" }
   | { page: "activity" }
   | { page: "account" }
   | { page: "setup" }
@@ -45,6 +46,8 @@ export function parseRoute(path: string): Route {
       return { page: "offices" };
     case "/emergency":
       return { page: "emergency" };
+    case "/systems":
+      return { page: "systems" };
     case "/activity":
       return { page: "activity" };
     case "/account":

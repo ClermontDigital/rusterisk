@@ -46,6 +46,7 @@ const PAGES = [
   { path: "/lines", label: "Lines", pages: ["lines", "line", "add-line", "offices"] },
   { path: "/numbers", label: "Numbers", pages: ["numbers", "hours"] },
   { path: "/emergency", label: "Calls to 000", pages: ["emergency"] },
+  { path: "/systems", label: "Other systems", pages: ["systems"] },
   { path: "/activity", label: "Activity", pages: ["activity"] },
   { path: "/account", label: "Account", pages: ["account"] },
 ];
@@ -55,6 +56,7 @@ const ActivityPage = later(async () => (await import("./pages/activity.tsx")).Ac
 const ExtensionPage = later(async () => (await import("./pages/extension.tsx")).ExtensionPage);
 const GroupsPage = later(async () => (await import("./pages/groups.tsx")).GroupsPage);
 const LinePages = later(async () => (await import("./pages/line-pages.tsx")).LinePages);
+const SystemsPage = later(async () => (await import("./pages/system-pages.tsx")).SystemsPage);
 
 /** Each extension and each line has a page of its own, which begins anew. */
 function keyOf(route: Route): string {
@@ -189,6 +191,8 @@ function Page({ route }: { route: Route }) {
     case "offices":
     case "emergency":
       return <LinePages route={route} />;
+    case "systems":
+      return <SystemsPage />;
     case "activity":
       return <ActivityPage />;
     case "account":
