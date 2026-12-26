@@ -148,7 +148,7 @@ fn the_engine_gets_what_it_needs_and_no_names_of_phones() {
     assert_eq!(reception.id, extension_id(101));
     assert!(reception.takes_messages);
     assert_eq!((reception.seconds, reception.away), (30, false));
-    assert_eq!(reception.then, None);
+    assert_eq!(reception.then, Some(Target::Messages(reception.id)));
     // There is no key for the pushes of the last one.
     let expected = [(&desk, false), (&app, true), (&other, false)];
     assert_eq!(reception.devices.len(), expected.len());
@@ -170,6 +170,98 @@ fn voicemail_follows_its_settings() {
         let site = describe(database(), stored(vec![extension]), &facts()).site;
         assert_eq!(site.extensions[0].takes_messages, takes_messages);
     }
+}
+
+/// Whoever is sent on to somebody else leaves no message here.
+#[test]
+fn a_call_that_nobody_takes_comes_to_the_messages_of_its_extension() {
+    let first = extension_id(101);
+    let mut sends_on = extension(102, Vec::new());
+    sends_on.then = Some(Then::Extension(first));
+    let mut takes_none = extension(103, Vec::new());
+    takes_none.takes_messages = false;
+    let office = stored(vec![extension(101, Vec::new()), sends_on, takes_none]);
+    let described = describe(database(), office, &facts());
+    assert_eq!((described.left_out, described.unusable), (vec![], vec![]));
+    assert_eq!(check(&described.site), Ok(()));
+    let then = described.site.extensions.iter().map(|it| it.then.clone());
+    let expected = [
+        Some(Target::Messages(first)),
+        Some(Target::Extension(first)),
+        None,
+    ];
+    assert_eq!(then.collect::<Vec<_>>(), expected);
+}
+
+/// So many people in a row, each of whom sends callers on to the next one.
+fn in_a_row(length: u32) -> Vec<Extension> {
+    let people = (0..length).map(|n| {
+        let mut extension = extension(101 + n, Vec::new());
+        let next = Then::Extension(extension_id(102 + n));
+        extension.then = (n + 1 < length).then_some(next);
+        extension
+    });
+    people.collect()
+}
+
+/// Five in a row are as far as a call goes. Whoever has asked for that way keeps it, and the last
+/// one gets no messages: not from that call, and so from no other, because an extension has one
+/// way.
+#[test]
+fn messages_give_way_where_a_call_has_no_step_left() {
+    let fits = describe(database(), stored(in_a_row(4)), &facts());
+    assert_eq!((fits.left_out, fits.unusable), (vec![], vec![]));
+    let last = fits.site.extensions.last().unwrap();
+    assert_eq!(last.then, Some(Target::Messages(last.id)));
+
+    let full = describe(database(), stored(in_a_row(5)), &facts());
+    assert_eq!(check(&full.site), Ok(()));
+    assert_eq!(rows(&full.left_out), ["messages of extension 105"]);
+    assert!(full.left_out[0].rule.contains("one step more than the 5"));
+    assert_eq!(full.unusable, vec![]);
+    let then = full.site.extensions.iter().map(|it| it.then.clone());
+    let sent_on = [102, 103, 104, 105].map(|n| Some(Target::Extension(extension_id(n))));
+    assert_eq!(then.collect::<Vec<_>>(), [&sent_on[..], &[None]].concat());
+
+    // Without anybody who takes messages, nothing is said.
+    let mut nobody = in_a_row(5);
+    nobody[4].takes_messages = false;
+    let none = describe(database(), stored(nobody), &facts());
+    assert_eq!((none.left_out, none.unusable), (vec![], vec![]));
+}
+
+/// A number that asks for its hours first is a step as well, and so is a group.
+#[test]
+fn messages_give_way_to_the_steps_of_a_number_and_of_a_group() {
+    let office = || Stored {
+        extensions: in_a_row(4),
+        ..with_lines()
+    };
+    let fits = describe(database(), office(), &facts());
+    assert_eq!((fits.left_out, fits.unusable), (vec![], vec![]));
+
+    let mut office = office();
+    office.hours = vec![hours(3, "Office")];
+    after_hours(&mut office, 1, 3, NumberTarget::Closed);
+    let behind_hours = describe(database(), office, &facts());
+    assert_eq!(check(&behind_hours.site), Ok(()));
+    assert_eq!(rows(&behind_hours.left_out), ["messages of extension 104"]);
+    assert_eq!(behind_hours.site.extensions[3].then, None);
+
+    let sales = Group {
+        then: Some(Then::Extension(extension_id(101))),
+        ..group(5, "Sales", &[101])
+    };
+    let office = Stored {
+        groups: vec![sales],
+        ..stored(in_a_row(4))
+    };
+    let behind_a_group = describe(database(), office, &facts());
+    assert_eq!(check(&behind_a_group.site), Ok(()));
+    assert_eq!(
+        rows(&behind_a_group.left_out),
+        ["messages of extension 104"]
+    );
 }
 
 /// The second one of two that clash goes, whichever kind of thing they are.
