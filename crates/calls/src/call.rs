@@ -445,6 +445,7 @@ impl Call {
                     break;
                 }
                 Step::To(Target::Say(Prompt::Closed)) => break,
+                Step::Check => self.checks_sound(office),
                 #[cfg(any(test, feature = "faults"))]
                 Step::Break => panic!("the fault that someone has dialled"),
                 #[cfg(any(test, feature = "faults"))]

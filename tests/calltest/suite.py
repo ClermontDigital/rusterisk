@@ -55,6 +55,7 @@ def place_calls():
         group(("10", calls.nobody_there, site))
         group(("12a", calls.longest_call, site))
         group(("14", calls.forwards_nothing, site))
+        group(("19", calls.sound_check, site))
 
 
 SIGNS_OF_A_FAULT = "|".join([
