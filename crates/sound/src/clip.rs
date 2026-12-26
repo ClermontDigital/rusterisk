@@ -9,7 +9,10 @@ use types::{
     limits::{SENTENCE_LENGTH, SENTENCE_PAUSE, SILENCE_BEFORE_SENTENCE},
 };
 
-use crate::rtp::{CLOCK, ticks};
+use crate::{
+    music::music,
+    rtp::{CLOCK, ticks},
+};
 
 /// The smallest sample above zero.
 const SILENCE: u8 = 0xd5;
@@ -37,6 +40,10 @@ const _: () = assert!(
 const RINGING_TONE: [f64; 2] = [400.0, 450.0];
 const RINGING_RHYTHM: [(bool, u64); 4] = [(true, 400), (false, 200), (true, 400), (false, 2000)];
 
+/// The tone before a message, in Hz.
+const TONE: f64 = 1000.0;
+const TONE_LENGTH: Duration = Duration::from_millis(400);
+
 static SENTENCE: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let length = SENTENCE_LENGTH / NOTES.len() as u32;
     let notes = || NOTES.map(|note| tone(&[note], length)).concat();
@@ -51,10 +58,16 @@ static RINGING: LazyLock<Vec<u8>> = LazyLock::new(|| {
     parts.collect::<Vec<_>>().concat()
 });
 
-/// Makes them, so that the first call to emergency services does not wait for that.
+static BEFORE_MESSAGE: LazyLock<Vec<u8>> = LazyLock::new(|| tone(&[TONE], TONE_LENGTH));
+
+static HOLD: LazyLock<Vec<u8>> = LazyLock::new(music);
+
+/// Makes them, so that no call waits for that, and least of all one to emergency services.
 pub fn prepare() {
     LazyLock::force(&SENTENCE);
     LazyLock::force(&RINGING);
+    LazyLock::force(&BEFORE_MESSAGE);
+    LazyLock::force(&HOLD);
 }
 
 pub fn silence(time: Duration) -> Vec<u8> {
@@ -82,7 +95,11 @@ pub fn recording(clip: Clip) -> Option<(&'static [u8], usize)> {
     match clip {
         Clip::NoEmergency => Some((SENTENCE.as_slice(), bytes(SENTENCE_PAUSE))),
         Clip::Ringing => Some((RINGING.as_slice(), 0)),
-        Clip::Hold | Clip::LimitReached | Clip::Closed | Clip::NotInUse | Clip::Check => None,
+        Clip::Tone => Some((BEFORE_MESSAGE.as_slice(), 0)),
+        Clip::Hold => Some((HOLD.as_slice(), 0)),
+        Clip::LimitReached | Clip::Closed | Clip::NotInUse | Clip::Check | Clip::LeaveMessage => {
+            None
+        }
     }
 }
 
@@ -112,6 +129,17 @@ impl Playing {
             which: 0,
             position: 0,
         })
+    }
+
+    /// What somebody hears who is going to leave a message. Without a greeting it is the tone alone.
+    pub fn before_message() -> Self {
+        let clips = [Clip::LeaveMessage, Clip::Tone];
+        Self {
+            recordings: clips.into_iter().filter_map(recording).collect(),
+            repeat: false,
+            which: 0,
+            position: 0,
+        }
     }
 
     /// So many bytes, with silence in front of the first word if some is left. `None` when it is
@@ -144,7 +172,7 @@ impl Playing {
 }
 
 /// Table 1 of G.711.
-fn to_a_law(sample: i32) -> u8 {
+pub fn to_a_law(sample: i32) -> u8 {
     let size = sample.unsigned_abs().min(0x0fff);
     // The place of the highest bit, and the four bits behind it.
     let segment = (size >> 4).checked_ilog2().unwrap_or(0);

@@ -74,7 +74,7 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
             // What the server says about the password of a line, and never the password itself.
             "password" if ["set", "unreadable"].contains(&text.as_str()) => {}
             "password" | "setup_code" | "enrolment" | "totp_secret" | "totp_url"
-            | "recovery_codes" => *text = "secret".into(),
+            | "recovery_codes" | "secret" => *text = "secret".into(),
             "delete_on" => *text = "2026-05-01".into(),
             // The revision of a site goes by the time.
             "warnings" => {
@@ -103,6 +103,7 @@ async fn answers() -> Value {
     all.extend(about_accounts().await);
     all.push(("GET audit", about_calls_for_help().await));
     all.extend(about_offices().await);
+    all.extend(about_other_systems().await);
     all.extend(about_groups().await);
     let (lines, no_password) = about_lines().await;
     all.extend(lines);
@@ -240,6 +241,60 @@ async fn about_offices() -> Answers {
         ("audit entry of offices/1", record),
     ];
     one.into_iter().chain(several).collect()
+}
+
+/// The connection of another system with an extension of its own, whose person calls with a page
+/// in a browser, and where such pages are from.
+async fn about_other_systems() -> Answers {
+    let test = TestServer::with(|config| config.url = SITE.parse().ok()).await;
+    test.create("101").await;
+    let mut anna = Person::first(&test, "anna").await;
+    let mut entries = Vec::new();
+    let origin = json!({"origin": "https://office.example.com"});
+    let allowed = confirmed(&test, &mut anna, "POST", "/api/v1/origins", origin.clone()).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let origins = read(&test, &mut anna, "origins").await;
+    let website = json!({
+        "name": "Website",
+        "rights": ["people"],
+        "first_number": "200",
+        "last_number": "299",
+        "networks": ["203.0.113.20"],
+    });
+    let added = confirmed(&test, &mut anna, "POST", "/api/v1/connections", website).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let whose = "/api/v1/extensions/101/connection";
+    let to = json!({"connection": added["id"]});
+    let handed = confirmed(&test, &mut anna, "PUT", whose, to).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    // Without a line nobody outside can be called, so this needs no confirmation.
+    let page = "/api/v1/extensions/101/browser";
+    let page = good(anna.call(&test, "PUT", page, json!({})).await);
+    entries.push(newest_entry(&test, &mut anna).await);
+    let connections = read(&test, &mut anna, "connections").await;
+    let extensions = read(&test, &mut anna, "extensions").await;
+    let stolen = json!({"stolen": true});
+    let secret = "/api/v1/connections/1/secret";
+    let secret = confirmed(&test, &mut anna, "POST", secret, stolen).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let removed = anna.call(&test, "DELETE", "/api/v1/connections/1", Value::Null);
+    let removed = good(removed.await);
+    entries.push(newest_entry(&test, &mut anna).await);
+    let gone = confirmed(&test, &mut anna, "DELETE", "/api/v1/origins", origin).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    vec![
+        ("GET origins", origins),
+        ("POST origins", allowed),
+        ("DELETE origins", gone),
+        ("GET connections", connections),
+        ("POST connections", added),
+        ("POST connections/1/secret", secret),
+        ("DELETE connections/1", removed),
+        ("PUT extensions/101/connection", handed),
+        ("PUT extensions/101/browser", page),
+        ("GET extensions, one of another system", extensions),
+        ("audit entries of other systems", entries.into()),
+    ]
 }
 
 /// A second office with a line and a phone of its own, and what is said before either changes.
@@ -881,6 +936,7 @@ fn short_of_memory(revision: u64) -> Event {
         revision,
         saved: true,
         takes_apps: true,
+        takes_messages: true,
         legs: 2,
         emergency_legs: 0,
         memory_kb: 300_000,
@@ -1067,7 +1123,8 @@ async fn about_the_server() -> Answers {
     })
     .await;
     let unreadable = status(&test, |now| now["voicemail"]["state"] == "unreadable").await;
-    let test = TestServer::with(|config| config.voicemail.is_available = false).await;
+    let test = TestServer::start().await;
+    test.engine.takes_messages(false);
     let no_voicemail = status(&test, |now| now["voicemail"]["state"] == "off").await;
     vec![
         ("failing", failing),

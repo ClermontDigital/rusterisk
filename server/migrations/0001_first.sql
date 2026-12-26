@@ -269,8 +269,8 @@ CREATE TABLE audit (
     action    TEXT    NOT NULL,
     -- A kind and a name. Otherwise an account could be called like a device.
     who_kind  TEXT    NOT NULL CHECK (who_kind IN (
-        'account', 'admin-token', 'device', 'pairing-code', 'mail-link', 'command', 'system',
-        'unknown')),
+        'account', 'admin-token', 'device', 'pairing-code', 'mail-link', 'connection', 'command',
+        'system', 'unknown')),
     who_name  TEXT,
     -- Null when it did not come over the network.
     address   TEXT,

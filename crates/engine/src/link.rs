@@ -34,18 +34,20 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    DeviceId, DeviceKind, DisplayName, ExtensionNumber, JournalId, Lane, LegId, Net, OfficeId,
-    Timestamp, TrunkId, TrunkState,
+    DeviceId, DeviceKind, DisplayName, ExtensionNumber, JournalId, KeyHash, Lane, LegId, Net,
+    OfficeId, RequestId, Timestamp, TrunkId, TrunkState,
     limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER, STRANGE_THINGS_TOLD},
 };
 
 use crate::{
+    apps::{Tickets, is_page},
     complaints::{Complaints, Discreet, first_few, first_names},
     disk::{self, Disk},
     journal::{self, Each, Journal},
     kept::{Chosen, has_phones},
     memory::{self, Level, Memory},
     queue::{Message, Sender},
+    voicemail::{self, Voicemail},
     watchdog::{self, Pulse},
     world::{self, Clock},
 };
@@ -57,9 +59,9 @@ const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How long the next connection waits for the last one to end.
 const LAST_ENDS: Duration = Duration::from_millis(200);
 const READ_BYTES: usize = 16 * 1024;
-/// Whether apps can connect. Not yet, because nothing opens `ws.sock`. Whoever builds that says so
-/// here, and the pages follow.
-const TAKES_APPS: bool = false;
+/// Whether apps and pages can connect, see `apps.rs`. The pages of the server offer them only to an
+/// engine that says so.
+const TAKES_APPS: bool = true;
 /// Whether there are calls on lines: on every one that `link::check` accepts, with and without a
 /// sign-in, by address and by name. The server gives its lines only to an engine that says so.
 const USES_LINES: bool = true;
@@ -143,6 +145,9 @@ pub struct LinkThread {
     pub memory: Memory,
     pub disk: Disk,
     pub journal: Journal,
+    pub voicemail: Voicemail,
+    /// For the pages that come in elsewhere.
+    pub tickets: Tickets,
 }
 
 impl LinkThread {
@@ -176,6 +181,8 @@ impl LinkThread {
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
+                voicemail: self.voicemail,
+                tickets: self.tickets,
                 changing: tokio::sync::Mutex::default(),
             }),
         };
@@ -278,15 +285,15 @@ async fn goes_on(connection: &mut Option<JoinHandle<()>>) -> bool {
     goes_on
 }
 
-/// From here on, the server comes to this engine and to no other. So the folder has to be its own
-/// before that.
-fn open(path: &Path) -> io::Result<UnixListener> {
+/// From here on, whoever comes to this socket comes to this engine and to no other. So the folder has
+/// to be its own before that.
+pub fn open(path: &Path) -> io::Result<UnixListener> {
     // An engine that was killed leaves its socket behind. Nothing else is ever removed.
     if fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket()) {
         fs::remove_file(path)?;
     }
     let listener = UnixListener::bind(path)?;
-    // The server is another user, and here nobody can say which. So everyone may knock.
+    // Whoever may come is another user, and here nobody can say which. So everyone may knock.
     fs::set_permissions(path, Permissions::from_mode(0o666))?;
     Ok(listener)
 }
@@ -328,6 +335,8 @@ struct Desk {
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
+    voicemail: Voicemail,
+    tickets: Tickets,
     /// Held while the other threads get a site, so that there is one at a time.
     changing: tokio::sync::Mutex<()>,
 }
@@ -534,10 +543,34 @@ impl Desk {
                 Some(applied.await.map_err(io::Error::from)?)
             }
             Ok(Order::Status) => self.status().await,
-            Ok(Order::Ticket { request, .. }) => Some(Event::Done {
+            Ok(Order::MarkHeard {
                 request,
-                failed: Some(NO_BROWSERS.into()),
-            }),
+                extension,
+                message,
+            }) => {
+                let change = voicemail::Change::Heard(extension, message);
+                Some(self.change_voicemail(request, change).await)
+            }
+            Ok(Order::DeleteMessage {
+                request,
+                extension,
+                message,
+            }) => {
+                let change = voicemail::Change::Delete(extension, message);
+                Some(self.change_voicemail(request, change).await)
+            }
+            Ok(Order::EraseMessages { request, extension }) => {
+                let change = voicemail::Change::Erase(extension);
+                Some(self.change_voicemail(request, change).await)
+            }
+            Ok(Order::Ticket {
+                request,
+                device,
+                hash,
+            }) => {
+                let failed = self.keep_ticket(device, hash).err().map(Into::into);
+                Some(Event::Done { request, failed })
+            }
             Err(Unreadable::Site { revision, why }) => Some(self.refuse(revision, vec![rule(why)])),
             // A newer server can want things that this engine does not know.
             Err(Unreadable::Other { why }) => {
@@ -549,6 +582,20 @@ impl Desk {
             Err(Unreadable::Entry { .. }) => None,
         };
         Ok(answer)
+    }
+
+    /// From now on, whoever comes with this ticket is this page.
+    fn keep_ticket(&self, device: DeviceId, hash: KeyHash) -> Result<(), &'static str> {
+        if !self.site().is_some_and(|site| is_page(&site, &device)) {
+            return Err(NO_SUCH_PAGE);
+        }
+        let now = self.clock.now().since_start;
+        self.tickets.add(now, device, hash)
+    }
+
+    async fn change_voicemail(&self, request: RequestId, change: voicemail::Change) -> Event {
+        let failed = self.voicemail.change(change).await.err();
+        Event::Done { request, failed }
     }
 
     async fn apply(&self, mut site: Site, allow: Allow) -> Event {
@@ -687,6 +734,7 @@ impl Desk {
             revision: site.map_or(0, |site| site.revision),
             saved,
             takes_apps: TAKES_APPS,
+            takes_messages: self.voicemail.takes_messages(),
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
             memory_kb: used_kb(),
@@ -1004,7 +1052,7 @@ const ONLY_IN_MEMORY: &str = "The engine could not read its journal when it star
 const LEAVES_SOME: &str = "On the disk of the engine, there may be entries of the journal that the \
      server does not have and will not get. They are in the folders journal, emergency and lines.";
 
-const NO_BROWSERS: &str = "This engine cannot take calls from browsers yet.";
+const NO_SUCH_PAGE: &str = "The engine has no site with this browser in it.";
 
 async fn say(stream: &mut UnixStream, event: &Event) -> Result<(), Over> {
     send(stream, &link::write(event)?).await

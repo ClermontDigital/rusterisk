@@ -10,7 +10,7 @@ use std::{
 use link::PhoneStatus;
 use types::{
     ContactId, ContactState, DeviceId, DigestSum, Now, PhoneModel, Random, Registration,
-    SignalEvent, Timestamp, limits,
+    SignalEvent, Timestamp, Where, limits,
 };
 
 use crate::{
@@ -18,7 +18,9 @@ use crate::{
     asking::{Asking, News, Outside, Said, device_of_tag},
     dialog::tag_of_branch,
     known::Known,
-    message::{Address, Bad, Name, Request, Response, Uri, WRONG_CONTACT, read_place, seconds},
+    message::{
+        Address, Bad, Name, Request, Response, Uri, WRONG_CONTACT, device, read_place, seconds,
+    },
     transaction::GIVE_UP,
 };
 
@@ -35,6 +37,8 @@ pub struct Contact {
     /// Exactly as the phone sent it, because some phones need it back like that.
     pub uri: Box<str>,
     pub path: Path,
+    /// From where that is.
+    pub whence: Where,
     /// When the time is over that we gave it.
     until: Duration,
     /// The same for the time that it asked for. Some phones keep to that one, whatever they hear.
@@ -46,11 +50,14 @@ pub struct Contact {
     /// What it says of itself, for people.
     model: Option<PhoneModel>,
     /// Empty after a restart of ours, until the phone signs in again.
-    call_id: Box<str>,
+    pub call_id: Box<str>,
     cseq: u32,
     /// `None` for a connection, which says by itself when it is over.
     asking: Option<Asking>,
 }
+
+/// Where a phone signs in: how it is reached, and from where that is.
+pub type At = (Path, Where);
 
 impl Contact {
     /// Whether it does not even reply to a question any more.
@@ -61,19 +68,25 @@ impl Contact {
     /// When it is signed out. The phone counts from our reply, and its next request can get lost.
     /// So it has a little longer than it was told. One that replies to questions is there, and
     /// stays for the time that it wanted.
-    fn ends(&self) -> Duration {
+    ///
+    /// `None` for whoever has a connection. The timers of a page that nobody looks at are slow, so
+    /// it stays for as long as the connection does.
+    fn ends(&self) -> Option<Duration> {
+        if let Path::App { .. } = self.path {
+            return None;
+        }
         let replies = self.asking.as_ref().is_some_and(Asking::replies);
         let until = if replies {
             self.wanted_until
         } else {
             self.until
         };
-        until.saturating_add(GIVE_UP)
+        Some(until.saturating_add(GIVE_UP))
     }
 
-    fn next_due(&self) -> Duration {
+    fn next_due(&self) -> Option<Duration> {
         let asking = self.asking.as_ref().map(Asking::next_due);
-        asking.map_or(self.ends(), |next| next.min(self.ends()))
+        asking.into_iter().chain(self.ends()).min()
     }
 
     /// Whether a phone that signs in again now keeps to the time that we gave it. Some come back
@@ -157,7 +170,7 @@ impl Registrar {
         &mut self,
         now: Duration,
         device: &DeviceId,
-        path: Path,
+        (path, whence): At,
         request: &Request,
         random: &mut dyn Random,
     ) -> Result<Change, (u16, &'static str)> {
@@ -214,6 +227,7 @@ impl Registrar {
                     id,
                     uri,
                     path,
+                    whence,
                     until,
                     wanted_until,
                     since: now,
@@ -268,17 +282,17 @@ impl Registrar {
             // Counted back from now, because after a power cut the clock can be set right later.
             let ago = now.since_start.saturating_sub(contact.here_since);
             let since = now.wall.checked_sub(ago).unwrap_or(now.wall);
-            Some(PhoneStatus {
+            PhoneStatus {
                 device: device.clone(),
-                address: contact.path.address()?,
+                address: contact.whence,
                 // The registrar knows only where it is now.
                 also_at: None,
                 since: Timestamp::from_second(since.as_second()).unwrap_or(since),
                 model: contact.model.clone(),
                 replies: contact.asking.as_ref().and_then(Asking::still_replies),
-            })
+            }
         };
-        self.contacts.iter().filter_map(phone).collect()
+        self.contacts.iter().map(phone).collect()
     }
 
     /// `None` if it makes no sense, or if we know something newer.
@@ -304,6 +318,7 @@ impl Registrar {
                 socket: 0,
                 remote: kept.address,
             },
+            whence: Where::Direct(kept.address.ip().to_canonical()),
             until: now.saturating_add(left.min(most)),
             wanted_until: now.saturating_add(left.min(LONGEST)),
             since: now,
@@ -323,6 +338,12 @@ impl Registrar {
             Some(_) => Change::Gone,
             None => Change::Nothing,
         }
+    }
+
+    /// Its connection has ended.
+    pub fn is_cut_off(&mut self, device: &DeviceId) {
+        self.remove(device);
+        self.look_ahead();
     }
 
     /// Signs these out and gives those that were here, and where.
@@ -355,7 +376,7 @@ impl Registrar {
         if self.next.is_none_or(|next| next > now) {
             return Vec::new();
         }
-        self.keep_only(|_, contact| contact.ends() > now)
+        self.keep_only(|_, contact| contact.ends().is_none_or(|ends| ends > now))
     }
 
     /// Asks those whose turn it is. Gives those that should have replied by now, and where.
@@ -484,7 +505,7 @@ impl Registrar {
     }
 
     fn look_ahead(&mut self) {
-        self.next = self.contacts.values().map(Contact::next_due).min();
+        self.next = self.contacts.values().filter_map(Contact::next_due).min();
     }
 
     pub fn next_due(&self) -> Option<Duration> {
@@ -494,8 +515,7 @@ impl Registrar {
 
 /// Whom a `REGISTER` is about. Nobody has proved it yet.
 pub fn named(request: &Request) -> Option<DeviceId> {
-    let to = Address::read(&request.echo.to).and_then(|to| Uri::read(to.uri))?;
-    DeviceId::parse(to.user.as_deref()?).ok()
+    device(&request.echo.to)
 }
 
 /// The error says what is wrong.

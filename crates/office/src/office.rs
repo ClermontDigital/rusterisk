@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -10,20 +10,25 @@ use calls::{Earlier, Exchange, Input, Output};
 use link::{
     Device, EmergencyRoute, Entry, Extension, OutsideNumber, Site, Spending, Store, Target,
 };
-use sip::{LineAt, Path, Sip};
+use sealed::Identity;
+use sip::{Closing, LineAt, Path, Sip};
 use sound::Sound;
 use types::{
     Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane,
     LegId, Maker, Net, Now, NumberKind, OfficeId, Random, Repeatable, Secret, SignalOrder,
-    SipDigest, SoundKind, SoundOrder, Timestamp, Where, limits::TRUNK_PORTS,
+    SipDigest, SoundKind, SoundOrder, Timestamp, Where,
+    limits::{APP_SOUND_PORT, TRUNK_PORTS},
 };
 
 use crate::{
     line::{Line, Provider},
+    mailbox::{Keeps, Mailbox},
     message::{Message, Start},
     network::{Network, Packet, Weather},
+    page,
     phone::{Call, GIVE_UP, Login, Phone, State},
     referee::Referee,
+    talk,
 };
 
 const OFFICE: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 2);
@@ -42,8 +47,24 @@ const EVERYTHING_IS_OVER: Duration = Duration::from_secs(70);
 /// happen on a line: if all that it says gets lost, nobody may take the call back (RFC 3261, 9.1).
 const EVERYTHING_IS_OVER_AFTER_RINGING: Duration = Duration::from_secs(140);
 
-/// Which phone, counted from 0 in the order of `Setup::extensions`.
+/// Where somebody outside is who has no line: a page in a browser at home.
+const OUTSIDE: [u8; 3] = [198, 51, 100];
+/// What a page hears when the office closes its connection (RFC 6455, 7.4): because another page
+/// of the same person is the phone now, or for any other reason.
+const REPLACED: u16 = 4001;
+const GOING_AWAY: u16 = 1001;
+/// Which phone, counted from 0 in the order of `Setup::extensions`. The pages come behind all desk
+/// phones, in the order of `Setup::pages`.
 pub type PhoneId = usize;
+
+/// Where a page in a browser is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageIs {
+    /// On the network of the office, like its desk phones.
+    InTheOffice,
+    /// Somewhere on the internet.
+    Outside,
+}
 
 /// Which provider, counted from 0 in the order of `Setup::providers`.
 pub type LineId = usize;
@@ -99,6 +120,10 @@ pub struct Setup {
     /// Where the engine is seen from outside, as behind the router of a data centre. `None`: it has
     /// its own address there as well.
     pub public: Option<Ipv4Addr>,
+    /// What whoever keeps the messages says when somebody would leave one.
+    pub keeps: Keeps,
+    /// The numbers of the extensions that have a page in a browser as well, and where each is.
+    pub pages: Vec<(&'static str, PageIs)>,
     /// Whatever a test wants otherwise in the site.
     pub change: Changes,
 }
@@ -113,6 +138,8 @@ impl Default for Setup {
             sound_legs: 20,
             providers: Vec::new(),
             public: None,
+            keeps: Keeps::default(),
+            pages: Vec::new(),
             change: Box::new(|site| site),
         }
     }
@@ -120,6 +147,13 @@ impl Default for Setup {
 
 enum Event {
     Arrives(Packet),
+    /// What a page says through this connection, and what it hears.
+    Says(u64, Vec<u8>),
+    Hears(u64, Vec<u8>),
+    /// The page hears that the engine has closed this connection, and with which code.
+    Closed(u64, u16),
+    /// The engine hears that this connection has ended. `true`: the page has said goodbye.
+    Ended(u64, bool),
     ToSip(SignalOrder),
     ToSound(SoundOrder),
     ToCalls(Input),
@@ -131,6 +165,7 @@ enum Queue {
     ToSound,
     SipToCalls,
     SoundToCalls,
+    KeeperToCalls,
 }
 
 /// What the engine begins with, each time that it starts.
@@ -141,6 +176,8 @@ struct Engine {
     seeds: Repeatable,
     /// What a name server says about the lines whose server has a name.
     names: Vec<LineAt>,
+    /// Who the engine is for pages. Without any page it needs none.
+    identity: Option<Arc<Identity>>,
 }
 
 /// Whoever installs the engine sets both, see `calls::Settings`.
@@ -155,11 +192,16 @@ impl Engine {
     fn start(&mut self) -> (Sip, Exchange, Sound) {
         let mut random = || Box::new(Repeatable::new(next_seed(&mut self.seeds)));
         let site = &self.site;
-        (
-            Sip::new(self.sip.clone(), site.clone(), random()),
-            Exchange::new(MINUTES, site.clone(), random()).with_sentence(true),
-            Sound::new(self.sound.clone(), random()),
-        )
+        let sip = Sip::new(self.sip.clone(), site.clone(), random());
+        let exchange = Exchange::new(MINUTES, site.clone(), random())
+            .with_sentence(true)
+            .with_messages(true);
+        let sound = Sound::new(self.sound.clone(), random());
+        let sound = match &self.identity {
+            Some(identity) => sound.with_apps(Arc::clone(identity)),
+            None => sound,
+        };
+        (sip, exchange, sound)
     }
 }
 
@@ -186,7 +228,18 @@ pub struct Office {
     steps_now: u32,
     /// When the last message of each queue arrives. The next one cannot overtake it.
     queues: BTreeMap<(Queue, bool), Duration>,
+    /// Every connection that there was, as the engine counts them, and whose page each one is.
+    connections: BTreeMap<u64, PhoneId>,
+    last_connection: u64,
+    /// Those that the engine has open. A page can have lost one before the engine notices.
+    open: BTreeSet<u64>,
+    /// When the last message of each connection arrives, to the engine or from it. The next one
+    /// cannot overtake it.
+    in_order: BTreeMap<(u64, bool), Duration>,
+    /// The page whose leg this is, for what the engine plays to it.
+    page_legs: BTreeMap<LegId, PhoneId>,
     sound_ports: Vec<u16>,
+    pub mailbox: Mailbox,
     referee: Referee,
     pub journal: Vec<(Store, Entry)>,
     /// The calls for help in it, and when each was written.
@@ -218,6 +271,7 @@ impl Setup {
         let mut seeds = Repeatable::new(chance);
         let office = SocketAddr::from((OFFICE, SIP_PORT));
         let mut phones = Vec::new();
+        let mut pages = Vec::new();
         let mut ids = Repeatable::new(next_seed(&mut seeds));
         let extensions = self.extensions.iter().map(|(number, count)| {
             let extension = ExtensionId::generate(&mut ids);
@@ -244,11 +298,25 @@ impl Setup {
                     office: None,
                 }
             });
+            let mut devices: Vec<Device> = devices.collect();
+            let has_page = |(at, _): &&(&str, PageIs)| at == number;
+            for (_, place) in self.pages.iter().filter(has_page) {
+                let id = DeviceId::generate(&mut ids);
+                pages.push((id.clone(), *place));
+                devices.push(Device {
+                    digest: None,
+                    id,
+                    kind: DeviceKind::Browser,
+                    connection_key: None,
+                    can_wake: false,
+                    office: None,
+                });
+            }
             Extension {
                 id: extension,
                 number: ExtensionNumber::parse(number).expect("an extension"),
                 name: DisplayName::parse(&format!("Phone {number}")).expect("a name"),
-                devices: devices.collect(),
+                devices,
                 takes_messages: false,
                 shows: None,
                 minutes_a_day: None,
@@ -273,6 +341,26 @@ impl Setup {
         };
         let site = (self.change)(with_lines(site, &self.providers));
         link::check(&site).expect("a site that follows the rules");
+        let identity = (!pages.is_empty()).then(page::of_the_engine);
+        for (id, place) in pages {
+            let who = u16::try_from(phones.len()).expect("not that many phones");
+            let last = u8::try_from(101 + who).expect("not that many phones");
+            let [a, b, c] = OUTSIDE;
+            let (address, engine) = match (place, self.public) {
+                (PageIs::InTheOffice, _) => ([192, 168, 1, last], OFFICE),
+                (PageIs::Outside, Some(public)) => ([a, b, c, last], public),
+                (PageIs::Outside, None) => ([a, b, c, last], OFFICE),
+            };
+            // Its signalling has no port: it goes through a connection.
+            let address = SocketAddr::from((address, 0));
+            let login = Login {
+                user: id.as_str().into(),
+                password: String::new(),
+            };
+            let mut phone = Phone::new(who, login, address, office, next_seed(&mut seeds));
+            phone.in_a_browser(engine.into());
+            phones.push(phone);
+        }
         let names = self.providers.iter().filter_map(whose_name);
         let names = names.collect();
         let lines = self.providers.into_iter().enumerate();
@@ -312,6 +400,7 @@ impl Setup {
             public,
             local,
             ports: sound_ports.clone(),
+            app_port: APP_SOUND_PORT,
         };
         let mut engine = Engine {
             sip,
@@ -319,6 +408,7 @@ impl Setup {
             site,
             seeds,
             names,
+            identity,
         };
         let (sip, exchange, sound) = engine.start();
         let mut office = Office {
@@ -335,7 +425,13 @@ impl Setup {
             events: 0,
             steps_now: 0,
             queues: BTreeMap::new(),
+            connections: BTreeMap::new(),
+            last_connection: 0,
+            open: BTreeSet::new(),
+            in_order: BTreeMap::new(),
+            page_legs: BTreeMap::new(),
             sound_ports,
+            mailbox: Mailbox::new(self.keeps, chance),
             referee: Referee::default(),
             journal: Vec::new(),
             for_help: Vec::new(),
@@ -407,9 +503,12 @@ impl Office {
         self.now
     }
 
-    /// Every phone signs in. It has to work.
+    /// Every phone signs in. It has to work. A page comes in first.
     pub fn sign_in(&mut self) {
         for phone in 0..self.phones.len() {
+            if self.phone(phone).page.is_some() {
+                self.comes_in(phone);
+            }
             self.do_with(phone, |phone, now| phone.register(now));
         }
         self.wait(
@@ -432,6 +531,13 @@ impl Office {
         assert!(wrong.is_empty(), "at the end:\n{}", wrong.join("\n"));
         self.due
             .retain(|_, event| matches!(event, Event::Arrives(_)));
+        // Every connection ends with the engine, and each page comes back by itself.
+        let open = std::mem::take(&mut self.open);
+        let pages: Vec<PhoneId> = open.iter().filter_map(|it| self.page_of(*it)).collect();
+        for connection in open {
+            self.is_closed(connection, GOING_AWAY);
+        }
+        (self.in_order, self.page_legs) = Default::default();
         let now = self.moment();
         let (homes, phones) = (self.sip.homes(now), self.sip.registrations(now));
         let lines = self.sip.lines_at();
@@ -440,6 +546,7 @@ impl Office {
         (self.sip, self.exchange, self.sound) = self.engine.start();
         self.started = self.now;
         self.referee.begin_anew();
+        self.mailbox.begins_anew();
         for line in &mut self.lines {
             line.engine_begins_anew();
         }
@@ -457,6 +564,216 @@ impl Office {
         self.pass_on(Queue::SipToCalls, Lane::Emergency, Event::ToCalls(entries));
         let site = self.engine.site.clone();
         self.with_sip(|sip, now, out| sip.site_from_server(now, site, out));
+        for page in pages {
+            self.comes_in(page);
+            self.do_with(page, |page, now| page.register(now));
+        }
+    }
+
+    // --- Pages in a browser ---
+
+    /// A page opens a connection, and the front lets it in. It has not signed in yet. If it had a
+    /// connection before, it does not use that any more, and the engine does not know.
+    pub fn comes_in(&mut self, page: PhoneId) {
+        self.last_connection += 1;
+        let connection = self.last_connection;
+        self.say(format_args!(
+            "page {page} comes in through connection {connection}"
+        ));
+        let it = self.phones.get_mut(page).expect("a phone");
+        let device = DeviceId::parse(&it.user).expect("the name of a device");
+        let address = it.address.ip();
+        it.page.as_mut().expect("a page").connection = Some(connection);
+        self.connections.insert(connection, page);
+        self.open.insert(connection);
+        let mut is_let_in = false;
+        self.with_sip(|sip, now, out| {
+            is_let_in = sip.opened(now, connection, &device, address, out);
+        });
+        if !is_let_in {
+            self.open.remove(&connection);
+            self.is_closed(connection, GOING_AWAY);
+        }
+    }
+
+    /// The connection of a page breaks, and both ends notice at once.
+    pub fn cut(&mut self, page: PhoneId) {
+        if let Some(connection) = self.goes_dark(page) {
+            self.is_found_dead(connection);
+        }
+    }
+
+    /// The connection of a page is dead, and the engine has not noticed yet. Gives which one.
+    pub fn goes_dark(&mut self, page: PhoneId) -> Option<u64> {
+        self.say(format_args!("page {page} has no connection any more"));
+        let its = self.phones.get_mut(page)?.page.as_mut()?;
+        its.connection.take()
+    }
+
+    /// The engine notices that nobody is at the other end of this connection.
+    pub fn is_found_dead(&mut self, connection: u64) {
+        self.say(format_args!("connection {connection} is found dead"));
+        if self.open.remove(&connection) {
+            self.with_sip(|sip, now, out| sip.closed(now, connection, false, out));
+        }
+    }
+
+    /// Somebody closes the page. Its calls end with it, and it says goodbye, which the engine hears
+    /// behind all that the page has said before.
+    pub fn leaves(&mut self, page: PhoneId) {
+        self.say(format_args!("page {page} is closed"));
+        let now = self.now;
+        let it = self.phones.get_mut(page).expect("a phone");
+        it.is_closed(now);
+        let its = it.page.as_mut().expect("a page");
+        its.says.clear();
+        if let Some(connection) = its.connection.take() {
+            let at = self.in_order(connection, true);
+            self.at(at, Event::Ended(connection, true));
+        }
+    }
+
+    /// The network of a page changes, so its sound comes from another address from now on. Gives
+    /// the connection that it had, which is dead now. The engine does not know.
+    pub fn moves(&mut self, page: PhoneId) -> Option<u64> {
+        self.say(format_args!("page {page} is on another network"));
+        let it = self.phones.get_mut(page)?;
+        let before = it.address;
+        let IpAddr::V4(old) = before.ip() else {
+            return None;
+        };
+        let [a, b, c, last] = old.octets();
+        it.moves_to(Ipv4Addr::new(a, b, c, last ^ 0x80).into());
+        // What is still on its way to the old one finds nobody, and that is nobody's fault.
+        self.strangers.entry(before).or_default();
+        self.goes_dark(page)
+    }
+
+    /// Whether the sound of the last call of this phone is sealed with keys that both ends have.
+    /// A desk phone needs none.
+    pub fn is_ready(&self, phone: PhoneId) -> bool {
+        self.phone(phone).is_ready()
+    }
+
+    fn page_of(&self, connection: u64) -> Option<PhoneId> {
+        self.connections.get(&connection).copied()
+    }
+
+    /// When the next message of this connection arrives, to the engine or from it. A connection
+    /// keeps the order.
+    fn in_order(&mut self, connection: u64, to_engine: bool) -> Duration {
+        let wait = self.network.in_order();
+        let last = self.in_order.entry((connection, to_engine)).or_default();
+        *last = (*last).max(self.now + wait);
+        *last
+    }
+
+    /// The page hears that its connection is closed, if it still has that one.
+    fn is_closed(&mut self, connection: u64, code: u16) {
+        let page = self.page_of(connection);
+        let page = page.and_then(|page| self.phones.get_mut(page)?.page.as_mut());
+        if let Some(page) = page.filter(|page| page.connection == Some(connection)) {
+            page.connection = None;
+            page.closed.push(code);
+        }
+    }
+
+    /// Nobody will ever get this message, and whoever waits for it or for its reply is not wrong.
+    fn is_never_heard(&mut self, bytes: &[u8]) {
+        let message = Message::read_any(bytes);
+        self.lost
+            .extend(message.iter().filter_map(Message::handshake));
+    }
+
+    /// The engine says this through a connection.
+    fn page_gets(&mut self, connection: u64, bytes: Vec<u8>) {
+        let message = Message::read_any(&bytes);
+        if let Ok(message) = &message {
+            self.referee.engine_sends(message);
+        }
+        let what = message.map_or_else(|e| e, |m| m.summary());
+        self.say(format_args!(".2 > connection {connection}  {what}"));
+        if !self.open.contains(&connection) {
+            let wrong = format!("sip sends to connection {connection}, which is not open");
+            return self.astray.push(wrong);
+        }
+        let at = self.in_order(connection, false);
+        self.at(at, Event::Hears(connection, bytes));
+    }
+
+    /// The engine closes a connection. The page hears of it behind all that was said before.
+    fn closes(&mut self, connection: u64, why: Closing) {
+        self.say(format_args!(
+            "the engine closes connection {connection}: {why:?}"
+        ));
+        if !self.open.remove(&connection) {
+            let wrong = format!("sip closes connection {connection}, which is not open");
+            return self.astray.push(wrong);
+        }
+        let code = match why {
+            Closing::Replaced => REPLACED,
+            Closing::Over => GOING_AWAY,
+        };
+        let at = self.in_order(connection, false);
+        self.at(at, Event::Closed(connection, code));
+        // The thread that has the connections says so a moment later.
+        let at = self.now + Duration::from_micros(self.network.below(3000));
+        self.at(at, Event::Ended(connection, false));
+    }
+
+    /// What a page has said arrives at the engine, if the engine still listens there.
+    fn page_says(&mut self, connection: u64, bytes: &[u8]) {
+        if !self.open.contains(&connection) {
+            return self.is_never_heard(bytes);
+        }
+        if let Ok(message) = Message::read_any(bytes) {
+            self.referee.engine_gets(&message);
+        }
+        let path = Path::App { connection };
+        self.with_sip(|sip, now, out| sip.received(now, path, bytes, out));
+    }
+
+    /// What the engine has said arrives at the page, if that still has this connection.
+    fn page_hears(&mut self, connection: u64, bytes: &[u8]) {
+        let page = self.page_of(connection);
+        let has_it = |page: &PhoneId| {
+            let its = self.phone(*page).page.as_ref();
+            its.is_some_and(|its| its.connection == Some(connection))
+        };
+        match page.filter(has_it) {
+            Some(page) => self.do_with(page, |page, now| page.hears(now, bytes)),
+            None => self.is_never_heard(bytes),
+        }
+    }
+
+    /// The engine plays something to this leg. If that is a page, nobody on the way can see it.
+    fn plays_to(&mut self, leg: LegId) {
+        let page = self.page_legs.get(&leg);
+        if let Some(page) = page.and_then(|page| self.phones.get_mut(*page)) {
+            page.is_played_to_all();
+        }
+    }
+
+    /// Remembers which legs are those of pages.
+    fn looks_at(&mut self, order: &SoundOrder) {
+        match order {
+            SoundOrder::Open {
+                leg,
+                kind: SoundKind::App {
+                    browser_at: Some(at),
+                },
+                ..
+            } => {
+                let mut phones = self.phones.iter();
+                let page = phones.position(|it| it.page.is_some() && it.address.ip() == *at);
+                self.page_legs.extend(page.map(|page| (*leg, page)));
+            }
+            SoundOrder::Close { leg } => {
+                self.page_legs.remove(leg);
+            }
+            SoundOrder::Play { leg, .. } | SoundOrder::TakeMessage { leg } => self.plays_to(*leg),
+            _ => {}
+        }
     }
 
     fn was_at_home(&self, entry: &Entry) -> bool {
@@ -520,6 +837,13 @@ impl Office {
         for found in self.engine.names.clone() {
             self.with_sip(|sip, now, _| sip.line_is_at(now, &found));
         }
+    }
+
+    /// The extension with this number.
+    pub fn id_of(&self, number: &str) -> ExtensionId {
+        let mut extensions = self.engine.site.extensions.iter();
+        let it = extensions.find(|it| it.number.as_str() == number);
+        it.expect("an extension with this number").id
     }
 
     pub fn line(&self, line: LineId) -> &Line {
@@ -711,6 +1035,10 @@ impl Office {
                 self.astray.push(format!("{who} still count {count} legs"));
             }
         }
+        let unended = self.mailbox.unended();
+        if unended > 0 {
+            self.astray.push(format!("{unended} messages have no end"));
+        }
         // Each leg with sound has a report to send some time.
         let [_, _, sound] = self.parts_due();
         if let Some(at) = sound {
@@ -761,6 +1089,7 @@ impl Office {
             caught => Some(format!("calls caught {caught} faults of its own")),
         };
         let all = phones.chain(&self.referee.fouls).chain(&self.astray);
+        let all = all.chain(&self.mailbox.complaints);
         let all = all.chain(&caught);
         let all = all.chain(jumps).chain(unheard.map(|(_, what)| what));
         all.cloned().collect()
@@ -845,6 +1174,16 @@ impl Office {
     fn happens(&mut self, event: Event) {
         match event {
             Event::Arrives(packet) => self.arrives(packet),
+            Event::Says(connection, bytes) => self.page_says(connection, &bytes),
+            Event::Hears(connection, bytes) => self.page_hears(connection, &bytes),
+            Event::Closed(connection, code) => self.is_closed(connection, code),
+            Event::Ended(connection, has_left) => {
+                // Whoever has ended it, the engine hears of it. Twice does no harm.
+                let was_open = self.open.remove(&connection);
+                if was_open || !has_left {
+                    self.with_sip(|sip, now, out| sip.closed(now, connection, has_left, out));
+                }
+            }
             Event::ToSip(order) => {
                 self.referee.sip_hears(&order);
                 self.with_sip(|sip, now, out| sip.order(now, order, out));
@@ -877,7 +1216,10 @@ impl Office {
             }
             return self.with_sip(|sip, now, out| sip.received(now, path, &packet.bytes, out));
         }
-        if to.ip() == OFFICE && self.sound_ports.contains(&(port & !1)) {
+        let is_for_sound = self.sound_ports.contains(&(port & !1));
+        // Where all pages send their sound, sealed.
+        let is_of_page = port == APP_SOUND_PORT && self.engine.identity.is_some();
+        if to.ip() == OFFICE && (is_for_sound || is_of_page) {
             return self.with_sound(|sound, now, out| {
                 sound.received(now, port, from, &mut packet.bytes, out);
             });
@@ -951,7 +1293,7 @@ impl Office {
                         self.to_lines.push((remote, bytes));
                     }
                 }
-                _ => self.astray.push(format!("sip sends to {path:?}")),
+                Path::App { connection } => self.page_gets(connection, bytes),
             }
         }
         for event in out.events {
@@ -964,9 +1306,8 @@ impl Office {
                 Event::ToCalls(Input::Signal(event)),
             );
         }
-        if !out.close.is_empty() {
-            self.astray
-                .push("sip closes a connection, and there is none".into());
+        for (connection, why) in out.close {
+            self.closes(connection, why);
         }
     }
 
@@ -987,6 +1328,10 @@ impl Office {
                 Output::Sound(order) => {
                     self.say(format_args!("calls > sound  {order:?}"));
                     self.referee.calls_order_sound(&order);
+                    if let SoundOrder::TakeMessage { leg } = order {
+                        self.mailbox.begins(leg);
+                    }
+                    self.looks_at(&order);
                     let lane = order.lane();
                     self.pass_on(Queue::ToSound, lane, Event::ToSound(order));
                 }
@@ -998,6 +1343,14 @@ impl Office {
                     }
                     self.journal.push((store, entry));
                 }
+                Output::Message(order) => {
+                    self.say(format_args!("calls > keeper {order:?}"));
+                    if let Some(event) = self.mailbox.order(order) {
+                        self.say(format_args!("keeper > calls {event:?}"));
+                        let event = Event::ToCalls(Input::Message(event));
+                        self.pass_on(Queue::KeeperToCalls, Lane::Ordinary, event);
+                    }
+                }
                 Output::Tell(event) => self.say(format_args!("calls > server {event:?}")),
             }
         }
@@ -1007,10 +1360,21 @@ impl Office {
         let (now, mut out) = (self.moment(), sound::Out::default());
         work(&mut self.sound, now, &mut out);
         for (port, to, bytes) in out.packets {
-            if !self.sound_ports.contains(&(port & !1)) {
+            let is_sealed = port == APP_SOUND_PORT && self.engine.identity.is_some();
+            if !self.sound_ports.contains(&(port & !1)) && !is_sealed {
                 self.astray.push(format!("sound sends from port {port}"));
             }
+            // What is sealed looks like nothing at all from outside, see `plays_to`.
+            if !is_sealed && port.is_multiple_of(2) && talk::is_played(&bytes) {
+                let mut phones = self.phones.iter_mut();
+                if let Some(phone) = phones.find(|phone| phone.address.ip() == to.ip()) {
+                    phone.is_played_to(port);
+                }
+            }
             self.send(SocketAddr::from((OFFICE, port)), to, bytes);
+        }
+        for recorded in &out.recorded {
+            self.mailbox.hears(recorded);
         }
         for event in out.events {
             self.say(format_args!("sound > calls  {event:?}"));
@@ -1079,8 +1443,25 @@ impl Office {
             return;
         };
         let host = it.address.ip();
+        let page = it.page.as_mut();
+        let said = page.map(|page| (page.connection, std::mem::take(&mut page.says)));
         for (port, to, bytes) in std::mem::take(&mut it.out) {
             self.send(SocketAddr::new(host, port), to, bytes);
+        }
+        let Some((connection, said)) = said else {
+            return;
+        };
+        for bytes in said {
+            let message = Message::read_any(&bytes);
+            let what = message.map_or_else(|e| e, |m| m.summary());
+            let Some(connection) = connection else {
+                self.say(format_args!("page {phone} has no connection for  {what}"));
+                self.is_never_heard(&bytes);
+                continue;
+            };
+            self.say(format_args!("connection {connection} > .2  {what}"));
+            let at = self.in_order(connection, true);
+            self.at(at, Event::Says(connection, bytes));
         }
     }
 

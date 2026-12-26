@@ -5,7 +5,8 @@ use std::{
     time::Duration,
 };
 
-use office::{Office, PhoneId, Setup, State, Weather, Who};
+use link::{Entry, Site, Target};
+use office::{Left, Office, PhoneId, Setup, State, Weather, Who};
 
 pub const SECOND: Duration = Duration::from_secs(1);
 
@@ -147,13 +148,70 @@ pub fn hears_the_engine(office: &mut Office, phone: PhoneId, weather: Weather) -
     true
 }
 
+/// This one is called, and callers of its number leave a message soon.
+pub fn takes_messages(site: &mut Site, number: &str) {
+    let mut extensions = site.extensions.iter_mut();
+    let it = extensions.find(|it| it.number.as_str() == number).unwrap();
+    it.takes_messages = true;
+    it.then = Some(Target::Messages(it.id));
+    it.seconds = 5;
+}
+
+/// Somebody has called, nobody answers, and then they speak after the tone for 10 seconds.
+/// `false` if a storm was in the way.
+pub fn speaks_after_the_tone(office: &mut Office, who: impl Into<Who>) -> bool {
+    let who = who.into();
+    let patience = office.patience() + 10 * SECOND;
+    office.wait("the tone, or the end of the call", patience, |office| {
+        office.mailbox.spoken() > 0 || has_ended(office, who)
+    });
+    if office.mailbox.spoken() == 0 {
+        return false;
+    }
+    office.run(10 * SECOND);
+    is(office, who, State::Talking)
+}
+
+/// What came of that once the call is over: one message of all that was said.
+pub fn has_left_a_message(office: &mut Office, who: impl Into<Who>, weather: Weather) -> Left {
+    let who = who.into();
+    let patience = office.patience() + 10 * SECOND;
+    let is_over = |office: &Office| has_ended(office, who) && office.mailbox.spoken() == 0;
+    office.wait("the end of the message", patience, is_over);
+    // Until its entry is there.
+    office.run(SECOND);
+    let [left] = &office.mailbox.left[..] else {
+        panic!("{:?}", office.mailbox.left);
+    };
+    assert_eq!(left.who, Some(office.phone(who).who));
+    // A page says through its connection that it hangs up, and in a storm that is there before
+    // the last of its sound, which is lost then.
+    let is_ahead = office.phone(who).page.is_some() && weather == Weather::Storm;
+    let shortest = if is_ahead { 492 } else { 498 };
+    assert!((shortest..=510).contains(&left.length), "{left:?}");
+    // Each packet passes the network once.
+    let enough = match weather {
+        Weather::Fine => left.length..=left.length,
+        Weather::EveryThird => 320..=350,
+        Weather::Storm => 270..=400,
+    };
+    assert!(enough.contains(&left.blocks), "{left:?}, not {enough:?}");
+    let entries = office.journal.iter().filter_map(|(_, entry)| match entry {
+        Entry::MessageLeft { seconds, .. } => Some(*seconds),
+        _ => None,
+    });
+    assert_eq!(entries.collect::<Vec<_>>(), [left.length / 50]);
+    left.clone()
+}
+
 /// Everyone who is still in a call hangs up, and nothing may be left.
 pub fn close(mut office: Office) {
-    for phone in 0..office.phones.len() {
-        office.hang_up(phone);
-    }
-    for line in 0..office.lines.len() {
-        office.hang_up(Who::Outside(line));
+    let phones = (0..office.phones.len()).map(Who::Phone);
+    let lines = (0..office.lines.len()).map(Who::Outside);
+    for who in phones.chain(lines) {
+        for call in 0..office.phone(who).calls.len() {
+            office.do_with(who, |it, now| it.hang_up(now, call));
+        }
     }
     office.close();
 }

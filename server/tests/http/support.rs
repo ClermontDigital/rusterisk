@@ -80,7 +80,6 @@ impl TestServer {
             ws_url: Some("wss://pbx.example/ws".into()),
             pair_attempts_per_minute: 1000,
             voicemail: VoicemailRules {
-                is_available: true,
                 dir: dir.path().join("voicemail"),
                 // The disk that this runs on may have less free than a site should have.
                 free_to_record: 1,

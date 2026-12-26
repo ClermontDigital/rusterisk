@@ -48,6 +48,14 @@ pub const KEYLESS_HEADER_BYTES: usize = 8 * KB;
 pub const TICKETS_PER_DEVICE: usize = 5;
 pub const TICKETS: usize = 500;
 pub const TICKET_TIME: Duration = MINUTE;
+/// After this long a page has to come in with a new ticket, so that its own server is asked again
+/// whether this person may still call. A call that is up is not cut off.
+pub const BROWSER_CONNECTION_TIME: Duration = Duration::from_secs(12 * 60 * 60);
+/// A connection that only waits for the end of its call is closed so long after that at the latest.
+pub const CONNECTION_LOOKED_AT_AGAIN: Duration = Duration::from_secs(1);
+/// A call goes on for so long without a connection and without sound. An app or a page whose
+/// network has changed is back within a few seconds.
+pub const CUT_OFF_FOR: Duration = Duration::from_secs(30);
 
 // Signing in.
 
@@ -96,6 +104,13 @@ pub const RINGS_WITHIN: Duration = Duration::from_secs(15);
 pub const PHONE_RINGS_AT_MOST: Duration =
     Duration::from_secs(RINGS_WITHIN.as_secs() + *RING_SECONDS.end() as u64 + 5);
 pub const CALLS_STARTED_PER_DEVICE: usize = 4;
+/// So long the phone rings that has transferred a call which nobody takes.
+pub const COMES_BACK_RINGS: Duration = Duration::from_secs(30);
+/// A phone that wants to transfer a call has a reply after this long at the latest. It waits longer
+/// than that by itself.
+pub const TRANSFER_REPLY_WITHIN: Duration = Duration::from_secs(5);
+/// So long the end of its call waits until the phone knows that the transfer is done.
+pub const TRANSFER_END_WAITS: Duration = Duration::from_secs(1);
 /// A call to emergency services can be longer as long as sound or reports (RTCP) come from one of its
 /// ends.
 pub const LONGEST_CALL: Duration = Duration::from_secs(4 * 60 * 60);
@@ -318,6 +333,9 @@ pub const DEVICES_KEPT_PER_LINE: usize = PHONES_PER_CALL;
 // Calls to the outside.
 
 pub const OUTSIDE_CALLS_PER_DEVICE: usize = 2;
+/// Beside those, so many calls can go on that a phone has transferred and that somebody in the
+/// office pays for. Without an end, a phone in the wrong hands could open one after the other.
+pub const OUTSIDE_TRANSFERS_PER_DEVICE: usize = 4;
 /// Without a reply of any kind for this long, a line counts as given up. Not measured, a provider
 /// decides.
 pub const GIVE_UP_LINE: Duration = Duration::from_secs(4);
@@ -394,11 +412,22 @@ pub const SOUND_PACKET_BYTES: usize = 1500;
 pub const SOUND_PACKETS_PER_SECOND: usize = 150;
 /// To an address of an app that has not answered our check yet.
 pub const UNPROVEN_PACKETS: usize = 10;
+/// How often our check goes again to such an address, for each question that has come from there,
+/// as long as nothing answers it.
+pub const CHECKS_AGAIN: u8 = 6;
 pub const APP_ADDRESSES_PER_LEG: usize = 20;
+/// An address of an app that has been silent for so long gets nothing any more, or our sound could
+/// go on to somebody who has the address by then (RFC 7675).
+pub const APP_ADDRESS_GOOD_FOR: Duration = Duration::from_secs(30);
 
 // Voicemail.
 
 pub const LONGEST_MESSAGE: Duration = Duration::from_secs(3 * 60);
+/// Whoever says less has hung up at the tone, and nobody wants to hear that.
+pub const SHORTEST_MESSAGE: Duration = Duration::from_secs(2);
+/// So long a caller waits to hear whether there is room for a message. Then the call ends as if
+/// nobody took any. Not measured, the disk decides.
+pub const MESSAGES_REPLY_WITHIN: Duration = Duration::from_secs(2);
 pub const NEW_MESSAGES: usize = 50;
 pub const HEARD_MESSAGES: usize = 50;
 /// All callers without a number count as one.
@@ -589,7 +618,7 @@ mod tests {
     #[test]
     fn no_phone_stops_ringing_before_its_time() {
         let site_says = Duration::from_secs((*RING_SECONDS.end()).into());
-        for rings in [site_says, OUTSIDE_RINGS, CALL_BACK_RINGS] {
+        for rings in [site_says, OUTSIDE_RINGS, CALL_BACK_RINGS, COMES_BACK_RINGS] {
             assert!(RINGS_WITHIN + rings < PHONE_RINGS_AT_MOST, "{rings:?}");
         }
     }
@@ -648,6 +677,7 @@ mod tests {
                 "LONGEST",
                 "LONGEST_CONTACT",
                 "LONGEST_GAP",
+                "LONGEST_REFER",
                 "MOST_ACKS",
                 "MOST_ADDRESSES",
                 "MOST_ANSWERS",
@@ -676,26 +706,36 @@ mod tests {
             &[
                 "AWAY_FROM_TIME",
                 "CATCH_UP",
+                "CHORDS",
                 "CLOCK",
                 "COMPLAIN_EVERY",
                 "DESCRIPTION",
                 "EVERY",
+                "FADE",
+                "FIGURE",
                 "GAP",
                 "GOODBYE",
                 "HEADER",
                 "KNOWN_AFTER",
                 "LATE",
                 "LENGTHS",
+                "LOUDEST",
                 "LOUDNESS",
                 "MISSING",
                 "NOTES",
                 "NUMBERS",
+                "OVERTONES",
                 "RECEIVER_REPORT",
                 "RINGING_RHYTHM",
                 "RINGING_TONE",
+                "RINGS_FOR",
+                "RISE",
                 "SECONDS_BEFORE_1970",
                 "SENDER_REPORT",
+                "STEP",
                 "SURE",
+                "TONE",
+                "TONE_LENGTH",
                 "USUAL_LENGTH",
             ],
         ),

@@ -43,6 +43,10 @@ pub enum End {
     PushedOut,
     /// The engine or the server did not take the connection.
     Away,
+    /// It asked to be a phone, and the engine could not be asked whether it may.
+    EngineAway,
+    /// It asked to be a phone, and the front or the engine has said no.
+    TurnedAway,
     /// Nothing passed for too long.
     Silent,
     /// Something of ours is wrong.
@@ -62,6 +66,8 @@ impl End {
             (Self::PushedOut, _) => "pushed_out",
             (Self::Away, Role::Phones) => "engine_away",
             (Self::Away, Role::Web) => "server_away",
+            (Self::EngineAway, _) => "engine_away",
+            (Self::TurnedAway, _) => "turned_away",
             (Self::Silent, _) => "silent",
             (Self::Fault, _) => "fault",
         }
@@ -487,6 +493,8 @@ mod tests {
             (End::TooMany, "too_many", "too_many"),
             (End::PushedOut, "pushed_out", "pushed_out"),
             (End::Away, "engine_away", "server_away"),
+            (End::EngineAway, "engine_away", "engine_away"),
+            (End::TurnedAway, "turned_away", "turned_away"),
             (End::Silent, "silent", "silent"),
             (End::Fault, "fault", "fault"),
         ];

@@ -50,6 +50,11 @@ services:
       - run:/run/engine
       # What the engine needs at its next start. Nobody else has it.
       - engine:/var/lib/engine
+      # What callers leave. The server reads it.
+      - voicemail:/voicemail
+      # Where a front for pages brings apps and pages that want to be phones. Nothing here starts
+      # one yet, and without the folder the engine would say with each start that it is missing.
+      - apps:/run/apps
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -96,6 +101,13 @@ services:
     volumes:
       # Everything that has to be kept. Nobody else has it.
       - server:/data
+      # What callers leave. Only the engine writes there, and the volume is as in its image.
+      - type: volume
+        source: voicemail
+        target: /voicemail
+        read_only: true
+        volume:
+          nocopy: true
       # Where the front connects. The volume belongs to the server, as in its image. Whoever else
       # mounts it gets it read only, which is enough to connect.
       - web:/run/web
@@ -148,6 +160,13 @@ networks:
   server:
 
 volumes:
+  # In memory, like the other two that hold nothing but a socket. It is the engine's.
+  apps:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10002,gid=10002
   engine:
   # In memory, so that the server can connect whatever is wrong with the disk. Otherwise a disk that
   # hangs would hold up the engine as well.
@@ -159,6 +178,7 @@ volumes:
       o: size=64k,mode=755,uid=10002,gid=10002
   server:
   trial:
+  voicemail:
   # In memory too. There is nothing in it but a socket.
   web:
     driver: local

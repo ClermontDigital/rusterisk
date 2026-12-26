@@ -99,6 +99,12 @@ impl Signalling for StandIn {
         });
     }
 
+    fn opened(&mut self, _: Now, _: u64, _: (&DeviceId, IpAddr), _: &mut sip::Out) -> bool {
+        false
+    }
+
+    fn closed(&mut self, _: Now, _: u64, _: bool, _: &mut sip::Out) {}
+
     fn order(&mut self, _: Now, _: SignalOrder, out: &mut sip::Out) {
         self.passes(Fault::Network, Fault::NetworkHangs);
         out.packets.push((self.asker.unwrap(), b"back".into()));
@@ -274,6 +280,10 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             local: Vec::new(),
             calls: calls::Settings::default(),
         },
+        apps: Entrance {
+            path: folder.path().join("ws.sock"),
+            user: own_user(),
+        },
         before: Before::default(),
         early: Vec::new(),
         journal: test_support::journal(&disk),
@@ -281,6 +291,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
         used,
         lookout: lookout(clock),
         own: vec![HERE.into()],
+        voicemail: (folder.path().join("voicemail"), u64::MAX),
     };
     (folder, threads, runtime, engine)
 }
@@ -329,8 +340,10 @@ fn everything_is_open_before_the_threads_start_and_the_network_is_the_last_one()
     assert!(net::UdpSocket::bind(port).is_err(), "it is not open");
     let work = engine.start(threads, runtime, LONG).unwrap();
     let all = names(&work.threads);
-    assert_eq!(all, ["disk", "exchange", "link", "sound", "network"]);
-    assert_eq!(all[1..], WATCHED);
+    // The first two may wait for a disk.
+    assert_eq!(all[..2], ["disk", "voicemail"]);
+    assert_eq!(all[2..], ["exchange", "link", "sound", "apps", "network"]);
+    assert_eq!(all[2..], WATCHED);
 
     let (ask, asked) = mpsc::channel(2);
     ask.try_send(()).unwrap();

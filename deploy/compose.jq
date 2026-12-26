@@ -24,7 +24,7 @@ def memory($mb): {mem_limit: ($mb * 1048576), memswap_limit: ($mb * 1048576)};
 def log($files): {logging: {driver: "json-file", options: {"max-size": "10m", "max-file": $files}}};
 # What .env says, or nothing.
 def settings($names): [$names[] | {(.): "${\(.):-}"}] | add;
-# A folder of the machine. Docker makes none of them but the one that says so.
+# A folder of the machine. Docker makes none of them but those that say so.
 def folder($source; $target; $made): {($target): {type: "bind", source: $source, bind: {create_host_path: $made}}};
 def folder($name; $target): folder("/var/lib/rusterisk/\($name)"; $target; false);
 # A volume at the one that it belongs to, and at whoever else connects there or reads it.
@@ -69,13 +69,15 @@ def list: {
         "RUSTERISK_LOCAL_NETS", "RUSTERISK_ADDRESS", "RUSTERISK_LISTEN", "RUSTERISK_EXTERNAL_ADDRESS",
         "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN", "RUSTERISK_MOST_MINUTES_A_DAY",
         "RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY", "RUSTERISK_MACHINE", "RUSTERISK_PHONES_NAME",
-        "RUSTERISK_LOG"
+        "RUSTERISK_VOICEMAIL_MB", "RUSTERISK_LOG"
       ])),
       volumes: (
         folder("engine"; "/var/lib/engine")
+        + folder("/var/lib/rusterisk/voicemail"; "/voicemail"; true)
         + (folder("/run/rusterisk"; "/run/rusterisk"; true) | only_read)
         + own("run"; "/run/engine")
         + own("phones"; "/run/phones")
+        + own("apps"; "/run/apps")
       )
     }),
     phones: (front("phones"; 10004; "5") + {
@@ -85,7 +87,7 @@ def list: {
     web: (front("web"; 10003; "3") + {
       oom_score_adj: 300,
       environment: settings(["RUSTERISK_NAME", "RUSTERISK_PHONES_NAME"])
-    }),
+    } | .volumes += others("apps"; "/run/apps")),
     server: (every + memory(512) + log("3") + {
       image: "${SERVER_IMAGE}",
       user: "10001:10001",
@@ -106,6 +108,7 @@ def list: {
       ]),
       volumes: (
         folder("server"; "/data")
+        + (folder("/var/lib/rusterisk/voicemail"; "/voicemail"; true) | only_read)
         + (folder("trial"; "/trial") | only_read)
         + (folder("/run/rusterisk"; "/run/rusterisk"; true) | only_read)
         + own("web"; "/run/web")
@@ -123,7 +126,8 @@ def list: {
     phones: in_memory(10002),
     web: in_memory(10001),
     "problem-phones": in_memory(10004),
-    "problem-web": in_memory(10003)
+    "problem-web": in_memory(10003),
+    apps: in_memory(10002)
   },
   secrets: (keys_of_the_server | with_entries(.value = {file: "/etc/rusterisk/\(.value)"}))
 };

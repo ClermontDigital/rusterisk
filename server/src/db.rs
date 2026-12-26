@@ -13,7 +13,7 @@ use std::{
 use ::types::{FullNumber, OfficeId};
 use link::Broken;
 use sqlx::{
-    ConnectOptions, Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
+    ConnectOptions, Connection as _, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
     migrate::{MigrateError, Migrator},
     sqlite::{
         SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
@@ -34,7 +34,9 @@ use crate::{
 
 mod accounts;
 mod audit;
+mod browsers;
 mod changes;
+mod connections;
 mod files;
 mod groups;
 mod hours;
@@ -59,7 +61,12 @@ pub use self::{
         SetUp, SetupFor, StoredAccount,
     },
     audit::{Action, AuditEntry, Caller, Counted, Only, Refusal, Who},
+    browsers::PageAddress,
     changes::{Change, Changed, Field, LineIs, Made, NewPort, Saved, What},
+    connections::{
+        Asking, CONNECTIONS, Connection, ConnectionId, ConnectionSecret, NETWORKS_PER_CONNECTION,
+        NewConnection, NumberRange, Rights, SECRET_MARK,
+    },
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
     hours::{Hours, HoursError, HoursPlan, NamedDay, WeekOpening},
@@ -87,6 +94,7 @@ pub use self::{
 };
 use self::{
     audit::Keep,
+    browsers::{read_browsers, read_origins},
     groups::{nobody_uses_extension, read_groups, seconds_from, then_from},
     hours::read_hours,
     lines::{read_limits, read_lines, read_numbers},
@@ -145,6 +153,16 @@ pub enum DbError {
     },
     #[error("the extension has as many devices as it can have")]
     TooManyDevices,
+    #[error("there are as many addresses of pages as there can be")]
+    TooManyOrigins,
+    #[error("there are as many connections of other systems as there can be")]
+    TooManyConnections,
+    /// Nobody has said that the person of this extension calls with a page in a browser.
+    #[error("the extension has no page in a browser")]
+    NoBrowser,
+    /// A connection can only make extensions with the numbers that it was given.
+    #[error("the number is none of those that the connection can give out")]
+    NotInRange,
     #[error("this is the last account that can sign in")]
     LastAccount,
     /// Whoever asked for this was let in, but no longer would be.
@@ -246,6 +264,9 @@ pub struct Extension {
     /// For calls to the outside. `None`: as many as everybody has. 0: nobody outside but emergency
     /// services.
     pub minutes_a_day: Option<u32>,
+    /// The connection of another system whose extension this is. `None`: it belongs to the
+    /// administrators alone.
+    pub owner: Option<ConnectionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,7 +275,8 @@ pub struct Device {
     pub kind: DeviceKind,
     pub name: Option<DeviceName>,
     pub platform: Option<Platform>,
-    pub digest: SipDigest,
+    /// A page in a browser has none, and every phone has one.
+    pub digest: Option<SipDigest>,
     /// Every app has one. `None` if what is stored is not valid.
     pub connection_key: Option<KeyHash>,
     /// The provider whose pushes can wake it, if it has sent a token.
@@ -276,6 +298,8 @@ pub struct Stored {
     pub lines: Vec<Line>,
     pub numbers: Vec<Number>,
     pub limits: Option<Limits>,
+    /// Where the pages are from that can be phones.
+    pub origins: Vec<PageAddress>,
     /// Whether there are any phones at all, valid or not.
     pub has_phones: bool,
     pub route_removed: RouteRemoved,
@@ -494,6 +518,9 @@ impl Db {
             }
             (Who::Account(_), None) => false,
             (Who::AdminToken, _) => !accounts::any_account(&mut *tx).await?,
+            (Who::Connection(asking), _) => {
+                connections::still_works(&mut tx, asking, SystemTime::now()).await?
+            }
             // The change itself finds nothing when their phone, code or link is gone.
             (Who::Device(_) | Who::PairingCode | Who::MailLink | Who::Unknown, _) => true,
         };
@@ -511,7 +538,7 @@ impl Db {
     }
 
     /// What the engine is told, all from one moment. The extensions are in the order of their
-    /// numbers, each with its desk phones first.
+    /// numbers, each with its desk phones first and its page in a browser last.
     pub async fn stored(&self) -> Result<Stored, DbError> {
         let mut tx = self.pool.begin().await?;
         let stored = read_site(&mut tx).await?;
@@ -640,17 +667,24 @@ impl Db {
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
         let row = sqlx::query(
-            "SELECT number FROM extensions \
-             WHERE id = (SELECT extension_id FROM devices WHERE username = ?)",
+            "SELECT number FROM extensions WHERE id IN \
+             (SELECT extension_id FROM devices WHERE username = ?1 \
+              UNION ALL SELECT extension_id FROM browsers WHERE username = ?1)",
         )
         .bind(username.as_str())
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(DbError::NotFound)?;
-        sqlx::query("DELETE FROM devices WHERE username = ?")
-            .bind(username.as_str())
-            .execute(&mut **tx)
-            .await?;
+        // A page in a browser is one of the phones, and goes the same way.
+        for sql in [
+            "DELETE FROM devices WHERE username = ?",
+            "DELETE FROM browsers WHERE username = ?",
+        ] {
+            sqlx::query(sql)
+                .bind(username.as_str())
+                .execute(&mut **tx)
+                .await?;
+        }
         // Whatever is stored there must not keep the phone from being removed.
         let number = String::from_utf8_lossy(row.try_get("number")?);
         self.record(tx, by, Action::DeleteDevice, &number, Some(username))
@@ -722,7 +756,7 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     stored.offices = read_offices(connection, &mut stored.unusable).await?;
     let rows = sqlx::query(
         "SELECT e.id, e.number, e.name AS display_name, e.voicemail, e.seconds, \
-                e.then_extension, e.then_group, e.shows, e.minutes_a_day, \
+                e.then_extension, e.then_group, e.shows, e.minutes_a_day, e.connection, \
                 (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
                  AND v.heard = 0 AND v.wanted IS NULL) AS new_messages, \
                 d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at, \
@@ -752,6 +786,8 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
         }
     }
     stored.extensions.extend(current.and_then(|(_, e)| e));
+    read_browsers(connection, &mut stored).await?;
+    stored.origins = read_origins(connection, &mut stored.problems).await?;
     stored.groups = read_groups(connection, &mut stored.problems).await?;
     stored.hours = read_hours(connection, &mut stored.problems).await?;
     stored.lines = read_lines(connection, &mut stored.unusable_lines).await?;
@@ -762,6 +798,22 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     Ok(stored)
 }
 
+/// Whether this extension can have one more phone. Its page in a browser counts as one.
+async fn has_room(connection: &mut SqliteConnection, extension_id: &str) -> Result<(), DbError> {
+    let row = sqlx::query(
+        "SELECT (SELECT count(*) FROM devices WHERE extension_id = ?1) \
+              + (SELECT count(*) FROM browsers WHERE extension_id = ?1) AS devices",
+    )
+    .bind(extension_id)
+    .fetch_one(connection)
+    .await?;
+    let devices = usize::try_from(row.try_get::<i64, _>("devices")?).unwrap_or(usize::MAX);
+    if devices >= MAX_DEVICES_PER_EXTENSION {
+        return Err(DbError::TooManyDevices);
+    }
+    Ok(())
+}
+
 /// Adds a desk phone, or a mobile phone when its details are given.
 async fn add_device(
     connection: &mut SqliteConnection,
@@ -769,14 +821,7 @@ async fn add_device(
     device: &NewDevice<'_>,
     mobile: Option<&NewMobile<'_>>,
 ) -> Result<(), DbError> {
-    let row = sqlx::query("SELECT count(*) AS devices FROM devices WHERE extension_id = ?")
-        .bind(extension_id)
-        .fetch_one(&mut *connection)
-        .await?;
-    let devices = usize::try_from(row.try_get::<i64, _>("devices")?).unwrap_or(usize::MAX);
-    if devices >= MAX_DEVICES_PER_EXTENSION {
-        return Err(DbError::TooManyDevices);
-    }
+    has_room(connection, extension_id).await?;
     let kind = if mobile.is_some() {
         DeviceKind::App
     } else {
@@ -858,8 +903,12 @@ fn extension_from(
             0
         })
     });
+    let owner: Option<i64> = row.try_get("connection")?;
     Ok(Some(Extension {
         id,
+        owner: owner
+            .and_then(|id| u32::try_from(id).ok())
+            .map(ConnectionId),
         seconds: seconds_from(row, whose, problems)?,
         then: then_from(row, whose, problems)?,
         shows,
@@ -892,6 +941,7 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<Broken>) -> Result<Option<Dev
         problem("Left out: the digest of its password is not valid.");
         return Ok(None);
     };
+    let digest = Some(digest);
     let Some(kind) = kind_named(text(row, "kind")?.unwrap_or_default()) else {
         problem("Left out: it is no kind of phone.");
         return Ok(None);
@@ -1324,7 +1374,6 @@ mod tests {
                 apns: true,
                 fcm: false,
             },
-            has_voicemail: true,
             uses_lines: true,
             most_minutes_a_day: None,
         };
@@ -1364,7 +1413,8 @@ mod tests {
                  then_extension TEXT REFERENCES extensions (id) ON UPDATE CASCADE,
                  then_group INTEGER REFERENCES groups (id),
                  shows      TEXT REFERENCES numbers (number) DEFERRABLE INITIALLY DEFERRED,
-                 minutes_a_day INTEGER
+                 minutes_a_day INTEGER,
+                 connection INTEGER REFERENCES connections (id) ON DELETE SET NULL
              ) STRICT;
              INSERT INTO new_extensions
                  (id, number, name, language, created_at, voicemail)

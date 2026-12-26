@@ -21,6 +21,7 @@ mod log;
 #[cfg(test)]
 #[path = "../tests/support/made.rs"]
 mod made;
+mod opening;
 mod panics;
 mod passing;
 mod places;
@@ -95,6 +96,8 @@ struct Front {
     numbers: &'static Numbers,
     /// Where the engine or the server listens.
     socket: PathBuf,
+    /// Where the engine listens for apps and pages that want to be phones, if they come here.
+    apps: Option<PathBuf>,
     places: Places,
     /// Connections that have ended in the ordinary way, and are kept for a moment longer.
     leaving: Leaving,
@@ -119,6 +122,7 @@ impl Front {
             role,
             numbers,
             socket,
+            apps: None,
             // Behind desk phones the engine decides who stays. Behind pages nobody does.
             places: Places::new(numbers.places, role == Role::Web),
             leaving: Leaving::default(),
@@ -423,7 +427,9 @@ fn run(settings: Settings, queue: &steady::Log) -> Result<(), Failed> {
     let tls = Tls::new(role, &settings.name, other_name, &provider, &nothing)
         .map_err(|error| StartError::System(io::Error::other(error)))?;
     let log = Log::new(queue.clone());
-    let front = Arc::new(Front::new(role, settings.socket, tls, log));
+    let mut front = Front::new(role, settings.socket, tls, log);
+    front.apps = settings.apps;
+    let front = Arc::new(front);
     if settings.for_tests {
         let only = "runs with a setting that is only for tests, which no installed front has";
         front.log.say(only);

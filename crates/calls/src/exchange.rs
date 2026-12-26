@@ -9,9 +9,9 @@ use std::{
 use link::{Budget, Entry, Event, Site, Store, Trunk, Way};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, FullNumber,
-    GivenName, Gone, Lane, LegId, Maker, Now, OfferId, Random, RecordId, Rejection, ScheduleId,
-    SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, TrunkId, TrunkState,
-    Unusable, UseId, WayIn, Where, limits,
+    GivenName, Gone, Lane, LegId, Maker, MessageEvent, MessageOrder, Now, OfferId, Random,
+    RecordId, Rejection, ScheduleId, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder,
+    Timestamp, TrunkId, TrunkState, Unusable, UseId, WayIn, Where, limits,
 };
 
 use crate::{
@@ -69,6 +69,8 @@ pub enum Input {
     Due,
     Signal(SignalEvent),
     Sound(SoundEvent),
+    /// From whoever keeps the messages that callers leave.
+    Message(MessageEvent),
     /// A site that has passed `link::check`.
     Site(Arc<Site>),
     /// The schedules that are closed now. It takes the place of the list before it, and one that is
@@ -93,6 +95,8 @@ pub enum Input {
 pub enum Output {
     Signal(SignalOrder),
     Sound(SoundOrder),
+    /// Only after `with_messages`.
+    Message(MessageOrder),
     Journal(Store, Entry),
     Tell(Event),
 }
@@ -156,6 +160,7 @@ struct Faults {
     call_ends: Complaints,
     record_begins_anew: Complaints,
     useless_sound: Complaints,
+    no_transfer: Complaints,
     help: Reports,
     /// Somebody talks to emergency services. However many call in vain, that is not left out.
     help_that_came: Reports,
@@ -277,6 +282,8 @@ pub struct Exchange {
     settings: Settings,
     /// See `with_sentence`.
     has_sentence: bool,
+    /// See `with_messages`.
+    takes_messages: bool,
     site: Arc<Site>,
     /// The schedules that are closed now. All others are open.
     closed: BTreeSet<ScheduleId>,
@@ -340,6 +347,7 @@ impl Exchange {
         Self {
             settings,
             has_sentence: false,
+            takes_messages: false,
             site,
             closed: BTreeSet::new(),
             random,
@@ -386,6 +394,13 @@ impl Exchange {
         self
     }
 
+    /// Whether somebody keeps the messages that callers leave. If not, a call that leads to them ends
+    /// as if nobody was there.
+    pub fn with_messages(mut self, takes_them: bool) -> Self {
+        self.takes_messages = takes_them;
+        self
+    }
+
     pub fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
         let Now {
             since_start: now,
@@ -396,6 +411,7 @@ impl Exchange {
             Input::Due => self.due(now, out),
             Input::Signal(event) => self.signal(now, event, out),
             Input::Sound(event) => self.sound(now, event, out),
+            Input::Message(event) => self.message(now, event, out),
             Input::Site(site) => self.change_site(now, site, out),
             Input::Stop => self.stop(now, out),
             Input::Attempts(entries) => {
@@ -540,6 +556,12 @@ impl Exchange {
         let is_new = matches!(event, SignalEvent::Called { .. });
         let leg = event.leg().filter(|_| !is_new);
         if let Some(help) = leg.and_then(|leg| self.take_help(leg)) {
+            // A call for help is given to nobody else. That needs no look at the call, so whoever
+            // asks hears it also if the step breaks.
+            if let SignalEvent::Transfer { leg, .. } = &event {
+                let (leg, result) = (*leg, Err(Cause::NotAllowed));
+                out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
+            }
             return self.step_help(now, help, out, |help, office| help.signal(event, office));
         }
         self.look_at_pair(now, leg, out, |reach| reach.signal(&event, now));
@@ -652,20 +674,13 @@ impl Exchange {
                     self.attempt(now, attempt, is_at_home, out);
                 }
             }
-            // For later stages. Until then a phone hears that it cannot have this, and its call
-            // goes on.
-            SignalEvent::Transfer { leg, .. } if self.legs.contains_key(&leg) => {
-                let result = Err(Cause::NotAllowed);
-                out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
+            SignalEvent::Transfer { leg, to, joining } => {
+                self.transfer(now, leg, &to, joining, out);
             }
-            // Each phone says this after our answer, and only of a line does anything wait for it.
-            SignalEvent::Confirmed { leg } => {
-                let known = self.legs.get(&leg);
-                if known.is_some_and(|known| !known.is_confirmed) {
-                    self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
-                }
+            SignalEvent::Confirmed { leg } => self.hears_us(now, leg, false, out),
+            SignalEvent::Asked { leg, phone } => {
+                self.leg(now, leg, out, |call, office| call.asked(leg, phone, office));
             }
-            SignalEvent::Asked { .. } | SignalEvent::Transfer { .. } => {}
         }
     }
 
@@ -765,10 +780,7 @@ impl Exchange {
                 self.leg(now, leg, out, |call, office| call.unusable(leg, id, office));
             }
             SoundEvent::Agreed { leg, id } => {
-                self.leg(now, leg, out, |call, office| {
-                    call.agreed(leg, id, office);
-                    Ok(())
-                });
+                self.leg(now, leg, out, |call, office| call.agreed(leg, id, office));
             }
             SoundEvent::Failed { leg } => {
                 self.leg(now, leg, out, |call, office| {
@@ -776,15 +788,47 @@ impl Exchange {
                 });
                 self.end_pair(now, leg, Cause::Broken, out);
             }
-            // For later stages.
-            SoundEvent::Unlisted { .. }
-            | SoundEvent::Direction { .. }
-            | SoundEvent::FirstSound { .. }
-            | SoundEvent::Quiet { .. }
-            | SoundEvent::Ready { .. }
-            | SoundEvent::Played { .. }
-            | SoundEvent::Digit { .. } => {}
+            SoundEvent::Played { leg } => self.leg(now, leg, out, Call::played),
+            SoundEvent::Digit { leg, digit } => {
+                self.leg(now, leg, out, |call, _| call.digit(digit));
+            }
+            SoundEvent::Quiet { leg, .. } => {
+                self.leg(now, leg, out, |call, office| call.is_quiet(leg, office));
+            }
+            SoundEvent::Direction { leg, sends, hears } => {
+                self.leg(now, leg, out, |call, office| {
+                    call.turned(leg, sends, hears, office);
+                    Ok(())
+                });
+            }
+            SoundEvent::FirstSound { leg } => self.hears_us(now, leg, true, out),
+            SoundEvent::Unlisted { .. } | SoundEvent::Ready { .. } => {}
         }
+    }
+
+    fn message(&mut self, now: Duration, event: MessageEvent, out: &mut Vec<Output>) {
+        let (leg, may) = match event {
+            MessageEvent::Go { leg } => (leg, true),
+            MessageEvent::No { leg } => (leg, false),
+            // The call is over by then.
+            MessageEvent::Left {
+                record,
+                extension,
+                message,
+                seconds,
+            } => {
+                let entry = Entry::MessageLeft {
+                    record,
+                    extension,
+                    message,
+                    seconds,
+                };
+                return out.push(Output::Journal(Store::Calls, entry));
+            }
+        };
+        self.leg(now, leg, out, |call, office| {
+            call.may_leave_message(may, office)
+        });
     }
 
     fn called(&mut self, now: Duration, mut arrival: Arrival, out: &mut Vec<Output>) {
@@ -860,7 +904,8 @@ impl Exchange {
             }
         };
         let calls = self.calls.values();
-        let calls = calls.filter(|call| call.lane() == Lane::Ordinary && call.is_caller(device));
+        let calls = calls.filter(|call| call.lane() == Lane::Ordinary);
+        let calls = calls.filter(|call| call.is_started_by(device));
         let (mut all, mut outside) = (0, 0);
         for call in calls {
             all += 1;
@@ -926,7 +971,15 @@ impl Exchange {
         });
         let kind = kind.unwrap_or(DeviceKind::Desk);
         let can_hear = self.has_sentence && can_hear(kind, number);
-        match self.find_place(now, can_hear, &arrival, whose.as_ref(), &mut entries) {
+        let found = match kind {
+            // A page does not know where it is, and it says so before it sends anything. So this is
+            // a page that is broken, and no line is of use to anybody there.
+            DeviceKind::Browser => Err(Cause::NoTrunk),
+            DeviceKind::Desk | DeviceKind::App => {
+                self.find_place(now, can_hear, &arrival, whose.as_ref(), &mut entries)
+            }
+        };
+        match found {
             Ok((listener, over)) => {
                 for n in over {
                     if let Some(help) = self.help.get_mut(&n)
@@ -1706,6 +1759,15 @@ impl Exchange {
         }
     }
 
+    /// Each phone gets our answer, and hardly ever does a call wait for that.
+    fn hears_us(&mut self, now: Duration, leg: LegId, by_sound: bool, out: &mut Vec<Output>) {
+        let n = self.legs.get(&leg).map(|known| known.call);
+        let call = n.and_then(|n| self.calls.get_mut(&n));
+        if call.is_some_and(|call| call.hears_us(leg, by_sound)) {
+            self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
+        }
+    }
+
     /// The call for help that this leg belongs to, if it does.
     fn take_help(&mut self, leg: LegId) -> Option<Help> {
         let n = self.legs.get(&leg)?.call;
@@ -1743,6 +1805,7 @@ impl Exchange {
             settings: &self.settings,
             site: &self.site,
             closed: &self.closed,
+            takes_messages: self.takes_messages,
             places: &self.places,
             lines: &lines,
             passed_on: &passed_on,
@@ -1971,6 +2034,8 @@ fn sign_ins(site: &Site) -> BTreeMap<&DeviceId, (DeviceKind, Option<&SipDigest>)
     let sign_ins = devices.map(|device| (&device.id, (device.kind, device.digest.as_ref())));
     sign_ins.collect()
 }
+
+mod transfer;
 
 #[cfg(test)]
 mod tests;

@@ -103,6 +103,7 @@ impl SoundOrder {
             | Self::Withdraw { leg, .. }
             | Self::Play { leg, .. }
             | Self::Silence { leg }
+            | Self::TakeMessage { leg }
             | Self::Apart { leg }
             | Self::Start { leg } => (Some(*leg), leg.lane),
             Self::MakeOffer { leg, like, .. } | Self::MakeAnswer { leg, like, .. } => {
@@ -272,7 +273,7 @@ mod tests {
         ]
     }
 
-    fn sound_orders(leg: LegId) -> [SoundOrder; 12] {
+    fn sound_orders(leg: LegId) -> [SoundOrder; 13] {
         let (sdp, id, like) = (sdp(), ID, None);
         [
             SoundOrder::Open {
@@ -297,6 +298,7 @@ mod tests {
                 repeat: true,
             },
             SoundOrder::Silence { leg },
+            SoundOrder::TakeMessage { leg },
             SoundOrder::Apart { leg },
             SoundOrder::Start { leg },
         ]

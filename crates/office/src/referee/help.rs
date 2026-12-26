@@ -7,7 +7,7 @@
 //!
 //! As long as no line takes the call, whoever calls hears the sentence or gets a 503, in time. That
 //! ends only if somebody hangs up or dials again, if a new call takes the place, after two minutes,
-//! or with the engine. Once somebody talks on a line, the call ends only if one of the two hangs up,
+//! or with the engine. A page or an app for which no line is tried gets the 503 at once. Once somebody talks on a line, the call ends only if one of the two hangs up,
 //! or with the engine.
 //!
 //! Each call is in the journal, in an entry of its own or as a number in one, once more for each
@@ -483,7 +483,11 @@ impl Help {
             Cause::NoTrunk => {
                 let is_over = now >= plea.alone_since + SENTENCE_TIME;
                 let is_of_no_use = plea.is_text && !plea.plays;
-                self.has_stopped || is_over || is_of_no_use || plea.has_failed
+                // A page says before that it cannot do this, and an app hands the call to the
+                // phone that it runs on. Neither waits for a sentence.
+                let is_far = matches!(plea.address, Where::Front(_));
+                let is_elsewhere = is_far && plea.tries.is_empty() && !plea.plays;
+                self.has_stopped || is_over || is_of_no_use || is_elsewhere || plea.has_failed
             }
             Cause::Full => {
                 let others = self.pleas.values().filter(|it| it.has_place);

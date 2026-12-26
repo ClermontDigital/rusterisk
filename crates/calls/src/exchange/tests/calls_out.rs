@@ -112,7 +112,7 @@ impl Bench {
     }
 
     /// 101 talks with somebody outside.
-    fn talks_outside(&mut self, caller: LegId, number: &str) -> Vec<Output> {
+    pub(super) fn talks_outside(&mut self, caller: LegId, number: &str) -> Vec<Output> {
         self.call_from(caller, self::caller(), number);
         self.is_sent(caller).unwrap();
         let line = self.line_for(caller).unwrap();

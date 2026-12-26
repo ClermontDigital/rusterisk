@@ -5,8 +5,10 @@ import { test } from "node:test";
 import { ApiError } from "./api.ts";
 import { clockHint, explain, explainWith, isStillThere, waitAfter } from "./errors.ts";
 import { explainLines } from "./line-errors.ts";
+import { explainSystems } from "./systems.ts";
 
 explainWith(explainLines);
+explainWith(explainSystems);
 
 const explained = (code: string, retryAfter: number | null = null) =>
   explain(new ApiError(code, "The server's own words.", 400, retryAfter));
@@ -26,7 +28,6 @@ const NOT_FOR_PEOPLE = [
   "invalid_id",
   "invalid_call_id",
   "invalid_key_hash",
-  "invalid_origin",
   "invalid_full_number",
   "invalid_country",
   "invalid_digest",
@@ -41,6 +42,15 @@ const NOT_FOR_PEOPLE = [
   "invalid_body",
   "gui_off",
   "admin_token_ended",
+  // Only the connection of another system gets these, and it does not read these pages.
+  "invalid_rights",
+  "secret_and_cookie",
+  "no_right",
+  "no_browser",
+  "not_in_range",
+  "engine_unreachable",
+  "ticket_refused",
+  "too_many_tickets",
 ];
 
 test("every error that the server can give to these pages has words of its own", () => {

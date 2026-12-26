@@ -93,7 +93,7 @@ impl Bench {
     }
 
     /// What the other phone has said changes nothing for this one.
-    fn no_news(&mut self, leg: LegId, id: OfferId) -> Vec<Output> {
+    pub(super) fn no_news(&mut self, leg: LegId, id: OfferId) -> Vec<Output> {
         self.sound(SoundEvent::NoNews { leg, id })
     }
 

@@ -4,6 +4,7 @@
 mod asking;
 mod calls;
 mod calls_in;
+mod connections;
 mod help;
 mod home;
 mod hostile;
@@ -20,6 +21,7 @@ mod rounds;
 mod signed;
 mod signing_in;
 mod strangers;
+mod transfer;
 mod unread;
 mod upkeep;
 mod whereabouts;
@@ -41,7 +43,7 @@ use types::{
     TrunkState, WayIn, Where,
 };
 
-use crate::{NewCalls, Out, Path, Settings, Sip};
+use crate::{Closing, NewCalls, Out, Path, Settings, Sip};
 
 const OFFICE: &str = "192.168.1.2:5060";
 const ANNA: &str = "d00000000000000a1";
@@ -53,9 +55,14 @@ const BEN_AT: &str = "192.168.1.12:5060";
 const OFFER: &str = "v=0\r\no=anna 1 1 IN IP4 192.168.1.11\r\n";
 const ANSWER: &str = "v=0\r\no=ben 1 1 IN IP4 192.168.1.12\r\n";
 
-/// Such as `192.168.1.11:5060`, or `1/203.0.113.10:5060` for the other end of the first line.
+/// Such as `192.168.1.11:5060`, or `1/203.0.113.10:5060` for the other end of the first line, or
+/// `app/9` for a connection.
 fn path(address: &str) -> Path {
     let (socket, remote) = address.split_once('/').unwrap_or(("0", address));
+    if socket == "app" {
+        let connection = remote.parse().unwrap();
+        return Path::App { connection };
+    }
     Path::Udp {
         socket: socket.parse().unwrap(),
         remote: remote.parse().unwrap(),
@@ -213,6 +220,8 @@ struct World {
     small: Vec<(Duration, Path)>,
     /// What `Sip::gone` has said so far.
     gone: Vec<IpAddr>,
+    /// The connections that have to be closed.
+    closed: Vec<(u64, Closing)>,
 }
 
 impl World {
@@ -247,6 +256,7 @@ impl World {
             told: BTreeMap::new(),
             small: Vec::new(),
             gone: Vec::new(),
+            closed: Vec::new(),
         };
         // The engine does so as well, because something is due from the start on.
         world.act(|sip, now, out| sip.due(now, out));
@@ -272,7 +282,7 @@ impl World {
     fn act(&mut self, act: impl FnOnce(&mut Sip, Now, &mut Out)) {
         let (now, mut out) = (self.moment(), Out::default());
         act(&mut self.sip, now, &mut out);
-        assert!(out.close.is_empty());
+        self.closed.extend(out.close);
         let mut questions = Vec::new();
         for (path, bytes) in out.packets {
             let text = String::from_utf8(bytes).unwrap();
@@ -320,7 +330,10 @@ impl World {
         }
         let open = self.sip.legs.iter().filter(|leg| leg.is_open());
         let mut there: BTreeSet<IpAddr> = open.filter_map(|leg| address(leg.path)).collect();
-        there.extend(self.phones().iter().map(|phone| phone.address.ip()));
+        // A connection has no address that packets go to.
+        let phones = self.phones();
+        let phones = phones.iter().filter(|phone| !phone.address.is_encrypted());
+        there.extend(phones.map(|phone| phone.address.ip()));
         for address in &self.seen {
             let is_there = there.contains(address);
             assert_eq!(self.sip.knows(*address), is_there, "{address}");
@@ -434,6 +447,7 @@ impl World {
 
     #[track_caller]
     fn nothing_went_out(&mut self) {
+        assert_eq!(self.closed, []);
         assert_eq!(self.packets.drain(..).collect::<Vec<_>>(), []);
     }
 

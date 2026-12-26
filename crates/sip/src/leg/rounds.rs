@@ -4,13 +4,13 @@
 
 use std::{collections::VecDeque, time::Duration};
 
-use types::{Gone, Maker, OfferId, Random, Rejection, Sdp, Side, SignalEvent, limits};
+use types::{Gone, Maker, OfferId, Presence, Random, Rejection, Sdp, Side, SignalEvent, limits};
 
 use crate::{
     Path,
     dialog::{Dialog, contact},
     leg::{Cancel, Context, Invite, Leg, named},
-    message::{ALLOW, Content, Method, Request, Response},
+    message::{Content, Method, Request, Response},
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key},
 };
 
@@ -105,8 +105,19 @@ impl Leg {
         if !self.is_open() {
             return;
         }
-        if (is_done || self.is_asked_outside) && std::mem::take(&mut self.must_ask) {
-            self.send_question(cx);
+        match self.cut_off {
+            // It can still come back, and is asked then.
+            Some(cut_off) if !cut_off.is_over => {}
+            Some(_) => {
+                if std::mem::take(&mut self.must_ask) {
+                    self.asked(Presence::Gone, cx);
+                }
+            }
+            None => {
+                if (is_done || self.is_asked_outside) && std::mem::take(&mut self.must_ask) {
+                    self.send_question(cx);
+                }
+            }
         }
         if !is_done {
             return;
@@ -127,7 +138,7 @@ impl Leg {
             .dialog
             .draft(&Method::Invite, &branch, cseq, cx.us)
             .header("Contact", contact(cx.us))
-            .header("Allow", ALLOW);
+            .header("Allow", self.allow());
         let request = named(draft, self.record).finish(Some(&sdp));
         let invite = InviteSent::new(cx.now, branch, cseq, cx.us, self.path, request, cx.out);
         self.invite = Invite::Sent(invite.after(cx.now, waited));
@@ -161,10 +172,7 @@ impl Leg {
             self.reply(code, path, request, cx);
             return;
         }
-        if matches!(&self.invite, Invite::Received(invite) if invite.is_accepted()) {
-            // The phone knows our last answer, or it would not go on. Only its ACK was lost.
-            self.confirmed(None, cx);
-        }
+        self.knows_our_answer(cx);
         let id = self.rounds.they_begin(request);
         self.rounds.now = Some(id);
         self.dialog.move_to(request.contact().ok());

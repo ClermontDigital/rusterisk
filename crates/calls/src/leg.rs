@@ -9,8 +9,8 @@ use std::{
 
 use link::{Budget, Entry, Site, Store};
 use types::{
-    Cause, ContactId, DeviceId, DeviceKind, FullNumber, Lane, LegId, Maker, Random, ScheduleId,
-    SignalOrder, SoundKind, SoundOrder, TrunkId,
+    Cause, ContactId, DeviceId, DeviceKind, FullNumber, Lane, LegId, Maker, MessageOrder, Random,
+    ScheduleId, SignalOrder, SoundKind, SoundOrder, TrunkId,
 };
 
 use crate::{Output, Settings, minutes::Minutes, plan::For};
@@ -44,6 +44,8 @@ pub struct Office<'a> {
     pub places: &'a BTreeMap<DeviceId, Place>,
     /// The lines of the site, if the call may want one.
     pub lines: &'a BTreeMap<TrunkId, LineNow>,
+    /// Somebody keeps the messages that callers leave.
+    pub takes_messages: bool,
     /// For whom another call is passed on to a number outside just now.
     pub passed_on: &'a BTreeSet<For>,
     pub minutes: &'a Minutes,
@@ -72,6 +74,12 @@ impl Office<'_> {
         #[cfg(test)]
         self.burn();
         self.out.push(Output::Sound(order));
+    }
+
+    pub fn message(&mut self, order: MessageOrder) {
+        #[cfg(test)]
+        self.burn();
+        self.out.push(Output::Message(order));
     }
 
     pub fn journal(&mut self, entry: Entry) {
@@ -176,6 +184,8 @@ pub struct Leg {
     /// Not before `Call`, and not after `Gone` or `Refused`.
     pub in_signalling: bool,
     pub in_sound: bool,
+    /// Whoever keeps the messages was asked about it.
+    pub in_messages: bool,
 }
 
 impl Leg {
@@ -185,6 +195,7 @@ impl Leg {
             id,
             in_signalling: true,
             in_sound: false,
+            in_messages: false,
         }
     }
 
@@ -201,6 +212,7 @@ impl Leg {
             id,
             in_signalling: false,
             in_sound: false,
+            in_messages: false,
         }
     }
 
@@ -220,6 +232,9 @@ impl Leg {
         }
         if self.in_sound {
             out.push(Output::Sound(SoundOrder::Close { leg }));
+        }
+        if self.in_messages {
+            out.push(Output::Message(MessageOrder::End { leg }));
         }
     }
 }

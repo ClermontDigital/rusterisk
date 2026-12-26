@@ -11,8 +11,8 @@ use std::{
 
 use link::Entry;
 use types::{
-    Caller, Lane, LegId, Maker, OfferId, RecordId, Side, SignalEvent, SignalOrder, SoundEvent,
-    SoundOrder,
+    Caller, Destination, Lane, LegId, Maker, OfferId, RecordId, Side, SignalEvent, SignalOrder,
+    SoundEvent, SoundOrder,
 };
 
 use crate::message::{Message, Start, tag};
@@ -42,6 +42,16 @@ struct Leg {
     was_answered: bool,
     was_confirmed: bool,
     came_in: bool,
+    /// Whoever is there is not at a phone of ours.
+    is_line: bool,
+    transfer: Transfer,
+}
+
+/// Whether somebody has asked to transfer the call of this leg. Each time there is one answer.
+#[derive(Default)]
+struct Transfer {
+    sip_waits: bool,
+    calls_owe: bool,
 }
 
 #[derive(Default)]
@@ -50,6 +60,8 @@ struct SoundLeg {
     sound_knows: bool,
     /// Offers and answers that `crates/sound` was asked for and has not made yet.
     asked: BTreeSet<OfferId>,
+    /// Whom it talks to.
+    with: Option<LegId>,
 }
 
 /// Who has to say something next.
@@ -82,6 +94,10 @@ pub struct Referee {
     answered: BTreeMap<String, Option<Duration>>,
     began: BTreeSet<RecordId>,
     ended: BTreeSet<RecordId>,
+    /// Those that somebody has answered.
+    talked: BTreeSet<RecordId>,
+    /// Calls have to answer in the same step.
+    has_asked: Option<LegId>,
     help: Help,
     pub fouls: Vec<String>,
 }
@@ -129,10 +145,11 @@ impl Referee {
         }
     }
 
-    /// Whoever offers something in the call has the 200 as well, also if its `ACK` got lost.
+    /// Whoever wants something in the call has the 200 as well, also if its `ACK` got lost.
     pub fn engine_gets(&mut self, message: &Message) {
         self.help.engine_gets(self.now, message);
-        let is_in_call = message.method() == "INVITE" && tag(message.need("To")).is_some();
+        let wants_something = matches!(message.method(), "INVITE" | "REFER");
+        let is_in_call = wants_something && tag(message.need("To")).is_some();
         if (is_in_call || message.method() == "ACK")
             && let Some(since) = self.answered.get_mut(message.need("Call-ID"))
         {
@@ -182,6 +199,7 @@ impl Referee {
                 );
                 let leg_in = Leg {
                     came_in: true,
+                    is_line: matches!(from, Caller::Trunk(_)),
                     ..Leg::default()
                 };
                 self.legs.insert(*leg, leg_in);
@@ -229,6 +247,15 @@ impl Referee {
                         it.sip_knows = true;
                     }
                     SignalEvent::Gone { .. } => it.sip_knows = true,
+                    SignalEvent::Transfer { .. } => {
+                        let is_up = it.was_answered && (!it.came_in || it.was_confirmed);
+                        need(is_up, "this leg is not connected yet");
+                        need(!it.is_line, "nobody outside may transfer a call");
+                        need(leg.lane == Lane::Ordinary, "a transfer in the wrong lane");
+                        let is_first = !it.transfer.sip_waits && !it.transfer.calls_owe;
+                        need(is_first, "it waits for an answer already");
+                        (it.transfer.sip_waits, it.transfer.calls_owe) = (true, true);
+                    }
                     _ => {}
                 }
             }
@@ -243,6 +270,12 @@ impl Referee {
     /// After each step.
     pub fn look(&mut self) {
         self.fouls.append(&mut self.help.look(self.now));
+        if let Some(leg) = self.has_asked.take() {
+            let it = self.legs.get(&leg);
+            let has_answer = it.is_none_or(|it| it.calls_know || !it.transfer.calls_owe);
+            let text = format!("{leg:?}");
+            self.need(has_answer, "calls", "a transfer without an answer", &text);
+        }
     }
 
     pub fn calls_stop(&mut self) {
@@ -259,6 +292,9 @@ impl Referee {
             && let Some(it) = self.legs.get_mut(leg)
         {
             it.calls_know = true;
+        }
+        if let SignalEvent::Transfer { leg, .. } = event {
+            self.has_asked = Some(*leg);
         }
         if let SignalEvent::Accepted { leg, id, .. } | SignalEvent::Rejected { leg, id, .. } = event
             && let Some(round) = self.rounds.get_mut(&(*leg, *id))
@@ -284,10 +320,14 @@ impl Referee {
         }
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "calls", what, &text));
         let leg = match order {
-            SignalOrder::Call { leg, .. } => {
+            SignalOrder::Call { leg, to, .. } => {
                 need(leg.maker == Maker::Exchange, "a leg with the wrong maker");
                 need(!self.legs.contains_key(leg), "a leg used twice");
-                self.legs.insert(*leg, Leg::default());
+                let leg_out = Leg {
+                    is_line: matches!(to, Destination::Trunk { .. }),
+                    ..Leg::default()
+                };
+                self.legs.insert(*leg, leg_out);
                 return;
             }
             SignalOrder::Check { lane, legs } => {
@@ -323,6 +363,10 @@ impl Referee {
                 it.was_answered = true;
             }
             SignalOrder::End { .. } => it.calls_know = true,
+            SignalOrder::TransferResult { .. } => {
+                need(it.transfer.calls_owe, "nobody has asked for a transfer");
+                it.transfer.calls_owe = false;
+            }
             _ => {}
         }
     }
@@ -332,6 +376,12 @@ impl Referee {
             SignalOrder::End { leg, .. } => {
                 if let Some(it) = self.legs.get_mut(leg) {
                     it.sip_knows = true;
+                }
+                return;
+            }
+            SignalOrder::TransferResult { leg, .. } => {
+                if let Some(it) = self.legs.get_mut(leg) {
+                    it.transfer.sip_waits = false;
                 }
                 return;
             }
@@ -435,6 +485,7 @@ impl Referee {
             | SoundOrder::Withdraw { leg, .. }
             | SoundOrder::Play { leg, .. }
             | SoundOrder::Silence { leg }
+            | SoundOrder::TakeMessage { leg }
             | SoundOrder::Apart { leg }
             | SoundOrder::Start { leg } => vec![*leg],
         };
@@ -448,9 +499,24 @@ impl Referee {
                     need(it.asked.insert(*id), "asked twice for the same round");
                 }
             }
-            SoundOrder::Close { leg } => {
-                if let Some(it) = self.sound.get_mut(leg) {
-                    it.calls_closed = true;
+            // Nobody ever talks to two others.
+            SoundOrder::Join { a, b } => {
+                for (leg, other) in [(a, b), (b, a)] {
+                    if let Some(it) = self.sound.get_mut(leg) {
+                        let was = it.with.replace(*other);
+                        let is_free = was.is_none_or(|was| was == *other);
+                        need(is_free, "a leg that is joined with somebody else");
+                    }
+                }
+            }
+            SoundOrder::Close { leg } | SoundOrder::Apart { leg } => {
+                let it = self.sound.get_mut(leg);
+                let other = it.and_then(|it| {
+                    it.calls_closed |= matches!(order, SoundOrder::Close { .. });
+                    it.with.take()
+                });
+                if let Some(other) = other.and_then(|other| self.sound.get_mut(&other)) {
+                    other.with = None;
                 }
             }
             _ => {}
@@ -500,6 +566,21 @@ impl Referee {
             Entry::Began { record, .. } => {
                 let is_new = self.began.insert(*record);
                 self.need(is_new, "calls", "two calls with the same name", &text);
+            }
+            Entry::Joined { record, into } => {
+                let is_open = |it: &RecordId| self.began.contains(it) && !self.ended.contains(it);
+                let is_right = record != into && is_open(record) && is_open(into);
+                self.need(is_right, "calls", "one of the two calls is not open", &text);
+                self.ended.insert(*record);
+            }
+            // Whoever reads this has to see who came after whom.
+            Entry::Answered {
+                record, instead_of, ..
+            } => {
+                let was_open = self.began.contains(record) && !self.ended.contains(record);
+                let is_first = self.talked.insert(*record);
+                let is_right = was_open && is_first == instead_of.is_none();
+                self.need(is_right, "calls", "nobody was there before", &text);
             }
             Entry::Ended { record, .. } => {
                 let is_right = self.began.contains(record) && self.ended.insert(*record);
@@ -731,6 +812,79 @@ mod tests {
             let foul = format!("{who}: a round without an end");
             assert!(referee.fouls[0].starts_with(&foul), "{:?}", referee.fouls);
         }
+    }
+
+    #[test]
+    fn a_transfer_has_one_answer() {
+        let (mut referee, leg) = in_a_call();
+        let to = Dialled::parse("103").unwrap();
+        let joining = None;
+        let asks = SignalEvent::Transfer { leg, to, joining };
+        let result = Ok(());
+        let answer = SignalOrder::TransferResult { leg, result };
+        referee.sip_says(&asks);
+        assert!(referee.fouls[0].starts_with("sip: this leg is not connected yet"));
+        referee.fouls.clear();
+        let it = referee.legs.get_mut(&leg).unwrap();
+        (it.was_answered, it.transfer) = (true, Transfer::default());
+
+        referee.sip_says(&asks);
+        referee.calls_hear(&asks);
+        referee.calls_order(&answer);
+        referee.look();
+        assert_eq!(referee.fouls, [""; 0]);
+        // Sip has not heard of it yet.
+        referee.sip_says(&asks);
+        assert!(referee.fouls[0].starts_with("sip: it waits for an answer already"));
+        referee.sip_hears(&answer);
+        referee.calls_hear(&asks);
+        referee.look();
+        assert!(referee.fouls[1].starts_with("calls: a transfer without an answer"));
+        referee.calls_order(&answer);
+        referee.calls_order(&answer);
+        assert!(referee.fouls[2].starts_with("calls: nobody has asked for a transfer"));
+        assert_eq!(referee.fouls.len(), 3);
+    }
+
+    #[test]
+    fn nobody_talks_to_two_others() {
+        let [a, b, c] = [1, 2, 3].map(|n| leg(Maker::Exchange, n));
+        let mut referee = Referee::default();
+        for leg in [a, b, c] {
+            referee.sound.insert(leg, SoundLeg::default());
+        }
+        for order in [
+            SoundOrder::Join { a, b },
+            SoundOrder::Join { a: b, b: a },
+            SoundOrder::Apart { leg: a },
+            SoundOrder::Join { a: c, b },
+            SoundOrder::Close { leg: c },
+            SoundOrder::Join { a, b },
+        ] {
+            referee.calls_order_sound(&order);
+        }
+        assert_eq!(referee.fouls, [""; 0]);
+        referee.sound.insert(c, SoundLeg::default());
+        referee.calls_order_sound(&SoundOrder::Join { a: c, b });
+        assert_eq!(referee.fouls.len(), 1);
+    }
+
+    #[test]
+    fn two_calls_become_one() {
+        let mut random = types::Repeatable::new(1);
+        let [record, into] = [0; 2].map(|_| RecordId::generate(&mut random));
+        let mut referee = Referee::default();
+        let joined = Entry::Joined { record, into };
+        referee.began.insert(into);
+        referee.written(&joined);
+        assert_eq!(referee.fouls.len(), 1);
+        let mut referee = Referee::default();
+        referee.began.extend([record, into]);
+        referee.written(&joined);
+        assert_eq!(referee.fouls, [""; 0]);
+        assert_eq!(referee.left().len(), 1);
+        referee.written(&joined);
+        assert_eq!(referee.fouls.len(), 1);
     }
 
     fn message(start: &str, cseq: &str) -> Message {

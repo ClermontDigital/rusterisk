@@ -25,7 +25,7 @@ fuzz_target!(|bytes: &[u8]| {
     }
     let echo = match parse(bytes, source) {
         Ok(Parsed::Request(request)) => {
-            let _ = (request.contact(), request.any_contact());
+            let _ = (request.contact(), request.any_contact(), request.refer());
             let _ = (callers(&request), is_hidden(&request));
             let plain = request.plain();
             assert!(!matches!(plain.content, Content::Other(_)), "{plain:?}");

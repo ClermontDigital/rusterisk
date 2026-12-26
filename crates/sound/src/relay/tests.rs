@@ -6,12 +6,14 @@ use types::{Clip, Lane, Maker, OfferId, Repeatable, Side, Timestamp, Unusable, l
 use super::*;
 use crate::{g711::Converter, sdp::Codec};
 
+mod apps;
 mod clips;
 mod emergency;
 mod faults;
 mod kinds;
 mod lines;
 mod log;
+mod messages;
 mod quiet;
 mod rounds;
 mod ways;
@@ -72,6 +74,7 @@ impl Bench {
             public: None,
             local: vec!["192.168.0.0/16".parse().unwrap()],
             ports: ports.into_iter().collect(),
+            app_port: APP_SOUND_PORT,
         };
         Self {
             sound: Sound::new(settings, Box::new(Repeatable::new(1))),
@@ -930,8 +933,8 @@ fn orders_that_cannot_be_done_end_the_leg() {
             make_answer(THEIRS),
         ),
         // What comes in later stages.
-        (vec![], play(&[Clip::Hold])),
-        (vec![], play(&[Clip::Ringing, Clip::Hold])),
+        (vec![], play(&[Clip::Closed])),
+        (vec![], play(&[Clip::Ringing, Clip::Closed])),
         (vec![], SoundOrder::Apart { leg: A }),
         // The same one again.
         (vec![], open(A, A_IP)),
@@ -957,8 +960,9 @@ fn orders_that_cannot_be_done_end_the_leg() {
     }
 }
 
+/// Whoever begins it has to give it a certificate.
 #[test]
-fn apps_do_not_work_yet() {
+fn an_office_without_apps() {
     let addresses = [None, Some(ip(A_IP))];
     let kinds = addresses.map(|browser_at| SoundKind::App { browser_at });
     for (kind, wait) in kinds.into_iter().zip([false, true]) {
@@ -1114,7 +1118,7 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
     let formats = prop::sample::select(vec!["8", "0 8 101", "0", "101 8 0", "18"]);
     let more = vec!["", "a=sendonly\r\n", "m=video 1 RTP/AVP 9\r\n", "m="];
     let more = prop::sample::select(more);
-    (0..23u8, leg.clone(), leg, id, formats, more).prop_map(
+    (0..24u8, leg.clone(), leg, id, formats, more).prop_map(
         |(kind, leg, other, id, formats, more)| {
             let like = Some(other).filter(|_| kind % 2 == 0);
             let sdp = Sdp::new(self::sdp(A_IP, 5004, formats) + more).unwrap();
@@ -1137,6 +1141,7 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
                     repeat: kind == 20,
                 },
                 21 => SoundOrder::Silence { leg },
+                22 => SoundOrder::TakeMessage { leg },
                 _ => SoundOrder::Close { leg },
             }
         },
@@ -1193,6 +1198,9 @@ proptest! {
                 }
             }
             bench.out.events.clear();
+            for recorded in bench.out.recorded.drain(..) {
+                prop_assert!(bench.sound.legs[&recorded.leg].joined.is_none());
+            }
             for (port, to, _) in std::mem::take(&mut bench.out.packets) {
                 prop_assert_eq!(to.ip(), ip(A_IP));
                 prop_assert!((10000..10006).contains(&port));

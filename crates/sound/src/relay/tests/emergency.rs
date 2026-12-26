@@ -48,7 +48,7 @@ fn orders(leg: LegId, other: LegId, said: (&str, u16)) -> Vec<SoundOrder> {
         SoundOrder::Start { leg },
     ];
     // Without a clip it is a fault, which ends in a panic. The other one does not exist yet.
-    for clips in [vec![], vec![Clip::Hold]] {
+    for clips in [vec![], vec![Clip::Closed]] {
         let repeat = true;
         orders.push(SoundOrder::Play { leg, clips, repeat });
     }

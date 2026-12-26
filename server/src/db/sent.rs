@@ -70,10 +70,14 @@ pub(super) const ROUTE_REMOVED: &str =
 const REMOVED_AMONG: &str = "\
     SELECT value AS device, \
            (SELECT extension FROM audit WHERE device = value ORDER BY id DESC LIMIT 1) AS extension \
-    FROM json_each(?) WHERE value NOT IN (SELECT username FROM devices)";
+    FROM json_each(?) WHERE value NOT IN (SELECT username FROM devices) \
+    AND value NOT IN (SELECT username FROM browsers)";
 
 const NUMBERS_OF: &str = "\
-    SELECT d.username, e.number FROM devices d JOIN extensions e ON e.id = d.extension_id \
+    SELECT d.username, e.number FROM \
+    (SELECT username, extension_id FROM devices \
+     UNION ALL SELECT username, extension_id FROM browsers) d \
+    JOIN extensions e ON e.id = d.extension_id \
     WHERE d.username IN (SELECT value FROM json_each(?))";
 
 impl Db {

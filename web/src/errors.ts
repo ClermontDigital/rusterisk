@@ -216,18 +216,20 @@ export async function ifRefused<T>(
 }
 
 /** What only some pages can say. Their words come with them, and not with every page. */
-let ofSomePages: (error: ApiError) => string | null = () => null;
+const ofSomePages: ((error: ApiError) => string | null)[] = [];
 
 export function explainWith(words: (error: ApiError) => string | null): void {
-  ofSomePages = words;
+  if (!ofSomePages.includes(words)) ofSomePages.push(words);
 }
 
 export function explain(error: unknown): string {
   if (!(error instanceof ApiError)) {
     return "This page has a fault. Load it again, and repeat what you did.";
   }
-  const words = ofSomePages(error);
-  if (words !== null) return words;
+  for (const words of ofSomePages) {
+    const text = words(error);
+    if (text !== null) return text;
+  }
   if (error.code === "too_many_attempts") {
     return `There were too many wrong tries. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
   }

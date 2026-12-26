@@ -640,6 +640,7 @@ async function run() {
       await open("/hours", "They say when somebody is there.", `hours-${colorScheme}`);
       await open("/offices", "The office that a phone is in decides", `offices-${colorScheme}`);
       await open("/emergency", "Never try it by calling 000.", `emergency-${colorScheme}`);
+      await open("/systems", "No other system is connected", `systems-${colorScheme}`);
       await open("/activity", "added extension", `activity-${colorScheme}`);
       await open("/account", "Invite another person", `account-${colorScheme}`);
       await open("/pair", "Pair this phone in the app", `pair-${colorScheme}`);

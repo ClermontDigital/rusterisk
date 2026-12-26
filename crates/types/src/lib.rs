@@ -7,6 +7,7 @@ mod certificates;
 mod ids;
 mod lanes;
 pub mod limits;
+mod messages;
 mod number;
 mod numbering;
 mod signal;
@@ -26,4 +27,6 @@ const _: () = assert!(
 
 pub use jiff::Timestamp;
 
-pub use self::{certificates::*, ids::*, number::*, signal::*, sound::*, text::*, world::*};
+pub use self::{
+    certificates::*, ids::*, messages::*, number::*, signal::*, sound::*, text::*, world::*,
+};

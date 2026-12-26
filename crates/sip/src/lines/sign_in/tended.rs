@@ -10,8 +10,8 @@ use super::{APART, Around, LineLook};
 use crate::{
     Out, Path, Settings,
     complaints::Complaints,
-    dialog::{Dialog, branch, contact},
-    escaped, host,
+    dialog::{Dialog, Us, branch, contact},
+    escaped,
     leg::SignedCall,
     lines::{
         Places, at_provider, path_to, reach,
@@ -45,7 +45,7 @@ pub struct Tended {
     seconds: u32,
     signed_in: Option<SignedIn>,
     /// Where we have said that we are, the newest one last.
-    contacts: Vec<SocketAddr>,
+    contacts: Vec<Us>,
     /// How many rounds in a row had no reply, and how many brought nothing for another reason that
     /// passes. Together they say how long to wait.
     silent: usize,
@@ -76,7 +76,7 @@ struct Calls {
 struct SignedIn {
     until: Duration,
     /// As which address, and where.
-    us: SocketAddr,
+    us: Us,
     at: SocketAddr,
     /// When the next small packet goes out.
     keep_open: Duration,
@@ -90,7 +90,7 @@ struct Round {
     at: SocketAddr,
     is_inside: bool,
     /// Our address in the open request.
-    us: SocketAddr,
+    us: Us,
     path: Path,
     sent: RequestSent,
     signatures: Asked,
@@ -355,7 +355,7 @@ impl Tended {
     fn send(
         &mut self,
         kind: Kind,
-        us: SocketAddr,
+        us: Us,
         path: Path,
         signatures: &[Signature],
         cx: &mut Around<'_>,
@@ -380,7 +380,7 @@ impl Tended {
         sent.within(limits::LINE_REPLIES_WITHIN)
     }
 
-    fn dialog(&self, kind: Kind, us: SocketAddr) -> Dialog {
+    fn dialog(&self, kind: Kind, us: Us) -> Dialog {
         let line = &self.line;
         let provider = at_provider(line, None);
         let user = line.sign_in.as_ref().map(|sign_in| &sign_in.user);
@@ -392,7 +392,7 @@ impl Tended {
             }
             (None, user) => {
                 let user = user.unwrap_or_else(|| written(line, &line.main_number));
-                format!("sip:{user}@{}", host(us))
+                format!("sip:{user}@{}", us.host())
             }
         };
         // Whoever signs in is on both sides of it (RFC 3261, 10.2).
@@ -578,7 +578,7 @@ impl Tended {
     fn is_signed_in(&mut self, round: &Round, response: &Response, cx: &mut Around<'_>) {
         let (now, us) = (cx.now, round.us);
         cx.places.takes_us(self.line.id, round.at);
-        let ours = |us: SocketAddr| {
+        let ours = |us: Us| {
             let contact = contact(us);
             Address::read(&contact).and_then(|address| Uri::read(address.uri))
         };
@@ -711,7 +711,7 @@ fn signs_in_as(line: &Trunk) -> Option<(&str, bool)> {
 }
 
 /// Our address, as the provider of this line knows it.
-fn us(line: &Trunk, settings: &Settings) -> Option<SocketAddr> {
+fn us(line: &Trunk, settings: &Settings) -> Option<Us> {
     let path = path_to(line, settings.office)?;
     Some(settings.us(reach(line), path))
 }

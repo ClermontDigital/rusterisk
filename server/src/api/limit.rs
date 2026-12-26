@@ -240,7 +240,7 @@ impl RefusalLimit {
             let quiet = match refusal {
                 // People do not type tokens. A script or a removed phone tries again and again,
                 // and would fill the record within a day.
-                Refusal::AdminSignIn | Refusal::DeviceSignIn => HOUR,
+                Refusal::AdminSignIn | Refusal::DeviceSignIn | Refusal::ConnectionSignIn => HOUR,
                 // Each one counts for the warning that somebody else may know a password. The wait
                 // for each name keeps them few.
                 Refusal::SecondFactor => Duration::ZERO,

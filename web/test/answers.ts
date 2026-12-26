@@ -30,6 +30,7 @@ import type {
   Voicemail,
 } from "../src/api.ts";
 import type { Elsewhere, NoRoute } from "../src/help.ts";
+import type { AddedConnection, Connection, NewSecret, PageOrigin } from "../src/system-api.ts";
 
 /** The same with any text where only some are right, because a file cannot say which those are. */
 type Written<T> = T extends string
@@ -173,6 +174,17 @@ interface Answers {
   "DELETE lines/1/emergency": Written<LinesApplied>;
   "audit entries of routes": Written<AuditEntry[]>;
   "errors about routes": { error: { code: string; message: string } & Details }[];
+  "GET origins": Written<PageOrigin[]>;
+  "POST origins": Applied;
+  "DELETE origins": Applied;
+  "GET connections": Written<Connection[]>;
+  "POST connections": Written<AddedConnection>;
+  "POST connections/1/secret": Written<NewSecret>;
+  "DELETE connections/1": Applied;
+  "PUT extensions/101/connection": Applied;
+  "PUT extensions/101/browser": Applied;
+  "GET extensions, one of another system": Written<Extension[]>;
+  "audit entries of other systems": Written<AuditEntry[]>;
   /** The form of every refusal. */
   error: { error: { code: string; message: string } };
   /** `field` is there when one field of the request is wrong. */

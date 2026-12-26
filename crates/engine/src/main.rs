@@ -1,14 +1,16 @@
 //! Makes the calls. Gives `calls`, `sip` and `sound` their sockets, clock and threads.
 //!
 //! Three threads do the work. The network speaks SIP, the exchange decides about calls, and the
-//! sound is passed on by a thread that does nothing else. A fourth one talks to the server, and a
-//! fifth one writes to the disk. They share nothing but queues. The main thread sees to it that all
-//! of them move on, except the one that may have to wait for a disk.
+//! sound is passed on by a thread that does nothing else. A fourth one talks to the server, a fifth
+//! one has the connections of apps and of pages, a sixth one writes to the disk, and a seventh one
+//! takes messages down. They share nothing but queues, and the tickets of pages. The main thread sees
+//! to it that all of them move on, except the two that may have to wait for a disk.
 
 // Tests have addresses of this machine, and no names.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod addresses;
+mod apps;
 mod complaints;
 mod disk;
 mod early;
@@ -32,6 +34,7 @@ mod sockets;
 mod sound;
 #[cfg(test)]
 mod test_support;
+mod voicemail;
 mod watchdog;
 mod world;
 
@@ -49,6 +52,7 @@ use std::{
 
 use crate::{
     addresses::Lookout,
+    apps::{Entrance, Tickets},
     disk::{AtStart, Before, Disk, Found},
     early::Early,
     exchange::{ExchangeThread, Rules, bell},
@@ -66,12 +70,13 @@ use crate::{
     settings::{Mark, Settings, StartError, mark},
     sockets::Sockets,
     sound::{Bridge, Ports, SoundThread},
-    watchdog::{EXCHANGE, LINK, LOOK_EVERY, LOOKS, NETWORK, Pulse, SOUND, Watchdog},
+    watchdog::{APPS, EXCHANGE, LINK, LOOK_EVERY, LOOKS, NETWORK, Pulse, SOUND, Watchdog},
     world::{Clock, SystemRandom},
 };
 use ::link::Site;
 use ::sound::Sound;
 use calls::Exchange;
+use sealed::Identity;
 use sip::Sip;
 use thiserror::Error;
 use tokio::{
@@ -80,11 +85,11 @@ use tokio::{
     sync::{Notify, mpsc, oneshot, watch},
     time,
 };
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use types::{
     DatabaseId,
-    limits::{SERVER_USER, TRUNKS},
+    limits::{APP_CONNECTIONS, KEYLESS_CONNECTIONS, PROXY_USER, SERVER_USER, TRUNKS},
 };
 
 /// How the program ends if nobody knows what it was asked for.
@@ -228,7 +233,8 @@ fn run(log: &Log) -> Result<(), EngineError> {
         return Ok(());
     };
     let runtime = new_runtime()?;
-    let engine = Engine::open(&settings, prepared, disk, &runtime, SERVER_USER)?;
+    let users = (SERVER_USER, PROXY_USER);
+    let engine = Engine::open(&settings, prepared, disk, &runtime, users)?;
     let work = engine.start(threads, runtime, GOODBYE)?;
     info!("ready for calls");
     listener.block_on(work.watch(asked, PATIENCE))
@@ -274,6 +280,18 @@ fn for_sound(settings: &Settings, office: IpAddr) -> ::sound::Settings {
         public: settings.external.map(IpAddr::from),
         local: settings.local.clone(),
         ports: settings.ports_of_legs(),
+        app_port: settings.app_sound_port,
+    }
+}
+
+/// Without an identity nobody can call from an app or a page. Everybody else can.
+fn with_apps(sound: Sound, clock: Clock) -> Sound {
+    match Identity::new(clock.began()) {
+        Ok(identity) => sound.with_apps(Arc::new(identity)),
+        Err(error) => {
+            error!(%error, "calls from apps and from browsers have no sound");
+            sound
+        }
     }
 }
 
@@ -319,15 +337,19 @@ impl Opened {
         let office = SocketAddr::from((address, settings.phone_port));
         let listen = settings.listen.unwrap_or(address);
         let line_ports = settings.line_ports.clone().into_iter().flatten();
-        let ports = settings.sound_ports.len() + line_ports.clone().count();
-        settings::allow_open_files(ports)?;
+        let ports = settings.sound_ports.len() + line_ports.clone().count() + 1;
+        settings::allow_open_files(ports + APP_CONNECTIONS + KEYLESS_CONNECTIONS)?;
         let socket = settings::open_port(listen, settings.phone_port)?;
         let lines = line_ports.map(|port| settings::open_port(listen, port));
         let lines = lines.collect::<Result<Vec<_>, _>>()?;
         mark(iter::once(&socket).chain(&lines), Mark::Signalling);
         let room = share::make_room(&socket);
         share::make_room_for_lines(&lines);
-        let ports = Ports::open(listen, settings.sound_ports.clone())?;
+        let ports = Ports::open(
+            listen,
+            settings.sound_ports.clone(),
+            settings.app_sound_port,
+        )?;
         Ok(Self {
             office,
             socket,
@@ -349,6 +371,7 @@ impl Opened {
             ?local,
             line_ports = settings.line_ports.as_ref().map(tracing::field::debug),
             sound_ports = ?settings.sound_ports,
+            app_sound_port = settings.app_sound_port,
             enough_for = ?settings.room(),
             "everything is open"
         );
@@ -460,6 +483,8 @@ struct Engine<R, S, B> {
     early: Vec<Early>,
     ports: Ports,
     link: Link,
+    /// Where apps and pages come in.
+    apps: Entrance,
     before: Before,
     disk: Disk,
     journal: Journal,
@@ -467,16 +492,18 @@ struct Engine<R, S, B> {
     lookout: Lookout,
     /// The addresses of this machine that the settings name.
     own: Vec<IpAddr>,
+    /// The folder for messages, and how many bytes they may take.
+    voicemail: (PathBuf, u64),
 }
 
 impl Engine<Exchange, Sip, Sound> {
-    /// Only `server` can connect as the server.
+    /// Only `server` can connect as the server, and only `front` can bring apps and pages.
     fn open(
         settings: &Settings,
         prepared: Prepared,
         disk: Disk,
         runtime: &Runtime,
-        server: u32,
+        (server, front): (u32, u32),
     ) -> Result<Self, StartError> {
         let random = || SystemRandom::new().map_err(StartError::System);
         let Prepared {
@@ -517,6 +544,7 @@ impl Engine<Exchange, Sip, Sound> {
         let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
         let sockets = Sockets::new(socket, lines).map_err(StartError::System)?;
+        let sound = Sound::new(for_sound(settings, office.ip()), Box::new(random()?));
         Ok(Self {
             clock,
             rules: Exchange::new(
@@ -524,9 +552,10 @@ impl Engine<Exchange, Sip, Sound> {
                 Arc::clone(&site),
                 Box::new(random()?),
             )
-            .with_sentence(has_sentence(settings)),
+            .with_sentence(has_sentence(settings))
+            .with_messages(true),
             signalling: Sip::new(for_signalling(settings, office), site, Box::new(random()?)),
-            bridge: Sound::new(for_sound(settings, office.ip()), Box::new(random()?)),
+            bridge: with_apps(sound, clock),
             sockets,
             early,
             ports,
@@ -542,6 +571,10 @@ impl Engine<Exchange, Sip, Sound> {
                 local: settings.local.clone(),
                 calls: settings.calls.clone(),
             },
+            apps: Entrance {
+                path: settings.apps_socket.clone(),
+                user: front,
+            },
             before: found.before,
             journal: Journal::new(book, disk.clone()),
             disk,
@@ -550,6 +583,7 @@ impl Engine<Exchange, Sip, Sound> {
             own: iter::once(office.ip())
                 .chain(settings.external.map(IpAddr::from))
                 .collect(),
+            voicemail: (settings.voicemail.clone(), settings.voicemail_bytes),
         })
     }
 }
@@ -562,7 +596,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
         goodbye: Duration,
     ) -> Result<Work, StartError> {
         let (bell, rung) = bell();
-        let [bell_for_sound, bell_for_link] = [bell.clone(), bell.clone()];
+        let [bell_for_sound, bell_for_link, bell_for_voicemail] = [(); 3].map(|()| bell.clone());
         let network_rung = Arc::new(Notify::new());
         let ring_network = Arc::clone(&network_rung);
         let waker = self.ports.waker();
@@ -571,11 +605,20 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
         let (to_exchange, from_network) = queue(&crowd, move || bell.ring());
         let (sound_to_exchange, from_sound) = queue(&crowd, move || bell_for_sound.ring());
         let (link_to_exchange, from_link) = queue(&crowd, move || bell_for_link.ring());
+        let (voicemail_to_exchange, from_voicemail) =
+            queue(&crowd, move || bell_for_voicemail.ring());
         let (to_network, network_orders) = queue(&crowd, move || ring_network.notify_one());
         let (to_sound, sound_orders) = queue(&crowd, move || {
             // It fails only if the thread is so far behind that it is awake anyway.
             let _ = waker.wake();
         });
+        let (voicemail, opening) = voicemail::begin();
+        let (folder, most) = self.voicemail;
+        let clock = self.clock;
+        threads.start_unwatched("voicemail", move || {
+            opening.run(&folder, most, clock, voicemail_to_exchange);
+            Ok(())
+        })?;
         let (stop, stopped) = oneshot::channel();
         // The link ends when the exchange has ended, also by a panic.
         let (keep_link, end_link) = oneshot::channel();
@@ -587,12 +630,14 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             from_network,
             from_sound,
             from_link,
+            from_voicemail,
             to_network,
             to_sound,
             memory: memory.clone(),
             journal: self.journal.clone(),
             disk: self.disk.clone(),
             hours: Hours::of(self.link.site.clone()),
+            voicemail: voicemail.clone(),
         };
         let sound = SoundThread {
             bridge: self.bridge,
@@ -601,6 +646,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             orders: sound_orders,
             to_exchange: sound_to_exchange,
             addresses: self.lookout.news(),
+            voicemail: voicemail.clone(),
         };
         // Without a port, no line needs to know where its server is.
         let site = self.link.site.as_deref();
@@ -613,10 +659,15 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             networks: self.link.local.clone(),
         };
         let lookups = Lookups::new(NameServers::of_this_machine(), ours, wanted, say_found);
+        let tickets = Tickets::default();
+        let times = (self.clock, apps::TIMES);
+        let (apps, apps_thread) =
+            apps::begin(self.apps, times, tickets.clone(), self.link.site.clone());
         let network = NetworkThread {
             signalling: self.signalling,
             clock: self.clock,
             sockets: self.sockets,
+            apps,
             has_room: share::half_is_free,
             rung: network_rung,
             orders: network_orders,
@@ -639,6 +690,8 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             memory: memory.clone(),
             disk: self.disk.clone(),
             journal: self.journal,
+            voicemail,
+            tickets,
         };
         let meter = Meter {
             memory,
@@ -646,7 +699,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             clock: self.clock,
             used: self.used,
         };
-        let link_runtime = new_runtime()?;
+        let (link_runtime, apps_runtime) = (new_runtime()?, new_runtime()?);
         threads.start(EXCHANGE, move |pulse| {
             let _keep_link: oneshot::Sender<()> = keep_link;
             exchange.run(pulse)
@@ -656,6 +709,10 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             Ok(())
         })?;
         threads.start(SOUND, move |pulse| sound.run(pulse))?;
+        threads.start(APPS, move |pulse| {
+            apps_thread.run(&apps_runtime, pulse);
+            Ok(())
+        })?;
         threads.start(NETWORK, move |pulse| {
             // If nobody can ask any more, that counts as asking.
             let stopped = async { stopped.await.unwrap_or_default() };

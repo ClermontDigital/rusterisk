@@ -20,6 +20,7 @@ const PHONES_NAME: &str = "RUSTERISK_PHONES_NAME";
 // Only for tests.
 const LISTEN: &str = "RUSTERISK_TEST_LISTEN";
 const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
+const APPS_SOCKET: &str = "RUSTERISK_TEST_APPS_SOCKET";
 const TLS: &str = "RUSTERISK_TEST_TLS";
 const PROBLEM: &str = "RUSTERISK_TEST_PROBLEM";
 
@@ -68,6 +69,15 @@ impl Role {
             Self::Web => "/run/web/web.sock",
         }
     }
+
+    /// Where the engine takes apps and pages that want to be phones. They come to the port for
+    /// pages, so only that front has it.
+    fn apps_socket(self) -> Option<&'static str> {
+        match self {
+            Self::Phones => None,
+            Self::Web => Some("/run/apps/ws.sock"),
+        }
+    }
 }
 
 /// Why the front cannot start, for the person who has to do something about it.
@@ -111,6 +121,8 @@ pub struct Settings {
     pub other_name: Option<String>,
     pub listen: SocketAddrV4,
     pub socket: PathBuf,
+    /// The socket of the engine for apps and pages, for the front that has one.
+    pub apps: Option<PathBuf>,
     pub tls: PathBuf,
     pub problem: PathBuf,
     /// Whether one of the settings is set that are only for tests. No installed front has
@@ -196,15 +208,20 @@ impl Settings {
             None => SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, role.port()),
         };
         let mut for_tests = false;
-        for only in [LISTEN, SOCKET, TLS, PROBLEM] {
+        for only in [LISTEN, SOCKET, APPS_SOCKET, TLS, PROBLEM] {
             for_tests |= get(lookup, only)?.is_some();
         }
+        let apps = match role.apps_socket() {
+            Some(usual) => Some(folder(lookup, APPS_SOCKET, usual)?),
+            None => None,
+        };
         Ok(Self {
             role,
             name,
             other_name,
             listen,
             socket: folder(lookup, SOCKET, role.socket())?,
+            apps,
             tls: folder(lookup, TLS, TLS_FOLDER)?,
             problem: folder(lookup, PROBLEM, PROBLEM_FOLDER)?,
             for_tests,
@@ -247,6 +264,7 @@ mod tests {
         assert_eq!(phones.other_name, None);
         assert_eq!(phones.listen.to_string(), "0.0.0.0:5061");
         assert_eq!(phones.socket, PathBuf::from("/run/phones/phones.sock"));
+        assert_eq!(phones.apps, None);
         assert_eq!(phones.tls, PathBuf::from("/tls"));
         assert_eq!(phones.problem, PathBuf::from("/problem"));
         assert!(!phones.for_tests);
@@ -257,6 +275,7 @@ mod tests {
         assert_eq!(web.other_name, None);
         assert_eq!(web.listen.to_string(), "0.0.0.0:8443");
         assert_eq!(web.socket, PathBuf::from("/run/web/web.sock"));
+        assert_eq!(web.apps, Some(PathBuf::from("/run/apps/ws.sock")));
 
         // The name of the desk phones is for a proof, and the name of the pages is nothing to the
         // front of the desk phones.
@@ -321,16 +340,18 @@ mod tests {
             (NAME, "pbx.example"),
             (LISTEN, "127.0.0.1:0"),
             (SOCKET, "/tmp/a/web.sock"),
+            (APPS_SOCKET, "/tmp/a/ws.sock"),
             (TLS, "/tmp/a/tls"),
             (PROBLEM, "/tmp/a/problem"),
         ];
         let web = settings(&set).unwrap();
         assert_eq!(web.listen, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
         assert_eq!(web.socket, PathBuf::from("/tmp/a/web.sock"));
+        assert_eq!(web.apps, Some(PathBuf::from("/tmp/a/ws.sock")));
         assert_eq!(web.tls, PathBuf::from("/tmp/a/tls"));
         assert_eq!(web.problem, PathBuf::from("/tmp/a/problem"));
         // Each of them is known as one that no installed front has.
-        for only in [LISTEN, SOCKET, TLS, PROBLEM] {
+        for only in [LISTEN, SOCKET, APPS_SOCKET, TLS, PROBLEM] {
             let value = if only == LISTEN { "0.0.0.0:1" } else { "/a" };
             let set = [(FRONT, "web"), (NAME, "pbx.example"), (only, value)];
             assert!(settings(&set).unwrap().for_tests, "{only}");

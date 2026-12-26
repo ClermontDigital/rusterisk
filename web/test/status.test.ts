@@ -153,7 +153,10 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
     ids: ["voicemail-unreadable"],
     says: ["Voicemail messages may be missing here"],
   },
-  no_voicemail: { ids: [], says: [] },
+  no_voicemail: {
+    ids: ["voicemail-off"],
+    says: ["Callers cannot leave messages", "log of the call engine"],
+  },
 };
 
 for (const name of Object.keys(EXPECTED) as Name[]) {

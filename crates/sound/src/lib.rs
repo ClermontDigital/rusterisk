@@ -7,11 +7,15 @@ mod clip;
 mod complaints;
 mod g711;
 mod leg;
+mod music;
 mod relay;
 mod rtcp;
 mod rtp;
 mod sdp;
+mod taking;
 mod way;
 
 pub use clip::HAS_SENTENCE;
+pub use leg::Recorded;
 pub use relay::{Out, Settings, Sound};
+pub use sealed::{Identity, NoIdentity};

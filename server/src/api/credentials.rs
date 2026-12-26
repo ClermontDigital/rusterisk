@@ -305,10 +305,16 @@ impl Confirmation {
     /// Lets somebody in. If they can call people outside then, whoever is asking has to prove again
     /// who they are. Otherwise nobody looks at what they have sent for that.
     pub async fn let_in(self, state: &AppState, newcomer: Newcomer) -> Result<(), Detailed> {
-        let change = Change::Newcomer(newcomer);
-        match state.db.make_unconfirmed(&self.caller, &change).await? {
+        self.make_if_needed(state, &Change::Newcomer(newcomer))
+            .await
+    }
+
+    /// Makes a change that needs a confirmation only sometimes. If it needs one, whoever is asking
+    /// has to prove again who they are.
+    pub async fn make_if_needed(self, state: &AppState, change: &Change) -> Result<(), Detailed> {
+        match state.db.make_unconfirmed(&self.caller, change).await? {
             None => Ok(()),
-            Some(changed) => self.prove(state, &change, &changed).await.map(drop),
+            Some(changed) => self.prove(state, change, &changed).await.map(drop),
         }
     }
 

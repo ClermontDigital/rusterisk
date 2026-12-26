@@ -27,7 +27,6 @@ fn facts() -> Facts {
             apns: true,
             fcm: false,
         },
-        has_voicemail: true,
         uses_lines: true,
         most_minutes_a_day: Some(500),
     }
@@ -36,7 +35,8 @@ fn facts() -> Facts {
 fn device(kind: DeviceKind) -> Device {
     let username = new_device_id();
     Device {
-        digest: SipDigest::new(&username, &new_password()),
+        // A page in a browser has no password.
+        digest: (kind != DeviceKind::Browser).then(|| SipDigest::new(&username, &new_password())),
         username,
         kind,
         name: None,
@@ -63,6 +63,7 @@ fn extension(n: u32, devices: Vec<Device>) -> Extension {
         nearly_full: false,
         seconds: RingSeconds::default(),
         then: None,
+        owner: None,
     }
 }
 
@@ -154,7 +155,7 @@ fn the_engine_gets_what_it_needs_and_no_names_of_phones() {
     for (sent, (device, can_wake)) in reception.devices.iter().zip(expected) {
         assert_eq!(sent.id, device.username);
         assert_eq!(sent.kind, device.kind);
-        assert_eq!(sent.digest.as_ref(), Some(&device.digest));
+        assert_eq!(sent.digest, device.digest);
         assert_eq!(sent.connection_key, device.connection_key);
         assert_eq!((sent.can_wake, sent.office), (can_wake, None));
     }
@@ -163,20 +164,12 @@ fn the_engine_gets_what_it_needs_and_no_names_of_phones() {
 
 #[test]
 fn voicemail_follows_its_settings() {
-    let takes_messages = |is_on, has_voicemail| {
+    for takes_messages in [true, false] {
         let mut extension = extension(101, Vec::new());
-        extension.takes_messages = is_on;
-        let facts = Facts {
-            has_voicemail,
-            ..facts()
-        };
-        let site = describe(database(), stored(vec![extension]), &facts).site;
-        site.extensions[0].takes_messages
-    };
-    assert!(takes_messages(true, true));
-    assert!(!takes_messages(false, true));
-    // The engine takes no messages yet.
-    assert!(!takes_messages(true, false));
+        extension.takes_messages = takes_messages;
+        let site = describe(database(), stored(vec![extension]), &facts()).site;
+        assert_eq!(site.extensions[0].takes_messages, takes_messages);
+    }
 }
 
 /// The second one of two that clash goes, whichever kind of thing they are.
@@ -847,7 +840,7 @@ fn a_number_that_leads_nowhere_is_not_in_use() {
     assert_eq!(described.site.numbers.len(), 2);
 }
 
-/// Voicemail is switched off for the extension, or this server sends no messages at all.
+/// Voicemail is switched off for the extension.
 #[test]
 fn a_number_for_messages_rings_where_nobody_takes_them() {
     let row = "number +61755501235";
@@ -870,23 +863,18 @@ fn a_number_for_messages_rings_where_nobody_takes_them() {
         (expected.to_vec(), vec![])
     );
 
-    let nobody = Facts {
-        has_voicemail: false,
-        ..facts()
-    };
-    let described = describe(database(), with_lines(), &nobody);
-    assert_eq!(rows(&described.left_out), [row]);
-    assert_eq!(targets(&described), expected);
     // Nobody can save it like that. They would read of it only afterwards.
     let mut off = with_lines();
     off.extensions[1].takes_messages = false;
     assert_eq!(rows(&broken(off).0), [row]);
+    let mut off = with_lines();
+    off.extensions[1].takes_messages = false;
     // Without a line, it is no number at all, and there is nothing to say about it.
     let no_lines = Facts {
         uses_lines: false,
-        ..nobody
+        ..facts()
     };
-    let described = describe(database(), with_lines(), &no_lines);
+    let described = describe(database(), off, &no_lines);
     assert_eq!(
         (described.left_out, described.site.numbers),
         (vec![], vec![])
@@ -1110,4 +1098,34 @@ fn messages_after_hours_ring_where_nobody_takes_them() {
     assert_eq!((&**open, &**closed), (&at(101), &at(102)));
     let named = [format!("number {MAIN}"), "number +61755501235".into()];
     assert_eq!(rows(&described.left_out), named);
+}
+
+#[test]
+fn a_page_in_a_browser_goes_to_the_engine_and_where_pages_are_from() {
+    use ::types::{Origin, limits::ORIGINS};
+
+    use crate::db::PageAddress;
+
+    let (desk, page) = (device(DeviceKind::Desk), device(DeviceKind::Browser));
+    let address = |n: usize| PageAddress {
+        origin: Origin::parse(&format!("https://office{n}.example.com")).unwrap(),
+        created_at: SystemTime::UNIX_EPOCH,
+    };
+    let office = Stored {
+        origins: (0..=ORIGINS).map(address).collect(),
+        ..stored(vec![extension(101, vec![desk, page.clone()])])
+    };
+    let described = describe(database(), office, &facts());
+    assert_eq!(described.unusable, []);
+    let told = &described.site.extensions[0].devices[1];
+    assert_eq!((&told.id, told.kind), (&page.username, DeviceKind::Browser));
+    // It has no password, and nothing else that only a phone has.
+    assert_eq!((&told.digest, told.connection_key), (&None, None));
+    assert_eq!((told.can_wake, told.office), (false, None));
+    // One more than there can be is left out, and the engine takes the rest.
+    assert_eq!(described.site.origins.len(), ORIGINS);
+    assert_eq!(described.site.origins[0], address(0).origin);
+    let last = format!("address of pages {}", address(ORIGINS).origin);
+    assert_eq!(rows(&described.left_out), [last.as_str()]);
+    assert_eq!(check(&described.site), Ok(()));
 }

@@ -12,8 +12,8 @@ use std::{
 };
 
 use ::types::{
-    CallId, DeviceId, ExtensionId, JournalId, OfficeId, PhoneModel, Timestamp, TrunkId, TrunkState,
-    Where,
+    CallId, DeviceId, DeviceKind, ExtensionId, JournalId, KeyHash, OfficeId, PhoneModel, Timestamp,
+    TrunkId, TrunkState, Where,
     limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
 };
 use link::{
@@ -44,7 +44,7 @@ pub enum Fault {
     DiesAfterSaving,
     /// Ends the connection when a site comes, and only once.
     DropsOneSite,
-    /// Is alive, but never answers a site.
+    /// Is alive, but never answers a site, or an order about a message.
     NoAnswer,
     /// Has no time to use a new site.
     IsBusy,
@@ -71,6 +71,8 @@ const TOO_EARLY: &str = "The engine does not know yet which site is on its disk,
 const SET_ASIDE: &str =
     "The engine has failed with a site of the server, and goes on without it. Its revision:";
 
+pub const CANNOT_CHANGE: &str = "the messages could not be changed";
+
 /// Often enough for a test that does not wait for long.
 const ALIVE_EVERY: Duration = Duration::from_millis(20);
 /// How long the next connection waits for the last one to end.
@@ -83,6 +85,8 @@ pub struct FakeEngine {
 }
 
 struct Shared {
+    /// Where the messages are.
+    volume: PathBuf,
     state: Mutex<State>,
     events: broadcast::Sender<Vec<u8>>,
     /// One for each answer that a slow engine may give.
@@ -122,6 +126,13 @@ struct State {
     protocol: u16,
     formats: Vec<u16>,
     uses_lines: bool,
+    takes_messages: bool,
+    /// Whether it fails to change them.
+    keeps_messages: bool,
+    /// Every order about messages, whatever came of it.
+    changes: Vec<Order>,
+    /// The tickets that it has taken, each with its page in a browser.
+    tickets: Vec<(DeviceId, KeyHash)>,
     /// How they are, by their names. One that is not here has no answer from its provider.
     lines: HashMap<String, LineStatus>,
     /// Rows that this engine does not take, although they follow the rules of the link. Tests name
@@ -171,11 +182,15 @@ impl FakeEngine {
         Self {
             socket: dir.join("engine.sock"),
             shared: Arc::new(Shared {
+                volume: dir.join("voicemail"),
                 state: Mutex::new(State {
                     fault: Fault::None,
                     protocol: PROTOCOL,
                     formats: vec![FORMAT],
                     uses_lines: false,
+                    takes_messages: true,
+                    keeps_messages: false,
+                    changes: Vec::new(),
                     lines: HashMap::new(),
                     dislikes: HashSet::new(),
                     names: BROKEN_ROWS_TOLD,
@@ -193,6 +208,7 @@ impl FakeEngine {
                     turned_away: 0,
                     silent_after: SILENT_AFTER,
                     silences: 0,
+                    tickets: Vec::new(),
                     mistakes: Vec::new(),
                 }),
                 events: broadcast::channel(64).0,
@@ -241,6 +257,26 @@ impl FakeEngine {
     /// Whether it says that it makes and takes calls on lines.
     pub fn uses_lines(&self, uses_them: bool) {
         lock(&self.shared.state).uses_lines = uses_them;
+    }
+
+    /// Whether it says that callers can leave messages.
+    pub fn takes_messages(&self, takes_them: bool) {
+        lock(&self.shared.state).takes_messages = takes_them;
+    }
+
+    /// Whether it fails to change or delete messages.
+    pub fn keeps_messages(&self, keeps_them: bool) {
+        lock(&self.shared.state).keeps_messages = keeps_them;
+    }
+
+    /// Every order about messages, whatever came of it.
+    pub fn changes(&self) -> Vec<Order> {
+        lock(&self.shared.state).changes.clone()
+    }
+
+    /// The tickets that it has taken, each with its page in a browser, the oldest first.
+    pub fn tickets(&self) -> Vec<(DeviceId, KeyHash)> {
+        lock(&self.shared.state).tickets.clone()
     }
 
     /// The line of this name is like this from now on. Its ID is put in later.
@@ -588,6 +624,43 @@ impl Shared {
         }
     }
 
+    /// Does what somebody wants done with messages. What is gone already is no failure.
+    fn change(&self, order: Order) -> Result<(), &'static str> {
+        {
+            let mut state = lock(&self.state);
+            state.changes.push(order.clone());
+            if state.keeps_messages {
+                return Err(CANNOT_CHANGE);
+            }
+        }
+        let folder = |extension: ExtensionId| self.volume.join(extension.to_string());
+        match order {
+            Order::MarkHeard {
+                extension, message, ..
+            } => {
+                let sheet = folder(extension).join(format!("{message}.json"));
+                if let Ok(text) = fs::read_to_string(&sheet) {
+                    let new = sheet.with_extension("json.new");
+                    let text = text.replace("\"heard\":false", "\"heard\":true");
+                    let written = fs::write(&new, text).and_then(|()| fs::rename(new, sheet));
+                    return written.map_err(|_| CANNOT_CHANGE);
+                }
+            }
+            Order::DeleteMessage {
+                extension, message, ..
+            } => {
+                for kind in ["json", "wav"] {
+                    let _ = fs::remove_file(folder(extension).join(format!("{message}.{kind}")));
+                }
+            }
+            Order::EraseMessages { extension, .. } => {
+                let _ = fs::remove_dir_all(folder(extension));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Gives back an answer that has to wait.
     async fn obey(&self, order: Order, stream: &mut UnixStream) -> Option<Option<Event>> {
         let (site, allow) = match order {
@@ -608,7 +681,39 @@ impl Shared {
             Order::Seen { store, seq } => {
                 return lock(&self.state).seen(store, seq).map(|()| None);
             }
-            Order::Ticket { .. } => return Some(None),
+            Order::Ticket {
+                request,
+                device,
+                hash,
+            } => {
+                // Like the engine: only for a page in a browser that its site has.
+                let (has_answer, failed) = {
+                    let mut state = lock(&self.state);
+                    let extensions = state.site.iter().flat_map(|site| &site.extensions);
+                    let mut devices = extensions.flat_map(|extension| &extension.devices);
+                    let is_page =
+                        devices.any(|it| it.kind == DeviceKind::Browser && it.id == device);
+                    if is_page {
+                        state.tickets.push((device, hash));
+                    }
+                    let failed = (!is_page).then(|| "no such page".into());
+                    (state.fault != Fault::NoAnswer, failed)
+                };
+                if has_answer {
+                    say(stream, &Event::Done { request, failed }).await?;
+                }
+                return Some(None);
+            }
+            Order::MarkHeard { request, .. }
+            | Order::DeleteMessage { request, .. }
+            | Order::EraseMessages { request, .. } => {
+                let has_answer = lock(&self.state).fault != Fault::NoAnswer;
+                let failed = self.change(order).err().map(Into::into);
+                if has_answer {
+                    say(stream, &Event::Done { request, failed }).await?;
+                }
+                return Some(None);
+            }
         };
         let revision = site.revision;
         let (fault, problems) = {
@@ -714,6 +819,7 @@ impl State {
             revision: site.map_or(0, |site| site.revision),
             saved: self.is_saved,
             takes_apps: false,
+            takes_messages: self.takes_messages,
             legs: self.legs,
             emergency_legs: self.emergency_legs,
             memory_kb: 40_000,

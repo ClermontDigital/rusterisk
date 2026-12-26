@@ -193,7 +193,7 @@ fn goes_on_after_a_panic(lanes: [Lane; 2]) {
     let id = their(1);
     let Bench { sound, out, .. } = &mut bench;
     sound.round(caller, id, Some(trunk), out, |leg, _| {
-        leg.take_offer(id, &offer).unwrap();
+        leg.take_offer(id, &offer, None).unwrap();
         leg.make_answer(id, None).unwrap();
         panic!("on purpose");
     });

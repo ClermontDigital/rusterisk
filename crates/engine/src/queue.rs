@@ -19,7 +19,7 @@ use std::{
 use calls::Input;
 use sip::NewCalls;
 use types::{
-    Lane, LegId, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+    Lane, LegId, MessageEvent, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
     limits::{EMERGENCY_LEGS, EMERGENCY_QUEUE_MESSAGES, LEGS, QUEUE_MESSAGES},
 };
 
@@ -268,7 +268,9 @@ impl Message for Input {
         match self {
             Self::Signal(event) => event.leg(),
             Self::Sound(event) => event.leg(),
-            Self::Due
+            Self::Message(MessageEvent::Go { leg } | MessageEvent::No { leg }) => Some(*leg),
+            Self::Message(MessageEvent::Left { .. })
+            | Self::Due
             | Self::Site(_)
             | Self::Closed(_)
             | Self::ServerHere(_)
@@ -283,6 +285,7 @@ impl Message for Input {
         match self {
             Self::Signal(event) => event.is_ending(),
             Self::Sound(event) => event.is_ending(),
+            Self::Message(event) => matches!(event, MessageEvent::No { .. }),
             Self::Stop => true,
             _ => false,
         }
@@ -300,7 +303,9 @@ impl Message for Input {
             Self::Stop => Lane::Emergency,
             // The next call for help counts after these.
             Self::Attempts(_) => Lane::Emergency,
-            Self::Due
+            // Nobody leaves a message in a call for help.
+            Self::Message(_)
+            | Self::Due
             | Self::Site(_)
             | Self::Closed(_)
             | Self::ServerHere(_)

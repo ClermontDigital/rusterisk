@@ -1,0 +1,39 @@
+# Needs a nightly compiler and cargo-fuzz:
+# cargo +nightly fuzz run --fuzz-dir crates/webs/fuzz frames
+# cargo +nightly fuzz run --fuzz-dir crates/webs/fuzz opening
+[package]
+name = "webs-fuzz"
+description = "Looks for bytes that crates/webs cannot take"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a part of the workspace above it.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+preface = { path = "../../preface" }
+webs = { path = ".." }
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opening"
+path = "fuzz_targets/opening.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+overflow-checks = true

@@ -30,6 +30,8 @@ struct Bench {
     memory: Memory,
     files: MadeUp,
     path: PathBuf,
+    clock: Clock,
+    tickets: Tickets,
     _folder: TempDir,
 }
 
@@ -101,6 +103,7 @@ fn bench_of(
     let memory = Memory::default();
     let (disk, disk_thread) = disk(kept, clock);
     let journal = test_support::journal(&disk);
+    let tickets = Tickets::default();
     let link = LinkThread {
         link,
         clock,
@@ -108,6 +111,8 @@ fn bench_of(
         memory: memory.clone(),
         disk,
         journal: journal.clone(),
+        voicemail: voicemail::begin().0,
+        tickets: tickets.clone(),
     };
     let (end, ended) = oneshot::channel();
     let link_thread = thread::spawn(move || {
@@ -122,6 +127,8 @@ fn bench_of(
         memory,
         files,
         path,
+        clock,
+        tickets,
         _folder: folder,
     }
 }
@@ -166,8 +173,9 @@ impl Bench {
 
     /// The exchange and the network both use what the server has sent.
     fn use_site(&self, expected: ComesFrom) -> Arc<Site> {
-        let Task::Site(site, from, use_it) = self.task() else {
-            panic!("not a site");
+        let task = self.task();
+        let Task::Site(site, from, use_it) = task else {
+            panic!("not a site: {task:?}");
         };
         assert_eq!(from, expected);
         for _ in 0..USERS_OF_A_SITE {
@@ -643,7 +651,8 @@ fn the_status_says_how_things_are() {
                 version: env!("CARGO_PKG_VERSION").into(),
                 revision,
                 saved: false,
-                takes_apps: false,
+                takes_apps: true,
+                takes_messages: false,
                 legs: 4,
                 emergency_legs: 2,
                 memory_kb: status.memory_kb,
@@ -1222,6 +1231,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         revision: u64::MAX,
         saved: false,
         takes_apps: false,
+        takes_messages: false,
         legs: u16::MAX,
         emergency_legs: u16::MAX,
         memory_kb: u32::MAX,
@@ -1412,8 +1422,44 @@ fn a_ticket_for_a_browser_is_refused() {
         device: DeviceId::parse("d3f9c2a81b7e4d605").unwrap(),
         hash: types::KeyHash::of("example-ticket"),
     });
-    let failed = Some("This engine cannot take calls from browsers yet.".into());
+    // This one is a desk phone.
+    let failed = Some("The engine has no site with this browser in it.".into());
     assert_eq!(server.hear(), Some(Event::Done { request, failed }));
+
+    // With a page of the site there is nothing to say no to.
+    let mut site = site();
+    let page = DeviceId::parse("d00000000000000c3").unwrap();
+    let mut device = site.extensions[0].devices[0].clone();
+    (device.id, device.kind) = (page.clone(), DeviceKind::Browser);
+    // It has no password, and stands in no office.
+    (device.digest, device.office) = (None, None);
+    site.extensions[0].devices.push(device);
+    let ticket = types::KeyHash::of("example-ticket");
+    server.say(&Order::Ticket {
+        request,
+        device: page.clone(),
+        hash: ticket,
+    });
+    assert!(matches!(
+        server.hear(),
+        Some(Event::Done {
+            failed: Some(_),
+            ..
+        })
+    ));
+    site.revision += 1;
+    server.say(&apply(site));
+    bench.use_site(ComesFrom::Server);
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+    server.say(&Order::Ticket {
+        request,
+        device: page.clone(),
+        hash: ticket,
+    });
+    let failed = None;
+    assert_eq!(server.hear(), Some(Event::Done { request, failed }));
+    let now = bench.clock.now().since_start;
+    assert_eq!(bench.tickets.take(now, ticket), Some(page));
     assert!(bench.tasks.next().is_none());
 }
 
@@ -1806,7 +1852,9 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
         to_exchange,
         memory: Memory::default(),
         disk,
+        voicemail: voicemail::begin().0,
         changing: tokio::sync::Mutex::default(),
+        tickets: Tickets::default(),
     };
     (Arc::new(desk), tasks, thread)
 }
