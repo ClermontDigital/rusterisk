@@ -24,5 +24,5 @@ pub mod talk;
 pub use line::{Asks, Line, Moods, Names, Nonces, Provider};
 pub use mailbox::{Keeps, Left};
 pub use network::Weather;
-pub use office::{LineId, Office, Open, PageIs, PhoneId, Setup, Way, Who};
+pub use office::{LineId, Office, Open, PageIs, PhoneId, Setup, Way, Who, last_story};
 pub use phone::{End, GivenAway, Habits, Phone, State, TakesCalls};
