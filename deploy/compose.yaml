@@ -70,6 +70,10 @@ services:
       - type: volume
         source: phones
         target: /run/phones
+      # Where the front for pages brings apps and pages that want to be phones.
+      - type: volume
+        source: apps
+        target: /run/apps
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -159,6 +163,13 @@ services:
       - type: volume
         source: web
         target: /run/web
+        read_only: true
+        volume:
+          nocopy: true
+      # The engine, for apps and pages that want to be phones. They need no server.
+      - type: volume
+        source: apps
+        target: /run/apps
         read_only: true
         volume:
           nocopy: true
@@ -369,6 +380,12 @@ volumes:
       type: tmpfs
       device: tmpfs
       o: size=64k,mode=755,nosuid,nodev,noexec,uid=10003,gid=10003
+  apps:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,nosuid,nodev,noexec,uid=10002,gid=10002
 
 # The files of the keys. All four are there from the first day, belong to user 10001 with mode 0400,
 # and are empty until they are used. Docker makes none of them.

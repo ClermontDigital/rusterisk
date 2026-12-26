@@ -105,7 +105,7 @@ The images of `engine`, `phones`, `web` and `server` have a health check. An upd
 
 `certificates` has three of these folders and can write in all of them: `tls/web` at `/tls/web`, `certificates` at `/certificates`, and `certificates-state` at `/certificates-state`.
 
-The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory (`tmpfs`), that belong to the program that opens them. If they were on the disk, a disk that hangs would hold up the engine as well. Each accepts only the users that it is for, which the kernel vouches for: `engine.sock` the server, and `web.sock` the front for pages and the server itself, for its own commands. Beside `engine.sock` is `engine.sock.lock`. The engine has it locked for as long as it runs, so no second one opens the same socket. Only the engine's user can open that file, so nobody else can hold it. **Planned:** the same holds for `phones.sock`, with the front for desk phones, and the file `problem` of each front is in such a volume too.
+The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory (`tmpfs`), that belong to the program that opens them. If they were on the disk, a disk that hangs would hold up the engine as well. Each accepts only the users that it is for, which the kernel vouches for: `engine.sock` the server, and `web.sock` the front for pages and the server itself, for its own commands. Beside `engine.sock` is `engine.sock.lock`. The engine has it locked for as long as it runs, so no second one opens the same socket. Only the engine's user can open that file, so nobody else can hold it. **Planned:** the same holds for `phones.sock`, with the front for desk phones, and for `ws.sock`, with the front for pages. The file `problem` of each front is in such a volume too.
 
 ## Inside the engine
 
@@ -114,7 +114,7 @@ The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory 
 | Thread | Owns |
 |---|---|
 | Network | The sockets for SIP, and `Sip` |
-| Apps | The connections of apps and pages, which the front for pages brings to `ws.sock`. Each has shown its key or its ticket before anything of it reaches the network thread, and one that is slow or silent holds up nobody else. **Planned:** no compose file gives both the volume for `ws.sock` yet |
+| Apps | The connections of apps and pages, which the front for pages brings to `ws.sock`. Each has shown its key or its ticket before anything of it reaches the network thread, and one that is slow or silent holds up nobody else. **Planned:** only the compose file of an installation has the volume for `ws.sock` |
 | Exchange | `Exchange`: every call and all the rules |
 | Sound | The sockets for sound, and `Sound` |
 | Link | The connection of the server. Reads and checks a whole site without holding up a call |
