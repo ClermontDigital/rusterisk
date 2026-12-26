@@ -547,8 +547,10 @@ mod tests {
                 came.starts_with("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\n"),
                 "{came}"
             );
+            // The last try is a pause before the time is up.
             let waited = began.elapsed();
-            assert!(waited >= limits::AWAY && waited < limits::AWAY + LONG);
+            let least = limits::AWAY - limits::AWAY_PAUSE;
+            assert!(waited >= least && waited < limits::AWAY + LONG, "{waited:?}");
 
             let began = Instant::now();
             let (mut client, app) = greeted(&front, None, |tls| {
