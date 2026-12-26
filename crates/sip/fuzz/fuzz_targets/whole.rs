@@ -269,6 +269,8 @@ struct World {
     headers: BTreeMap<String, String>,
     /// Where phones have shown that they are, by signing something.
     known: BTreeSet<IpAddr>,
+    /// The machines of a provider from which a call has come in on a line.
+    callers: Vec<Path>,
     /// Where the request comes from that is looked at now.
     from: Option<IpAddr>,
     /// Where the last packet went, and whether it was a reply.
@@ -290,6 +292,7 @@ impl World {
             legs: Vec::new(),
             headers: BTreeMap::new(),
             known: BTreeSet::new(),
+            callers: Vec::new(),
             from: None,
             path: at(BEN.at),
             is_reply: false,
@@ -322,10 +325,11 @@ impl World {
         for (path, packet) in &out.packets {
             let names_the_call = String::from_utf8_lossy(packet).contains("\r\nX-Rusterisk-Call: ");
             if is_provider(*path) {
-                // Each of its machines gets replies. What we begin goes to its server.
+                // Each of its machines gets replies. What we begin goes to its server, and in a
+                // call that one of its machines has begun, to that machine.
                 let is_reply = packet.starts_with(b"SIP/2.0 ");
                 let servers = [on_the_line(SERVER), on_the_other_line(SERVER)];
-                let is_right = is_reply || servers.contains(path);
+                let is_right = is_reply || servers.contains(path) || self.callers.contains(path);
                 assert!(is_right, "a request for {path:?}");
                 assert!(!names_the_call, "a provider hears how we name a call");
                 self.remember(*path, packet);
@@ -437,6 +441,10 @@ impl World {
                 "a provider did what only a phone can do"
             );
             assert!(out.packets.iter().all(|(to, _)| is_provider(*to)));
+            let has_called = |event: &SignalEvent| matches!(event, SignalEvent::Called { .. });
+            if out.events.iter().any(has_called) && !self.callers.contains(&path) {
+                self.callers.push(path);
+            }
         } else if !is_in_office(path) {
             assert!(out == Out::default(), "someone outside got in");
         }
