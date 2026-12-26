@@ -72,6 +72,21 @@ jobs:
               exit 1
             fi
           done
+      # A build in Docker gets only the files that its Dockerfile names, and it needs the
+      # Cargo.toml of every crate, also of those that the program does not use.
+      - name: Every Dockerfile names every crate
+        run: |
+          bad=0
+          for file in crates/certificates/Dockerfile crates/engine/Dockerfile \
+            crates/front/Dockerfile server/Dockerfile; do
+            for crate in crates/*/Cargo.toml; do
+              if ! grep -qxF "COPY $crate ${crate%Cargo.toml}" "$file"; then
+                echo "::error::$file does not name $crate"
+                bad=1
+              fi
+            done
+          done
+          exit $bad
       # Nothing in the engine builds C, and no feature that is only for tests is on. So every crate
       # that goes into it is listed, for every system, and ours with their features. A new name is
       # a decision: say in the commit what it is for, and look at how it is built.
