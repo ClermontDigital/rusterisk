@@ -1,6 +1,6 @@
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{PermissionsExt, symlink},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -22,7 +22,60 @@ impl CarryOut for Older {
     }
 }
 
+/// An engine that says what it is told to say, does nothing, and keeps what it was asked.
+struct Idle {
+    answer: Result<(), NotDone>,
+    asked: Mutex<Vec<Task>>,
+}
+
+impl Idle {
+    fn says(answer: Result<(), NotDone>) -> Arc<Self> {
+        let asked = Mutex::default();
+        Arc::new(Self { answer, asked })
+    }
+
+    fn asked(&self) -> usize {
+        lock(&self.asked).len()
+    }
+}
+
+impl CarryOut for Idle {
+    fn carry_out(&self, task: Task) -> BoxFuture<'_, Result<(), NotDone>> {
+        lock(&self.asked).push(task);
+        Box::pin(async { self.answer.clone() })
+    }
+}
+
 impl Office {
+    /// A keeper that nobody has started.
+    fn keeper(&self, engine: Arc<dyn CarryOut>, timing: VoicemailTiming) -> Keeper {
+        Keeper {
+            voicemail: self.voicemail.clone(),
+            db: self.db.clone(),
+            engine,
+            mail: self.mail.clone(),
+            timing,
+        }
+    }
+
+    /// With so many messages that are known, and that somebody wants deleted. Nobody has been
+    /// told to look.
+    async fn with_wishes(&self, count: u32) -> ExtensionId {
+        let (extension, _) = self.add("101").await;
+        for n in 1..=count {
+            self.leave(extension, &Sample::new(ago(600) + u64::from(n), n));
+        }
+        let keeper = self.keeper(Arc::new(Older), office::FAST);
+        let looked = keeper.look(&mut Memory::default()).await;
+        assert_eq!(looked.unwrap(), Again::Sometime);
+        for n in 1..=count {
+            let (by, id) = (Caller::admin(), message_id(n));
+            let wanted = self.db.want(&by, Owner::Everyone, &id, Wanted::Delete);
+            wanted.await.unwrap();
+        }
+        extension
+    }
+
     async fn until_there_are(&self, extension: &str, count: usize) {
         until(|| async {
             let found = self.messages(extension).await.len();
@@ -195,6 +248,86 @@ async fn nothing_is_done_and_nothing_is_forgotten_without_an_order() {
     assert_eq!(office.names(extension), files(1));
 }
 
+/// The engine may well reach the files when this service cannot read them.
+#[tokio::test]
+async fn what_is_wanted_is_asked_for_while_the_files_cannot_be_read() {
+    let office = Office::new().await;
+    office.with_wishes(2).await;
+    let volume = office.dir.path().join("voicemail");
+    fs::rename(&volume, office.dir.path().join("away")).unwrap();
+    let engine = Idle::says(Ok(()));
+    let keeper = office.keeper(engine.clone(), office::FAST);
+    let looked = keeper.look(&mut Memory::default()).await;
+    assert_eq!(looked.unwrap(), Again::Soon);
+    assert_eq!(office.voicemail.health().state, VoicemailState::Unreadable);
+    assert_eq!(engine.asked(), 2);
+}
+
+/// What it cannot do for one message it cannot do for the next.
+#[tokio::test]
+async fn an_engine_that_is_away_is_asked_once() {
+    let office = Office::new().await;
+    office.with_wishes(2).await;
+    let engine = Idle::says(Err(NotDone::Unreachable));
+    let keeper = office.keeper(engine.clone(), office::FAST);
+    let looked = keeper.look(&mut Memory::default()).await;
+    assert_eq!(looked.unwrap(), Again::Later);
+    assert_eq!(engine.asked(), 1);
+}
+
+/// However much is wanted, the files are looked at again in between.
+#[tokio::test]
+async fn only_so_much_is_done_before_the_next_look() {
+    let office = Office::new().await;
+    office.with_wishes(TASKS_AT_ONCE as u32 + 1).await;
+    let engine = Idle::says(Ok(()));
+    let keeper = office.keeper(engine.clone(), office::FAST);
+    let looked = keeper.look(&mut Memory::default()).await;
+    assert_eq!(looked.unwrap(), Again::Soon);
+    assert_eq!(engine.asked(), TASKS_AT_ONCE);
+}
+
+/// An engine that says yes and does nothing must not keep this service busy.
+#[tokio::test]
+async fn what_does_not_get_done_is_left_for_later() {
+    let office = Office::new().await;
+    office.with_wishes(1).await;
+    let engine = Idle::says(Ok(()));
+    let timing = VoicemailTiming {
+        try_again: Duration::from_secs(60),
+        ..office::FAST
+    };
+    let running = tokio::spawn(office.keeper(engine.clone(), timing).run());
+    until(|| async { (engine.asked() >= LOOKS_AT_ONCE).then_some(()) }).await;
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(engine.asked(), LOOKS_AT_ONCE);
+    running.abort();
+}
+
+/// Until it has looked, it does not say that all is well.
+#[tokio::test]
+async fn nothing_is_known_before_the_first_look() {
+    let office = Office::new().await;
+    let state = VoicemailState::Unreadable;
+    assert_eq!(office.voicemail.health(), Health { state, bytes: 0 });
+}
+
+/// What is said about all messages is not better than what is known about each mailbox.
+#[tokio::test]
+async fn one_mailbox_that_cannot_be_read_shows_in_the_state() {
+    let office = Office::new().await;
+    let (extension, _) = office.add("101").await;
+    office.leave(extension, &Sample::new(ago(60), 1));
+    office.keep();
+    office.until_state(VoicemailState::Ready).await;
+    // A link is not followed, wherever it leads.
+    let (other, _) = office.add("102").await;
+    symlink(office.dir.path(), office.folder(other)).unwrap();
+    office.voicemail.look_soon();
+    office.until_state(VoicemailState::Unreadable).await;
+    assert_eq!(office.messages("101").await.len(), 1);
+}
+
 #[tokio::test]
 async fn nobody_can_read_the_folder() {
     let office = Office::new().await;
@@ -216,6 +349,8 @@ async fn nobody_can_read_the_folder() {
     office.until_state(VoicemailState::Ready).await;
 
     // The volume is not mounted, or an empty one is there instead.
+    let bytes = office.voicemail.health().bytes;
+    assert!(bytes > 0);
     let away = office.dir.path().join("away");
     fs::rename(&volume, &away).unwrap();
     for is_empty in [false, true] {
@@ -225,6 +360,8 @@ async fn nobody_can_read_the_folder() {
         office.voicemail.look_soon();
         office.until_state(VoicemailState::Unreadable).await;
         assert_eq!(office.messages("101").await.len(), 1);
+        // What they took is not known to be less.
+        assert_eq!(office.voicemail.health().bytes, bytes);
     }
     fs::remove_dir(&volume).unwrap();
     fs::rename(&away, &volume).unwrap();

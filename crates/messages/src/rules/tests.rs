@@ -141,6 +141,8 @@ fn what_was_left_before_a_restart_counts() {
     }
     // Too long ago.
     found(90, 2 * MESSAGES_PER_CALLER_WITHIN);
+    // They take the room that they had.
+    assert_eq!(bench.boxes.bytes(), MESSAGES_PER_CALLER as u64 * 1000);
     bench.messages = 100;
     bench.leave(asks(77, "0491570156")).unwrap();
     assert_eq!(bench.leave(asks(77, "0491570156")), Err(No::TooOften));
@@ -187,6 +189,24 @@ fn a_caller_fills_half_of_a_mailbox() {
     assert_eq!(bench.leave(asks(1, "0491570156")), Err(No::TooOften));
     bench.leave(asks(2, "0491570156")).unwrap();
     bench.leave(asks(1, "0491570157")).unwrap();
+    // One that was heard is not in the way of the next.
+    bench.boxes.heard(extension(1), message(1));
+    bench.leave(asks(1, "0491570156")).unwrap();
+    assert_eq!(bench.leave(asks(1, "0491570156")), Err(No::TooOften));
+}
+
+/// Or a caller would have one more than half with every call that is open.
+#[test]
+fn what_a_caller_is_leaving_is_in_their_half() {
+    let mut bench = Bench::default();
+    for n in 1..NEW_MESSAGES / MAILBOX_SHARE_OF_CALLER {
+        bench.now = n as u32 * MESSAGES_PER_CALLER_WITHIN;
+        bench.leave(asks(1, "0491570156")).unwrap();
+    }
+    bench.now *= 2;
+    bench.begin(asks(1, "0491570156")).unwrap();
+    assert_eq!(bench.begin(asks(1, "0491570156")), Err(No::TooOften));
+    bench.begin(asks(1, "0491570157")).unwrap();
 }
 
 #[test]

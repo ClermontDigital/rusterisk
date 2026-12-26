@@ -1,4 +1,7 @@
-use types::{Maker, Repeatable, limits::NEW_MESSAGES};
+use types::{
+    Maker, Repeatable,
+    limits::{NEW_MESSAGES, SMALL_MAILBOX_BYTES},
+};
 
 use super::*;
 use crate::files::made_up::MadeUp;
@@ -253,6 +256,58 @@ fn the_rules_count_what_was_there_before() {
     assert!(mailboxes.change(change).0.is_ok());
     assert!(!is_full(&mut mailboxes));
     assert!(!is_full(&mut open(&files, 3)));
+    // One that is deleted makes room as well.
+    leave(&mut mailboxes, new, 2).unwrap();
+    assert!(is_full(&mut mailboxes));
+    let change = Change::Delete(extension(1), ids[1]);
+    assert!(mailboxes.change(change).0.is_ok());
+    assert!(!is_full(&mut mailboxes));
+}
+
+/// A caller can send anything as their number.
+#[test]
+fn only_a_number_gets_into_the_sheet() {
+    let files = MadeUp::default();
+    let mut mailboxes = open(&files, 1);
+    let speaker = Speaker {
+        number: Some("\"Eve\" <sip:eve@other.example>".into()),
+        ..speaker(1)
+    };
+    mailboxes.begin(at(1), speaker).unwrap();
+    speak(&mut mailboxes, 1, 2);
+    let message = mailboxes.end(at(1), leg(LANE, 1)).unwrap().message;
+    let text = files.read(&path(extension(1), message, JSON), LARGEST_SHEET);
+    assert_eq!(Sheet::read(&text.unwrap().unwrap()).unwrap().number, None);
+}
+
+/// When all messages together have what they may have, only a small mailbox takes more. What
+/// counts is what was found on the disk, the sheets with it.
+#[test]
+fn a_mailbox_that_is_not_small_takes_no_more_when_all_is_used_up() {
+    let files = MadeUp::default();
+    let message = leave(&mut open(&files, 1), 1, 2).unwrap().message;
+    let most = 1;
+    let open = |seed| {
+        let random = Box::new(Repeatable::new(seed));
+        Mailboxes::open(files.clone(), most, random, at(0)).unwrap()
+    };
+    let other = Speaker {
+        extension: extension(2),
+        ..speaker(3)
+    };
+    let mut mailboxes = open(2);
+    mailboxes.begin(at(2), speaker(2)).unwrap();
+    mailboxes.begin(at(3), other.clone()).unwrap();
+
+    // Its recording alone is as large as it can be with room for one more.
+    let wav = path(extension(1), message, WAV);
+    let has = files.read(&wav, usize::MAX).unwrap().unwrap().len() as u64;
+    let more = SMALL_MAILBOX_BYTES - Recording::most_bytes() - has;
+    files.append(&wav, &vec![0; more as usize]).unwrap();
+    let mut mailboxes = open(3);
+    let refused = mailboxes.begin(at(2), speaker(2));
+    assert!(matches!(refused, Err(Why::Rule(No::DiskFull))));
+    mailboxes.begin(at(3), other).unwrap();
 }
 
 #[test]
@@ -357,6 +412,7 @@ fn whoever_speaks_to_an_extension_that_goes_speaks_to_nobody() {
     let (done, speakers) = mailboxes.change(Change::Erase(extension(1)));
     assert!(done.is_ok());
     assert_eq!(speakers, [leg(LANE, 2)]);
+    assert_eq!(mailboxes.speakers(), [leg(LANE, 3)]);
     speak(&mut mailboxes, 2, 2);
     assert_eq!(mailboxes.end(at(4), leg(LANE, 2)), None);
     assert!(mailboxes.end(at(4), leg(LANE, 3)).is_some());
@@ -427,10 +483,13 @@ fn a_disk_that_takes_nothing_takes_no_message() {
     files.limit(usize::MAX);
     // It can only be read.
     files.fail(0..usize::MAX);
-    let refused = mailboxes.begin(at(1), speaker(1));
-    assert!(matches!(refused, Err(Why::Disk(_))));
+    for n in 1..=2 {
+        let refused = mailboxes.begin(at(1), speaker(n));
+        assert!(matches!(refused, Err(Why::Disk(_))));
+    }
     files.fail(0..0);
-    leave(&mut mailboxes, 1, 2).unwrap();
+    // Neither of the two has kept a place.
+    leave(&mut mailboxes, 3, 2).unwrap();
     // It does not even say what is on it.
     files.hide_names();
     let random = Box::new(Repeatable::new(1));
