@@ -1,7 +1,7 @@
 //! Apps that a push has to wake before they can ring.
 
 use super::{
-    passed_on::{ON_LINE_1, change, person, site_for},
+    passed_on::{ON_LINE_1, change, person, site_for, to_mobile},
     *,
 };
 
@@ -96,7 +96,11 @@ fn an_app_is_woken_and_rings_once_it_has_signed_in() {
     assert_eq!(orders(out), [app(B), make_offer(B)]);
     assert_eq!(called(&mut bench, B), (to("102", 1), Some(call)));
     bench.signal(rings(B));
+    // It rings once: not again when its time to wake up is over, and not when it says once more
+    // that it is there while its answer is on the way to the caller.
+    assert_eq!(bench.wait(7), []);
     bench.answer(B);
+    assert_eq!(bench.signal(signs_in("102", 1)), []);
     let out = bench.ours(A, T0);
     assert!(out.contains(&over(call, true)), "{out:?}");
 
@@ -212,6 +216,42 @@ fn an_app_that_could_not_be_reached_rings_again_and_one_that_declines_does_not()
     assert_eq!(called(&mut bench, C).1, Some(call));
 }
 
+/// When the turn of somebody is over, the server hears that at once, also if nothing in the office
+/// rings after that. And their app does not ring any more.
+#[test]
+fn an_app_is_not_woken_once_the_call_has_gone_on() {
+    let mut site = with_apps(site_for(person("101"), 1));
+    change(&mut site, "102").then = Some(to_mobile(None));
+    let mut bench = Bench::offline(site, &["101"]);
+    assert_eq!(bench.handle(Input::ServerHere(true)), []);
+    let call = woken(&bench.call("102"), "102");
+    bench.signal(signs_in("102", 1));
+    called(&mut bench, B);
+    let out = bench.refuse(B, Refusal::Unavailable);
+    assert!(!out.iter().any(is_for_the_server), "{out:?}");
+    // It could not be reached, so it is waited for until the time of 102 is over.
+    assert_eq!(bench.wait(14), []);
+    let out = bench.wait(1);
+    assert!(out.contains(&over(call, false)), "{out:?}");
+    assert_eq!(bench.goes_to(), [ON_LINE_1]);
+    assert_eq!(bench.signal(signs_in("102", 1)), []);
+}
+
+/// An app that wakes up while there is no room rings when it signs in the next time.
+#[test]
+fn without_room_an_app_rings_when_it_signs_in_again() {
+    let mut bench = bench();
+    let call = woken(&bench.call("102"), "102");
+    let most = bench.exchange.most_legs;
+    bench.exchange.most_legs = 1;
+    assert_eq!(bench.signal(signs_in("102", 1)), []);
+    assert_eq!(bench.wait(10), []);
+    bench.exchange.most_legs = most;
+    let out = bench.signal(signs_in("102", 1));
+    assert_eq!(orders(out), [app(B), make_offer(B)]);
+    assert_eq!(called(&mut bench, B).1, Some(call));
+}
+
 /// The server is gone while a call waits. No push goes out any more, so the app rings where it has
 /// signed in last.
 #[test]
@@ -323,6 +363,8 @@ fn when_help_may_be_calling_back_an_app_is_woken_and_rings_at_once() {
     bench.has_dialled(Caller::Device(device("102", 1)));
     woken(&bench.comes(A), "102");
     assert_eq!(bench.goes_to(), ["102", "101"]);
+    // It rings once, also when its time to wake up is over.
+    assert_eq!(bench.wait(10), []);
     bench.gone(A, Gone::Cancelled);
 
     // One that has not signed in is woken, and rings when it has.

@@ -31,10 +31,12 @@ pub(super) struct Waking {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum App {
-    /// It has to ring: where it signs in next, or where it is once it has had its time to wake
-    /// up.
+    /// It has not rung yet. It rings where it signs in next, or where it is once it has had its
+    /// time to wake up.
     Waits,
-    Rings,
+    /// It rings, or it has rung and could not be reached. It rings again only where it signs in
+    /// next.
+    Tried,
     /// It was busy, or somebody has declined there. That is final.
     Refused,
 }
@@ -80,15 +82,14 @@ impl Call {
     }
 
     /// Whether it can matter to this call that the phone has signed in.
-    pub fn waits_for(&self, device: &DeviceId) -> bool {
-        let mut apps = self.waking.iter().filter_map(|it| it.apps.get(device));
-        apps.any(|app| *app != App::Refused)
+    pub fn wakes_app(&self, device: &DeviceId) -> bool {
+        self.waking.iter().any(|it| it.apps.contains_key(device))
     }
 
-    /// An app has not rung yet, or has to ring again, and can still wake up.
+    /// An app rings, or can still wake up and ring.
     pub(super) fn waits_for_an_app(&self) -> bool {
         let mut apps = self.waking.iter().flat_map(|it| it.apps.values());
-        apps.any(|app| *app == App::Waits)
+        apps.any(|app| *app != App::Refused)
     }
 
     /// From now on the server wakes these. `ring_for` says how long it rings then.
@@ -104,21 +105,32 @@ impl Call {
         self.rings_asleep_at = None;
     }
 
-    fn app(&mut self, device: &DeviceId) -> Option<(&mut App, CallId, ExtensionId)> {
+    fn app(&mut self, device: &DeviceId) -> Option<&mut App> {
         let mut waking = self.waking.iter_mut();
-        waking.find_map(|it| Some((it.apps.get_mut(device)?, it.call, it.extension)))
+        waking.find_map(|it| it.apps.get_mut(device))
+    }
+
+    fn tries(&mut self, device: &DeviceId) {
+        if let Some(app) = self.app(device) {
+            *app = App::Tried;
+        }
+    }
+
+    /// Whether this app still may ring, and for whom and under which name of the call.
+    fn may_ring(&self, device: &DeviceId) -> Option<(CallId, ExtensionId)> {
+        let mut waking = self.waking.iter();
+        let (app, call, extension) =
+            waking.find_map(|it| Some((it.apps.get(device)?, it.call, it.extension)))?;
+        (*app != App::Refused).then_some((call, extension))
     }
 
     /// A phone has signed in. If it is an app that this call wakes, it is awake now, and rings
     /// where it is. An app has one connection at a time. So where it rang before, nobody is any
     /// more, and the app takes the new call for the old one, by its name.
     pub fn has_signed_in(&mut self, device: &DeviceId, office: &mut Office) -> Outcome {
-        let Some((app, call, extension)) = self.app(device) else {
+        let Some((call, extension)) = self.may_ring(device) else {
             return Ok(());
         };
-        if *app == App::Refused {
-            return Ok(());
-        }
         let place = office.places.get(device).copied();
         let phone = owner(office.site, device).filter(|(whose, _)| whose.id == extension);
         let (Some(place), Some(phone)) = (place, phone) else {
@@ -136,13 +148,11 @@ impl Call {
             let old = self.ringing.remove(old);
             office.end(old.party.leg, Cause::Offline);
         }
-        if office.room == 0 {
-            return Ok(());
+        // Without room it has not rung, and still can.
+        if office.room > 0 {
+            self.tries(device);
+            self.ring_phone(phone, place, call, office);
         }
-        if let Some((app, ..)) = self.app(device) {
-            *app = App::Rings;
-        }
-        self.ring_phone(phone, place, call, office);
         Ok(())
     }
 
@@ -165,12 +175,11 @@ impl Call {
             let (Some(place), Some(phone)) = (place, phone) else {
                 continue;
             };
+            // When emergency services may be calling back, it rings there already.
             if office.room == 0 || self.ringing.iter().any(|it| it.is_at(&device)) {
                 continue;
             }
-            if let Some((app, ..)) = self.app(&device) {
-                *app = App::Rings;
-            }
+            self.tries(&device);
             self.ring_phone(phone, place, call, office);
         }
     }
@@ -187,11 +196,11 @@ impl Call {
         let Some(device) = phone.party.end.device() else {
             return;
         };
-        let Some((app, ..)) = self.app(device) else {
+        let Some(app) = self.app(device) else {
             return;
         };
         *app = match why {
-            Cause::Offline | Cause::Broken => App::Waits,
+            Cause::Offline | Cause::Broken => App::Tried,
             _ => App::Refused,
         };
     }

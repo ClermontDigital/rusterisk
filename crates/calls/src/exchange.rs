@@ -1929,7 +1929,7 @@ impl Exchange {
         let waking: Vec<_> = self.waking.keys().copied().collect();
         for n in waking {
             let call = self.calls.get(&n);
-            if call.is_some_and(|call| call.waits_for(device))
+            if call.is_some_and(|call| call.wakes_app(device))
                 && let Some(call) = self.take_out::<Call>(n)
             {
                 self.step(now, call, out, |call, office| {
