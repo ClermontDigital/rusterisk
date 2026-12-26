@@ -550,7 +550,10 @@ mod tests {
             // The last try is a pause before the time is up.
             let waited = began.elapsed();
             let least = limits::AWAY - limits::AWAY_PAUSE;
-            assert!(waited >= least && waited < limits::AWAY + LONG, "{waited:?}");
+            assert!(
+                waited >= least && waited < limits::AWAY + LONG,
+                "{waited:?}"
+            );
 
             let began = Instant::now();
             let (mut client, app) = greeted(&front, None, |tls| {
