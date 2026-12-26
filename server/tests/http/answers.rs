@@ -16,8 +16,11 @@ use serde_json::{Value, json};
 
 use crate::{
     fake_engine::{self, Fault},
+    hours::{HOURS, always, never},
+    lines::{LINES, first, with_lines},
     people::{self, Authenticator, Browser, Person, SITE, wait_for_the_next_code},
-    support::{Message, Response, TestServer, until},
+    support::{Message, PATIENCE, Response, TestServer, until},
+    used_lines::{calls_a_mobile, in_trouble, office, once, ready},
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/answers.json");
@@ -35,6 +38,10 @@ async fn the_web_pages_are_tested_with_what_this_server_answers() {
     }
 }
 
+const NAMED_BY_TIME: [&str; 8] = [
+    "id", "group", "group_id", "line", "lines", "line_id", "hours", "hours_id",
+];
+
 /// Everything that differs each time becomes the same.
 fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
     match value {
@@ -49,6 +56,12 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
             }
         }
         Value::Number(_) if name == "free_percent" => *value = 50.into(),
+        // There is one group and one line, and both are named by the time.
+        Value::Number(id) if NAMED_BY_TIME.contains(&name) => {
+            if id.as_u64().is_some_and(|id| id > 1_000_000_000) {
+                *value = 1.into();
+            }
+        }
         Value::String(text) => match name {
             "username" | "device" => {
                 if !phones.contains(text) {
@@ -58,6 +71,8 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
             }
             // What a phone does is written down under its own name.
             "name" => rename(text, phones),
+            // What the server says about the password of a line, and never the password itself.
+            "password" if ["set", "unreadable"].contains(&text.as_str()) => {}
             "password" | "setup_code" | "enrolment" | "totp_secret" | "totp_url"
             | "recovery_codes" => *text = "secret".into(),
             "delete_on" => *text = "2026-05-01".into(),
@@ -87,12 +102,26 @@ async fn answers() -> Value {
     let mut all = about_an_extension().await;
     all.extend(about_accounts().await);
     all.push(("GET audit", about_calls_for_help().await));
+    all.extend(about_offices().await);
+    all.extend(about_groups().await);
+    let (lines, no_password) = about_lines().await;
+    all.extend(lines);
+    all.extend(about_numbers().await);
+    all.extend(about_hours().await);
+    let (routes, no_phone) = about_routes().await;
+    all.extend(routes);
+    let (used, untried, tried) = about_a_used_line().await;
+    all.extend(used);
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
     statuses.push(("held", about_a_held_database().await));
     statuses.extend(about_failures_of_the_engine().await);
     statuses.push(("older_copy", about_an_older_copy().await));
     statuses.push(("second_places", about_second_places().await));
+    statuses.push(("line_password", no_password));
+    statuses.push(("callback_without_phone", no_phone));
+    statuses.push(("line_untried", untried));
+    statuses.push(("line_tried", tried));
     statuses.extend(about_the_server().await);
     all.push(("GET status", Value::from_iter(statuses)));
     Value::from_iter(all)
@@ -182,6 +211,554 @@ async fn about_accounts() -> Answers {
         ("POST accounts", invited),
         ("POST account/authenticator/start", enrolment),
         ("POST account/authenticator/finish", codes),
+    ]
+}
+
+/// An area code that is asked for, refused, confirmed and written down.
+async fn about_offices() -> Answers {
+    let test = TestServer::with(|config| config.url = SITE.parse().ok()).await;
+    let mut anna = Person::first(&test, "anna").await;
+    let path = "/api/v1/offices/1";
+    let mut refused = Vec::new();
+    for area_code in ["7", "07"] {
+        let body = json!({"area_code": area_code});
+        let answer = anna.call(&test, "PATCH", path, body).await;
+        assert!(matches!(answer.status, 400 | 403), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let body = json!({"area_code": "07", "confirm": anna.confirm()});
+    let changed = good(anna.call(&test, "PATCH", path, body).await);
+    let list = anna.call(&test, "GET", "/api/v1/offices", Value::Null);
+    let list = good(list.await);
+    let record = anna.call(&test, "GET", "/api/v1/audit", Value::Null);
+    let record = good(record.await)["entries"][0].clone();
+    let several = about_several_offices().await;
+    let one = vec![
+        ("GET offices", list),
+        ("PATCH offices/1", changed),
+        ("errors of offices/1", refused.into()),
+        ("audit entry of offices/1", record),
+    ];
+    one.into_iter().chain(several).collect()
+}
+
+/// A second office with a line and a phone of its own, and what is said before either changes.
+async fn about_several_offices() -> Answers {
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    let mut errors = Vec::new();
+    let mut refused = async |anna: &mut Person, method: &str, path: &str, body: Value| {
+        let path = format!("/api/v1/{path}");
+        let answer = anna.call(&test, method, &path, body).await;
+        assert!(matches!(answer.status, 400 | 403 | 409), "{answer:?}");
+        errors.push(answer.json());
+    };
+    let north = json!({"name": "North", "area_code": "03", "networks": ["192.168.7.0/24"]});
+    refused(&mut anna, "POST", "offices", north.clone()).await;
+    confirmed(&test, &mut anna, "POST", LINES, first()).await;
+    let home = json!({"networks": ["192.168.1.0/24"]});
+    confirmed(&test, &mut anna, "PATCH", "/api/v1/offices/1", home).await;
+    let mut wrong = north.clone();
+    wrong["networks"] = json!(["10.0.0.0/24", "192.168.1.7"]);
+    refused(&mut anna, "POST", "offices", wrong.clone()).await;
+    wrong["networks"] = json!(["203.0.113.7"]);
+    refused(&mut anna, "POST", "offices", wrong).await;
+    refused(&mut anna, "DELETE", "offices/1", json!({})).await;
+    // Offices and lines are named by the time. Below, the office is told apart by its ID, so no line
+    // can have the same.
+    let another_second = || tokio::time::sleep(Duration::from_secs(1));
+    another_second().await;
+    let added = confirmed(&test, &mut anna, "POST", "/api/v1/offices", north).await;
+    another_second().await;
+    let new_office = newest_entry(&test, &mut anna).await;
+    let id = added["id"].clone();
+    let mut sales = first();
+    sales.as_object_mut().unwrap().remove("limits");
+    sales["name"] = json!("Sales");
+    sales["office"] = id.clone();
+    sales["main_number"] = json!("03 5550 0002");
+    confirmed(&test, &mut anna, "POST", LINES, sales).await;
+    let phones = read(&test, &mut anna, "extensions").await;
+    let phone = phones[0]["devices"][0]["username"].clone();
+    let body = json!({"office": id, "phones": [phone]});
+    refused(&mut anna, "PUT", "desk-phones/office", body.clone()).await;
+    let placed = confirmed(&test, &mut anna, "PUT", "/api/v1/desk-phones/office", body).await;
+    let new_place = newest_entry(&test, &mut anna).await;
+    let path = format!("offices/{id}");
+    refused(&mut anna, "DELETE", &path, json!({})).await;
+    let mut all = vec![
+        ("POST offices", added),
+        ("PUT desk-phones/office", placed),
+        (
+            "GET offices, several",
+            read(&test, &mut anna, "offices").await,
+        ),
+        (
+            "GET extensions, one in another office",
+            read(&test, &mut anna, "extensions").await,
+        ),
+        ("errors about offices", errors.into()),
+        ("audit entries of offices", json!([new_office, new_place])),
+    ];
+    // This one is not the first. The record names the phone in the middle of a text.
+    let id = id.to_string();
+    let phone = format!("({})", phone.as_str().unwrap());
+    for (_, answer) in &mut all {
+        let text = answer.to_string().replace(&id, "2");
+        let text = text.replace(&phone, "(d1)");
+        *answer = serde_json::from_str(&text).unwrap();
+    }
+    all
+}
+
+/// One group, what it is told apart from, and why something about it is refused.
+async fn about_groups() -> Answers {
+    let test = TestServer::start().await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let group = |number: &str, members: &[&str]| {
+        json!({
+            "name": "Orders",
+            "number": number,
+            "members": members,
+            "seconds": 20,
+            "next": {"kind": "extension", "extension": "102"},
+        })
+    };
+    let ask = async |method: &str, path: &str, body: Value| {
+        let path = format!("/api/v1/{path}");
+        test.admin(method, &path, body).await
+    };
+    let added = good(ask("POST", "groups", group("600", &["101", "102"])).await);
+    let path = format!("groups/{}", added["id"]);
+    let next = json!({"kind": "group", "group": added["id"]});
+    let unanswered = "extensions/101/unanswered";
+    let body = json!({"seconds": 25, "next": next});
+    let goes_on = good(ask("PUT", unanswered, body).await);
+    let groups = get(&test, "groups").await;
+    let extensions = get(&test, "extensions").await;
+
+    let mut refused = Vec::new();
+    for (method, path, body) in [
+        ("POST", "groups", group("600", &["101", "102"])),
+        ("PATCH", &path, json!({"members": ["101", "999"]})),
+        ("PATCH", &path, json!({"seconds": 1})),
+        ("PATCH", &path, json!({"next": next})),
+        ("DELETE", &path, Value::Null),
+        ("DELETE", "extensions/102", Value::Null),
+    ] {
+        let answer = ask(method, path, body).await;
+        assert!(matches!(answer.status, 400 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let changed = good(ask("PATCH", &path, json!({"number": null})).await);
+    let ends = json!({"seconds": 30, "next": null});
+    good(ask("PUT", unanswered, ends).await);
+    let removed = good(ask("DELETE", &path, Value::Null).await);
+    let record = get(&test, "audit").await["entries"][0].clone();
+    vec![
+        ("POST groups", added),
+        ("PUT extensions/101/unanswered", goes_on),
+        ("GET groups", groups),
+        ("GET extensions, one goes to a group", extensions),
+        ("errors about groups", refused.into()),
+        ("PATCH groups/1", changed),
+        ("DELETE groups/1", removed),
+        ("audit entry of groups/1", record),
+    ]
+}
+
+/// The first line, why one is refused, and what is written down about it.
+async fn confirmed(
+    test: &TestServer,
+    person: &mut Person,
+    method: &str,
+    path: &str,
+    mut body: Value,
+) -> Value {
+    body["confirm"] = person.confirm();
+    let answer = good(person.call(test, method, path, body).await);
+    wait_for_the_next_code(test).await;
+    answer
+}
+
+/// As somebody who has signed in sees it, because the token of the first day is over by then.
+async fn read(test: &TestServer, person: &mut Person, path: &str) -> Value {
+    let path = format!("/api/v1/{path}");
+    good(person.call(test, "GET", &path, Value::Null).await)
+}
+
+async fn newest_entry(test: &TestServer, person: &mut Person) -> Value {
+    read(test, person, "audit").await["entries"][0].clone()
+}
+
+/// By then the engine has said how it is, or the file would differ from time to time.
+async fn status_with_the_engine(test: &TestServer, person: &mut Person) -> Value {
+    let known = async {
+        loop {
+            let now = read(test, person, "status").await;
+            if now["engine_status"].is_object() {
+                break now;
+            }
+        }
+    };
+    tokio::time::timeout(PATIENCE, known).await.unwrap()
+}
+
+/// And the status when the server cannot read the password of one.
+async fn about_lines() -> (Answers, Value) {
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    let mut refused = Vec::new();
+    let mut wrong = first();
+    wrong["networks"] = json!(["203.0.113.0/24", "10.0.0.1"]);
+    let mut too_many = first();
+    too_many["limits"]["minutes_a_day"] = json!(9_999);
+    for line in [first(), wrong, too_many] {
+        let answer = anna.call(&test, "POST", LINES, line).await;
+        assert!(matches!(answer.status, 400 | 403 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let added = confirmed(&test, &mut anna, "POST", LINES, first()).await;
+    let path = format!("{LINES}/{}", added["id"]);
+    let changed = confirmed(&test, &mut anna, "PATCH", &path, json!({"calls": 10})).await;
+    let lines = read(&test, &mut anna, "lines").await;
+    let limits = read(&test, &mut anna, "limits").await;
+    let offices = read(&test, &mut anna, "offices").await;
+    let record = newest_entry(&test, &mut anna).await;
+
+    let sign_in = json!({"user": "0755501234", "password": "Not for anybody", "register": true});
+    let sign_in = json!({"sign_in": sign_in});
+    confirmed(&test, &mut anna, "PATCH", &path, sign_in).await;
+    let signs_in = read(&test, &mut anna, "lines").await;
+    let first_password = newest_entry(&test, &mut anna).await;
+    let sign_in = json!({"user": "0755509999", "password": "Not for you", "register": true});
+    let sign_in = json!({"sign_in": sign_in});
+    confirmed(&test, &mut anna, "PATCH", &path, sign_in).await;
+    let next_password = newest_entry(&test, &mut anna).await;
+    let elsewhere = json!({"server": "sip.another.example"});
+    let elsewhere = anna.call(&test, "PATCH", &path, elsewhere).await;
+    assert_eq!(elsewhere.status, 400, "{elsewhere:?}");
+    refused.push(elsewhere.json());
+    // As with the key of another machine.
+    let sql = "UPDATE lines SET password = zeroblob(length(password))";
+    people::change(&test, sql).await;
+    let lost = read(&test, &mut anna, "lines").await;
+    let no_password = status_with_the_engine(&test, &mut anna).await;
+    let without = TestServer::start().await;
+    let all = vec![
+        ("POST lines", added),
+        ("PATCH lines/1", changed),
+        ("GET lines", lines),
+        (
+            "GET lines, without the settings",
+            get(&without, "lines").await,
+        ),
+        ("GET lines, one signs in", signs_in),
+        ("GET lines, one with a lost password", lost),
+        ("GET limits", limits),
+        ("GET offices, one with a line", offices),
+        ("errors about lines", refused.into()),
+        ("audit entry of lines/1", record),
+        ("audit entry of lines/1, which signs in now", first_password),
+        (
+            "audit entry of lines/1, with another password",
+            next_password,
+        ),
+    ];
+    (all, no_password)
+}
+
+/// Who is rung when emergency services call back, what is said before nobody is any more, and the
+/// status when no phone can ring.
+async fn about_routes() -> (Answers, Value) {
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    let mut line = first();
+    line["callback"] = Value::Null;
+    let line = confirmed(&test, &mut anna, "POST", LINES, line).await["id"].clone();
+    let line = format!("{LINES}/{line}");
+    let route = format!("{line}/emergency");
+    let to = |extension: &str| json!({"callback": extension});
+    let meant = json!({"without_emergency": true});
+    let elsewhere = json!({"server": "sip.another.example"});
+    let without = read(&test, &mut anna, "lines").await;
+
+    let mut refused = Vec::new();
+    for callback in ["999", "102"] {
+        let answer = anna.call(&test, "PUT", &route, to(callback)).await;
+        assert!(matches!(answer.status, 400 | 403), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let set = confirmed(&test, &mut anna, "PUT", &route, to("102")).await;
+    let mut entries = vec![newest_entry(&test, &mut anna).await];
+    for (method, path, body) in [
+        ("PATCH", &line, elsewhere),
+        ("DELETE", &route, json!({})),
+        ("DELETE", &line, json!({})),
+        ("DELETE", &route, meant.clone()),
+        ("DELETE", &line, meant.clone()),
+    ] {
+        let answer = anna.call(&test, method, path, body).await;
+        assert!(matches!(answer.status, 403 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let phones = read(&test, &mut anna, "extensions").await;
+    let phone = phones[1]["devices"][0]["username"].as_str().unwrap();
+    let phone = format!("/api/v1/devices/{phone}");
+    good(anna.call(&test, "DELETE", &phone, Value::Null).await);
+    let lines = read(&test, &mut anna, "lines").await;
+    let no_phone = status_with_the_engine(&test, &mut anna).await;
+    let removed = confirmed(&test, &mut anna, "DELETE", &route, meant).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let all = vec![
+        ("PUT lines/1/emergency", set),
+        ("DELETE lines/1/emergency", removed),
+        ("GET lines, nobody can be rung", lines),
+        ("GET lines, one without a route", without),
+        ("errors about routes", refused.into()),
+        ("audit entries of routes", entries.into()),
+    ];
+    (all, no_phone)
+}
+
+/// A line that an engine uses, before and after somebody has tried it, and the status both times.
+async fn about_a_used_line() -> (Answers, Value, Value) {
+    let (test, mut alice, id) = office().await;
+    let line = format!("{LINES}/{id}");
+    let proof = format!("{line}/proof");
+    let is_ready = json!("ready");
+    let said =
+        |right: bool| json!({"both_heard": true, "number_shown": true, "address_right": right});
+    let phones = read(&test, &mut alice, "extensions").await;
+    let phone = phones[0]["devices"][0]["username"].as_str();
+    let phone = DeviceId::parse(phone.unwrap()).unwrap();
+    test.engine.has_signed_in(&[phone]);
+    test.engine.has_line("Reception", in_trouble());
+    once(&test, &mut alice, &is_ready).await;
+    let trouble = read(&test, &mut alice, "lines").await;
+
+    let untried = read(&test, &mut alice, "status").await;
+    let mut refused = Vec::new();
+    for right in [false, true] {
+        let answer = alice.call(&test, "PUT", &proof, said(right)).await;
+        assert!(matches!(answer.status, 400 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    test.engine.has_line("Reception", ready());
+    calls_a_mobile(&test, &id);
+    until(async || test.engine.unconfirmed() == 0).await;
+    let proven = confirmed(&test, &mut alice, "PUT", &proof, said(true)).await;
+    let mut entries = vec![newest_entry(&test, &mut alice).await];
+    // The engine says it a moment later.
+    let is_new = |lines: &Value| lines["items"][0]["now"]["held_back"] == false;
+    let mut lines = read(&test, &mut alice, "lines").await;
+    let changes = async {
+        while !is_new(&lines) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            lines = read(&test, &mut alice, "lines").await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, changes).await.unwrap();
+    let tried = read(&test, &mut alice, "status").await;
+    let other = json!({"server": "sip.another.example"});
+    let answer = alice.call(&test, "PATCH", &line, other).await;
+    assert_eq!(answer.status, 403, "{answer:?}");
+    refused.push(answer.json());
+    let taken_back = good(alice.call(&test, "DELETE", &proof, Value::Null).await);
+    entries.push(newest_entry(&test, &mut alice).await);
+    let all = vec![
+        ("GET lines, one in trouble", trouble),
+        ("GET lines, one that was tried", lines),
+        ("PUT lines/1/proof", proven),
+        ("DELETE lines/1/proof", taken_back),
+        ("errors about proofs", refused.into()),
+        ("audit entries of proofs", entries.into()),
+    ];
+    (all, untried, tried)
+}
+
+/// Three numbers of one line, what is refused about one, and what is written down about them.
+async fn about_numbers() -> Answers {
+    const NUMBERS: &str = "/api/v1/numbers";
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    let line = confirmed(&test, &mut anna, "POST", LINES, first()).await["id"].clone();
+    let to = |extension: &str| json!({"kind": "extension", "extension": extension});
+    let messages = json!({"kind": "messages", "extension": "102"});
+    let number = |number: &str, name: Option<&str>, target: &Value| json!({"number": number, "name": name, "target": target, "when_closed": null});
+    let add = |numbers: &[Value]| json!({"line": line, "numbers": numbers});
+    let main = json!(["+61755501234"]);
+
+    let mut refused = Vec::new();
+    for (method, body) in [
+        ("POST", add(&[])),
+        ("POST", add(&[number("12", None, &to("101"))])),
+        ("POST", add(&[number("07 5550 1234", None, &to("101"))])),
+        ("POST", add(&[number("07 5550 1235", None, &to("999"))])),
+        ("PATCH", json!({"numbers": ["+61755501299"]})),
+        ("DELETE", json!({"numbers": main})),
+    ] {
+        let answer = anna.call(&test, method, NUMBERS, body).await;
+        assert!(matches!(answer.status, 400 | 404 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+
+    let two = add(&[
+        number("07 5550 1235", Some("Repairs"), &messages),
+        number("1300 975 707", None, &json!({"kind": "closed"})),
+    ]);
+    let added = confirmed(&test, &mut anna, "POST", NUMBERS, two).await;
+    let all = read(&test, &mut anna, "numbers").await;
+    let mut entries = vec![newest_entry(&test, &mut anna).await];
+    let both = json!(["+61755501235", "+611300975707"]);
+    let closed = json!({"numbers": both, "target": {"kind": "not_in_use"}});
+    let changed = confirmed(&test, &mut anna, "PATCH", NUMBERS, closed).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let path = format!("{NUMBERS}/+61755501235/name");
+    let name = json!({"name": null});
+    let renamed = good(anna.call(&test, "PUT", &path, name).await);
+    entries.push(newest_entry(&test, &mut anna).await);
+    let gone = json!({"numbers": both});
+    let removed = confirmed(&test, &mut anna, "DELETE", NUMBERS, gone).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+
+    // The extension 101 shows a number of its own, and could call nobody for a while.
+    let add_again = add(&[number("07 5550 1235", None, &to("101"))]);
+    confirmed(&test, &mut anna, "POST", NUMBERS, add_again).await;
+    let outside = "/api/v1/extensions/101/outside";
+    let of = |shows: Value, minutes: Value| json!({"shows": shows, "minutes_a_day": minutes});
+    let shown = json!("+61755501235");
+    let mut about_outside = Vec::new();
+    for body in [
+        of(json!("+61755501299"), Value::Null),
+        of(Value::Null, json!(2001)),
+    ] {
+        let answer = anna.call(&test, "PUT", outside, body).await;
+        assert!(matches!(answer.status, 404 | 409), "{answer:?}");
+        about_outside.push(answer.json());
+    }
+    let nobody = of(shown.clone(), json!(0));
+    let put = confirmed(&test, &mut anna, "PUT", outside, nobody).await;
+    let mut calls_outside = vec![newest_entry(&test, &mut anna).await];
+    let hidden = json!({"numbers": [shown]});
+    for (method, path, body) in [
+        ("DELETE", NUMBERS, hidden),
+        ("PUT", outside, of(Value::Null, json!(90))),
+    ] {
+        let answer = anna.call(&test, method, path, body).await;
+        assert!(matches!(answer.status, 403 | 409), "{answer:?}");
+        about_outside.push(answer.json());
+    }
+    let shown_by = read(&test, &mut anna, "numbers").await;
+    let extensions = read(&test, &mut anna, "extensions").await;
+    confirmed(
+        &test,
+        &mut anna,
+        "PUT",
+        outside,
+        of(Value::Null, Value::Null),
+    )
+    .await;
+    calls_outside.push(newest_entry(&test, &mut anna).await);
+    // A new one, which can call outside as long as everybody, and a phone for it.
+    let new = json!({"number": "103", "name": "Kitchen", "minutes_a_day": null});
+    let kitchen = confirmed(&test, &mut anna, "POST", "/api/v1/extensions", new).await;
+    let mut newcomers = vec![newest_entry(&test, &mut anna).await];
+    let devices = "/api/v1/extensions/103/devices";
+    confirmed(&test, &mut anna, "POST", devices, json!({})).await;
+    newcomers.push(newest_entry(&test, &mut anna).await);
+    vec![
+        ("POST extensions, one that calls outside", kitchen),
+        (
+            "audit entries of phones that call outside",
+            newcomers.into(),
+        ),
+        ("PUT extensions/101/outside", put),
+        ("GET numbers, one is shown", shown_by),
+        ("GET extensions, one shows a number", extensions),
+        ("errors about calls to the outside", about_outside.into()),
+        (
+            "audit entries of calls to the outside",
+            calls_outside.into(),
+        ),
+        ("GET numbers", all),
+        ("POST numbers", added),
+        ("PATCH numbers", changed),
+        ("PUT numbers/+61755501235/name", renamed),
+        ("DELETE numbers", removed),
+        ("errors about numbers", refused.into()),
+        ("audit entries of numbers", entries.into()),
+    ]
+}
+
+/// Always open, so that the answer is the same at any time.
+async fn about_hours() -> Answers {
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    confirmed(&test, &mut anna, "POST", LINES, first()).await;
+    let added = good(anna.call(&test, "POST", HOURS, always("Office")).await);
+    let mut entries = vec![newest_entry(&test, &mut anna).await];
+    let path = format!("{HOURS}/{}", added["id"]);
+    let mut office = always("Office");
+    office["special"] = never("Office")["special"].clone();
+    let changed = good(anna.call(&test, "PUT", &path, office.clone()).await);
+    entries.push(newest_entry(&test, &mut anna).await);
+    let all = read(&test, &mut anna, "hours").await;
+
+    let messages = json!({"kind": "messages", "extension": "102"});
+    let when_closed = json!({"hours": added["id"], "target": messages});
+    let main = json!(["+61755501234"]);
+    let body = json!({"numbers": main, "when_closed": when_closed});
+    confirmed(&test, &mut anna, "PATCH", "/api/v1/numbers", body).await;
+    entries.push(newest_entry(&test, &mut anna).await);
+    let numbers = read(&test, &mut anna, "numbers").await;
+
+    let mut overlaps = office.clone();
+    let again = json!({"day": "monday", "from": "08:00", "to": "09:00"});
+    overlaps["week"].as_array_mut().unwrap().push(again);
+    let mut twice = office.clone();
+    let day = office["special"][0].clone();
+    twice["special"].as_array_mut().unwrap().push(day);
+    let mut refused = Vec::new();
+    for (method, path, body) in [
+        ("POST", HOURS, office),
+        ("PUT", &path, overlaps),
+        ("PUT", &path, twice),
+        ("DELETE", &path, Value::Null),
+    ] {
+        let answer = anna.call(&test, method, path, body).await;
+        assert!(matches!(answer.status, 400 | 409), "{answer:?}");
+        refused.push(answer.json());
+    }
+    let always = json!({"numbers": main, "when_closed": null});
+    confirmed(&test, &mut anna, "PATCH", "/api/v1/numbers", always).await;
+    let removed = good(anna.call(&test, "DELETE", &path, Value::Null).await);
+    entries.push(newest_entry(&test, &mut anna).await);
+    vec![
+        ("GET hours", all),
+        ("POST hours", added),
+        ("PUT hours/1", changed),
+        ("DELETE hours/1", removed),
+        ("GET numbers, one with hours", numbers),
+        ("errors about hours", refused.into()),
+        ("audit entries of hours", entries.into()),
     ]
 }
 

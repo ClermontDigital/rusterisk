@@ -4,15 +4,16 @@ A phone system (PBX) for small offices, written in Rust from the ground up. It h
 
 Desk phones, a mobile app, lines to the outside, voicemail by email, and web pages to look after it all.
 
-> **Early development: not for real calls yet.** Two phones can call each other through the engine. There is no line to the outside, so **000 and all other emergency numbers do not work**. Keep another phone for them. Nobody may rely on Rusterisk for emergency calls until that has been proven with a real phone line.
+> **Early development: not for real calls yet.** Phones can call each other through the engine. It can call the outside over the line of a phone provider as well, and nobody has tried that with a real provider yet. So take it that **000 and all other emergency numbers do not work**, and keep another phone for them. Nobody may rely on Rusterisk for emergency calls until that has been proven with a real phone line.
 
 ## Where it stands
 
 | Part | State |
 |---|---|
-| Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones, and the first that answers has the call. Groups ring all their members, and a call that nobody takes goes on to a colleague or a group. The web pages cannot set that yet. A phone can put a call on hold, without music so far |
+| Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones, and the first that answers has the call. Groups ring all their members, and a call that nobody takes goes on to a colleague or a group. A phone can put a call on hold, without music so far |
 | How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
-| Transfer, music, voicemail, lines to the outside, emergency calls, desk phones outside the office | Designed, not built yet |
+| Lines to the outside, with numbers, opening hours, limits for what they cost, and emergency calls | Built, from the engine to the web pages, and tested with made-up providers. No line has been tried with a real provider yet |
+| Transfer, music, voicemail, desk phones outside the office | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Works with the new engine, and both are tested together. Pushes are tested against a stand-in for the engine, which does not ask for them yet |
 | The program in front, which encrypts the web pages and the connections of desk phones outside the office | Built, and tested by itself with stand-ins for the engine and the server behind it. Only the compose file for an installation starts it, and that is not for use yet |
 | Web pages | Work, and are tested without a server |
@@ -33,7 +34,7 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 | 200 phones sign in, 100 calls begin | 0.2 s each at most | 1 s each |
 | Memory of the engine's own with 100 calls | 2.6 MB | 5 MB |
 | Work for one processor with 100 calls | 7 to 22 %, measured 21 times in ten runs | 50 % |
-| Size of the engine's image, which has nothing in it but the program | 4.7 MB | 5 MB |
+| Size of the engine's image, which has nothing in it but the program | 4.3 MB | 5 MB |
 | From its start until phones can call | 0.06 to 0.15 s | 0.5 s |
 | The time that a message needs through the program in front, with TLS | 0.01 to 0.04 ms for half of them, depending on the machine. That is 1.0 to 2.3 times what the same machine needs for it without TLS and without the program | 0.1 ms, and 3.4 times |
 | Memory of its own that the program in front takes with 450 desk phones connected, and the size of its image | 9.6 MB and 4.8 MB | 11.5 MB and 6 MB |

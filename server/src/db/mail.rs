@@ -24,7 +24,8 @@ use crate::{
 /// What is older than this is no news to anyone.
 const TOO_OLD: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
-/// How many notices can wait. Every extension can lose its address once.
+/// How many notices can wait, and how many about lines besides them. Every extension can lose its
+/// address once.
 const NOTICES: i64 = 500;
 
 /// How many mails a day can come from what the engine says.
@@ -326,19 +327,40 @@ pub(super) async fn insert_notice(
     to: &MailAddress,
     letter: &Letter,
 ) -> Result<(), DbError> {
+    insert(connection, to, letter, false).await
+}
+
+/// The same for a confirmed change to lines and what they need. The others cannot push it out.
+pub(super) async fn insert_line_notice(
+    connection: &mut SqliteConnection,
+    to: &MailAddress,
+    letter: &Letter,
+) -> Result<(), DbError> {
+    insert(connection, to, letter, true).await
+}
+
+async fn insert(
+    connection: &mut SqliteConnection,
+    to: &MailAddress,
+    letter: &Letter,
+    about_lines: bool,
+) -> Result<(), DbError> {
     sqlx::query(
-        "INSERT INTO mail_notices (address, subject, text, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO mail_notices (address, subject, text, created_at, about_lines) \
+         VALUES (?, ?, ?, ?, ?)",
     )
     .bind(to.expose())
     .bind(&letter.subject)
     .bind(&letter.text)
     .bind(unix_seconds(SystemTime::now()))
+    .bind(about_lines)
     .execute(&mut *connection)
     .await?;
     sqlx::query(
-        "DELETE FROM mail_notices WHERE id NOT IN \
-         (SELECT id FROM mail_notices ORDER BY id DESC LIMIT ?)",
+        "DELETE FROM mail_notices WHERE about_lines = ?1 AND id NOT IN \
+         (SELECT id FROM mail_notices WHERE about_lines = ?1 ORDER BY id DESC LIMIT ?2)",
     )
+    .bind(about_lines)
     .bind(NOTICES)
     .execute(connection)
     .await?;
@@ -360,7 +382,8 @@ pub(super) async fn insert_engine_notice(
         .await?;
     let counted = sqlx::query(
         "INSERT INTO engine_mails (at) SELECT ? \
-         WHERE (SELECT count(*) FROM engine_mails) < ? AND (SELECT count(*) FROM mail_notices) < ?",
+         WHERE (SELECT count(*) FROM engine_mails) < ? \
+         AND (SELECT count(*) FROM mail_notices WHERE about_lines = 0) < ?",
     )
     .bind(now)
     .bind(MAILS_ABOUT_THE_ENGINE)

@@ -1,6 +1,9 @@
 use std::time::SystemTime;
 
-use ::types::limits::{BROKEN_ROWS_TOLD, SECOND_PLACES_TOLD};
+use ::types::{
+    FullNumber, OfficeId,
+    limits::{BROKEN_ROWS_TOLD, SECOND_PLACES_TOLD},
+};
 use axum::{
     Json,
     extract::{Path, State},
@@ -9,9 +12,17 @@ use axum::{
 use link::{EmergencyState, EngineStatus};
 use serde::{Deserialize, Serialize};
 
-use super::{AppState, Body, NewCredentials, Outcome, error::ApiError, to_the_end};
+use super::{
+    AppState, Body, NewCredentials, Outcome,
+    credentials::{AskedIfNeeded, NoFields},
+    error::{ApiError, Detailed},
+    even_null,
+    groups::{Numbers, TargetView},
+    lines::{minutes, ready_offices},
+    to_the_end,
+};
 use crate::{
-    db::{Caller, Db, DbError, Device, Extension, Removed},
+    db::{Caller, Db, DbError, Device, Extension, Line, Newcomer, NobodyRings, Office, Removed},
     time::rfc3339,
     types::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -48,6 +59,11 @@ pub struct StatusView {
     voicemail: VoicemailView,
     disk: DiskView,
     ignored_settings: Vec<&'static str>,
+    /// The lines with a password that nobody can read any more. Null while nobody knows.
+    line_password: Option<Vec<LineNameView>>,
+    /// The lines whose extension for calls back from emergency services has no phone. Null while
+    /// nobody knows.
+    callback_without_phone: Option<Vec<NobodyRingsView>>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,
 }
@@ -68,6 +84,8 @@ struct EngineView {
     /// the two numbers, so there are as many as both together.
     legs: u16,
     emergency_legs: u16,
+    /// How many are signed in.
+    phones: usize,
     memory_kb: u32,
     /// How long processors have worked for it since it started.
     processor_ms: u64,
@@ -85,7 +103,11 @@ struct DroppedView {
 #[derive(Serialize)]
 struct OfficeView {
     office: u32,
+    /// Null if the engine has an office that the database does not.
+    name: Option<String>,
     state: &'static str,
+    /// Whether nothing is missing on the line that a call from there takes first.
+    ready: bool,
 }
 
 #[derive(Serialize)]
@@ -114,6 +136,38 @@ struct SecondPlaceView {
     extension: String,
     address: String,
     also_at: String,
+}
+
+#[derive(Serialize)]
+struct LineNameView {
+    id: u32,
+    name: String,
+}
+
+impl From<Line> for LineNameView {
+    fn from(line: Line) -> Self {
+        Self {
+            id: line.id.0,
+            name: line.name.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct NobodyRingsView {
+    id: u32,
+    name: String,
+    extension: String,
+}
+
+impl From<NobodyRings> for NobodyRingsView {
+    fn from(it: NobodyRings) -> Self {
+        Self {
+            id: it.line.0,
+            name: it.name,
+            extension: it.extension,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -158,6 +212,7 @@ impl From<&EngineStatus> for EngineView {
             takes_apps: status.takes_apps,
             legs: status.legs,
             emergency_legs: status.emergency_legs,
+            phones: status.phones.len(),
             memory_kb: status.memory_kb,
             processor_ms: status.processor_ms,
             warnings: status.warnings.iter().map(ToString::to_string).collect(),
@@ -200,15 +255,18 @@ async fn second_places(status: &EngineStatus, db: &Db) -> Result<Vec<SecondPlace
     Ok(places.collect())
 }
 
-fn emergency(status: &EngineStatus) -> Vec<OfficeView> {
+fn emergency(status: &EngineStatus, known: &[Office], ready: &[OfficeId]) -> Vec<OfficeView> {
+    let name = |id| known.iter().find(|office| office.id == id);
     let offices = status.offices.iter().map(|office| OfficeView {
         office: office.office.0,
+        name: name(office.office).map(|office| office.name.to_string()),
         state: match office.emergency {
             EmergencyState::LineAnswers => "line_answers",
             EmergencyState::OtherOffice => "other_office",
             EmergencyState::NoTrunkAnswers => "no_line_answers",
             EmergencyState::NoRoute => "no_route",
         },
+        ready: ready.contains(&office.office),
     });
     offices.collect()
 }
@@ -257,6 +315,16 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         Some(status) => second_places(status, &state.db).await.ok(),
         None => None,
     };
+    // What a call for help would find is said in any case.
+    let offices = state.db.offices().await.unwrap_or_default();
+    let stored = state.db.stored().await.ok();
+    let ready = stored.map(|stored| ready_offices(&state, &stored));
+    let ready = ready.unwrap_or_default();
+    let lines = state.db.lines_without_password().await.ok();
+    let line_password = lines.map(|lines| lines.into_iter().map(LineNameView::from).collect());
+    let nobody_rings = state.db.callbacks_without_phone().await.ok();
+    let callback_without_phone =
+        nobody_rings.map(|lines| lines.into_iter().map(NobodyRingsView::from).collect());
     let voicemail = state.voicemail.health();
     let problems = state.engine.problems().into_iter();
     let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
@@ -267,7 +335,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         engine,
         engine_trouble,
         engine_status: status.as_deref().map(EngineView::from),
-        emergency: status.as_deref().map(emergency),
+        emergency: status
+            .as_deref()
+            .map(|status| emergency(status, &offices, &ready)),
         pending_changes: pending.is_some(),
         pending,
         set_aside,
@@ -293,6 +363,8 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
             free_percent: free_percent(&state.data_dir).await,
         },
         ignored_settings: state.ignored_settings.clone(),
+        line_password,
+        callback_without_phone,
         problems: problems.collect(),
     }))
 }
@@ -315,6 +387,14 @@ pub struct ExtensionView {
     name: String,
     devices: Vec<DeviceView>,
     nearly_full: bool,
+    /// How long the phones ring.
+    seconds: u8,
+    /// Where a call goes that nobody has taken by then. Null: it ends.
+    next: Option<TargetView>,
+    /// What people see whom it calls. Null: the main number of the line.
+    shows: Option<String>,
+    /// For calls to the outside in 24 hours. Null: as many as everybody has.
+    minutes_a_day: Option<u32>,
 }
 
 /// Leaves the digest out: it is as good as the password.
@@ -324,16 +404,22 @@ struct DeviceView {
     kind: &'static str,
     name: Option<String>,
     platform: Option<&'static str>,
+    /// Where a desk phone stands, if somebody has said it.
+    office: Option<u32>,
     created_at: String,
 }
 
-impl From<Extension> for ExtensionView {
-    fn from(extension: Extension) -> Self {
+impl ExtensionView {
+    fn of(extension: Extension, numbers: &Numbers) -> Self {
         Self {
             number: extension.number.to_string(),
             name: extension.name.to_string(),
             devices: extension.devices.iter().map(DeviceView::from).collect(),
             nearly_full: extension.nearly_full,
+            seconds: extension.seconds.get(),
+            next: extension.then.and_then(|then| numbers.target(then)),
+            shows: extension.shows.as_ref().map(FullNumber::to_string),
+            minutes_a_day: extension.minutes_a_day,
         }
     }
 }
@@ -345,22 +431,38 @@ impl From<&Device> for DeviceView {
             kind: kind_name(device.kind),
             name: device.name.as_ref().map(DeviceName::to_string),
             platform: device.platform.map(Platform::as_str),
+            office: device.office.map(|id| id.0),
             created_at: rfc3339(device.created_at),
         }
     }
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ExtensionView>>, ApiError> {
-    let stored = state.db.extensions().await?;
-    Ok(Json(
-        stored.extensions.into_iter().map(Into::into).collect(),
-    ))
+    let stored = state.db.stored().await?;
+    let numbers = Numbers::of(&stored.extensions);
+    let extensions = stored.extensions.into_iter();
+    let extensions = extensions.map(|extension| ExtensionView::of(extension, &numbers));
+    Ok(Json(extensions.collect()))
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateExtension {
     number: String,
     name: String,
+    /// For calls to the outside in 24 hours. Null: as many as everybody has. If it is not there,
+    /// the extension calls nobody outside once there are limits for that.
+    #[serde(default, deserialize_with = "even_null")]
+    minutes_a_day: Option<Option<i64>>,
+    /// Where the desk phone stands, if somebody knows.
+    office: Option<u32>,
+}
+
+/// A desk phone needs no more than this.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddDeskPhone {
+    office: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -390,21 +492,22 @@ impl From<NewCredentials> for DeskCredentials {
 
 pub async fn create(
     State(state): State<AppState>,
-    caller: Caller,
-    Body(body): Body<CreateExtension>,
-) -> Result<(StatusCode, Json<CreatedExtension>), ApiError> {
-    let number = ExtensionNumber::parse_new(&body.number)?;
-    let name = DisplayName::parse(&body.name)?;
+    asked: AskedIfNeeded<CreateExtension>,
+) -> Result<(StatusCode, Json<CreatedExtension>), Detailed> {
+    let fields = asked.fields;
+    let number = ExtensionNumber::parse_new(&fields.number).map_err(ApiError::from)?;
+    let name = DisplayName::parse(&fields.name).map_err(ApiError::from)?;
+    let own = |own: Option<i64>| own.map(|own| minutes("minutes_a_day", own)).transpose();
+    let minutes_a_day = fields.minutes_a_day.map(own).transpose()?;
     let desk = NewCredentials::generate();
     to_the_end(async move {
-        state
-            .db
-            .create_extension(&caller, &number, &name, (&desk).into())
-            .await
-            .map_err(|error| match error {
-                DbError::AlreadyExists => ApiError::EXTENSION_EXISTS,
-                other => other.into(),
-            })?;
+        let new = Newcomer::Extension {
+            number: number.clone(),
+            name: name.clone(),
+            desk: desk.phone(fields.office),
+            minutes_a_day,
+        };
+        asked.confirmation.let_in(&state, new).await?;
         let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
         let created = CreatedExtension {
             number: number.to_string(),
@@ -426,7 +529,7 @@ pub async fn delete(
     State(state): State<AppState>,
     caller: Caller,
     Path(number): Path<String>,
-) -> Result<Json<Outcome>, ApiError> {
+) -> Result<Json<Outcome>, Detailed> {
     let number = existing_number(&number)?;
     to_the_end(async move {
         state.db.delete_extension(&caller, &number).await?;
@@ -464,16 +567,17 @@ pub struct AddedDeskPhone {
 
 pub async fn add_desk_phone(
     State(state): State<AppState>,
-    caller: Caller,
     Path(number): Path<String>,
-) -> Result<(StatusCode, Json<AddedDeskPhone>), ApiError> {
+    asked: AskedIfNeeded<AddDeskPhone>,
+) -> Result<(StatusCode, Json<AddedDeskPhone>), Detailed> {
     let number = existing_number(&number)?;
     let desk = NewCredentials::generate();
     to_the_end(async move {
-        state
-            .db
-            .add_desk_phone(&caller, &number, (&desk).into())
-            .await?;
+        let new = Newcomer::DeskPhone {
+            number: number.clone(),
+            desk: desk.phone(asked.fields.office),
+        };
+        asked.confirmation.let_in(&state, new).await?;
         let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
         let device = desk.into();
         Ok((
@@ -492,24 +596,29 @@ pub struct NewPairingCode {
 
 pub async fn start_pairing(
     State(state): State<AppState>,
-    caller: Caller,
     Path(number): Path<String>,
-) -> Result<(StatusCode, Json<NewPairingCode>), ApiError> {
+    asked: AskedIfNeeded<NoFields>,
+) -> Result<(StatusCode, Json<NewPairingCode>), Detailed> {
     let number = existing_number(&number)?;
     if state.ws_url.is_none() {
-        return Err(ApiError::NO_APP_ADDRESS);
+        return Err(ApiError::NO_APP_ADDRESS.into());
     }
     let code = PairingCode::generate();
     let expires_at = SystemTime::now() + state.pairing_code_life;
-    state
-        .db
-        .create_pairing_code(&caller, &number, &SecretHash::of(code.expose()), expires_at)
-        .await?;
-    let created = NewPairingCode {
-        code: code.expose().to_owned(),
-        expires_at: rfc3339(expires_at),
+    let new = Newcomer::PairingCode {
+        number,
+        code: SecretHash::of(code.expose()),
+        expires_at,
     };
-    Ok((StatusCode::CREATED, Json(created)))
+    to_the_end(async move {
+        asked.confirmation.let_in(&state, new).await?;
+        let created = NewPairingCode {
+            code: code.expose().to_owned(),
+            expires_at: rfc3339(expires_at),
+        };
+        Ok((StatusCode::CREATED, Json(created)))
+    })
+    .await
 }
 
 #[derive(Deserialize)]

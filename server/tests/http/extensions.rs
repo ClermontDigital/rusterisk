@@ -63,10 +63,20 @@ async fn the_password_is_shown_once_and_kept_nowhere() {
             "number": "101",
             "name": "Reception",
             "devices": [
-                {"username": desk, "kind": "desk", "name": null, "platform": null},
-                {"username": phone, "kind": "mobile", "name": "Sam’s iPhone", "platform": "ios"},
+                {"username": desk, "kind": "desk", "name": null, "platform": null, "office": null},
+                {
+                    "username": phone,
+                    "kind": "mobile",
+                    "name": "Sam’s iPhone",
+                    "platform": "ios",
+                    "office": null,
+                },
             ],
             "nearly_full": false,
+            "seconds": 30,
+            "next": null,
+            "shows": null,
+            "minutes_a_day": null,
         }])
     );
 

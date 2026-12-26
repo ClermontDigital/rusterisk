@@ -78,7 +78,7 @@ async fn take_out(
     let zone = &config.voicemail.zone;
     let mut phones = Vec::new();
     let mut apps = 0;
-    for extension in db.extensions().await?.extensions {
+    for extension in db.stored().await?.extensions {
         for device in extension.devices {
             if device.kind != DeviceKind::Desk {
                 apps += 1;
@@ -304,7 +304,7 @@ mod tests {
         let (_dir, config) = copy().await;
         let phones = async || {
             let db = Db::open(&config.data_dir.join(db::FILE)).await.unwrap();
-            let extensions = db.extensions().await.unwrap().extensions;
+            let extensions = db.stored().await.unwrap().extensions;
             db.close().await;
             extensions.iter().map(|it| it.devices.len()).sum::<usize>()
         };

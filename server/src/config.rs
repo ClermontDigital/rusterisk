@@ -1,7 +1,7 @@
 //! Settings, read once from the environment at start.
 
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     ops::RangeInclusive,
     path::PathBuf,
     str::FromStr,
@@ -25,6 +25,11 @@ use crate::{
     voicemail::{DAY, MEGABYTE, VoicemailRules, VoicemailTiming},
     warnings::WarningRules,
 };
+
+/// The most minutes of calls to the outside in 24 hours that anybody can set on a page.
+pub const MOST_MINUTES: &str = "RUSTERISK_MOST_MINUTES_A_DAY";
+/// Where the internet reaches the call engine. The pages show it, for the provider.
+pub const EXTERNAL_ADDRESS: &str = "RUSTERISK_EXTERNAL_ADDRESS";
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{name}: {reason}")]
@@ -59,6 +64,9 @@ pub struct Config {
     pub url: Option<SiteUrl>,
     /// Where mobile apps connect. Without it no phone can be paired.
     pub ws_url: Option<String>,
+    /// The most minutes of a day that anybody can set. Without it, no line can be added.
+    pub most_minutes_a_day: Option<u32>,
+    pub external_address: Option<Ipv4Addr>,
     /// Allows a new database to take the place of the one whose phones the engine has.
     pub start_empty: bool,
     /// What goes into the log.
@@ -121,6 +129,8 @@ impl Default for Config {
             name: None,
             url: None,
             ws_url: None,
+            most_minutes_a_day: None,
+            external_address: None,
             start_empty: false,
             log: Targets::new().with_default(LevelFilter::INFO),
             ignored: Vec::new(),
@@ -169,6 +179,13 @@ impl Config {
         }
         if let Some(value) = get("RUSTERISK_WS_URL") {
             config.ws_url = config.or_ignore(app_address("RUSTERISK_WS_URL", value));
+        }
+        if let Some(value) = get(MOST_MINUTES) {
+            let minutes = number(MOST_MINUTES, &value, 1..=u32::MAX);
+            config.most_minutes_a_day = config.or_ignore(minutes);
+        }
+        if let Some(value) = get(EXTERNAL_ADDRESS) {
+            config.external_address = config.or_ignore(outside_address(&value));
         }
         if let Some(value) = get("RUSTERISK_START_EMPTY") {
             config.start_empty = yes_or_no("RUSTERISK_START_EMPTY", &value)?;
@@ -288,6 +305,13 @@ fn this_machine(name: &'static str, value: &str) -> Result<SocketAddr, ConfigErr
     address.ok_or_else(|| ConfigError {
         name,
         reason: "must be an address of this machine, such as 127.0.0.1:8080".into(),
+    })
+}
+
+fn outside_address(value: &str) -> Result<Ipv4Addr, ConfigError> {
+    value.parse().map_err(|_| ConfigError {
+        name: EXTERNAL_ADDRESS,
+        reason: "must be an IPv4 address, such as 203.0.113.7".into(),
     })
 }
 
@@ -435,6 +459,13 @@ mod tests {
                 "Rusterisk <voicemail@office.example>",
             ),
             ("RUSTERISK_WARNING_MAIL", "sam"),
+            // Nobody may take one of these for "as many as you like".
+            (MOST_MINUTES, "0"),
+            (MOST_MINUTES, "-1"),
+            (MOST_MINUTES, "3000 minutes"),
+            (MOST_MINUTES, "unlimited"),
+            (EXTERNAL_ADDRESS, "pbx.example"),
+            (EXTERNAL_ADDRESS, "2001:db8::7"),
         ] {
             let config = with(name, value).unwrap();
             let default = Config::default();
@@ -447,6 +478,8 @@ mod tests {
             assert_eq!(config.voicemail.keep_for, default.voicemail.keep_for);
             assert_eq!(config.voicemail.space, default.voicemail.space);
             assert_eq!(config.voicemail.zone, TimeZone::UTC);
+            assert_eq!(config.most_minutes_a_day, None);
+            assert_eq!(config.external_address, None);
             assert_eq!(config.mail.server, None);
             assert_eq!(config.mail.encryption, mail::Encryption::StartTls);
             assert!(config.mail.from.is_none() && config.mail.warnings.is_none());
@@ -472,6 +505,11 @@ mod tests {
         assert_eq!(config.name.unwrap().to_string(), "pbx.example");
         let config = with("RUSTERISK_APPLY_WAIT_MS", "5").unwrap();
         assert_eq!(config.timing.engine.wait, Duration::from_millis(5));
+        let config = with(MOST_MINUTES, "3000").unwrap();
+        assert_eq!(config.most_minutes_a_day, Some(3_000));
+        let config = with(EXTERNAL_ADDRESS, "203.0.113.7").unwrap();
+        let address = Ipv4Addr::new(203, 0, 113, 7);
+        assert_eq!(config.external_address, Some(address));
         let config = with("RUSTERISK_LOG", "debug").unwrap();
         assert_eq!(config.log, Targets::new().with_default(LevelFilter::DEBUG));
     }

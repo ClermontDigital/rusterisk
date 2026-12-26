@@ -38,11 +38,11 @@ is there today" there.
 - **Planned:** the digests of the four images and the commit that they were built from, read on
   the page of the release job.
 - For each office: its public address on each of its ways to the internet, and whether they are
-  fixed. **Planned:** the networks of the provider of each line.
+  fixed. For each line, what its provider has written: its server, the networks from which calls
+  and sound come, how to sign in, how many calls it carries at once, and your numbers.
 - A mailbox that somebody reads every day, for warnings, and a mail server that sends for you on
   a port that is not 25.
 - A number outside that you may call as a test, such as your own mobile phone. Never 000.
-  **Planned,** until there is a line.
 
 ## 1. What stands at the end
 
@@ -76,7 +76,7 @@ These come first, because they are what people have when the system is down.
 5. **Only models of desk phones that somebody has tried with this system.** **Planned:** the list
    of them.
 6. **A number outside is called once a month** from a desk phone of every office, such as your own
-   mobile phone. Nobody dials 000 to try something. **Planned,** until there is a line.
+   mobile phone. Nobody dials 000 to try something.
 
 **Look:** go to each office once and ask for the mobile phone. It is there, and it is charged.
 
@@ -122,11 +122,19 @@ open for nothing is open for whatever comes there later. **Never make a rule for
 phones do not come over the internet on it. Do not install or switch on a firewall on the machine
 itself, and never reload one there: Google's is the one.
 
-**Planned:** the rules for pages, desk phones, lines and sound. The notes of a release say when
-one is due, and [14.1](#141-when-a-release-opens-a-port) has them.
+**With the first line to a provider** two more are made, and not before. Each further line adds
+the networks of its provider to both:
 
-**Look:** the list of firewall rules has one rule that lets something in to this machine. It is
-for TCP 22, and it names Google's range and, if it is fixed, your address.
+| Port | From | For |
+|---|---|---|
+| UDP 5062 to 5081, typed as `5062-5081` | The networks of the provider | Calls on lines |
+| UDP 10000 to 10519, typed as `10000-10519` | The same | Their sound |
+
+**Planned:** the rules for pages and desk phones. The notes of a release say when one is due, and
+[14.1](#141-when-a-release-opens-a-port) has them.
+
+**Look:** without a line, the list of firewall rules has one rule that lets something in to this
+machine. It is for TCP 22, and it names Google's range and, if it is fixed, your address.
 
 ### 3.4 The two names
 
@@ -376,7 +384,9 @@ write, in the order of the file:
 | `ENGINE_IMAGE`, `PHONES_IMAGE`, `WEB_IMAGE`, `SERVER_IMAGE` | For each a name with its digest, `NAME@sha256:...`, without a tag and without a port, or the scripts refuse it later. **Planned:** you read them on the page of the release job, and never take one from a mail. After the first start only the scripts change these lines |
 | `RUSTERISK_PLACE` | `cloud` |
 | `RUSTERISK_LOCAL_NETS` | Nothing. Only if desk phones reach this machine through a VPN that ends on it: the network of that VPN, such as `10.8.0.0/24`, and what [part 13](#13-to-look-things-up) says about it. Never a network inside `198.18.0.0/15` |
-| `RUSTERISK_EXTERNAL_ADDRESS` | Nothing. **Planned:** once a release has lines to a provider, the address of 3.2, which the console shows as `Static` |
+| `RUSTERISK_EXTERNAL_ADDRESS` | The address of 3.2, which the console shows as `Static`. The providers of lines send calls and sound there |
+| `RUSTERISK_MOST_MINUTES_A_DAY` | The most minutes of calls to the outside in 24 hours, such as `3000`. Nobody can raise it on the pages. Without it no line can be added there |
+| `RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY` | Nothing. **Planned:** how many of those minutes can go overseas, if anybody calls there |
 | `RUSTERISK_NAME` | The name of the pages: `pbx.example.com` |
 | `RUSTERISK_URL` | `https://pbx.example.com` |
 | `RUSTERISK_WS_URL` | `wss://pbx.example.com/ws` |
@@ -395,9 +405,9 @@ Every other line stays empty until you need it. `docs/ARCHITECTURE.md` says what
 
     grep '^[A-Z_]*=.' /etc/rusterisk/.env
 
-It shows 15 lines. Compare each with the table. It is 16 with port 465, and 13 if your mail server
+It shows 17 lines. Compare each with the table. It is 18 with port 465, and 15 if your mail server
 asks for no name and no password. Until the release job is there, the four images are missing,
-and it is 11.
+and it is 13.
 
 ### 5.3 Filling a key
 
@@ -645,7 +655,7 @@ whatever that part could read. **Planned:** how a certificate is made new.
 
 | Somebody was in | New |
 |---|---|
-| `engine` | A new name and password for every desk phone. **Planned:** the passwords of the lines, at the provider |
+| `engine` | A new name and password for every desk phone. New passwords for the lines, at the provider, and then on the page of each line |
 | `web` | The key and the certificate of the pages |
 | `phones` | The key and the certificate of its name, and a new name and password for every desk phone |
 | `server` | All four keys of 5.3. Then `restored`, as in part 10, which takes every app, session, link and code and the password of every account. Then a new name and password for every desk phone |
@@ -657,8 +667,11 @@ whatever that part could read. **Planned:** how a certificate is made new.
 ## 10. Data that comes back
 
 An older copy of the data brings back what was removed since: phones, accounts, passwords. So the
-pages stay shut until a person on the machine has said which of them are gone. Desk phones, lines
-and 000 work at once.
+pages stay shut until a person on the machine has said which of them are gone. Desk phones work at
+once, and so do calls to the outside and to 000. But no line signs in on the new machine, because
+two with the same line take each other's calls. Once the old one is off for good, write what
+`/run/rusterisk/machine` says on the new one behind `RUSTERISK_MACHINE=` in `.env`, and make the
+engine anew while nobody talks.
 
 1. **Always a new machine from the snapshot,** made with the whole table of 3.1: its network, its
    tag, no service account. Stop the old one first, and move the reserved address. Never put the
@@ -702,10 +715,10 @@ The same guide, with these differences:
 | 2 | The machine hangs on the battery of the router and the switch as well. The network for visitors has no way to this machine. The machine stands where only few people can get at it, because whoever takes its disk has every key and all data |
 | 3.1 | Any machine of that size with Debian 12 or newer, or Ubuntu 22.04 or newer, and one disk. What is said about a network, a tag, a service account and metadata has no meaning there |
 | 3.2, 3.4 | The names point to the public address of the office, which has to be a fixed one. The router has to lead the names back to the machine for people in the office as well |
-| 3.3 | There is no firewall of Google, and today the router forwards nothing to the machine. **Planned:** it forwards TCP 443 and UDP 3478, and only TCP 443, for the certificates, if no app is used outside the office, or none at all then if the certificates are your own. For desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. The router forwards nothing else to it, and above all never UDP 5060 and never TCP 22: desk phones do not come over the internet on 5060. If the office has IPv6, the router lets nothing in to this machine that way. A router or firewall of the office must never drop anything on 5061 without a word: it refuses, so that a phone knows at once that its connection is dead. **Look:** the page of the router lists the ports of this row and no other |
+| 3.3 | There is no firewall of Google, and today the router forwards nothing to the machine, unless a provider sends calls to your address without a sign-in from here: then it forwards UDP 5062 to 5081 and UDP 10000 to 10519, from the networks of that provider only. **Planned:** it forwards TCP 443 and UDP 3478, and only TCP 443, for the certificates, if no app is used outside the office, or none at all then if the certificates are your own. For desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. The router forwards nothing else to it, and above all never UDP 5060 and never TCP 22: desk phones do not come over the internet on 5060. If the office has IPv6, the router lets nothing in to this machine that way. A router or firewall of the office must never drop anything on 5061 without a word: it refuses, so that a phone knows at once that its connection is dead. **Look:** the page of the router lists the ports of this row and no other |
 | 3.5 | The step about SSH counts here as well, and more: a new Debian lets people in with a password. The `gcloud` command and the fourth look are only for Google |
 | 4.7 | A machine without an ID in its firmware shows `none`, and so does one whose ID is nothing but `0` and `F`, which is printed on more than one machine of its kind. Then nothing notices data that has come from another machine, and after a restore a person runs `restored` by hand: [part 10](#10-data-that-comes-back) |
-| 5.2 | `RUSTERISK_PLACE` is `office`. `RUSTERISK_LOCAL_NETS` names the networks that desk phones are on, such as `192.168.20.0/24`. If it stays empty, every private network counts as one. A phone in a network that is not named gets no answer. **Planned:** once a release has lines to a provider, `RUSTERISK_EXTERNAL_ADDRESS` is the public address of the office |
+| 5.2 | `RUSTERISK_PLACE` is `office`. `RUSTERISK_LOCAL_NETS` names the networks that desk phones are on, such as `192.168.20.0/24`. If it stays empty, every private network counts as one. A phone in a network that is not named gets no answer. `RUSTERISK_EXTERNAL_ADDRESS` is the public address of the office |
 
 ## 12. Never
 
@@ -754,7 +767,7 @@ Nothing in this part is done today. **Planned:** marks where the parts above com
 | Not built yet | Named in |
 |---|---|
 | A release job that publishes the images, and whose page names their digests and their commit | 4.4, 5.2, 6, 8.1, 8.5 |
-| Lines to a provider, calls in apps and browsers, voicemail | 2, 5.2, 9, 11 |
+| Calls overseas, calls in apps and browsers, voicemail | 5.2, 11 |
 | The lines for 443 and 5061 in the compose file. Until then nothing answers on these two | 3.3, 7, 11 |
 | The front for desk phones on 5061, with its name | 3.3, 5.2, 6, 8.4, 9, 11 |
 | Certificates, from a program of ours or by hand | 3.4, 6, 9 |
@@ -771,9 +784,8 @@ part behind it is there.
 |---|---|---|
 | TCP 443 | Everyone | Pages, apps and browsers |
 | UDP 3478 | Everyone | The sound of apps and browsers |
-| UDP 5062 to 5081 | The networks of the provider of each line | Lines |
 | TCP 5061 | The offices, if all their addresses are fixed, see below. Otherwise everyone | Desk phones |
-| UDP 10000 to 10519 | The networks of the providers, and whoever may reach 5061 | Sound |
+| UDP 10000 to 10519 | Whoever may reach 5061, besides the providers of 3.3 | Sound |
 
 Everyone is `0.0.0.0/0`, and a range is typed as `10000-10519`.
 

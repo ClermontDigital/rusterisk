@@ -2,6 +2,7 @@
 
 import { ApiError, BUSY, isRefusal, NOT_BEGUN, UNREACHABLE } from "./api.ts";
 import { serverIsAhead } from "./clock.ts";
+import { whatNeedsIt } from "./groups.ts";
 import { duration } from "./time.ts";
 
 /** An authenticator code is good for about a minute and a half. */
@@ -26,12 +27,20 @@ const TEXTS: Record<string, string> = {
   account_exists: "Someone already has this name. Choose another.",
   last_account:
     "This is the only account that can sign in, so it has to stay. Invite another person first.",
-  extension_exists: "Another extension has this number. Choose a different one.",
+  extension_exists: "An extension has this number already. Choose a different one.",
+  number_exists: "A group has this number already. Choose a different one.",
+  name_exists: "Something else has this name already. Choose a different one.",
+  invalid_members: "Choose 1 to 32 extensions, each of them once.",
+  invalid_member:
+    "One of these extensions is not there any more. Close this, open it again and choose anew.",
+  invalid_seconds: "Phones can ring for 5 to 120 seconds. Change it and try again.",
+  invalid_target:
+    "The call cannot go there, because it is not there any more. Choose something else.",
   too_many_devices:
     "This extension has 10 phones, and that is the most it can have. Remove one that is no longer " +
     "used, then try again.",
   site_full:
-    "This site has as many extensions or phones as it can have. Remove one that is no longer " +
+    "This site has as many extensions, phones or groups as it can have. Remove one that is no longer " +
     "used, then try again.",
   breaks_rule:
     "Nothing was changed, because the phone system would refuse it. Load the page again and check " +
@@ -41,11 +50,10 @@ const TEXTS: Record<string, string> = {
     "connect to. Ask whoever runs the server to set RUSTERISK_WS_URL.",
   invalid_number:
     "An extension number has 2 to 6 digits and does not start with 0. Change it and try again.",
-  emergency_number:
-    "This number is kept for emergency calls. Choose a different one for the extension.",
+  emergency_number: "This number is kept for emergency calls. Choose a different one.",
   outside_number:
     "Numbers with six digits that start with 13 belong to businesses in Australia, and nobody here " +
-    "could call that business any more. Choose a different one for the extension.",
+    "could call that business any more. Choose a different one.",
   invalid_name:
     "A name has 1 to 40 letters, digits, spaces, dots, apostrophes or hyphens. Remove anything " +
     "else and try again.",
@@ -109,7 +117,15 @@ const TEXTS: Record<string, string> = {
     "The server does not answer. Check your network connection. If you were changing something, " +
     "see whether it was done before you try again.",
 
+  invalid_area_code:
+    "The area code is 02, 03, 07 or 08, and an office has only one. Choose one of these, or change " +
+    "that of the office first.",
+  confirm_needed: "This needs your password and a code. Nothing was changed yet.",
+
   // The rest is from these pages, for when what to do next depends on what was asked.
+  goes_in_a_circle:
+    "The call would come back to where it was, or go on to more places than it can. Choose " +
+    "something else, or change where calls go from there.",
   not_taken:
     "The call engine has not said yet that it uses the last change. That can take a moment. " +
     "Close this and look at the top of the page. If the engine does not use it, a notice there " +
@@ -199,10 +215,19 @@ export async function ifRefused<T>(
   }
 }
 
+/** What only some pages can say. Their words come with them, and not with every page. */
+let ofSomePages: (error: ApiError) => string | null = () => null;
+
+export function explainWith(words: (error: ApiError) => string | null): void {
+  ofSomePages = words;
+}
+
 export function explain(error: unknown): string {
   if (!(error instanceof ApiError)) {
     return "This page has a fault. Load it again, and repeat what you did.";
   }
+  const words = ofSomePages(error);
+  if (words !== null) return words;
   if (error.code === "too_many_attempts") {
     return `There were too many wrong tries. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
   }
@@ -215,8 +240,14 @@ export function explain(error: unknown): string {
       "Open Rusterisk at the address that is set as RUSTERISK_URL on the server."
     );
   }
+  if (error.code === "in_use") return whatNeedsIt(error);
+  if (error.code === "breaks_rule" && String(error.details.row).startsWith("then of ")) {
+    return TEXTS.goes_in_a_circle ?? "";
+  }
   // The server's own words are better than none for a code that is newer than this page.
-  const text = TEXTS[error.code] ?? `${error.message} Load the page again and try once more.`;
+  const ofField = TEXTS[`${error.code} ${error.details.field}`];
+  const text =
+    ofField ?? TEXTS[error.code] ?? `${error.message} Load the page again and try once more.`;
   return CODE_ERRORS.has(error.code) ? text + clockHint(serverIsAhead()) : text;
 }
 

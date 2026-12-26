@@ -24,14 +24,14 @@ use crate::{
     },
     certificates::{self, Fronts},
     config::Config,
-    db::Db,
+    db::{Db, LineRules},
     engine::{Engine, EngineSettings},
     files,
     http::{self, listener::Socket},
-    mail::{Caretaker, MailState, Mailer, Receivers},
+    mail::{Caretaker, MailState, Mailer, Receivers, SMTP_SERVER, WARNING_MAIL},
     push::{Network, PushSettings, Pusher},
     shut::{CannotOpen, Gate},
-    signin::SignIn,
+    signin::{self, SignIn},
     site::Facts,
     voicemail::{Keeper, NotYet, Voicemail, keep_running},
     wake::{self, Calls},
@@ -101,6 +101,10 @@ impl Server {
             source,
         })?;
         let (gate, db) = Gate::open(&config).await?;
+        let trial = gate.trial().await;
+        // The engine gets the passwords of lines with the first site, so their key comes first.
+        let vault = signin::vault(&config, trial);
+        let db = db.with_vault(vault.as_ref().ok().cloned());
         let waits = gate.waits().is_some();
         // Whoever would get them may have been removed since.
         let push = if waits {
@@ -125,6 +129,8 @@ impl Server {
                 zone: zone.into(),
                 reach: push.reach(),
                 has_voicemail: config.voicemail.is_available,
+                uses_lines: false,
+                most_minutes_a_day: config.most_minutes_a_day,
             },
             start_empty: config.start_empty,
             caretaker: caretaker.clone(),
@@ -137,7 +143,7 @@ impl Server {
         let timing = config.timing.push.clone();
         let pusher = Arc::new(Pusher::new(&push, timing, network));
         engine.set_reach(pusher.reach());
-        let sign_in = SignIn::start(&config, &db, gate.trial().await).await;
+        let sign_in = SignIn::start(&config, &db, vault, trial).await;
         let web = WebFiles::load(&config.web_dir).unwrap_or_else(|error| {
             let dir = config.web_dir.display();
             error!(%error, %dir, "the web GUI is off, because its files cannot be read");
@@ -236,6 +242,21 @@ impl Server {
             side_parts.push(tokio::spawn(keep));
         }
 
+        let mut no_mail_without = Vec::new();
+        if caretaker.is_none() {
+            no_mail_without.push(WARNING_MAIL);
+        }
+        if !mailer.can_send() {
+            no_mail_without.push(SMTP_SERVER);
+        }
+        let line_rules = LineRules {
+            no_mail_without,
+            most_minutes_a_day: config.most_minutes_a_day,
+        };
+        let engine_says = {
+            let engine = engine.clone();
+            move || engine.says()
+        };
         let service = Service {
             gate: gate.clone(),
             data_dir: data_dir.clone(),
@@ -244,11 +265,15 @@ impl Server {
             voicemail,
             mailer,
             caretaker,
-            db: db.clone(),
+            db: db
+                .clone()
+                .with_line_rules(line_rules)
+                .with_engine(engine_says),
             engine,
             sign_in,
             web,
             ws_url: config.ws_url.clone(),
+            external_address: config.external_address,
             host: OwnHost {
                 name: config.name.clone(),
                 any_port: config.listen.is_some(),
@@ -265,6 +290,7 @@ impl Server {
             links: Semaphore::new(LINKS_AT_ONCE),
             at_once: AtOnce::new(config.limits.requests_per_address),
             arriving: AtOnce::new(config.limits.arriving_per_address),
+            trials: AtOnce::new(1),
             push_changes: Budget::new(PUSH_CHANGES_PER_MINUTE),
             playing: Recent::new(ONE_PLAY),
         };
@@ -646,7 +672,7 @@ mod tests {
         assert_eq!(mail.header("Subject"), "Calls are not being recorded");
         let text = mail.text.replace("=\r\n", "");
         assert!(text.contains("another program"), "{text}");
-        server.db.extensions().await.unwrap();
+        server.db.stored().await.unwrap();
 
         sql("ROLLBACK").await;
         until(|| async { (fake.unconfirmed() == 0).then_some(()) }).await;

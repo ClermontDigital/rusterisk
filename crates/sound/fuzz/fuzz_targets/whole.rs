@@ -783,9 +783,10 @@ impl World {
             kind: SoundKind::App { browser_at: None },
             wait: true,
         };
-        let (apart, start) = (SoundOrder::Apart { leg }, SoundOrder::Start { leg });
-        let orders = [play, apart, start, open];
+        let orders = [play, SoundOrder::Apart { leg }, open];
         let is_kept = self.is_kept(leg);
+        // Nobody waits for this one, so it changes nothing.
+        assert_eq!(self.order(SoundOrder::Start { leg }), []);
         self.order(input.choose(&orders)?.clone());
         assert_eq!(self.lives(leg), is_kept);
         Ok(())

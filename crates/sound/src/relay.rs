@@ -185,8 +185,8 @@ impl Sound {
 
     fn carry_out(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
         match order {
-            SoundOrder::Open { leg, kind, wait } => match self.peer(kind).filter(|_| !wait) {
-                Some((ours, peer)) => self.open(now, leg, ours, peer, out),
+            SoundOrder::Open { leg, kind, wait } => match self.peer(kind) {
+                Some((ours, peer)) => self.open(now, leg, (ours, peer, wait), out),
                 None => self.refuse(leg, "this kind does not work yet", out),
             },
             SoundOrder::MakeOffer { leg, id, like } => {
@@ -236,7 +236,10 @@ impl Sound {
             SoundOrder::Silence { leg } => {
                 self.step(leg, None, out, |leg, _, _| leg.stop_playing());
             }
-            SoundOrder::Apart { leg } | SoundOrder::Start { leg } => self.not_yet(leg, out),
+            SoundOrder::Start { leg } => {
+                self.step(leg, None, out, |leg, _, _| leg.starts());
+            }
+            SoundOrder::Apart { leg } => self.not_yet(leg, out),
             SoundOrder::Check { lane, legs } => self.check(now, lane, &legs, out),
         }
     }
@@ -342,7 +345,13 @@ impl Sound {
         }
     }
 
-    fn open(&mut self, now: Now, id: LegId, ours: IpAddr, peer: Peer, out: &mut Out) {
+    fn open(
+        &mut self,
+        now: Now,
+        id: LegId,
+        (ours, peer, waits): (IpAddr, Peer, bool),
+        out: &mut Out,
+    ) {
         if self.ports.legs().any(|leg| leg == id) {
             return self.refuse(id, "it is open already", out);
         }
@@ -353,7 +362,10 @@ impl Sound {
         let Some(port) = self.ports.take(id, now.since_start) else {
             return self.fail(id, "no port is free", out);
         };
-        let leg = Leg::new(now.since_start, id, (ours, port), peer, &mut *self.random);
+        let mut leg = Leg::new(now.since_start, id, (ours, port), peer, &mut *self.random);
+        if waits {
+            leg.waits();
+        }
         self.timers.insert((leg.next_task().0, id));
         self.legs.insert(id, Box::new(leg));
     }

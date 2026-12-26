@@ -50,7 +50,7 @@ pub fn message(n: u32, heard: bool, since: SystemTime) -> FoundMessage {
 }
 
 pub async fn id_of(db: &Db, extension: &str) -> ExtensionId {
-    let stored = db.extensions().await.unwrap().extensions;
+    let stored = db.stored().await.unwrap().extensions;
     let found = stored.into_iter().find(|e| e.number.as_str() == extension);
     found.unwrap().id
 }
@@ -330,7 +330,7 @@ async fn a_new_person_gets_nothing_of_the_one_before() {
         "the name they know: {subject}"
     );
 
-    let stored = db.extensions().await.unwrap();
+    let stored = db.stored().await.unwrap();
     let extension = &stored.extensions[0];
     assert_eq!(extension.name, name);
     let devices: Vec<_> = extension.devices.iter().map(|d| &d.username).collect();

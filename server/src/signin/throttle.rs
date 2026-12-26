@@ -4,7 +4,10 @@
 use std::{
     collections::HashMap,
     net::IpAddr,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -46,6 +49,8 @@ impl Key {
 
 #[derive(Debug)]
 struct Count {
+    /// Another one for each time that a count begins.
+    id: u64,
     wrong: u32,
     last: Instant,
 }
@@ -67,6 +72,7 @@ impl Count {
 #[derive(Debug, Default)]
 pub struct Throttle {
     counts: Mutex<HashMap<Key, Count>>,
+    begun: AtomicU64,
 }
 
 /// An attempt that has been let through. It counts as wrong unless it is said to be right, so
@@ -75,7 +81,8 @@ pub struct Throttle {
 #[must_use]
 pub struct Attempt<'a> {
     throttle: &'a Throttle,
-    keys: Vec<Key>,
+    /// Each with the count that this one was added to.
+    keys: Vec<(Key, u64)>,
 }
 
 impl Throttle {
@@ -88,21 +95,24 @@ impl Throttle {
         if !wait.is_zero() {
             return Err(wait);
         }
-        for key in &keys {
-            make_room(&mut counts, key, now);
-            let count = counts.entry(key.clone()).or_insert(Count {
+        let add = |key: Key| {
+            make_room(&mut counts, &key, now);
+            let begin = || Count {
+                id: self.begun.fetch_add(1, Ordering::Relaxed),
                 wrong: 0,
                 last: now,
-            });
+            };
+            let count = counts.entry(key.clone()).or_insert_with(begin);
             if count.is_forgotten(now) {
-                count.wrong = 0;
+                *count = begin();
             }
             count.wrong = count.wrong.saturating_add(1);
             count.last = now;
-        }
+            (key, count.id)
+        };
         Ok(Attempt {
             throttle: self,
-            keys,
+            keys: keys.into_iter().map(add).collect(),
         })
     }
 }
@@ -112,8 +122,19 @@ impl Attempt<'_> {
     pub fn was_right(self) {
         let counts = self.throttle.counts.lock();
         let mut counts = counts.unwrap_or_else(PoisonError::into_inner);
-        for key in &self.keys {
+        for (key, _) in &self.keys {
             counts.remove(key);
+        }
+    }
+
+    /// As if it had never been. Others can have been right or wrong meanwhile, and that stays.
+    pub fn take_back(self) {
+        let counts = self.throttle.counts.lock();
+        let mut counts = counts.unwrap_or_else(PoisonError::into_inner);
+        for (key, id) in &self.keys {
+            if let Some(count) = counts.get_mut(key).filter(|count| count.id == *id) {
+                count.wrong = count.wrong.saturating_sub(1);
+            }
         }
     }
 }
@@ -196,6 +217,40 @@ mod tests {
             let attempt = throttle.attempt(vec![name("alice")], now);
             attempt.unwrap().was_right();
         }
+    }
+
+    #[test]
+    fn one_that_is_taken_back_leaves_what_others_have_counted() {
+        let throttle = Throttle::default();
+        let now = Instant::now();
+        let key = name("alice");
+        let attempt = || throttle.attempt(vec![key.clone(), address("192.0.2.1")], now);
+        let count = || throttle.counts.lock().unwrap().get(&key).map(|c| c.wrong);
+        // However often: it costs nothing, and clears nothing.
+        wrong(&throttle, &key, now).unwrap();
+        for _ in 0..10 {
+            attempt().unwrap().take_back();
+        }
+        assert_eq!(count(), Some(1));
+        // Somebody was wrong meanwhile.
+        let mine = attempt().unwrap();
+        wrong(&throttle, &key, now).unwrap();
+        mine.take_back();
+        assert_eq!(count(), Some(2));
+        // Somebody was right, and then somebody was wrong.
+        let mine = attempt().unwrap();
+        // The count is full now, so the one that is right comes later.
+        let later = now + Duration::from_secs(1);
+        let right = throttle.attempt(vec![key.clone()], later);
+        right.unwrap().was_right();
+        wrong(&throttle, &key, later).unwrap();
+        mine.take_back();
+        assert_eq!(count(), Some(1));
+        // The same after a count that was forgotten.
+        let mine = throttle.attempt(vec![key.clone()], later).unwrap();
+        wrong(&throttle, &key, later + FORGET_AFTER).unwrap();
+        mine.take_back();
+        assert_eq!(count(), Some(1));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use super::{
@@ -17,13 +17,14 @@ use super::{
     access::{LinkHash, SignedIn},
     admin::existing_number,
     audio,
-    error::ApiError,
-    to_the_end,
+    credentials::AskedIfNeeded,
+    error::{ApiError, Detailed},
+    even_null, to_the_end,
 };
 use crate::{
     db::{
-        Caller, DbError, LinkedMessage, Message, NEARLY_FULL, Owner, Refusal, VoicemailChange,
-        Wanted,
+        Caller, DbError, LinkedMessage, Message, NEARLY_FULL, Newcomer, Owner, Refusal,
+        VoicemailChange, Wanted,
     },
     mail::MailTrouble,
     time::{local_day, rfc3339},
@@ -112,10 +113,6 @@ pub struct ChangeMailbox {
     mail_link: Option<bool>,
 }
 
-fn even_null<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::deserialize(from).map(Some)
-}
-
 pub async fn change(
     State(state): State<AppState>,
     caller: Caller,
@@ -143,20 +140,24 @@ pub async fn change(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewPerson {
     name: String,
 }
 
 pub async fn new_person(
     State(state): State<AppState>,
-    caller: Caller,
     Path(number): Path<String>,
-    Body(body): Body<NewPerson>,
-) -> Result<Json<Outcome>, ApiError> {
+    asked: AskedIfNeeded<NewPerson>,
+) -> Result<Json<Outcome>, Detailed> {
     let number = existing_number(&number)?;
-    let name = DisplayName::parse(&body.name)?;
+    let name = DisplayName::parse(&asked.fields.name).map_err(ApiError::from)?;
     to_the_end(async move {
-        state.db.new_person(&caller, &number, &name).await?;
+        let new = Newcomer::Person {
+            number: number.clone(),
+            name,
+        };
+        asked.confirmation.let_in(&state, new).await?;
         state.mailer.look_soon();
         // The files of the person before have to go.
         state.voicemail.look_soon();

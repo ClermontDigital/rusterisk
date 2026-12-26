@@ -22,7 +22,6 @@ mod lines;
 mod message;
 mod pace;
 mod places;
-#[cfg_attr(not(test), expect(dead_code, reason = "no line signs in yet"))]
 mod provider;
 mod registrar;
 mod transaction;
@@ -31,6 +30,7 @@ mod whose;
 use std::{
     borrow::Cow,
     collections::{BTreeSet, VecDeque},
+    mem,
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -39,9 +39,9 @@ use std::{
 use link::{PhoneStatus, Site};
 use tracing::{debug, error, field::display, info};
 use types::{
-    CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
-    Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent,
-    SignalOrder, ToSend, TrunkId, WayIn, Where, limits,
+    CallId, Caller, Cause, Destination, DeviceId, Dialled, FullNumber, Gone, Lane, LegId, Maker,
+    Net, Now, Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown,
+    SignalEvent, SignalOrder, ToSend, TrunkId, WayIn, Where, limits,
 };
 
 use crate::{
@@ -51,11 +51,12 @@ use crate::{
     complaints::{Complaints, Strangers, clean, short},
     dialog::tag_of_branch,
     dials::{Dial, Dials, InVain},
-    gate::{Dropped, Gate},
+    gate::{Dropped, For, Gate},
     home::Homes,
+    leg::Whom,
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
-    lines::{BesideCalls, Reach},
+    lines::{Around, Beside, BesideCalls, Places, Reach, Upkeep},
     message::{
         ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
     },
@@ -63,7 +64,12 @@ use crate::{
     transaction::{Key, Replies},
     whose::Whose,
 };
-pub use crate::{gate::names_an_office, home::Home};
+pub use crate::{
+    gate::names_an_office,
+    home::Home,
+    lines::{LineAt, LineLook},
+    provider::SeenAt,
+};
 
 /// How we call ourselves in messages.
 const NAME: &str = "Rusterisk";
@@ -145,6 +151,17 @@ pub struct Settings {
     /// Whether a phone there can call for help without a sign-in. Until there is a whole site, it
     /// can in any case.
     pub emergency_without_sign_in: bool,
+    /// Whether lines may sign in from here. Not on a copy of the machine that does it already: the
+    /// calls would come there and here in turn. Whatever does not sign in is still asked whether it
+    /// is there.
+    pub signs_in: bool,
+}
+
+impl Settings {
+    /// Of this machine.
+    fn addresses(&self) -> impl Iterator<Item = IpAddr> {
+        [Some(self.office.ip()), self.public].into_iter().flatten()
+    }
 }
 
 /// What came of one call to `Sip`. The caller empties it.
@@ -179,9 +196,13 @@ enum Sender {
 
 pub struct Sip {
     settings: Settings,
+    /// The addresses of this machine that the settings do not have.
+    machine: Vec<IpAddr>,
     site: Arc<Site>,
     random: Box<dyn Random>,
     gate: Gate,
+    places: Places,
+    upkeep: Upkeep,
     auth: Auth,
     registrar: Registrar,
     homes: Homes,
@@ -201,22 +222,48 @@ pub struct Sip {
     /// The same on the ports of phone lines.
     not_the_provider: Strangers,
     beside_calls: BesideCalls,
+    no_place: Complaints,
     breaks: Complaints,
     cannot_call: Complaints,
-    refuses_ordinary: bool,
+    new_calls: NewCalls,
+    let_through: LetThrough,
     /// Whether the site is only what was left of one. Its revision is 0 then.
     is_rest: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
 }
 
+/// Which new calls are taken. Those for help always are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NewCalls {
+    #[default]
+    All,
+    /// Of ordinary ones, only a few that emergency services may be making. See
+    /// `SignalOrder::LetThrough`.
+    CallsBack,
+    OnlyForHelp,
+}
+
+/// See `SignalOrder::LetThrough`.
+#[derive(Debug, Default)]
+struct LetThrough {
+    numbers: Vec<FullNumber>,
+    /// Those that have come in like that.
+    calls: Vec<LegId>,
+}
+
 impl Sip {
     pub fn new(settings: Settings, site: Arc<Site>, mut random: Box<dyn Random>) -> Self {
+        let mut places = Places::new(settings.local.clone(), settings.addresses().collect());
+        places.set_lines(&site.trunks);
         let mut gate = Gate::new(settings.local.clone());
-        gate.set_lines(&site.trunks);
-        lines::tell_who_waits(&site.trunks);
+        gate.set_lines(&site.trunks, &places);
+        lines::tell_who_waits(&site.trunks, &places);
         Self {
+            machine: Vec::new(),
             gate,
+            places,
+            upkeep: Upkeep::new(&site.trunks, &mut *random),
             auth: Auth::new(&site, &mut *random),
             registrar: Registrar::default(),
             homes: Homes::default(),
@@ -234,9 +281,11 @@ impl Sip {
             strangers: Strangers::default(),
             not_the_provider: Strangers::default(),
             beside_calls: BesideCalls::default(),
+            no_place: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             breaks: Complaints::default(),
             cannot_call: Complaints::default(),
-            refuses_ordinary: false,
+            new_calls: NewCalls::All,
+            let_through: LetThrough::default(),
             is_rest: site.revision == 0,
             made: 0,
             settings,
@@ -246,8 +295,66 @@ impl Sip {
     }
 
     /// Our address outside is another one now.
-    pub fn public(&mut self, address: Option<IpAddr>) {
+    pub fn public(&mut self, now: Now, address: Option<IpAddr>) {
         self.settings.public = address;
+        self.update_ours();
+        self.upkeep.moved(now.since_start, &self.settings);
+    }
+
+    /// See `Settings::signs_in`. It can take a while until somebody knows that.
+    pub fn may_sign_in(&mut self, now: Now, may: bool) {
+        if mem::replace(&mut self.settings.signs_in, may) != may {
+            self.upkeep.may_sign_in(now.since_start);
+        }
+    }
+
+    /// Which addresses this machine has now, such as one in a VPN. The two in the settings count in
+    /// any case. No line can be at one of ours, whatever it names.
+    pub fn machine(&mut self, addresses: impl IntoIterator<Item = IpAddr>) {
+        self.machine = addresses.into_iter().collect();
+        self.update_ours();
+    }
+
+    fn update_ours(&mut self) {
+        let all = self
+            .settings
+            .addresses()
+            .chain(self.machine.iter().copied());
+        self.places.set_ours(all.collect());
+    }
+
+    /// The name of the server of a line leads there now, in the order in which they are to be tried.
+    /// Only a good answer comes here: one that failed, or that has nothing in it, changes nothing.
+    /// If the line has another server by now, this one does not either. What the addresses may be is
+    /// looked at here.
+    pub fn line_is_at(&mut self, now: Now, found: &LineAt) {
+        if !self.places.is_about(found) {
+            return;
+        }
+        let line = found.line;
+        if self
+            .places
+            .answered(now.since_start, line, &found.addresses)
+        {
+            self.upkeep.has_address(now.since_start, line);
+            info!(%line, "it is known now where the server of this phone line is");
+        }
+        self.gate.set_lines(&self.site.trunks, &self.places);
+    }
+
+    /// Where the servers of lines are that have a name, to keep for a restart. The same as before
+    /// until something has changed.
+    pub fn lines_at(&self) -> Vec<LineAt> {
+        self.places.to_keep()
+    }
+
+    /// What was kept, also if it comes late. It can be old or damaged, so it is checked like
+    /// something from outside.
+    pub fn restore_lines(&mut self, now: Now, kept: &[LineAt]) {
+        for kept in kept {
+            self.places.restore(now.since_start, kept);
+        }
+        self.gate.set_lines(&self.site.trunks, &self.places);
     }
 
     /// Has to be called after a panic in any of the functions that take `out`, and only then: with
@@ -259,12 +366,18 @@ impl Sip {
     /// Any other leg is `Gone { Broken }`. It is still here, only so that its phone can hear of
     /// that: whoever calls this has to order `End { Broken }` for it at once. If that breaks as
     /// well, or anything after it, the leg is dropped.
+    ///
+    /// A line stays as it was when the step broke, so what was said about it still holds.
     pub fn recover(&mut self, out: &mut Out) {
         let Some(begun) = self.begun.take() else {
             return;
         };
         out.packets.truncate(begun.packets);
-        out.events.truncate(begun.events);
+        let broke_at = begun.events.min(out.events.len());
+        let is_about_a_line = |event: &SignalEvent| matches!(event, SignalEvent::Trunk { .. });
+        let undone = out.events.split_off(broke_at);
+        out.events
+            .extend(undone.into_iter().filter(is_about_a_line));
         out.close.truncate(begun.close);
         out.packets.extend(begun.instead.packets);
         out.events.extend(begun.instead.events);
@@ -321,10 +434,18 @@ impl Sip {
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                let is_register = message.starts_with(b"REGISTER ");
+                let what = match message.starts_with(b"REGISTER ") {
+                    true => Beside::SignIn,
+                    false => Beside::Other,
+                };
+                // Which version it is does not matter to a provider, and see `code_for`.
+                let code = match code {
+                    500.. if path.is_of_a_line() => 400,
+                    code => code,
+                };
                 if !self.cannot_read(now, path, why, bytes, out)
                     && !is_only_for_calls
-                    && self.beside_calls.may_reply(now, path, is_register)
+                    && self.beside_calls.may_reply(now, path, what)
                 {
                     let draft = echo.reply(code, &self.auth.tag(&echo));
                     reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
@@ -443,14 +564,14 @@ impl Sip {
                 to,
                 shown,
                 call,
-                may_be_help: _,
+                may_be_help,
                 sdp,
             } => match to {
                 _ if self.legs.has(leg) => {
                     error!(?leg, "a leg cannot be called twice");
                 }
                 Destination::Contact { device, .. } => {
-                    let call = (record, call);
+                    let call = (record, call, may_be_help);
                     self.call(now, (leg, device), &shown, call, &sdp, out);
                 }
                 Destination::Trunk { trunk, number } => {
@@ -497,8 +618,7 @@ impl Sip {
                     self.ask_outside(now, leg, out);
                 }
             }
-            // No call comes from a trunk yet.
-            SignalOrder::LetThrough { .. } => {}
+            SignalOrder::LetThrough { numbers } => self.let_through.numbers = numbers,
             SignalOrder::Check { lane, legs } => self.compare(now, lane, &legs, out),
         }
     }
@@ -546,8 +666,15 @@ impl Sip {
         self.begin(out);
         let devices = self.auth.set_site(&site);
         self.is_rest = site.revision == 0;
-        self.gate.set_lines(&site.trunks);
-        lines::tell_who_waits(&site.trunks);
+        self.tend(now.since_start, out, |upkeep, cx| {
+            upkeep.set_lines(&site.trunks, cx);
+        });
+        for line in self.upkeep.leaving() {
+            self.gate.keep(For::SignOut(line), line);
+        }
+        self.places.set_lines(&site.trunks);
+        self.gate.set_lines(&site.trunks, &self.places);
+        lines::tell_who_waits(&site.trunks, &self.places);
         self.site = Arc::clone(&site);
         self.homes
             .set_site(false, |device| self.auth.desk_phone(device));
@@ -587,16 +714,19 @@ impl Sip {
 
     /// A device that is in no site any more can go on with a call for help, and has to keep to the
     /// limits like any other. That ends with its last leg. So does what a line that is gone has left
-    /// to its calls for help.
+    /// to its calls.
     fn forget_removed(&mut self) {
         let has_leg = |device: &_| self.legs.iter().any(|leg| leg.device() == Some(device));
         self.auth.forget_removed(has_leg);
-        self.gate.forget(|leg| self.legs.has(leg));
+        self.gate.forget(|whom| match whom {
+            For::Leg(leg) => self.legs.has(leg),
+            For::SignOut(line) => self.upkeep.leaving().any(|leaving| leaving == line),
+        });
     }
 
-    /// While this is on, new ordinary calls get 503 before anything is kept of them.
-    pub fn busy(&mut self, refuse_ordinary: bool) {
-        self.refuses_ordinary = refuse_ordinary;
+    /// From now on only these are taken. All other ones are refused before anything is kept of them.
+    pub fn take(&mut self, new_calls: NewCalls) {
+        self.new_calls = new_calls;
     }
 
     /// How many legs of this lane there are, also those that only finish their last messages.
@@ -725,7 +855,46 @@ impl Sip {
         // Whoever has just stopped replying may have stayed only because it did.
         self.expire(now, out);
         self.replies.forget(now);
+        // If this breaks, nothing else has been left out.
+        self.begin(out);
+        self.tend(now, out, |upkeep, cx| upkeep.due(cx));
+        self.begin(out);
         self.forget_removed();
+    }
+
+    /// Runs a step of the lines, which are signed in and asked.
+    fn tend<T>(
+        &mut self,
+        now: Duration,
+        out: &mut Out,
+        step: impl FnOnce(&mut Upkeep, &mut Around<'_>) -> T,
+    ) -> T {
+        let cx = &mut Around {
+            now,
+            settings: &self.settings,
+            places: &mut self.places,
+            random: &mut *self.random,
+            out,
+        };
+        step(&mut self.upkeep, cx)
+    }
+
+    /// How each line is, for the status. One that was not asked yet is missing.
+    pub fn lines(&self) -> Vec<LineLook> {
+        self.upkeep.look(&self.settings, &self.places)
+    }
+
+    /// No call comes in on any line from now on, and nothing signs in any more. Has to be called
+    /// before the last packets go out.
+    pub fn sign_lines_out(&mut self, now: Now, out: &mut Out) {
+        self.begin(out);
+        self.tend(now.since_start, out, |upkeep, cx| upkeep.stop(cx));
+    }
+
+    /// How many lines still wait to hear that they are signed out. Nobody has to wait for them for
+    /// long: a provider forgets a line by itself.
+    pub fn lines_leaving(&self) -> usize {
+        self.upkeep.leaving().count()
     }
 
     // Some phones reply to a question in a call, and some only to one outside of it. So a phone in
@@ -763,7 +932,8 @@ impl Sip {
     pub fn next_due(&self) -> Option<Duration> {
         let legs = self.legs.next_due();
         let (registrar, dials) = (self.registrar.next_due(), self.dials.next_due());
-        let all = [legs, registrar, dials, self.replies.next_due()];
+        let (replies, lines) = (self.replies.next_due(), self.upkeep.next_due());
+        let all = [legs, registrar, dials, replies, lines];
         all.into_iter().flatten().min()
     }
 
@@ -868,9 +1038,10 @@ impl Sip {
             return;
         }
         match request.method {
-            // Nobody can call us on a line yet.
+            // Whatever number it is for, so nothing that is there for phones that call for help can
+            // be had from outside.
             Method::Invite if path.is_of_a_line() && request.to_tag.is_none() => {
-                self.reply(480, path, request, out);
+                self.call_in(now, path, request, out);
             }
             Method::Ack => self.ack(now, path, request, out),
             Method::Cancel => self.cancel(now, path, request, out),
@@ -899,8 +1070,8 @@ impl Sip {
     /// read by everyone on the way, so it proves nothing. A provider can have several machines, and
     /// all of them are in the networks of the line, and speak to its port.
     fn is_from_other_end(&self, leg: &Leg, path: Path) -> bool {
-        if let Caller::Trunk(line) = leg.peer {
-            return self.gate.is_line(line, leg.id, path);
+        if let Caller::Trunk(_) = leg.peer {
+            return self.gate.is_other_end(leg.id, leg.path, path);
         }
         let is_here = |place: Path| place.sender() == path.sender();
         let home = leg.device().and_then(|it| self.registrar.find(it));
@@ -916,8 +1087,12 @@ impl Sip {
             Method::Ack => true,
             _ => self.belongs_to_a_call(path, request),
         };
-        let is_register = request.method == Method::Register;
-        is_always_heard || self.beside_calls.may_reply(now, path, is_register)
+        let what = match request.method {
+            Method::Register => Beside::SignIn,
+            Method::Invite if request.to_tag.is_none() => Beside::Call,
+            _ => Beside::Other,
+        };
+        is_always_heard || self.beside_calls.may_reply(now, path, what)
     }
 
     /// Whether this is about a call that is here, or has just ended. A `CANCEL` can say so by its
@@ -937,7 +1112,7 @@ impl Sip {
             self.reply(481, path, request, out);
             return;
         };
-        let (id, peer) = (leg.id, leg.peer.clone());
+        let (id, peer, not_now) = (leg.id, leg.peer.clone(), leg.not_now());
         let wish = match id.lane {
             Lane::Ordinary => Wish::Ordinary,
             Lane::Emergency => Wish::InCallForHelp,
@@ -950,14 +1125,14 @@ impl Sip {
                 }
             };
         if !may_ask {
-            self.reply(500, path, request, out);
+            self.reply(not_now, path, request, out);
             return;
         }
         let request = &*as_wanted(request, id.lane);
         // With this answer, a phone goes on as before.
         let instead = (request.method != Method::Bye).then(|| {
             let mut instead = Out::default();
-            self.reply(500, path, request, &mut instead);
+            self.reply(not_now, path, request, &mut instead);
             instead
         });
         self.step_or(instead, now, id, out, |leg, cx| {
@@ -1188,14 +1363,19 @@ impl Sip {
                 return;
             }
         };
-        if self.refuses_ordinary && !is_emergency {
-            self.reply(503, path, request, out);
+        let whom = match is_emergency {
+            true => Whom::ForHelp,
+            false => Whom::Phone,
+        };
+        let no_place = leg::code_for(Cause::Full, whom);
+        if self.new_calls != NewCalls::All && !is_emergency {
+            self.reply(no_place, path, request, out);
             return;
         }
         // If something breaks from here on, nothing is left of the call. The phone must not wait for
         // it.
         let mut instead = Out::default();
-        let no = leg::code_for(Cause::Broken, lane);
+        let no = leg::code_for(Cause::Broken, whom);
         self.reply(no, path, request, &mut instead);
         self.begin_with(None, instead, out);
         let Some((sender, address)) = self.sign_in(now, path, request, is_emergency, out) else {
@@ -1303,7 +1483,7 @@ impl Sip {
         };
         match called {
             None => leg.refuse(404, cx),
-            Some(_) if !has_room => leg.refuse(503, cx),
+            Some(_) if !has_room => leg.refuse(no_place, cx),
             Some(_) if matches!(request.content, Content::Other(_)) => leg.refuse(415, cx),
             Some(called) => {
                 leg.trying(cx);
@@ -1364,12 +1544,33 @@ impl Sip {
             let is_yes = (200..300).contains(&response.code);
             let answers = is_yes && response.method == Method::Invite;
             let (id, device) = (leg.id, leg.device().filter(|_| answers).cloned());
-            self.step(now, id, out, |leg, cx| leg.response(response, cx));
+            let on_a_line = match leg.peer {
+                Caller::Trunk(line) => leg.path.remote().map(|at| (line, at)),
+                Caller::Device(_) | Caller::Stranger(_) => None,
+            };
+            let mut signed_call = None;
+            self.step(now, id, out, |leg, cx| {
+                leg.response(response, cx);
+                signed_call = leg.signed_call.take().zip(leg.signer.clone());
+            });
             // Emergency services can call back a phone that was silent. If it answers, it is there.
             if let Some(device) = device {
                 self.registrar.heard(now, &device, path, out);
             }
-        } else if !self.registrar.replied(now, path, response, out) {
+            if let Some(((line, _), (what, signer))) = on_a_line.zip(signed_call) {
+                self.tend(now, out, |upkeep, cx| {
+                    upkeep.has_looked(line, &signer, what, cx);
+                });
+            }
+            // Whatever it says, somebody is there.
+            if let Some((line, at)) = on_a_line
+                && self.places.has_replied(now, line, at)
+            {
+                self.upkeep.heard(now, line, out);
+            }
+        } else if !self.registrar.replied(now, path, response, out)
+            && !self.tend(now, out, |upkeep, cx| upkeep.replied(path, response, cx))
+        {
             debug!(?path, "dropped a response that nobody waits for");
         }
     }
@@ -1381,7 +1582,7 @@ impl Sip {
         now: Duration,
         (id, device): (LegId, DeviceId),
         shown: &Shown,
-        (record, call): (RecordId, Option<CallId>),
+        (record, call, may_be_help): (RecordId, Option<CallId>, bool),
         sdp: &Sdp,
         out: &mut Out,
     ) {
@@ -1391,8 +1592,8 @@ impl Sip {
             out.events.push(unavailable(id));
             return;
         };
-        // For a call back from emergency services, it is worth a try all the same.
-        if contact.is_silent() && id.lane == Lane::Ordinary {
+        // If emergency services may be calling back, it is worth a try all the same.
+        if contact.is_silent() && !may_be_help {
             out.events.push(unavailable(id));
             return;
         }
@@ -1420,6 +1621,7 @@ impl Sip {
             to,
             more,
             sdp,
+            signer: None,
         };
         self.begin_call(now, us, call, out);
     }
@@ -1442,7 +1644,12 @@ impl Sip {
             out.events.push(unavailable(id));
             return;
         };
-        let path = match lines::path(line) {
+        let path = match self.places.path(line, id.lane) {
+            Ok(_) if id.lane == Lane::Ordinary && !self.upkeep.takes_calls(now, trunk) => {
+                debug!(%trunk, "a line whose provider refuses our name and password");
+                out.events.push(unavailable(id));
+                return;
+            }
             Ok(path) => path,
             Err(why) => {
                 // `tell_who_waits` has said it to everybody.
@@ -1471,6 +1678,7 @@ impl Sip {
             to: words.to,
             more: words.more,
             sdp,
+            signer: self.upkeep.signer(trunk),
         };
         if call.bytes(us) > limits::OWN_REQUEST_BYTES - limits::SIGNATURE_BYTES {
             call.from = words.nameless;
@@ -1482,9 +1690,7 @@ impl Sip {
             out.events.push(unavailable(id));
             return;
         }
-        if id.lane == Lane::Emergency {
-            self.gate.keep(id, line);
-        }
+        self.gate.keep(For::Leg(id), trunk);
         self.begin_call(now, us, call, out);
     }
 
