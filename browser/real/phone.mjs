@@ -9,6 +9,9 @@
 // engine, the front and a server without any account, started with that job's settings for Docker
 // Compose.
 //
+// A third page is a mobile app as others would write one, with JsSIP: see app.js. It shows what the
+// engine makes of the way that JsSIP says things, which differs from our own script's.
+//
 // The microphone is made up by Chrome, which beeps into it. No call leaves the machine: the site
 // has two extensions and no line.
 
@@ -18,8 +21,11 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { setTimeout as pause } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
+import { build } from "esbuild";
 import { chromium } from "playwright-core";
+import { WebSocket, WebSocketServer } from "ws";
 
 /** Our server, as the server of the other system reaches it. */
 const API = "http://localhost:8080";
@@ -156,15 +162,73 @@ const PAGE = `<!doctype html>
 </html>
 `;
 
+const APP_PAGE = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>App</title><link rel="icon" href="/icon"></head>
+<body>
+<button id="start" type="button">Start</button>
+<pre id="state"></pre>
+<audio id="sound" autoplay></audio>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
+`;
+
+/** What pairing gave the app. Its key never reaches the page: the stand-in below shows it. */
+const paired = { key: null, refused: [] };
+
+/** A code that closes a connection may be passed on only if it is one that anybody may send. */
+const passedOn = (code) => (code === 1000 || (code >= 3000 && code <= 4999) ? code : 1011);
+
+/**
+ * What a mobile phone does and no browser can: it opens the connection to the phone system with
+ * the key of the app in a header. The page of the app connects here, and everything is passed on
+ * as it is, both ways.
+ */
+function withKey(near) {
+  const far = new WebSocket("wss://phone.test:8443/ws", "sip", {
+    headers: { Authorization: `Bearer ${paired.key}` },
+    // The name is this machine, and its certificate was made for this run.
+    lookup: (_name, options, found) => {
+      if (options.all) found(null, [{ address: "127.0.0.1", family: 4 }]);
+      else found(null, "127.0.0.1", 4);
+    },
+    rejectUnauthorized: false,
+  });
+  const waits = [];
+  near.on("message", (data, isBinary) => {
+    if (far.readyState === WebSocket.OPEN) far.send(data, { binary: isBinary });
+    else waits.push([data, isBinary]);
+  });
+  far.on("open", () => {
+    for (const [data, isBinary] of waits.splice(0)) far.send(data, { binary: isBinary });
+  });
+  far.on("message", (data, isBinary) => near.send(data, { binary: isBinary }));
+  far.on("unexpected-response", (_request, response) => {
+    paired.refused.push(response.statusCode);
+    near.close(1011);
+  });
+  far.on("close", (code) => near.close(passedOn(code)));
+  far.on("error", (error) => {
+    paired.refused.push(String(error));
+    near.close(1011);
+  });
+  near.on("close", () => far.close());
+  near.on("error", () => far.close());
+}
+
 /**
  * The stand-in for the other system. Its server holds the secret, and gives its own pages a ticket
  * for the person who asks. Its pages hold nothing, and may talk to nobody but it and the engine.
+ * It also serves the page that stands for a mobile app, and is the way of that app to the engine.
  */
-function otherSystem(secret) {
+function otherSystem(secret, appScript) {
   const script = "text/javascript; charset=utf-8";
   const files = new Map([
     ["/", ["text/html; charset=utf-8", PAGE]],
     ["/page.js", [script, readFileSync(here("page.js"))]],
+    ["/app", ["text/html; charset=utf-8", APP_PAGE]],
+    ["/app.js", [script, appScript]],
     // Chrome asks for one, and would complain about none.
     ["/icon", ["image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg"/>']],
   ]);
@@ -215,18 +279,77 @@ function otherSystem(secret) {
       response.writeHead(500).end();
     });
   });
+  const lines = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (request, socket, head) => {
+    const { pathname } = new URL(request.url ?? "/", OFFICE);
+    if (pathname !== "/line" || request.headers.origin !== OFFICE || !paired.key) {
+      socket.destroy();
+      return;
+    }
+    lines.handleUpgrade(request, socket, head, withKey);
+  });
   return new Promise((resolve) => server.listen(9443, "127.0.0.1", () => resolve(server)));
+}
+
+/**
+ * An administrator shows a code for 102, and a mobile phone pairs with it. Gives what the phone
+ * needs to sign in.
+ */
+async function pair() {
+  const shown = await must(201, "POST", "/api/v1/extensions/102/pairing");
+  const body = { code: shown.code, device_name: "Ben's mobile", platform: "android" };
+  const answer = await fetch(`${API}/api/v1/pair`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const said = await answer.text();
+  assert.equal(answer.status, 201, `POST /api/v1/pair: ${answer.status} ${said}`);
+  const made = JSON.parse(said);
+  assert.equal(made.applied, true, "the mobile phone reaches the engine");
+  assert.equal(made.extension, "102");
+  assert.equal(made.sip.ws_url, "wss://phone.test:8443/ws");
+  paired.key = made.sip.connection_key;
+  return made.sip;
+}
+
+/** The page that stands for the app of 102, once it has signed in. */
+async function openApp(browser) {
+  const sip = await pair();
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15 * SECOND);
+  watch(page, "the app");
+  await page.goto(`${OFFICE}/app`);
+  // A click, so that Chrome lets the page play what it hears.
+  await page.click("#start");
+  const start = {
+    username: sip.username,
+    password: sip.password,
+    url: sip.ws_url,
+    through: "wss://office.test:9443/line",
+  };
+  await page.evaluate((given) => window.phone.start(given), start);
+  await until(
+    page,
+    (now) => now.status === "registered",
+    `the app signs in. Its connection said: ${JSON.stringify(paired.refused)}`,
+  );
+  return page;
+}
+
+/** The newest call of the app, once it is in this state. */
+async function appCall(page, state, what) {
+  const found = await until(page, (now) => now.calls.at(-1)?.state === state, what);
+  return found.calls.at(-1);
 }
 
 /** What the browser had to say against the pages. Nobody would see it there. */
 const complaints = [];
 
-/** One person with a page, which is their phone once they have pressed its button. */
-async function open(browser, number) {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
-  const page = await context.newPage();
-  page.setDefaultTimeout(15 * SECOND);
-  const complain = (what) => complaints.push(`${number}: ${what}`);
+/** Keeps what the browser has to say against a page. */
+function watch(page, who) {
+  const complain = (what) => complaints.push(`${who}: ${what}`);
   page.on("console", (message) => {
     if (["error", "warning"].includes(message.type())) complain(message.text());
   });
@@ -240,6 +363,14 @@ async function open(browser, number) {
     if (response.status() < 400) return;
     complain(`${response.request().method()} ${response.url()}: ${response.status()}`);
   });
+}
+
+/** One person with a page, which is their phone once they have pressed its button. */
+async function open(browser, number) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15 * SECOND);
+  watch(page, number);
   await page.goto(`${OFFICE}/?as=${number}`);
   await page.click("#start");
   const state = await until(
@@ -339,6 +470,69 @@ async function step(name, act) {
   }
 }
 
+/** What an app does with a page of another person, while the page of its own person is open. */
+async function appSteps(alice, ben, app) {
+  await step("the app rings beside the page of its person, answers, and each hears", async () => {
+    const dialled = await alice.evaluate(() => window.phone.call("102"));
+    const rings = await appCall(app, "ringing", "the app of 102 rings");
+    assert.deepEqual([rings.direction, rings.number, rings.name], ["in", "101", "Alice"]);
+    // The name that a push would carry. Every phone of the extension hears the same one.
+    assert.match(rings.wakes ?? "", /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+    assert.ok(rings.record, "the app hears the name of the call");
+    await call(ben, "ringing", "the page of 102 rings as well");
+    await app.evaluate((id) => window.phone.answer(id), rings.id);
+    await appCall(app, "talking", "the app talks");
+    const hers = await call(alice, "talking", "101 talks");
+    assert.equal(hers.id, dialled.id);
+    await call(ben, "ended", "the page of 102 rings no more");
+    await hears(alice, "101, with the app");
+    await hears(app, "the app");
+  });
+
+  await step("a call that the app holds comes back with its sound", async () => {
+    const its = await appCall(app, "talking", "the app talks");
+    await app.evaluate((id) => window.phone.hold(id, true), its.id);
+    await appCall(app, "held", "the app holds the call");
+    await app.evaluate((id) => window.phone.hold(id, false), its.id);
+    await appCall(app, "talking", "the app talks again");
+    await hears(alice, "101, after being held by the app", await sound(alice));
+    await hears(app, "the app, after holding", await sound(app));
+  });
+
+  await step("after a change of network the app gets a new way for its sound", async () => {
+    const its = await appCall(app, "talking", "the app talks");
+    await app.evaluate((id) => window.phone.newWay(id), its.id);
+    await until(app, (now) => now.calls.at(-1)?.new_ways === 1, "the engine agrees to a new way");
+    await hears(alice, "101, after the new way", await sound(alice));
+    await hears(app, "the app, after the new way", await sound(app));
+  });
+
+  await step("the app hangs up, and the call is over for both", async () => {
+    const its = await appCall(app, "talking", "the app talks");
+    await app.evaluate((id) => window.phone.hangUp(id), its.id);
+    assert.equal((await call(alice, "ended", "the call of 101 is over")).why, "ended");
+    await appCall(app, "ended", "the call of the app is over");
+  });
+
+  await step("the app calls a page, which answers, and each hears the other", async () => {
+    await until(alice, (now) => now.calls.length === 0, "101 has no call any more");
+    await app.evaluate(() => window.phone.call("101"));
+    const rings = await call(alice, "ringing", "the page of 101 rings");
+    assert.deepEqual([rings.direction, rings.number, rings.name], ["in", "102", "Ben"]);
+    await appCall(app, "ringing", "the app hears that it rings");
+    await alice.evaluate((id) => window.phone.answer(id), rings.id);
+    await call(alice, "talking", "101 talks");
+    await appCall(app, "talking", "the app talks");
+    await hears(alice, "101, called by the app", await sound(alice));
+    await hears(app, "the app, which called", await sound(app));
+    await alice.evaluate((id) => window.phone.hangUp(id), rings.id);
+    const its = await appCall(app, "ended", "the call of the app is over");
+    assert.match(its.why ?? "", /^remote: /);
+    await until(alice, (now) => now.calls.length === 0, "101 has no call any more");
+    await until(ben, (now) => now.calls.length === 0, "102 has no call any more");
+  });
+}
+
 async function run(browser) {
   let alice = null;
   let ben = null;
@@ -406,6 +600,18 @@ async function run(browser) {
     assert.equal((await sound(alice)).sent, before.sent);
   });
 
+  let app = null;
+  await step("a mobile app with JsSIP pairs, and signs in with its key", async () => {
+    await until(ben, (now) => now.calls.length === 0, "102 has no call any more");
+    await until(alice, (now) => now.calls.length === 0, "101 has no call any more");
+    app = await openApp(browser);
+  });
+  if (app) {
+    await appSteps(alice, ben, app);
+    await app.context().close();
+    paired.key = null;
+  }
+
   await step("a newer page of the same person takes the place of the older one", async () => {
     const newer = await open(browser, "101");
     await until(alice, (now) => now.status === "elsewhere", "the older page of 101 says so");
@@ -430,7 +636,16 @@ async function run(browser) {
 }
 
 const secret = await office();
-const other = await otherSystem(secret);
+// JsSIP is written for Node's way of naming its parts. A browser needs it as one script.
+const built = await build({
+  entryPoints: [fileURLToPath(here("app.js"))],
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  write: false,
+  logLevel: "warning",
+});
+const other = await otherSystem(secret, Buffer.from(built.outputFiles[0].contents));
 const browser = await chromium.launch({
   channel: "chrome",
   args: [
@@ -465,4 +680,4 @@ if (complaints.length > 0) {
 }
 assert.deepEqual(failed, [], "these steps failed");
 assert.deepEqual(complaints, [], "the browser complained");
-console.log("A page of another system is a phone in a real browser.");
+console.log("A page of another system is a phone in a real browser, and so is an app with JsSIP.");
