@@ -158,6 +158,13 @@ pub enum Action {
     RemoveHours,
     /// How long an extension rings, and where a call goes then.
     ChangeUnanswered,
+    /// Somebody can call with a page in a browser.
+    AllowBrowser,
+    /// And no longer.
+    EndBrowser,
+    /// Where such pages can be from.
+    AddOrigin,
+    RemoveOrigin,
 }
 
 impl Action {
@@ -215,6 +222,10 @@ impl Action {
             Self::ChangeHours => "change_hours",
             Self::RemoveHours => "remove_hours",
             Self::ChangeUnanswered => "change_unanswered",
+            Self::AllowBrowser => "allow_browser",
+            Self::EndBrowser => "end_browser",
+            Self::AddOrigin => "add_origin",
+            Self::RemoveOrigin => "remove_origin",
         }
     }
 
@@ -222,7 +233,11 @@ impl Action {
     pub fn is_about_a_newcomer(self) -> bool {
         matches!(
             self,
-            Self::CreateExtension | Self::AddDeskPhone | Self::OfferPairing | Self::NewPerson
+            Self::CreateExtension
+                | Self::AddDeskPhone
+                | Self::OfferPairing
+                | Self::NewPerson
+                | Self::AllowBrowser
         )
     }
 
@@ -246,7 +261,9 @@ impl Action {
             | Self::ChangeOutside
             | Self::AddNumbers
             | Self::ChangeNumbers
-            | Self::RemoveNumbers => LINE,
+            | Self::RemoveNumbers
+            | Self::AddOrigin
+            | Self::RemoveOrigin => LINE,
             Self::PlayVoicemail | Self::MarkVoicemail | Self::DeleteVoicemail => VOICEMAIL,
             _ => CHANGE,
         }

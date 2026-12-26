@@ -8,6 +8,7 @@ use sqlx::{Row, SqliteConnection};
 
 use super::{
     Action, DbError, NewDevice, Taken, add_device, already_exists,
+    browsers::allow_browser,
     changes::{Changed, What},
     found,
     groups::no_group_has,
@@ -51,6 +52,12 @@ pub enum Newcomer {
     Person {
         number: ExtensionNumber,
         name: DisplayName,
+    },
+    /// A page in a browser, with which this person calls. If they have one, nothing changes.
+    Browser {
+        number: ExtensionNumber,
+        /// Of a new one.
+        username: DeviceId,
     },
 }
 
@@ -142,6 +149,18 @@ impl Newcomer {
                 let id = new_person(connection, number, name).await?;
                 let changed = Changed::of(Action::NewPerson);
                 about(connection, changed, number, &id, name.to_string()).await
+            }
+            Self::Browser { number, username } => {
+                let Known { id, name } = Known::read(connection, number).await?;
+                let mut changed = Changed::of(Action::AllowBrowser);
+                if !allow_browser(connection, given, &id, username).await? {
+                    // Nothing to confirm, and nothing to record.
+                    changed.needs_confirmation = false;
+                    changed.is_the_same = true;
+                    return Ok(changed);
+                }
+                changed.device = Some(username.clone());
+                about(connection, changed, number, &id, name).await
             }
         }
     }
@@ -245,6 +264,7 @@ async fn new_person(
     for sql in [
         "DELETE FROM voicemail WHERE extension_id = ?",
         "DELETE FROM devices WHERE extension_id = ? AND kind = 'mobile'",
+        "DELETE FROM browsers WHERE extension_id = ?",
         "DELETE FROM pairing_codes WHERE extension_id = ?",
     ] {
         sqlx::query(sql).bind(id).execute(&mut *connection).await?;
