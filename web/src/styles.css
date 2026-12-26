@@ -291,8 +291,14 @@ main:focus {
   outline-color: var(--focus);
   outline-offset: -4px;
 }
-/* In two rows, and not in three, on the narrowest phones. */
+/*
+ * In two rows, and not in three, on the narrowest phones. The name is no higher there than the
+ * button beside it, so that the title of a page is on the first screen below four notices too.
+ */
 @media (max-width: 27.5rem) {
+  .masthead .name {
+    padding-block: 0.25rem;
+  }
   .masthead nav {
     gap: 0;
   }
