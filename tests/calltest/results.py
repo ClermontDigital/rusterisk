@@ -116,10 +116,14 @@ STAND_INS = {
     "t8": "Nothing is left of all these calls",
     "t9": "Two phones made of rsipstack. Each changes its codec alone, but longer packets need both",
 }
+LONG = {
+    "0l": "The engine starts, runs through all of this without a fault, and stops when told",
+    "l1": "100 calls at once, again and again for half an hour: sound stays quick, memory small",
+}
 SUITES = {"calls": CALLS, "server": SERVER, "both": BOTH, "disks": DISKS, "faults": FAULTS,
-          "hostile": HOSTILE, "stand-ins": STAND_INS}
+          "hostile": HOSTILE, "stand-ins": STAND_INS, "long": LONG}
 assert not KNOWN_FAULTS & HOSTILE.keys(), "everyone could read about a known fault of these"
-TESTS = CALLS | SERVER | BOTH | DISKS | FAULTS | HOSTILE | STAND_INS
+TESTS = CALLS | SERVER | BOTH | DISKS | FAULTS | HOSTILE | STAND_INS | LONG
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
 LATER = {
