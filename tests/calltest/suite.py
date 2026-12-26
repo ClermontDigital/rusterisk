@@ -7,8 +7,9 @@ summary    look at how the engine ended, print every result, and fail if any tes
 
 The suite "calls" has the engine alone, "server" has it with one that the
 tests play, "both" and "disks" have the real server, "hostile" sends messages that
-nobody should send, "faults" has an engine that breaks when someone dials *990 to *995, and
-"stand-ins" has phones that others have written.
+nobody should send, "faults" has an engine that breaks when someone dials *990 to *995,
+"stand-ins" has phones that others have written, and "long" has all calls that there can be,
+again and again.
 """
 
 import re
@@ -85,6 +86,7 @@ SUITES = {
     "faults": (lambda: prepare(faults.NUMBERS), faults.everything, "0f", faults.log_is_right),
     "stand-ins": (lambda: prepare(stand_ins.NUMBERS), stand_ins.everything, "0t",
                   ran_without_fault),
+    "long": (lambda: None, served.long, "0l", ran_without_fault),
 }
 # Once with a site that the engine reads from a file, and once without any.
 SMALL_AND_QUICK = {"calls": "0r", "server": "s7"}

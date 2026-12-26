@@ -1,0 +1,38 @@
+# All calls that there can be at once, again and again for half an hour. That is too long for every
+# change, and what shows only after thousands of calls shows here: memory that grows, sound that
+# gets slower, a call that is not written down.
+name: A long time
+
+on:
+  schedule:
+    - cron: "17 15 * * 6"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: For how many minutes the calls go on, 90 at most
+        type: number
+        default: 30
+  workflow_call:
+    inputs:
+      minutes:
+        type: number
+        default: 30
+
+permissions:
+  contents: read
+
+jobs:
+  calls:
+    name: 100 calls at once for a long time
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # Nothing sets it when a schedule has started this.
+      LONG_MINUTES: ${{ inputs.minutes || 30 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
+      - run: tests/run.sh --long

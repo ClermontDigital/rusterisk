@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     fake_engine::line_that_is,
-    lines::{LINES, confirmed, first, list, with_lines},
+    lines::{LINES, confirmed, first, list, second, with_lines},
     people::Person,
     support::{TestServer, until},
 };
@@ -72,6 +72,11 @@ pub fn in_trouble() -> LineStatus {
 
 /// Somebody calls a mobile phone over it, hears somebody there, and hangs up.
 pub fn calls_a_mobile(test: &TestServer, id: &Value) {
+    calls_a_mobile_as(test, id, "+61755501234");
+}
+
+/// The same over a line with this main number.
+fn calls_a_mobile_as(test: &TestServer, id: &Value, ours: &str) {
     let call = UseId::parse(&"b".repeat(32)).unwrap();
     // A change counts for the engine from the next second on.
     let at = |seconds| {
@@ -84,7 +89,7 @@ pub fn calls_a_mobile(test: &TestServer, id: &Value) {
         trunk: TrunkId(u32::try_from(id.as_u64().unwrap()).unwrap()),
         way: Way::Out,
         outside: Dialled::parse("+61491570006"),
-        ours: FullNumber::parse("+61755501234").unwrap(),
+        ours: FullNumber::parse(ours).unwrap(),
         extension: None,
         emergency: false,
     };
@@ -159,6 +164,42 @@ async fn a_line_that_is_used_says_how_it_is() {
         (&now["lines"], &now["minutes_used"]),
         (&Value::Null, &Value::Null)
     );
+}
+
+/// A call to emergency services takes the first line of its office that has a route and answers.
+/// As long as something is missing on that one, a later line on which nothing is missing helps
+/// nobody.
+#[tokio::test]
+async fn a_later_line_does_not_make_an_office_ready() {
+    let (test, mut alice, _) = office().await;
+    let added = confirmed(&test, &mut alice, "POST", LINES, &second()).await;
+    let later = added.json()["id"].clone();
+    test.engine.has_line("Reception", ready());
+    test.engine.has_line("Sales", ready());
+    once(&test, &mut alice, &json!("ready")).await;
+    calls_a_mobile_as(&test, &later, "+61491570156");
+    until(async || test.engine.unconfirmed() == 0).await;
+    let right = json!({"both_heard": true, "number_shown": true, "address_right": true});
+    let proof = format!("{LINES}/{later}/proof");
+    let done = confirmed(&test, &mut alice, "PUT", &proof, &right).await;
+    assert_eq!(done.json(), json!({"applied": true, "lines": "used"}));
+    let looks = async {
+        loop {
+            let lines = list(&test, &mut alice).await["items"].clone();
+            if lines[1]["state"] == "ready" {
+                return lines;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let lines = tokio::time::timeout(crate::support::PATIENCE, looks).await;
+    let lines = lines.expect("the later line never becomes ready");
+    assert_eq!(lines[0]["name"], "Reception");
+    assert_eq!(lines[0]["emergency_missing"], json!(["proof"]));
+    assert_eq!(lines[1]["emergency_missing"], json!([]));
+    let status = alice.call(&test, "GET", "/api/v1/status", Value::Null);
+    let office = status.await.json()["emergency"][0].clone();
+    assert_eq!(office["ready"], json!(false), "{office}");
 }
 
 /// Only then do the pages say that an office is ready for calls to emergency services.
