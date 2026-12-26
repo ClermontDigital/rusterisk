@@ -14,8 +14,8 @@ use sealed::Identity;
 use sip::{Closing, LineAt, Path, Sip};
 use sound::Sound;
 use types::{
-    Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane,
-    LegId, Maker, Net, Now, NumberKind, OfficeId, Random, Repeatable, Secret, SignalOrder,
+    Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, KeyHash,
+    Lane, LegId, Maker, Net, Now, NumberKind, OfficeId, Random, Repeatable, Secret, SignalOrder,
     SipDigest, SoundKind, SoundOrder, Timestamp, Where,
     limits::{APP_SOUND_PORT, TRUNK_PORTS},
 };
@@ -124,6 +124,9 @@ pub struct Setup {
     pub keeps: Keeps,
     /// The numbers of the extensions that have a page in a browser as well, and where each is.
     pub pages: Vec<(&'static str, PageIs)>,
+    /// The numbers of the extensions that have an app as well, on a mobile phone somewhere on the
+    /// internet. A push can wake it.
+    pub apps: Vec<&'static str>,
     /// Whatever a test wants otherwise in the site.
     pub change: Changes,
 }
@@ -140,6 +143,7 @@ impl Default for Setup {
             public: None,
             keeps: Keeps::default(),
             pages: Vec::new(),
+            apps: Vec::new(),
             change: Box::new(|site| site),
         }
     }
@@ -242,6 +246,8 @@ pub struct Office {
     pub mailbox: Mailbox,
     referee: Referee,
     pub journal: Vec<(Store, Entry)>,
+    /// What the server was told, if it is there: whose apps a push has to wake, and until when.
+    pub told: Vec<link::Event>,
     /// The calls for help in it, and when each was written.
     for_help: Vec<(Timestamp, Entry)>,
     trace: Vec<String>,
@@ -302,13 +308,29 @@ impl Setup {
             let has_page = |(at, _): &&(&str, PageIs)| at == number;
             for (_, place) in self.pages.iter().filter(has_page) {
                 let id = DeviceId::generate(&mut ids);
-                pages.push((id.clone(), *place));
+                pages.push((id.clone(), *place, String::new()));
                 devices.push(Device {
                     digest: None,
                     id,
                     kind: DeviceKind::Browser,
                     connection_key: None,
                     can_wake: false,
+                    office: None,
+                });
+            }
+            // For all that happens here an app is a page that has a password: it comes through a
+            // connection, and its sound is sealed.
+            if self.apps.contains(number) {
+                let id = DeviceId::generate(&mut ids);
+                let password = format!("password-of-{id}");
+                pages.push((id.clone(), PageIs::Outside, password.clone()));
+                let password = Secret::parse(&password).expect("a password");
+                devices.push(Device {
+                    digest: Some(SipDigest::new(&id, &password)),
+                    connection_key: Some(KeyHash::of(id.as_str())),
+                    id,
+                    kind: DeviceKind::App,
+                    can_wake: true,
                     office: None,
                 });
             }
@@ -342,7 +364,7 @@ impl Setup {
         let site = (self.change)(with_lines(site, &self.providers));
         link::check(&site).expect("a site that follows the rules");
         let identity = (!pages.is_empty()).then(page::of_the_engine);
-        for (id, place) in pages {
+        for (id, place, password) in pages {
             let who = u16::try_from(phones.len()).expect("not that many phones");
             let last = u8::try_from(101 + who).expect("not that many phones");
             let [a, b, c] = OUTSIDE;
@@ -353,9 +375,10 @@ impl Setup {
             };
             // Its signalling has no port: it goes through a connection.
             let address = SocketAddr::from((address, 0));
+            // A page has no password: its ticket has let it in. An app signs in with its own.
             let login = Login {
                 user: id.as_str().into(),
-                password: String::new(),
+                password,
             };
             let mut phone = Phone::new(who, login, address, office, next_seed(&mut seeds));
             phone.in_a_browser(engine.into());
@@ -434,6 +457,7 @@ impl Setup {
             mailbox: Mailbox::new(self.keeps, chance),
             referee: Referee::default(),
             journal: Vec::new(),
+            told: Vec::new(),
             for_help: Vec::new(),
             trace: vec![format!(
                 "weather {:?}, seed {}, luck {}",
@@ -568,6 +592,12 @@ impl Office {
             self.comes_in(page);
             self.do_with(page, |page, now| page.register(now));
         }
+    }
+
+    /// The server is there, so it can send a push to an app, or it is gone.
+    pub fn server_is_here(&mut self, is_here: bool) {
+        self.say(format_args!("the server is here: {is_here}"));
+        self.with_calls(Input::ServerHere(is_here));
     }
 
     // --- Pages in a browser ---
@@ -1351,7 +1381,10 @@ impl Office {
                         self.pass_on(Queue::KeeperToCalls, Lane::Ordinary, event);
                     }
                 }
-                Output::Tell(event) => self.say(format_args!("calls > server {event:?}")),
+                Output::Tell(event) => {
+                    self.say(format_args!("calls > server {event:?}"));
+                    self.told.push(event);
+                }
             }
         }
     }
