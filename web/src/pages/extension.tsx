@@ -38,6 +38,7 @@ type Open =
 
 const OutsideOf = later(async () => (await import("./line-pages.tsx")).OutsideOf, PartNotLoaded);
 const AskOffice = later(async () => (await import("./line-pages.tsx")).AskOffice, PartNotLoaded);
+const BrowserOf = later(async () => (await import("./system-pages.tsx")).BrowserOf, PartNotLoaded);
 
 export function ExtensionPage({ number }: { number: string }) {
   const site = useSite();
@@ -195,6 +196,9 @@ export function ExtensionPage({ number }: { number: string }) {
 
       <Suspense fallback={<p className="loading">Loading</p>}>
         <OutsideOf extension={extension} onChanged={reload} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <BrowserOf extension={extension} onChanged={reload} />
       </Suspense>
 
       {open?.dialog === "rename" && (
