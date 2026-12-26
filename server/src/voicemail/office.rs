@@ -274,7 +274,6 @@ impl Office {
 /// The disk that tests run on may have less space free than a site should have.
 pub fn rules() -> VoicemailRules {
     VoicemailRules {
-        is_available: true,
         free_to_record: 1,
         ..VoicemailRules::default()
     }

@@ -34,15 +34,15 @@ jobs:
       # The fuzz targets are not in the workspace.
       - run: |
           bad=0
-          for part in front link names preface sip sound types; do
+          for part in front link names preface sip sound types webs; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
           exit $bad
-      # The first three have no sockets, no clock, no threads and no async, so that a whole office
+      # The first four have no sockets, no clock, no threads and no async, so that a whole office
       # can be tested in fake time. Whoever adds a name here has to know that it keeps to that. The
-      # last three use nothing: `names` and `preface` read what a stranger has sent, and `steady` is
-      # for programs that must not depend on the engine.
+      # last four use nothing from outside: `webs`, `names` and `preface` read what a stranger has
+      # sent, and `steady` is for programs that must not depend on the engine.
       - name: What these crates may use
         run: |
           uses() {
@@ -51,7 +51,10 @@ jobs:
           }
           for part in "calls:link tracing types" \
             "sip:hmac link md5 sha2 subtle tracing types" \
-            "sound:tracing types" "names:" "preface:" "steady:"; do
+            "sound:sealed tracing types" \
+            "sealed:aes ctr dimpl hmac sha1 sha2 subtle thiserror tracing types" \
+            "messages:serde serde_json types" \
+            "webs:preface" "names:" "preface:" "steady:"; do
             found=$(uses "${part%%:*}")
             if [ "$found" != "${part#*:}" ]; then
               echo "::error::crates/${part%%:*} uses: $found"
@@ -69,6 +72,21 @@ jobs:
               exit 1
             fi
           done
+      # A build in Docker gets only the files that its Dockerfile names, and it needs the
+      # Cargo.toml of every crate, also of those that the program does not use.
+      - name: Every Dockerfile names every crate
+        run: |
+          bad=0
+          for file in crates/certificates/Dockerfile crates/engine/Dockerfile \
+            crates/front/Dockerfile server/Dockerfile; do
+            for crate in crates/*/Cargo.toml; do
+              if ! grep -qxF "COPY $crate ${crate%Cargo.toml}" "$file"; then
+                echo "::error::$file does not name $crate"
+                bad=1
+              fi
+            done
+          done
+          exit $bad
       # Nothing in the engine builds C, and no feature that is only for tests is on. So every crate
       # that goes into it is listed, for every system, and ours with their features. A new name is
       # a decision: say in the commit what it is for, and look at how it is built.
@@ -134,7 +152,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           bad=0
-          for part in front link names preface sip sound types; do
+          for part in front link names preface sip sound types webs; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
@@ -510,7 +528,7 @@ jobs:
       # not have it. So only this check allows it.
       - run: |
           sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
-          for part in front link names preface sip sound types; do
+          for part in front link names preface sip sound types webs; do
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done
@@ -538,6 +556,26 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node test/built.ts
+      - run: npm audit
+
+  # The script for the pages of another system, see browser/README.md.
+  phone:
+    name: Phone for the pages of another system
+    container: node:24-alpine3.22@sha256:191c9f0080fcbbc6547a85dc0ff7988072214a355aabdc1d2ec55a7dae5eea8a
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
       - run: npm audit
 
   # What no test without a browser can see, see web/browser/pages.mjs.
@@ -588,6 +626,70 @@ jobs:
         with:
           name: Pictures of the pages
           path: web/browser/pictures
+
+  # What no made-up browser can show, see browser/real/phone.mjs.
+  real-phone:
+    name: A phone in a real browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_FILE: ../../compose.yaml:compose.yaml
+      COMPOSE_PROFILES: server
+      # An empty one. The containers have a way to the internet, so no line may be in it.
+      RUSTERISK_SITE_FILE: /dev/null
+      # For whoever reads the log of a run that failed.
+      RUSTERISK_LOG: debug
+    defaults:
+      run:
+        working-directory: browser/real
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
+      # They come with GitHub's machine, so one of them can be why this job fails all at once.
+      - name: Which Chrome, Node and Docker this is
+        run: |
+          google-chrome --version
+          node --version
+          docker --version
+          docker compose version
+      # One for the front, and one for the stand-in for the other system. They are made here, last
+      # for two days, and Chrome is told not to mind that nobody has signed them. The front is
+      # another user than the one of this job, so everybody may read its file.
+      - name: Two certificates for this run
+        run: |
+          mkdir keys tls
+          for name in phone office; do
+            openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+              -keyout "keys/$name.key" -out "keys/$name.crt" -days 2 \
+              -subj "/CN=$name.test" -addext "subjectAltName=DNS:$name.test"
+          done
+          cat keys/phone.key keys/phone.crt > tls/current.pem
+          chmod 644 tls/current.pem
+      # Docker Hub sometimes refuses one of GitHub's machines for a moment.
+      - run: |
+          docker compose build || {
+            sleep 60
+            docker compose build
+          }
+      - name: The script of the phone, as another system would serve it
+        working-directory: browser
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - run: npm ci --ignore-scripts
+      - run: npm audit
+      - name: The engine, the server and the front start
+        run: |
+          docker compose up --detach
+          curl --silent --show-error --fail --retry 20 --retry-delay 1 --retry-connrefused \
+            http://localhost:8080/healthz
+      - run: npm test
+      - name: What the server, the engine and the front said
+        if: failure()
+        run: docker compose logs
 
   scripts:
     name: Shell scripts
@@ -706,8 +808,8 @@ jobs:
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
-          if [ "${right:-0}" -ne 944 ]; then
-            echo "::error::Not all of the 944 checks ran and were right, or there are more now"
+          if [ "${right:-0}" -ne 945 ]; then
+            echo "::error::Not all of the 945 checks ran and were right, or there are more now"
             exit 1
           fi
 
@@ -729,7 +831,7 @@ jobs:
           - { file: replace, share: 1/2, breaks: 37 }
           - { file: replace, share: 2/2, breaks: 37 }
           - { file: real/run.sh, share: 1/1, breaks: 24 }
-          - { file: compose.yaml compose.jq example.env, share: 1/1, breaks: 115 }
+          - { file: compose.yaml compose.jq example.env, share: 1/1, breaks: 120 }
           - { file: machine/machine-id machine/rusterisk-machine.service machine/rusterisk.conf machine/daemon.json machine/sysctl.conf GUIDE.md, share: 1/1, breaks: 31 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

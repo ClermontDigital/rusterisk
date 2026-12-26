@@ -35,22 +35,29 @@ const EMERGENCY_WITHOUT_SIGN_IN: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN";
 const MOST_MINUTES: &str = "RUSTERISK_MOST_MINUTES_A_DAY";
 const MOST_OVERSEAS_MINUTES: &str = "RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY";
 const MACHINE: &str = "RUSTERISK_MACHINE";
+const VOICEMAIL_MB: &str = "RUSTERISK_VOICEMAIL_MB";
 const LOG: &str = "RUSTERISK_LOG";
 // Only for tests.
 const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
 const LINE_PORTS: &str = "RUSTERISK_TEST_LINE_PORTS";
 const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
+const APP_SOUND_PORT: &str = "RUSTERISK_TEST_APP_SOUND_PORT";
 const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
+const APPS_SOCKET: &str = "RUSTERISK_TEST_APPS_SOCKET";
 const DATA: &str = "RUSTERISK_TEST_DATA";
+const VOICEMAIL: &str = "RUSTERISK_TEST_VOICEMAIL";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
 const SENTENCE: &str = "RUSTERISK_TEST_SENTENCE";
-const FOR_TESTS: [&str; 8] = [
+const FOR_TESTS: [&str; 11] = [
     PHONE_PORT,
     LINE_PORTS,
     SOUND_PORTS,
+    APP_SOUND_PORT,
     SOCKET,
+    APPS_SOCKET,
     DATA,
+    VOICEMAIL,
     RING_SECONDS,
     MAX_CALL_SECONDS,
     SENTENCE,
@@ -58,8 +65,15 @@ const FOR_TESTS: [&str; 8] = [
 
 /// Where the server connects. The folder belongs to the engine, and the server can only read it.
 const SERVER_SOCKET: &str = "/run/engine/engine.sock";
+/// Where the front brings apps and pages. It has a folder of its own, so that the front does not see
+/// the other one.
+const FRONT_SOCKET: &str = "/run/apps/ws.sock";
 /// What the engine keeps for its next start.
 const DATA_FOLDER: &str = "/var/lib/engine";
+/// Where the messages are that callers leave. The server reads them there.
+const VOICEMAIL_FOLDER: &str = "/voicemail";
+/// The server counts in the same ones.
+const MEGABYTE: u64 = 1_000_000;
 
 /// Where phones may be in an office, unless the settings say something else: all private ranges,
 /// because phones often have a network of their own.
@@ -176,8 +190,14 @@ pub struct Settings {
     /// One for each line that there can be. `None`: they stay shut.
     pub line_ports: Option<RangeInclusive<u16>>,
     pub sound_ports: RangeInclusive<u16>,
+    /// For the sound of all apps and pages.
+    pub app_sound_port: u16,
     pub socket: PathBuf,
+    pub apps_socket: PathBuf,
     pub data: PathBuf,
+    pub voicemail: PathBuf,
+    /// So much may all messages take together.
+    pub voicemail_bytes: u64,
     pub calls: calls::Settings,
     /// Which of the limits for minutes are no whole number, so that they count as 0. The engine
     /// runs all the same, because without it nobody can call for help.
@@ -222,8 +242,12 @@ impl Settings {
             phone_port: limits::PHONE_PORT,
             line_ports: Some(limits::TRUNK_PORTS),
             sound_ports: limits::SOUND_PORTS,
+            app_sound_port: limits::APP_SOUND_PORT,
             socket: SERVER_SOCKET.into(),
+            apps_socket: FRONT_SOCKET.into(),
             data: DATA_FOLDER.into(),
+            voicemail: VOICEMAIL_FOLDER.into(),
+            voicemail_bytes: limits::VOICEMAIL_BYTES,
             calls: calls::Settings::default(),
             no_numbers: Vec::new(),
             wants_notes: false,
@@ -272,6 +296,11 @@ impl Settings {
                 Ok(Some(None)) | Err(_) => settings.no_numbers.push(name),
             }
         }
+        // Of one that makes no sense, the server says so on its pages, and both use the usual one.
+        let megabytes = get(VOICEMAIL_MB)?.and_then(|value| value.parse::<u32>().ok());
+        if let Some(megabytes) = megabytes {
+            settings.voicemail_bytes = u64::from(megabytes) * MEGABYTE;
+        }
         if let Some(value) = get(MACHINE)? {
             let id = Id::parse(&value);
             let what = "has to be the ID that is in /run/rusterisk/machine";
@@ -290,11 +319,20 @@ impl Settings {
         if let Some(value) = get(SOUND_PORTS)? {
             settings.sound_ports = sound_ports(&value)?;
         }
+        if let Some(value) = get(APP_SOUND_PORT)? {
+            settings.app_sound_port = parse(APP_SOUND_PORT, &value, "a port")?;
+        }
         if let Some(value) = get(SOCKET)? {
             settings.socket = value.into();
         }
+        if let Some(value) = get(APPS_SOCKET)? {
+            settings.apps_socket = value.into();
+        }
         if let Some(value) = get(DATA)? {
             settings.data = value.into();
+        }
+        if let Some(value) = get(VOICEMAIL)? {
+            settings.voicemail = value.into();
         }
         if let Some(value) = get(RING_SECONDS)? {
             settings.calls.ring = Some(seconds(RING_SECONDS, &value)?);
@@ -594,6 +632,8 @@ mod tests {
         assert_eq!(settings.site_file, None);
         assert_eq!(settings.socket, Path::new("/run/engine/engine.sock"));
         assert_eq!(settings.data, Path::new("/var/lib/engine"));
+        assert_eq!(settings.voicemail, Path::new("/voicemail"));
+        assert_eq!(settings.voicemail_bytes, limits::VOICEMAIL_BYTES);
         assert_eq!((settings.address, settings.listen), (None, None));
         assert_eq!(settings.place, Place::Office);
         let is_local = |address: &str| {
@@ -616,6 +656,8 @@ mod tests {
         assert!(settings.emergency_without_sign_in);
         assert_eq!(settings.phone_port, 5060);
         assert_eq!(settings.sound_ports, 10000..=10519);
+        assert_eq!(settings.app_sound_port, 3478);
+        assert_eq!(settings.apps_socket, Path::new("/run/apps/ws.sock"));
         assert_eq!(settings.line_ports, Some(limits::TRUNK_PORTS));
         assert_eq!(settings.machine, None);
         assert_eq!(settings.calls, calls::Settings::default());
@@ -634,12 +676,16 @@ mod tests {
             (MOST_MINUTES, "3000"),
             (MOST_OVERSEAS_MINUTES, "60"),
             (MACHINE, "4c4c4544-0042"),
+            (VOICEMAIL_MB, "500"),
             (LOG, "info,sip=debug"),
             (PHONE_PORT, "5070"),
             (LINE_PORTS, "5072-5091"),
             (SOUND_PORTS, "10000-10039"),
+            (APP_SOUND_PORT, "3479"),
             (SOCKET, "/tmp/engine.sock"),
+            (APPS_SOCKET, "/tmp/ws.sock"),
             (DATA, "/tmp/data"),
+            (VOICEMAIL, "/tmp/voicemail"),
             (RING_SECONDS, "3"),
             (MAX_CALL_SECONDS, "15"),
             (SENTENCE, "notes"),
@@ -659,8 +705,12 @@ mod tests {
             phone_port: 5070,
             line_ports: Some(5072..=5091),
             sound_ports: 10000..=10039,
+            app_sound_port: 3479,
             socket: "/tmp/engine.sock".into(),
+            apps_socket: "/tmp/ws.sock".into(),
             data: "/tmp/data".into(),
+            voicemail: "/tmp/voicemail".into(),
+            voicemail_bytes: 500_000_000,
             calls: calls::Settings {
                 ring: Some(Duration::from_secs(3)),
                 longest_call: Duration::from_secs(15),

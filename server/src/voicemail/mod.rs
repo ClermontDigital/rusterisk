@@ -14,7 +14,7 @@ use jiff::tz::TimeZone;
 
 pub use self::{
     keeper::{
-        CarryOut, Health, Keeper, NotDone, NotYet, Voicemail, VoicemailState, VoicemailTiming,
+        BoxFuture, CarryOut, Health, Keeper, NotDone, Voicemail, VoicemailState, VoicemailTiming,
         keep_running,
     },
     store::{Recording, Scan, Store, StoreError},
@@ -23,9 +23,6 @@ pub use self::{
 /// What holds for the voicemail of the whole site.
 #[derive(Debug, Clone)]
 pub struct VoicemailRules {
-    /// Whether the engine takes messages, which this release of it cannot do yet. Until then no
-    /// extension takes any, and the pages say that voicemail is off. This is not a setting.
-    pub is_available: bool,
     /// Where the engine keeps the messages. This service can only read there.
     pub dir: PathBuf,
     /// Whether administrators may play the messages of others.
@@ -46,7 +43,6 @@ pub const MEGABYTE: u64 = 1_000_000;
 impl Default for VoicemailRules {
     fn default() -> Self {
         Self {
-            is_available: false,
             dir: "/voicemail".into(),
             admins_play: false,
             keep_for: 90 * DAY,

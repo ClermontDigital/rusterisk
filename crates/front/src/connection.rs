@@ -3,6 +3,7 @@
 use std::{
     io::{self, IoSlice},
     net::SocketAddrV4,
+    path::Path,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, ready},
@@ -23,8 +24,10 @@ use tokio_rustls::{LazyConfigAcceptor, server::TlsStream};
 use crate::{
     Front, health,
     limits::{self, Numbers},
+    opening::{Sorted, sort},
     passing::pass,
     places::{Finished, Mark},
+    settings::Role,
     tls::{Answer, End, TooMuch, end_of},
 };
 
@@ -269,10 +272,10 @@ fn confirm_at_once(_: &TcpStream) {}
 /// The engine or the server, if it takes the connection in time. Some desk phones wait for half
 /// a minute after a try that failed, so a new client waits for a moment when the other side is
 /// just starting.
-async fn reach(front: &Front) -> Option<UnixStream> {
+pub async fn reach(socket: &Path) -> Option<UnixStream> {
     let until = tokio::time::Instant::now() + limits::AWAY;
     loop {
-        match timeout_at(until, UnixStream::connect(&front.socket)).await {
+        match timeout_at(until, UnixStream::connect(socket)).await {
             Ok(Ok(backend)) => return Some(backend),
             Ok(Err(_)) => {}
             Err(_) => return None,
@@ -303,7 +306,7 @@ async fn place_behind(front: &Front, place: u64) -> bool {
 /// How much waits in the kernel between the front and the engine or the server. Of a Unix
 /// socket, the size for sending says how much waits for the other side, so the way back is for
 /// the engine and the server to set: they ask for as much as the front asks for a client.
-fn size(backend: &UnixStream, numbers: &Numbers) -> Result<(), Errno> {
+pub fn size(backend: &UnixStream, numbers: &Numbers) -> Result<(), Errno> {
     let there = sockopt::set_socket_send_buffer_size(backend, numbers.kernel_in);
     let back = sockopt::set_socket_recv_buffer_size(backend, numbers.kernel_out);
     there.and(back)
@@ -382,22 +385,47 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
     if !place_behind(&front, visit.place).await {
         return End::TooMany;
     }
-    let Some(mut backend) = reach(&front).await else {
-        return End::Away;
-    };
-    if let Err(error) = size(&backend, front.numbers) {
-        let what = "the size of what waits between it and the front";
-        front.kernel_refused(&front.no_size, what, error);
-    }
-    // Who the client is, in one line. After it comes only what the client sends.
-    let line = preface::write(Preface {
+    let preface = Preface {
         client: visit.peer,
         tls,
-    });
-    if backend.write_all(line.as_bytes()).await.is_err() {
-        return End::Away;
-    }
-    let (end, told) = pass(&front, &visit.mark, client, backend).await;
+    };
+    // On the port for pages, the first words of a client say whether it wants to be a phone.
+    let sorted = match front.apps.as_deref().filter(|_| front.role == Role::Web) {
+        Some(apps) => sort(&front, apps, preface, &mut client).await,
+        None => Sorted::Page,
+    };
+    let (backend, heard) = match sorted {
+        Sorted::Phone(engine) => {
+            // It has just said who it is, which counts when somebody has to give way.
+            visit.mark.passes(front.places.since());
+            (engine, true)
+        }
+        Sorted::Over(end, told) => {
+            if told {
+                visit.told(client);
+            }
+            return end;
+        }
+        Sorted::Page => {
+            let Some(mut backend) = reach(&front.socket).await else {
+                return End::Away;
+            };
+            if let Err(error) = size(&backend, front.numbers) {
+                let what = "the size of what waits between it and the front";
+                front.kernel_refused(&front.no_size, what, error);
+            }
+            // Who the client is, in one line. After it comes only what the client sends.
+            if backend
+                .write_all(preface::write(preface).as_bytes())
+                .await
+                .is_err()
+            {
+                return End::Away;
+            }
+            (backend, false)
+        }
+    };
+    let (end, told) = pass(&front, &visit.mark, client, backend, heard).await;
     if let Some(client) = told {
         visit.told(client);
     }

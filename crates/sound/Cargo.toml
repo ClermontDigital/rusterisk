@@ -14,9 +14,11 @@ workspace = true
 faults = ["types/faults"]
 
 [dependencies]
+sealed.workspace = true
 tracing.workspace = true
 types.workspace = true
 
 [dev-dependencies]
+sealed = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 types = { workspace = true, features = ["testing"] }

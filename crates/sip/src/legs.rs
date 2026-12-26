@@ -12,7 +12,14 @@ use std::{
 
 use types::{Caller, DeviceId, Lane, LegId, TrunkId, limits};
 
-use crate::{Path, known::Known, leg::Leg, message::Request, transaction::Key, whose::Whose};
+use crate::{
+    Path,
+    known::Known,
+    leg::Leg,
+    message::{Replaces, Request},
+    transaction::Key,
+    whose::Whose,
+};
 
 #[derive(Debug, Default)]
 pub struct Legs {
@@ -37,6 +44,19 @@ impl Legs {
 
     pub fn by_invite(&self, key: &Key) -> Option<LegId> {
         self.invites.get(key).copied()
+    }
+
+    /// The open leg that a phone names with this.
+    pub fn named(&self, name: &Replaces) -> Option<&Leg> {
+        let tags = [
+            (&name.to_tag, &name.from_tag),
+            (&name.from_tag, &name.to_tag),
+        ];
+        tags.into_iter().find_map(|(ours, theirs)| {
+            let leg = self.by_tag(ours)?;
+            let is_it = leg.is_open() && leg.is_named(&name.call_id, theirs);
+            is_it.then_some(leg)
+        })
     }
 
     /// Whether an open call on this line has begun with the same request. A provider can send one to

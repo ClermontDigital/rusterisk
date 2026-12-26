@@ -1,6 +1,6 @@
 [package]
 name = "messages"
-description = "Voicemail: recordings, greetings and prompts"
+description = "Voicemail: who may leave a message, and what it becomes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+types.workspace = true
+
+[dev-dependencies]
+types = { workspace = true, features = ["testing"] }

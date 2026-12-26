@@ -7,8 +7,9 @@
 
 mod rounds;
 mod signed;
+mod transfer;
 
-use std::{net::SocketAddr, time::Duration};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use types::{
@@ -20,17 +21,16 @@ use crate::{
     Out, Path,
     asking::Outside,
     caller,
-    dialog::{Ack, Dialog, branch, contact},
-    host,
-    leg::rounds::Rounds,
+    dialog::{Ack, Dialog, Us, branch, contact},
+    leg::{rounds::Rounds, transfer::Transfers},
     lines::{Reach, signature::Signer},
-    message::{ALLOW, Draft, Method, Request, Response},
+    message::{ALLOW, ALLOW_PHONES, Draft, Method, Request, Response},
     pace::Pace,
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key, RequestSent, Step},
     whose::Whose,
 };
 
-pub use self::signed::SignedCall;
+pub use self::{signed::SignedCall, transfer::Wish};
 
 /// How many phones behind one address can answer the same call. All but the first are sent away.
 const MOST_ANSWERS: usize = 4;
@@ -45,7 +45,7 @@ const REST: Duration = Duration::from_secs(1);
 pub struct Context<'a> {
     pub now: Duration,
     /// Our address, as the other end of this leg knows it.
-    pub us: SocketAddr,
+    pub us: Us,
     pub random: &'a mut dyn Random,
     pub out: &'a mut Out,
 }
@@ -77,6 +77,14 @@ enum Cancel {
     No,
     Wanted { reason: Option<&'static str> },
     Sent,
+}
+
+/// The connection of the other end is gone. It can come back by another one.
+#[derive(Debug, Clone, Copy)]
+struct CutOff {
+    until: Duration,
+    /// The time is over, and it has not come back.
+    is_over: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -125,8 +133,9 @@ pub struct Leg {
     /// How many of those there were.
     sounds: usize,
     acks: Vec<Ack>,
-    /// `BYE`, `CANCEL` and `OPTIONS` that nobody has answered yet.
+    /// `BYE`, `CANCEL`, `OPTIONS` and `NOTIFY` that nobody has answered yet.
     requests: Vec<RequestSent>,
+    transfers: Transfers,
     /// The exchange wants to know whether the phone is still there, and we have not asked it yet.
     must_ask: bool,
     /// When it wanted to know that the last time.
@@ -140,6 +149,7 @@ pub struct Leg {
     was_away: bool,
     /// Since the call began, the phone has begun to count its registrations from the start.
     has_begun_anew: bool,
+    cut_off: Option<CutOff>,
     branches: u32,
     /// After its end, a leg answers until then what the phone repeats. It stays for longer while
     /// something of ours has no reply yet.
@@ -176,7 +186,7 @@ impl NewCall<'_> {
     const FIRST: u32 = 1;
 
     /// The `INVITE`, its branch, and what both ends know of each other from then on.
-    fn write(&self, us: SocketAddr) -> (Vec<u8>, Box<str>, Dialog) {
+    fn write(&self, us: Us) -> (Vec<u8>, Box<str>, Dialog) {
         let dialog = Dialog {
             call_id: self.call_id.clone(),
             ours: format!("{};tag={}", self.from, self.party.tag).into(),
@@ -191,7 +201,7 @@ impl NewCall<'_> {
         let mut draft = dialog
             .draft(&Method::Invite, &branch, Self::FIRST, us)
             .header("Contact", contact(us))
-            .header("Allow", ALLOW);
+            .header("Allow", allow(self.party.id, &self.party.peer));
         for (name, value) in &self.more {
             draft = draft.header(name, value);
         }
@@ -200,7 +210,7 @@ impl NewCall<'_> {
     }
 
     /// How long the `INVITE` becomes.
-    pub fn bytes(&self, us: SocketAddr) -> usize {
+    pub fn bytes(&self, us: Us) -> usize {
         let (request, ..) = self.write(us);
         request.len()
     }
@@ -289,12 +299,14 @@ impl Leg {
             sounds: 0,
             acks: Vec::new(),
             requests: Vec::new(),
+            transfers: Transfers::default(),
             must_ask: false,
             asked_at: Duration::ZERO,
             is_asked_outside: false,
             has_replied: false,
             was_away: false,
             has_begun_anew: false,
+            cut_off: None,
             branches: 0,
             keep_until: Duration::ZERO,
             rests_until: Duration::ZERO,
@@ -312,6 +324,11 @@ impl Leg {
     /// Who reads our refusals.
     fn whom(&self) -> Whom {
         Whom::new(self.id.lane, &self.peer)
+    }
+
+    /// What the other end can ask of us.
+    fn allow(&self) -> &'static str {
+        allow(self.id, &self.peer)
     }
 
     /// The code for a request that comes too early or too late in this call.
@@ -383,7 +400,10 @@ impl Leg {
             Invite::Sent(invite) => invite.next_due(),
         };
         let requests = self.requests.iter().map(RequestSent::next_due);
-        requests.chain(invite).min()
+        let transfer = self.transfers.next_due();
+        let cut_off = self.cut_off.filter(|it| self.is_open() && !it.is_over);
+        let cut_off = cut_off.map(|it| it.until);
+        requests.chain(invite).chain(transfer).chain(cut_off).min()
     }
 
     pub fn next_due(&self) -> Option<Duration> {
@@ -415,7 +435,8 @@ impl Leg {
         let requests: usize = self.requests.iter().map(RequestSent::bytes).sum();
         let signer = self.signer.as_ref().map_or(0, Signer::bytes);
         let own = size_of::<Self>() + 2 * self.tag.len() + self.asks.bytes() + signer;
-        own + self.dialog.bytes() + invite + self.rounds.bytes() + acks + requests
+        let more = self.rounds.bytes() + self.transfers.bytes();
+        own + self.dialog.bytes() + invite + more + acks + requests
     }
 
     /// Makes what is left after the end small enough to be kept. `false` if that cannot be done: the
@@ -427,6 +448,9 @@ impl Leg {
             self.acks.remove(0);
         }
         self.forget_signed();
+        if self.bytes() > limits::ENDED_BYTES {
+            self.transfers.forget();
+        }
         self.bytes() <= limits::ENDED_BYTES
     }
 
@@ -484,7 +508,7 @@ impl Leg {
             let draft = named(echo.reply(200, &self.tag), self.record);
             let draft = draft
                 .header("Contact", contact(cx.us))
-                .header("Allow", ALLOW);
+                .header("Allow", allow(self.id, &self.peer));
             let draft = shows(draft, shown, cx.us);
             invite.accept(cx.now, path, draft.finish(Some(sdp)), cx.out);
             self.state = State::Talking;
@@ -496,7 +520,10 @@ impl Leg {
         self.close(None, cx);
         match before {
             State::Ringing => match &self.invite {
-                Invite::Received(_) => self.say_no(code_for(why, self.whom()), cx),
+                Invite::Received(_) => {
+                    let code = code_for(why, self.whom());
+                    self.say_no_with(code, self.reason(why), cx);
+                }
                 Invite::Sent(_) => self.take_back(why, cx),
             },
             State::Talking => self.end_talk(cx),
@@ -513,7 +540,7 @@ impl Leg {
             Invite::Received(_) => self.say_no(487, cx),
             Invite::Sent(invite) => invite.finish(),
         }
-        self.hang_up(cx);
+        self.hang_up_after_news(cx);
     }
 
     /// Whether somebody calls for help, and we have not said yes yet.
@@ -551,18 +578,86 @@ impl Leg {
     }
 
     fn say_no(&mut self, code: u16, cx: &mut Context<'_>) {
+        self.say_no_with(code, None, cx);
+    }
+
+    fn say_no_with(&mut self, code: u16, reason: Option<&'static str>, cx: &mut Context<'_>) {
         let path = self.for_replies();
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
-            let draft = named(echo.reply(code, &self.tag), self.record);
+            let mut draft = named(echo.reply(code, &self.tag), self.record);
+            if let Some(reason) = reason {
+                draft = draft.header("X-Rusterisk-Why", reason);
+            }
             invite.refuse(cx.now, path, draft.finish(None), cx.out);
         }
     }
 
-    /// Something went wrong here, and the exchange has to know.
-    pub fn fail(&mut self, cx: &mut Context<'_>) {
-        self.end_by_ourselves(Gone::Broken, Cause::Broken, cx);
+    /// What an app or a page can say to a person that the code does not tell. A desk phone shows
+    /// nothing of it.
+    fn reason(&self, why: Cause) -> Option<&'static str> {
+        let reason = match why {
+            Cause::LimitReached => "limit",
+            Cause::NotAllowed => "not_open",
+            _ => return None,
+        };
+        matches!(self.path, Path::App { .. }).then_some(reason)
+    }
+
+    /// The connection of the other end has ended. `has_left`: it has said goodbye before, as a page
+    /// does that is closed. Otherwise the call waits for it, because an app or a page whose network
+    /// has changed comes back by another connection.
+    ///
+    /// Nobody waits for one that rings. The call goes on without it.
+    pub fn connection_ended(&mut self, has_left: bool, cx: &mut Context<'_>) {
+        self.cut_off = Some(CutOff {
+            until: cx.now.saturating_add(limits::CUT_OFF_FOR),
+            is_over: false,
+        });
+        let is_called = matches!(self.invite, Invite::Sent(_));
+        if has_left {
+            self.has_left(cx);
+        } else if self.state == State::Ringing && is_called {
+            let (leg, code, why) = (self.id, 0, Refusal::Unavailable);
+            self.close(Some(SignalEvent::Refused { leg, code, why }), cx);
+            // If it is back soon, it hears that it need not ring any more.
+            self.take_back(Cause::Offline, cx);
+        }
+    }
+
+    /// Nobody is left who could hear anything of this call. It ends as if the page had hung up,
+    /// and nothing more goes out for it, also if it had ended before.
+    fn has_left(&mut self, cx: &mut Context<'_>) {
+        // Or a transfer that waits for its reply would get one now.
+        self.transfers = Transfers::default();
+        self.gone(Gone::HungUp, cx);
+        self.state = State::Ended { owes_bye: false };
+        match &mut self.invite {
+            Invite::Received(invite) => invite.finish(),
+            Invite::Sent(invite) => invite.finish(),
+        }
+        self.requests.clear();
+    }
+
+    /// A caller who is still cut off after that time does not wait any more. Whoever talks may
+    /// still be heard: that is for the exchange to say, and it asks.
+    fn is_cut_off_for_long(&mut self, cx: &mut Context<'_>) {
+        let Some(cut_off) = self.cut_off.as_mut().filter(|it| it.until <= cx.now) else {
+            return;
+        };
+        if std::mem::replace(&mut cut_off.is_over, true) {
+            return;
+        }
+        if self.state == State::Ringing {
+            self.give_up_waiting(cx);
+        }
+        // A question that was on its way when the connection ended has its answer now.
+        let before = self.requests.len();
+        self.requests.retain(|sent| sent.method != Method::Options);
+        if self.requests.len() < before {
+            self.asked(Presence::Gone, cx);
+        }
     }
 
     /// The phone has no right to go on, and the exchange has to know.
@@ -586,6 +681,8 @@ impl Leg {
             self.rounds.forget_waiting();
             self.must_ask = false;
             self.requests.retain(|sent| sent.method != Method::Options);
+            // As RFC 3261 wants it in section 15.1.2.
+            self.answer_refer(487, cx);
             self.keep_until = cx.now.saturating_add(limits::ENDED_TIME);
         }
     }
@@ -678,6 +775,11 @@ impl Leg {
         self.dialog.call_id == request.call_id && (is_known || self.is_unanswered())
     }
 
+    /// The same for what a request in another call says about this one.
+    pub fn is_named(&self, call_id: &str, their_tag: &str) -> bool {
+        *self.dialog.call_id == *call_id && self.dialog.their_tag.as_deref() == Some(their_tag)
+    }
+
     /// Whether we have called, and the phone has not said yes or no yet. It may still do that after
     /// the end.
     fn is_unanswered(&self) -> bool {
@@ -690,7 +792,7 @@ impl Leg {
     pub fn phone_is_at(&mut self, path: Path, was_at: Option<Path>, anew: bool) {
         let is_here = |place: Path| place.sender() == self.path.sender();
         if is_here(path) || was_at.is_some_and(is_here) {
-            self.path = path;
+            self.is_at(path);
             self.has_begun_anew |= anew;
         }
     }
@@ -705,8 +807,18 @@ impl Leg {
     /// several machines, and not every one that sends us something also takes something from us.
     fn heard_from(&mut self, path: Path) {
         if !self.path.is_of_a_line() {
-            self.path = path;
+            self.is_at(path);
         }
+    }
+
+    /// Whether its other end has lost its connection, and has not come back.
+    pub fn is_cut_off(&self) -> bool {
+        self.cut_off.is_some()
+    }
+
+    fn is_at(&mut self, path: Path) {
+        self.path = path;
+        self.cut_off = None;
     }
 
     /// Where our replies to the last `INVITE` of the other end go. A phone may have moved since.
@@ -766,6 +878,18 @@ impl Leg {
         }
     }
 
+    /// Whoever goes on with the call knows our last answer. Then only the `ACK` was lost. `false` if
+    /// that would have had something in it that we need.
+    pub fn knows_our_answer(&mut self, cx: &mut Context<'_>) -> bool {
+        if matches!(&self.invite, Invite::Received(invite) if invite.is_accepted()) {
+            if self.rounds.wants_answer().is_some() {
+                return false;
+            }
+            self.confirmed(None, cx);
+        }
+        true
+    }
+
     /// The phone knows our answer. If we made the offer, it says here what it answers.
     fn confirmed(&mut self, answer: Option<Sdp>, cx: &mut Context<'_>) {
         if let Invite::Received(invite) = &mut self.invite {
@@ -795,6 +919,8 @@ impl Leg {
             }
             Method::Options => self.reply(200, path, request, cx),
             Method::Invite => self.offered(path, request, cx),
+            // Whoever can transfer this call has not come here.
+            Method::Refer if !self.path.is_of_a_line() => self.reply(403, path, request, cx),
             _ => self.reply(405, path, request, cx),
         }
     }
@@ -815,6 +941,7 @@ impl Leg {
         }
         // Both sides have hung up at once, and ours has nothing more to say.
         self.requests.retain(|sent| sent.method != Method::Bye);
+        self.forget_news();
         if is_unanswered && self.cancel == Cancel::No {
             self.take_back(Cause::HungUp, cx);
         }
@@ -823,7 +950,7 @@ impl Leg {
     /// A reply of which nothing is kept. When the request comes again, it gets the same one.
     fn reply(&self, code: u16, path: Path, request: &Request, cx: &mut Context<'_>) {
         let draft = request.echo.reply(code, &self.tag);
-        let draft = draft.header("Allow", ALLOW);
+        let draft = draft.header("Allow", self.allow());
         cx.out.packets.push((path, draft.finish(None)));
     }
 
@@ -857,11 +984,14 @@ impl Leg {
         };
         let sent = self.requests.remove(n);
         // If it goes out again, this reply says nothing yet.
-        if let Some(sent) = self.sign_request(sent, response, cx)
-            && sent.method == Method::Options
-        {
-            let phone = self.presence(response.code);
-            self.asked(phone, cx);
+        let sent = self.sign_request(sent, response, cx);
+        match sent.map(|sent| sent.method) {
+            Some(Method::Options) => {
+                let phone = self.presence(response.code);
+                self.asked(phone, cx);
+            }
+            Some(Method::Notify) => self.news_is_over(cx),
+            _ => {}
         }
     }
 
@@ -923,6 +1053,7 @@ impl Leg {
     /// may be at any other, and not speak.
     fn without_reply(&self, outside: Outside) -> Presence {
         match outside {
+            _ if self.is_cut_off() => Presence::Gone,
             Outside::There => Presence::Outside,
             Outside::Unknown if !self.has_replied => Presence::Mute,
             Outside::Silent | Outside::Unknown => Presence::Gone,
@@ -1112,16 +1243,25 @@ impl Leg {
             }
         }
         let path = self.path;
-        let (mut is_late, mut is_silent) = (false, false);
+        let (mut is_late, mut is_silent, mut has_no_news) = (false, false, false);
         self.requests.retain_mut(|sent| {
             let is_over = sent.step(cx.now, path, cx.out) == Step::GiveUp;
             let is_question = sent.method == Method::Options;
             is_late |= is_question && sent.is_late();
             is_silent |= is_question && is_over;
+            has_no_news |= sent.method == Method::Notify && is_over;
             !is_over
         });
+        if has_no_news {
+            self.news_is_over(cx);
+        }
+        self.refer_is_due(cx);
+        self.is_cut_off_for_long(cx);
         self.was_away |= is_late;
-        if is_silent {
+        if is_silent && self.cut_off.is_some_and(|it| !it.is_over) {
+            // It has not heard the question. If it comes back in time, it is asked again.
+            self.must_ask = true;
+        } else if is_silent {
             let phone = self.without_reply(outside);
             self.asked(phone, cx);
         }
@@ -1155,6 +1295,14 @@ impl Leg {
     }
 }
 
+/// Only a phone can transfer a call, and none to emergency services.
+fn allow(id: LegId, peer: &Caller) -> &'static str {
+    match (id.lane, peer) {
+        (Lane::Ordinary, Caller::Device(_)) => ALLOW_PHONES,
+        _ => ALLOW,
+    }
+}
+
 /// Such an `INVITE` goes out more often than others, and never after its end.
 fn is_for_help_on_a_line(id: LegId, peer: &Caller) -> bool {
     id.lane == Lane::Emergency && matches!(peer, Caller::Trunk(_))
@@ -1170,11 +1318,11 @@ fn named(draft: Draft, record: Option<RecordId>) -> Draft {
 
 /// With what a phone is to show in place of what it has dialled. Which of the two headers it reads
 /// depends on who has made it.
-fn shows(draft: Draft, shown: Option<&Shown>, us: SocketAddr) -> Draft {
+fn shows(draft: Draft, shown: Option<&Shown>, us: Us) -> Draft {
     let Some(shown) = shown else {
         return draft;
     };
-    let who = caller(shown, &host(us));
+    let who = caller(shown, &us.host());
     let more = "party=called;id-type=subscriber;privacy=off;screen=yes";
     draft
         .header("P-Asserted-Identity", &who)

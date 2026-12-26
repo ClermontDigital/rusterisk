@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+use crate::page::Seal;
+
 /// 20 ms of G.711. A packet has one or more of these blocks.
 const SAMPLES: u32 = 160;
 pub const BLOCK: u32 = 20;
@@ -38,27 +40,45 @@ pub struct Wanted {
     pub codecs: Vec<u8>,
     /// How many milliseconds it wants in a packet.
     pub length: u32,
+    /// Only a page in a browser is told one, see `page.rs`.
+    pub seal: Option<Seal>,
 }
 
 /// `codecs` can have `KEYS` as well.
 pub fn describe(to: SocketAddr, codecs: &[u8], length: u32, version: u32) -> String {
     let (address, port) = (to.ip(), to.port());
     let list: String = codecs.iter().map(|codec| format!(" {codec}")).collect();
+    format!(
+        "v=0\r\no=- 7 {version} IN IP4 {address}\r\ns=-\r\nc=IN IP4 {address}\r\nt=0 0\r\n\
+         m=audio {port} RTP/AVP{list}\r\n{}a=ptime:{length}\r\na=sendrecv\r\n",
+        names(codecs)
+    )
+}
+
+/// The lines that say what each number means.
+pub fn names(codecs: &[u8]) -> String {
     let names = codecs.iter().map(|codec| match *codec {
         ULAW => "a=rtpmap:0 PCMU/8000\r\n".into(),
         ALAW => "a=rtpmap:8 PCMA/8000\r\n".into(),
         KEYS => "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\n".into(),
         other => format!("a=rtpmap:{other} other/8000\r\n"),
     });
-    format!(
-        "v=0\r\no=- 7 {version} IN IP4 {address}\r\ns=-\r\nc=IN IP4 {address}\r\nt=0 0\r\n\
-         m=audio {port} RTP/AVP{list}\r\n{}a=ptime:{length}\r\na=sendrecv\r\n",
-        names.collect::<String>()
-    )
+    names.collect()
 }
 
-/// Reads what the system under test offers or answers, and is strict about it.
+/// Reads what the system under test offers or answers to a desk phone, and is strict about it.
 pub fn read(sdp: &str) -> Result<Wanted, String> {
+    let wanted = read_as(sdp, "RTP/AVP")?;
+    // Reports go to the port above.
+    let port = wanted.to.port();
+    match port.is_multiple_of(2) {
+        true => Ok(wanted),
+        false => Err(format!("the port {port} for sound")),
+    }
+}
+
+/// The same for any kind of sound. `protocol` is what has to stand in `m=`.
+pub fn read_as(sdp: &str, protocol: &str) -> Result<Wanted, String> {
     let mut kinds = String::new();
     let (mut host, mut media, mut length) = (None, None, BLOCK);
     for line in sdp
@@ -106,11 +126,7 @@ pub fn read(sdp: &str) -> Result<Wanted, String> {
     let mut parts = media.split(' ');
     let (kind, port) = (parts.next(), parts.next());
     let port: u16 = port.and_then(|p| p.parse().ok()).ok_or("no port")?;
-    if kind != Some("audio")
-        || parts.next() != Some("RTP/AVP")
-        || port == 0
-        || !port.is_multiple_of(2)
-    {
+    if kind != Some("audio") || parts.next() != Some(protocol) || port == 0 {
         return Err(format!("m={media}"));
     }
     let numbers: Option<Vec<u8>> = parts.map(|n| n.parse().ok()).collect();
@@ -128,7 +144,12 @@ pub fn read(sdp: &str) -> Result<Wanted, String> {
     }
     codecs.extend(numbers.contains(&KEYS).then_some(KEYS));
     let to = SocketAddr::new(host, port);
-    Ok(Wanted { to, codecs, length })
+    Ok(Wanted {
+        to,
+        codecs,
+        length,
+        seal: None,
+    })
 }
 
 /// What a phone sends during a call.
@@ -323,9 +344,21 @@ fn read_payload(codec: u8, sound: &[u8]) -> Option<(u16, u32, u32)> {
     (sound == payload(codec, who, sent, passed)).then_some((who, sent, passed))
 }
 
+/// Who has said this, which is in A-law, how many blocks were there before it, and how many it has.
+pub fn said_in(sound: &[u8]) -> Option<(u16, u32, u32)> {
+    let (who, _, passed, blocks) = read_packet(ALAW, sound)?;
+    Some((who, passed, blocks))
+}
+
 /// Whether somebody has said what is in this packet. Otherwise the engine plays something.
 pub fn is_said(packet: &[u8]) -> bool {
     packet.get(12..).is_some_and(is_of_a_phone)
+}
+
+/// The same for one that can have a key in it as well.
+pub fn is_played(packet: &[u8]) -> bool {
+    let is_key = packet.get(1).is_some_and(|kind| kind & 0x7f == KEYS);
+    !is_key && !is_said(packet)
 }
 
 /// Whether nothing at all can be heard in it, in either kind of G.711.
@@ -370,7 +403,12 @@ pub struct Heard {
 /// What a phone heard of the engine itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
+    /// How many blocks of sound, as in `Heard`.
     pub packets: u32,
+    /// How many milliseconds the last packet had.
+    pub length: u32,
+    /// Somebody was heard since then, and the numbers have gone on with that.
+    is_over: bool,
     source: u32,
     /// The first one that came.
     sequence: u16,
@@ -386,6 +424,8 @@ pub struct Ear {
     /// some providers end a call that says nothing. It is a part of the same stream, so the numbers
     /// of whoever talks go on behind it.
     pub is_filled: bool,
+    /// The engine has played something for it, also if nothing of that has come.
+    pub is_played_to: bool,
     /// How many packets of silence came, and from which source all of them did.
     pub silent: u32,
     source: Option<u32>,
@@ -421,11 +461,16 @@ impl Ear {
         heard.length = blocks * BLOCK;
         heard.last = now;
         heard.left_out = (passed + blocks).saturating_sub(sent + 1);
+        // Where the engine plays something in between, its packets are counted as well.
+        let is_filled = self.is_filled || self.is_played_to;
+        if let Some(recording) = &mut self.recording {
+            recording.is_over = true;
+        }
         let is_same = heard.source == source;
         let ahead = sequence.wrapping_sub(heard.sequence).cast_signed();
         if is_same && (heard.sequence, heard.timestamp) == (sequence, timestamp) {
             Ok(())
-        } else if self.is_filled && is_same && ahead.unsigned_abs() < MOST_FILLED {
+        } else if is_filled && is_same && ahead.unsigned_abs() < MOST_FILLED {
             (heard.sequence, heard.timestamp) = (sequence, timestamp);
             Ok(())
         } else {
@@ -446,21 +491,36 @@ impl Ear {
         }
     }
 
-    /// Something that the engine plays. What it is, `crates/sound` tests. Here it has to be one
-    /// stream that goes on with the time, also after the phone was on hold.
+    /// Something that the engine plays, such as music. What it is, `crates/sound` tests. Here it has
+    /// to be one stream that goes on with the time, also after the phone was on hold. If somebody
+    /// was heard in between, it is still from the same source.
     pub fn recording(&mut self, now: Duration, codec: u8, packet: &[u8]) -> Result<(), String> {
         let (sequence, timestamp, source, sound) = parts(codec, packet)?;
-        if sound.len() != SAMPLES as usize || is_of_a_phone(sound) {
+        let is_whole = !sound.is_empty() && sound.len().is_multiple_of(SAMPLES as usize);
+        if !is_whole || is_of_a_phone(sound) {
             return Err("nothing that the engine plays".into());
         }
-        let heard = self.recording.get_or_insert(Recording {
+        self.is_played_to = true;
+        if self.heard.values().any(|heard| heard.source != source) {
+            return Err("what the engine plays has another source than the sound".into());
+        }
+        let new = Recording {
             packets: 0,
+            length: 0,
+            is_over: false,
             source,
             sequence,
             timestamp,
             at: now,
-        });
-        heard.packets += 1;
+        };
+        let heard = self.recording.get_or_insert(new.clone());
+        if heard.is_over && heard.source == source {
+            let packets = heard.packets;
+            *heard = Recording { packets, ..new };
+        }
+        let blocks = sound.len() as u32 / SAMPLES;
+        heard.packets += blocks;
+        heard.length = blocks * BLOCK;
         // Either can be below zero, because packets overtake each other.
         let number = i64::from(sequence.wrapping_sub(heard.sequence).cast_signed());
         let ticks = i64::from(timestamp.wrapping_sub(heard.timestamp).cast_signed());
@@ -552,8 +612,14 @@ mod tests {
         for codecs in [&[8, 0, KEYS][..], &[8, 0], &[0]] {
             for length in [20, 40] {
                 let wanted = read(&describe(to, codecs, length, 1)).unwrap();
-                let codecs = codecs.to_vec();
-                assert_eq!(wanted, Wanted { to, codecs, length });
+                let (codecs, seal) = (codecs.to_vec(), None);
+                let expected = Wanted {
+                    to,
+                    codecs,
+                    length,
+                    seal,
+                };
+                assert_eq!(wanted, expected);
             }
         }
         let good = describe(to, &[8, 0, KEYS], 20, 1);
@@ -582,6 +648,7 @@ mod tests {
             to: "192.168.1.2:10000".parse().unwrap(),
             codecs: vec![ALAW],
             length: 20,
+            seal: None,
         };
         Voice::new(Duration::ZERO, 7, &wanted, ALAW, [0xff; 10])
     }
@@ -652,6 +719,37 @@ mod tests {
             let why = ear.recording(now, ALAW, &of_a_phone).unwrap_err();
             assert_eq!(why, "nothing that the engine plays");
         }
+    }
+
+    /// On hold somebody hears music. All of it is one stream, whose numbers go on.
+    #[test]
+    fn music_in_the_middle_of_a_call() {
+        let (mut voice, mut ear) = (voice(), Ear::default());
+        let (mut now, mut music) = (Duration::ZERO, 0_u16);
+        for turn in 1..=3 {
+            for _ in 0..50 {
+                let (mut packet, _) = voice.due(now, false).unwrap();
+                now = voice.next;
+                let number = u16::from_be_bytes([packet[2], packet[3]]).wrapping_add(music);
+                packet[2..4].copy_from_slice(&number.to_be_bytes());
+                assert_eq!(ear.packet(now, ALAW, &packet), Ok(()));
+                // What comes next has the next number, and is of the same length.
+                let time = u32::from_be_bytes(*packet[4..].first_chunk().unwrap());
+                let mut next = packet.clone();
+                next[2..4].copy_from_slice(&number.wrapping_add(1).to_be_bytes());
+                next[4..8].copy_from_slice(&time.wrapping_add(SAMPLES).to_be_bytes());
+                next[12..].fill(0x35);
+                if voice.sent % 50 == 0 {
+                    music += 1;
+                    assert_eq!(ear.recording(now + EVERY, ALAW, &next), Ok(()));
+                    next[8] ^= 1;
+                    assert!(ear.recording(now + EVERY, ALAW, &next).is_err());
+                }
+            }
+            assert_eq!(ear.recording.as_ref().unwrap().packets, turn);
+            assert_eq!(ear.recording.as_ref().unwrap().length, BLOCK);
+        }
+        assert_eq!(ear.heard[&7].packets, 150);
     }
 
     /// The time goes on as before, and so do the numbers.

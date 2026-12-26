@@ -22,7 +22,7 @@ use types::{
     Clip, Lane, LegId, Maker, Net, Now, OfferId, Repeatable, Sdp, Side, SoundEvent, SoundKind,
     SoundOrder, Timestamp, Unusable,
     limits::{
-        EMERGENCY_LEGS, EMERGENCY_QUIET_BEFORE_ASKING, LEGS, QUIET_BEFORE_ASKING,
+        APP_SOUND_PORT, EMERGENCY_LEGS, EMERGENCY_QUIET_BEFORE_ASKING, LEGS, QUIET_BEFORE_ASKING,
         SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND, SOUND_PORTS,
     },
 };
@@ -81,6 +81,7 @@ const CLIPS: &[&[Clip]] = &[
     &[Clip::Ringing],
     &[Clip::NoEmergency],
     &[Clip::Ringing, Clip::NoEmergency],
+    &[Clip::Hold],
 ];
 
 /// Set `TRACE` to see each step of an input that was found.
@@ -96,6 +97,10 @@ const GAP: Duration = Duration::from_secs(1);
 const CATCH_UP: Duration = Duration::from_millis(100);
 /// No packet is shorter.
 const SHORTEST: Duration = Duration::from_millis(10);
+/// So many samples a packet may be from its place in a message, and a few that are rounded away.
+const AWAY: u64 = 8_000 + 8;
+/// No message is as long as that, and the numbers in it begin again some time.
+const NO_MESSAGE: Duration = Duration::from_secs(24 * 3_600);
 /// Silence in both kinds of G.711.
 const SILENCE: [u8; 2] = [0xd5, 0xfe];
 
@@ -216,6 +221,12 @@ struct Playing {
     is_ready: bool,
 }
 
+/// Somebody leaves a message.
+struct Taking {
+    /// When the tone was over. Nothing before that belongs in the message.
+    began: Option<Duration>,
+}
+
 /// What we know of a leg from outside.
 struct Leg {
     is_emergency: bool,
@@ -234,6 +245,7 @@ struct Leg {
     sends: bool,
     hears: bool,
     playing: Option<Playing>,
+    taking: Option<Taking>,
     /// It has heard something of our own since this was set back.
     has_heard: bool,
     /// As the exchange knows it.
@@ -340,6 +352,11 @@ impl Leg {
         }
     }
 
+    /// If somebody leaves one here, and the tone is over.
+    fn message_began(&self) -> Option<Duration> {
+        self.taking.as_ref()?.began
+    }
+
     fn hears_a_clip(&self) -> bool {
         self.playing.as_ref().is_some_and(|it| it.is_ready)
     }
@@ -422,6 +439,7 @@ impl World {
                 .rev()
                 .flat_map(|it| [*it, it + 1, *it])
                 .collect(),
+            app_port: APP_SOUND_PORT,
         };
         let random = Repeatable::new(input.arbitrary()?);
         let mut world = Self {
@@ -459,6 +477,7 @@ impl World {
                 self.receive(port, place(input)?, bytes);
             }
             22..=23 => self.play(leg, input)?,
+            24 => self.take_message(leg),
             _ => self.talk(leg, input)?,
         }
         let next = self.sound.next_due();
@@ -529,8 +548,13 @@ impl World {
         for event in &out.events {
             match event {
                 SoundEvent::Played { leg } => {
-                    let played = self.living(*leg).playing.take();
+                    let now = self.now;
+                    let leg = self.living(*leg);
+                    let played = leg.playing.take();
                     assert!(played.is_some_and(|it| it.is_ready && !it.repeat));
+                    if let Some(taking) = &mut leg.taking {
+                        taking.began.get_or_insert(now);
+                    }
                 }
                 SoundEvent::Quiet { leg, since } => self.hears_nothing(*leg, *since),
                 other => panic!("nobody has asked for {other:?}"),
@@ -646,6 +670,7 @@ impl World {
             sends: true,
             hears: true,
             playing: None,
+            taking: None,
             has_heard: false,
             is_quiet: true,
             asked: self.now,
@@ -720,7 +745,7 @@ impl World {
             self.part(one);
             let leg = self.living(one);
             leg.stream.another_speaker();
-            leg.joined = Some(other);
+            (leg.joined, leg.taking) = (Some(other), None);
         }
     }
 
@@ -775,7 +800,7 @@ impl World {
         let play = SoundOrder::Play {
             leg,
             // The second one does not exist yet.
-            clips: vec![Clip::Ringing, Clip::Hold],
+            clips: vec![Clip::Ringing, Clip::Closed],
             repeat: input.arbitrary()?,
         };
         let open = SoundOrder::Open {
@@ -811,6 +836,28 @@ impl World {
         let ready = can_begin.then_some(SoundEvent::Ready { leg });
         assert_eq!(events, Vec::from_iter(ready));
         Ok(())
+    }
+
+    /// Nobody leaves a message while they talk to somebody, or in a call for help.
+    fn take_message(&mut self, leg: LegId) {
+        let known = self.legs.get(&leg).filter(|leg| leg.lives);
+        let is_alone = known.is_none_or(|leg| leg.joined.is_none());
+        let can_begin = known.is_some_and(Leg::has_agreed);
+        let is_right = is_alone && leg.lane == Lane::Ordinary;
+        let is_kept = self.is_kept(leg);
+        if let Some(leg) = self.legs.get_mut(&leg).filter(|leg| leg.lives && is_right) {
+            leg.playing = Some(Playing {
+                repeat: false,
+                is_ready: false,
+            });
+            leg.taking = Some(Taking { began: None });
+        }
+        let events = self.order(SoundOrder::TakeMessage { leg });
+        let expected = match is_right {
+            true => can_begin.then_some(SoundEvent::Ready { leg }),
+            false => (!is_kept).then_some(SoundEvent::Failed { leg }),
+        };
+        assert_eq!(events, Vec::from_iter(expected));
     }
 
     /// Two of them agree, if they say the right things.
@@ -1060,14 +1107,34 @@ impl World {
         let address = from.ip().to_canonical();
         self.came.insert((port & !1, address));
         for event in &out.events {
-            let SoundEvent::FirstSound { leg } = event else {
+            let (SoundEvent::FirstSound { leg } | SoundEvent::Digit { leg, .. }) = event else {
                 panic!("nobody has asked for {event:?}");
             };
             let leg = self.living(*leg);
             assert!(leg.port == port && leg.is_at(address), "it was another");
-            assert!(leg.is_quiet, "it was told already");
-            leg.is_quiet = false;
+            if let SoundEvent::Digit { digit, .. } = event {
+                assert!(b"0123456789*#ABCD".contains(digit), "there is no such key");
+                assert!(leg.message_began().is_some(), "nobody waits for keys");
+                assert!(!leg.is_quiet, "nobody was told that it talks");
+            } else {
+                assert!(leg.is_quiet, "it was told already");
+                leg.is_quiet = false;
+            }
         }
+        for recorded in &out.recorded {
+            let now = self.now;
+            let leg = self.living(recorded.leg);
+            assert!(leg.port == port && leg.is_at(address), "it was another");
+            assert!(leg.sends || !leg.has_agreed(), "it says that it does not");
+            assert!(recorded.sound.len() < said.len(), "nobody has said this");
+            let began = leg.message_began().expect("nobody leaves a message");
+            let passed = now - began;
+            let away = u64::from(recorded.at).abs_diff(passed.as_millis() as u64 * 8);
+            let is_near = away <= AWAY || passed > NO_MESSAGE;
+            assert!(is_near, "this is {away} from where it belongs");
+        }
+        let count = out.recorded.len() + out.packets.len();
+        assert!(count <= 1, "it goes to two places");
         let Some((our_port, to, heard)) = out.packets.first() else {
             return;
         };

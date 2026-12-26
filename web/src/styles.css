@@ -303,8 +303,8 @@ main:focus {
     gap: 0;
   }
   .masthead nav a {
-    padding-inline: 0.3125rem;
-    font-size: 0.9375rem;
+    padding: 0.6875rem 0.3125rem;
+    font-size: 0.875rem;
   }
 }
 .who {

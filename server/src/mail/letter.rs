@@ -654,10 +654,13 @@ impl Caretaker {
                 | Action::AddNumbers
                 | Action::CreateExtension
                 | Action::AddDeskPhone
-                | Action::AddOffice => {
+                | Action::AddOffice
+                | Action::AddOrigin => {
                     format!("- {what}: {to}\n")
                 }
-                Action::RemoveLine | Action::RemoveNumbers => format!("- {what}: {from}\n"),
+                Action::RemoveLine | Action::RemoveNumbers | Action::RemoveOrigin => {
+                    format!("- {what}: {from}\n")
+                }
                 // They are the same as before. Only where they stand is new.
                 Action::PlaceDeskPhones if field.what == What::DeskPhones => {
                     format!("- {what}: {to}\n")
@@ -671,7 +674,7 @@ impl Caretaker {
         let introduced = match changed.action {
             Action::AddLine | Action::AddOffice => "This is what it has:",
             Action::RemoveOffice => "It had no line and no desk phone.",
-            Action::RemoveLine | Action::RemoveNumbers => "This is gone:",
+            Action::RemoveLine | Action::RemoveNumbers | Action::RemoveOrigin => "This is gone:",
             Action::AddNumbers => "These are new:",
             Action::ChangeNumbers => "This is about:",
             Action::ProveLine => {
@@ -844,6 +847,14 @@ fn what_was_done(changed: &Changed) -> (String, String) {
     let extension = changed.extension.as_ref();
     let extension = extension.map_or_else(String::new, |(number, name)| format!("{number} {name}"));
     let is_new = |what| changed.fields.iter().any(|field| field.what == what);
+    // Of another system: the one that this is about, or that an extension goes to.
+    let connection = changed
+        .fields
+        .iter()
+        .find(|field| field.what == What::Connection);
+    let connection = connection
+        .and_then(|field| field.to.as_deref())
+        .unwrap_or_default();
     let is_more = |what| {
         let minutes = |value: &Option<String>| value.as_ref()?.parse::<u32>().ok();
         let mut fields = changed.fields.iter();
@@ -938,6 +949,30 @@ fn what_was_done(changed: &Changed) -> (String, String) {
         Action::NewPerson => (
             format!("An extension that can call outside has a new person: {extension}"),
             format!("given an extension to a new person: {extension}"),
+        ),
+        Action::AllowBrowser => (
+            format!("Somebody who can call outside can call in a browser: {extension}"),
+            format!("let the extension {extension} call with a page in a browser"),
+        ),
+        Action::AddOrigin => (
+            "Pages from one more address can be phones".into(),
+            "added an address of pages that can be phones".into(),
+        ),
+        Action::RemoveOrigin => (
+            "Pages from an address cannot be phones any more".into(),
+            "removed an address of pages that can be phones".into(),
+        ),
+        Action::AddConnection => (
+            format!("Another system can use the phones: {connection}"),
+            format!("added the connection {connection} for another system, and has its secret"),
+        ),
+        Action::NewConnectionSecret => (
+            format!("The connection of another system has a new secret: {connection}"),
+            format!("made a new secret for the connection {connection}"),
+        ),
+        Action::HandOver => (
+            format!("An extension belongs to another system: {extension}"),
+            format!("handed the extension {extension} over to the connection {connection}"),
         ),
         Action::AddNumbers => (
             format!("Phone numbers were added: {line}"),

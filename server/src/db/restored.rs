@@ -18,8 +18,12 @@ use crate::{
 
 /// Everything that lets somebody in, apart from what is asked about. Whoever adds a table decides
 /// in the test below whether it belongs here.
-const LETS_IN: [&str; 13] = [
+const LETS_IN: [&str; 15] = [
     "DELETE FROM devices WHERE kind <> 'desk'",
+    // The other system lets each of its people in again, once it has compared them with ours.
+    "DELETE FROM browsers",
+    // Whoever has the copy may have read them. Each connection needs a new one.
+    "UPDATE connections SET secret_hash = NULL, old_secret_hash = NULL, old_secret_until = NULL",
     "DELETE FROM pairing_codes",
     "DELETE FROM recovery_codes",
     "DELETE FROM sessions",
@@ -131,7 +135,7 @@ mod tests {
     use Left::{Nothing, Without};
 
     /// Every table and every column, with the decision whether it lets somebody in.
-    const TABLES: [(&str, Left); 26] = [
+    const TABLES: [(&str, Left); 29] = [
         (
             "accounts",
             Without(
@@ -176,6 +180,24 @@ mod tests {
                     "more",
                     "more_tried",
                     "more_connected",
+                ],
+            ),
+        ),
+        ("browsers", Nothing),
+        (
+            // They stay, and wait for a new secret.
+            "connections",
+            Without(
+                &["secret_hash", "old_secret_hash", "old_secret_until"],
+                &[
+                    "id",
+                    "name",
+                    "rights",
+                    "first_number",
+                    "last_number",
+                    "networks",
+                    "created_at",
+                    "last_used_at",
                 ],
             ),
         ),
@@ -224,6 +246,7 @@ mod tests {
                     "then_group",
                     "shows",
                     "minutes_a_day",
+                    "connection",
                 ],
             ),
         ),
@@ -320,6 +343,8 @@ mod tests {
             Without(&[], &["id", "name", "area_code", "networks"]),
         ),
         ("old_mailboxes", Without(&[], &["extension_id", "state"])),
+        // An address alone lets nobody in: a page needs a ticket as well.
+        ("origins", Without(&[], &["origin", "created_at"])),
         ("pairing_codes", Nothing),
         ("recovery_codes", Nothing),
         ("sessions", Nothing),
@@ -389,6 +414,11 @@ mod tests {
         INSERT INTO known_browsers VALUES ('b', 'a1', 0); \
         INSERT INTO setup_codes VALUES ('u', 'a1', NULL, NULL); \
         INSERT INTO pairing_codes VALUES ('p', 'e1', 9999999999, NULL); \
+        INSERT INTO browsers VALUES ('e1', 'w1', 0); \
+        INSERT INTO origins VALUES ('https://office.example', 0); \
+        INSERT INTO connections (id, name, rights, secret_hash, old_secret_hash, \
+         old_secret_until, created_at) VALUES (1, 'Platform', 'people', 's', 'o', 9999999999, 0); \
+        UPDATE extensions SET connection = 1 WHERE id = 'e2'; \
         INSERT INTO voicemail (id, extension_id, left_at, found_at, seconds, heard, mail, \
          link_hash, link_expires_at) VALUES ('v1', 'e1', 0, 0, 1, 0, 'sent', 'l', 9999999999), \
          ('v2', 'e1', 0, 0, 1, 0, 'waiting', NULL, NULL), \

@@ -269,6 +269,28 @@ fn as_long_as_nobody_can_say_it_everybody_gets_a_no_at_once() {
     }
 }
 
+/// A page says before that it cannot do this. So this one is broken, and gets no line either.
+#[test]
+fn a_page_never_calls_for_help() {
+    for (kind, is_tried) in [(DeviceKind::Browser, false), (DeviceKind::App, true)] {
+        let mut bench = Bench::with_lines(1);
+        let mut site = Site::clone(&bench.exchange.site);
+        site.extensions[0].devices[0].kind = kind;
+        bench.handle(Input::Site(Arc::new(site)));
+        let out = bench.call_from(HELP, caller(), "000");
+        let is_refused = out[0] == end(HELP, Cause::NoTrunk);
+        assert_eq!(is_refused, !is_tried, "{out:?}");
+        assert_eq!(bench.is_empty(), !is_tried);
+        // It is written down in any case: at once, or when it is over.
+        let later = match is_tried {
+            true => bench.gone(HELP, Gone::HungUp),
+            false => Vec::new(),
+        };
+        let is_entry = |it: &Output| matches!(it, Output::Journal(Store::Emergency, _));
+        assert!(out.iter().chain(&later).any(is_entry), "{out:?} {later:?}");
+    }
+}
+
 /// An app hands the call over to the phone that it runs on.
 #[test]
 fn an_app_and_a_browser_get_a_no_at_once() {
@@ -401,6 +423,30 @@ fn nothing_else_ends_it() {
     assert_eq!(bench.exchange.legs(Lane::Emergency), 1);
     assert_eq!(orders(bench.wait(SENTENCE - 1)), []);
     assert_eq!(orders(bench.wait(1)), over());
+}
+
+/// Nor does the line give it to anybody else. It hears that, whatever breaks on the way.
+#[test]
+fn a_line_cannot_give_a_call_for_help_away() {
+    let line = LegId {
+        maker: Maker::Exchange,
+        ..HELP
+    };
+    for (fuse, leg) in [None, Some(0), Some(1), Some(2), Some(3)]
+        .into_iter()
+        .flat_map(|fuse| [(fuse, line), (fuse, HELP)])
+    {
+        let mut bench = Bench::with_lines(1);
+        bench.call_from(HELP, caller(), "000");
+        assert!(bench.exchange.legs.contains_key(&line));
+        bench.exchange.fuse = fuse;
+        let (to, joining) = (Dialled::parse("102").unwrap(), None);
+        let out = bench.signal(SignalEvent::Transfer { leg, to, joining });
+        let result = Err(Cause::NotAllowed);
+        let refused = Output::Signal(SignalOrder::TransferResult { leg, result });
+        let said = out.iter().filter(|it| **it == refused).count();
+        assert_eq!(said, 1, "{fuse:?} {leg:?} {out:?}");
+    }
 }
 
 #[test]

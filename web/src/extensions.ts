@@ -40,11 +40,12 @@ export function suggestNumber(extensions: Extension[]): string {
 }
 
 export function phoneCount(devices: Device[]): string {
-  const desk = devices.filter((device) => device.kind === "desk").length;
-  const mobile = devices.length - desk;
+  const count = (kind: Device["kind"]) => devices.filter((device) => device.kind === kind).length;
+  const [desk, mobile, browser] = [count("desk"), count("mobile"), count("browser")];
   const parts = [
     desk > 0 && `${desk} desk ${desk === 1 ? "phone" : "phones"}`,
     mobile > 0 && `${mobile} mobile ${mobile === 1 ? "phone" : "phones"}`,
+    browser > 0 && "a page in a browser",
   ];
   return parts.filter(Boolean).join(", ") || "No phone";
 }
@@ -56,9 +57,14 @@ export function apart(name: string): string {
 
 /** What a phone is called, in the middle of a sentence. Two phones can have the same name. */
 export function phoneName(device: Device): string {
-  return device.kind === "desk"
-    ? `the desk phone ${device.username}`
-    : `the mobile phone ${apart(device.name ?? device.username)}`;
+  switch (device.kind) {
+    case "desk":
+      return `the desk phone ${device.username}`;
+    case "mobile":
+      return `the mobile phone ${apart(device.name ?? device.username)}`;
+    case "browser":
+      return `the page in a browser ${device.username}`;
+  }
 }
 
 /**
@@ -67,9 +73,9 @@ export function phoneName(device: Device): string {
  */
 export function exactPhoneName(device: Device): string {
   const added = `added ${date(device.created_at)}`;
-  return device.kind === "desk"
-    ? `${phoneName(device)}, ${added}`
-    : `${phoneName(device)}, username ${device.username}, ${added}`;
+  return device.kind === "mobile"
+    ? `${phoneName(device)}, username ${device.username}, ${added}`
+    : `${phoneName(device)}, ${added}`;
 }
 
 export function platformName(device: Device): string {
@@ -79,6 +85,7 @@ export function platformName(device: Device): string {
     case "android":
       return "Android phone";
     case null:
+      if (device.kind === "browser") return "Page in a browser";
       return device.kind === "desk" ? "Desk phone" : "Mobile phone";
   }
 }

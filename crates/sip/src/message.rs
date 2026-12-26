@@ -9,7 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-use types::{Dialled, Sdp, limits};
+use types::{DeviceId, Dialled, Sdp, limits, without_percent};
 
 /// How many values `Via` and `Record-Route` can have. Each one is a machine on the way, and in an
 /// office there is hardly ever one.
@@ -27,8 +27,14 @@ pub const SIP_PORT: u16 = 5060;
 /// How many seconds a phone should wait before it asks again for what we cannot do just now.
 const RETRY_AFTER: u32 = 2;
 
+/// How many bytes the value of a `Refer-To` can have. It names a number, and at most one call.
+const LONGEST_REFER: usize = 1024;
+
 /// All that we understand.
 pub const ALLOW: &str = "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER";
+
+/// The same for phones. Only they can transfer a call.
+pub const ALLOW_PHONES: &str = "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER, REFER";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Method {
@@ -38,6 +44,8 @@ pub enum Method {
     Cancel,
     Bye,
     Options,
+    Refer,
+    Notify,
     Other(Box<str>),
 }
 
@@ -51,6 +59,8 @@ impl Method {
             "CANCEL" => Self::Cancel,
             "BYE" => Self::Bye,
             "OPTIONS" => Self::Options,
+            "REFER" => Self::Refer,
+            "NOTIFY" => Self::Notify,
             other if is_token(other) => Self::Other(other.into()),
             _ => return None,
         })
@@ -64,6 +74,8 @@ impl Method {
             Self::Cancel => "CANCEL",
             Self::Bye => "BYE",
             Self::Options => "OPTIONS",
+            Self::Refer => "REFER",
+            Self::Notify => "NOTIFY",
             Self::Other(name) => name,
         }
     }
@@ -86,6 +98,9 @@ pub enum Name {
     Privacy,
     ProxyAuthenticate,
     RecordRoute,
+    /// Whether whoever sends a `REFER` wants to hear what becomes of it.
+    ReferSub,
+    ReferTo,
     RemotePartyId,
     Require,
     RetryAfter,
@@ -112,6 +127,8 @@ impl Name {
             "privacy" => Self::Privacy,
             "proxy-authenticate" => Self::ProxyAuthenticate,
             "record-route" => Self::RecordRoute,
+            "refer-sub" => Self::ReferSub,
+            "refer-to" | "r" => Self::ReferTo,
             "remote-party-id" => Self::RemotePartyId,
             "require" => Self::Require,
             "retry-after" => Self::RetryAfter,
@@ -297,6 +314,11 @@ impl fmt::Debug for Request {
 }
 
 impl Request {
+    /// Whose name stands in `From`. Nobody has proved it yet.
+    pub fn sender(&self) -> Option<DeviceId> {
+        device(&self.from)
+    }
+
     /// Where the phone wants the later requests of the call to be addressed to. The error says why
     /// that cannot be done.
     pub fn contact(&self) -> Result<&str, &'static str> {
@@ -313,6 +335,35 @@ impl Request {
         contacts.find_map(|contact| read_contact(contact).ok())
     }
 
+    /// What a `REFER` asks for.
+    pub fn refer(&self) -> Result<Refer, Bad> {
+        let value = self.headers.needed(Name::ReferTo)?;
+        if value.len() > LONGEST_REFER {
+            return Err(Bad);
+        }
+        let all = split(value, ',').ok_or(Bad)?;
+        let [value] = *all.as_slice() else {
+            return Err(Bad);
+        };
+        // Without brackets, some phones write all the same what belongs in between.
+        let address = match value.contains('<') {
+            true => Address::read(value).ok_or(Bad)?.uri,
+            false => value,
+        };
+        let (address, headers) = address.split_once('?').unwrap_or((address, ""));
+        let uri = Uri::read(address).filter(|uri| uri.scheme != Scheme::Other);
+        let user = uri.ok_or(Bad)?.user;
+        let wants_no_news = |value: &str| {
+            let value = value.split(';').next().unwrap_or_default();
+            value.trim_matches(is_space).eq_ignore_ascii_case("false")
+        };
+        Ok(Refer {
+            to: user.as_deref().and_then(Dialled::parse),
+            replaces: Replaces::among(headers)?,
+            wants_news: !self.headers.all(Name::ReferSub).any(wants_no_news),
+        })
+    }
+
     /// The same without what is of no use for a call. Of a body with several parts, only the SDP is
     /// left.
     pub fn plain(&self) -> Self {
@@ -324,6 +375,55 @@ impl Request {
             content,
             ..self.clone()
         }
+    }
+}
+
+/// What a phone wants that gives its call to somebody else (RFC 3515).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refer {
+    /// `None`: the address is not a number.
+    pub to: Option<Dialled>,
+    /// Its other call, whose place the first one is to take (RFC 3891).
+    pub replaces: Option<Replaces>,
+    /// Whether it wants to hear what becomes of that (RFC 4488).
+    pub wants_news: bool,
+}
+
+/// Names a call. The tag of whoever is asked should come first, but some phones mix the two up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaces {
+    pub call_id: Box<str>,
+    pub to_tag: Box<str>,
+    pub from_tag: Box<str>,
+}
+
+impl Replaces {
+    /// Among the headers in an address, which have percent signs in them. All others are for a new
+    /// call that the phone would make by itself.
+    fn among(headers: &str) -> Result<Option<Self>, Bad> {
+        let mut values = headers.split('&').filter_map(|header| {
+            let (name, value) = header.split_once('=')?;
+            name.eq_ignore_ascii_case("Replaces").then_some(value)
+        });
+        match (values.next(), values.next()) {
+            (None, _) => Ok(None),
+            (Some(value), None) => Self::read(value).map(Some).ok_or(Bad),
+            (Some(_), Some(_)) => Err(Bad),
+        }
+    }
+
+    fn read(value: &str) -> Option<Self> {
+        let value = without_percent(value)?;
+        let parts = split(&value, ';')?;
+        let (call_id, params) = parts.split_first()?;
+        let params = read_params(params)?;
+        let tag = |name| param(&params, name).filter(|tag| is_plain(tag));
+        let is_whole = !call_id.is_empty() && call_id.bytes().all(|b| b.is_ascii_graphic());
+        is_whole.then_some(Self {
+            call_id: (*call_id).into(),
+            to_tag: tag("to-tag")?.into(),
+            from_tag: tag("from-tag")?.into(),
+        })
     }
 }
 
@@ -700,12 +800,18 @@ impl Draft {
     }
 
     pub fn finish(self, sdp: Option<&Sdp>) -> Vec<u8> {
-        let mut lines = self.0;
-        let body = sdp.map(Sdp::as_str).unwrap_or_default();
-        if sdp.is_some() {
-            lines.add("Content-Type", "application/sdp");
+        match sdp {
+            Some(sdp) => self.finish_with("application/sdp", sdp.as_str()),
+            None => self.end(""),
         }
-        lines.add("Content-Length", body.len());
+    }
+
+    pub fn finish_with(self, kind: &str, body: &str) -> Vec<u8> {
+        self.header("Content-Type", kind).end(body)
+    }
+
+    fn end(self, body: &str) -> Vec<u8> {
+        let mut lines = self.header("Content-Length", body.len()).0;
         lines.0.push_str("\r\n");
         lines.0.push_str(body);
         lines.0.into_bytes()
@@ -796,6 +902,7 @@ fn reason(code: u16) -> &'static str {
         180 => "Ringing",
         183 => "Session Progress",
         200 => "OK",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -987,6 +1094,12 @@ impl<'a> Address<'a> {
     pub fn param(&self, name: &str) -> Option<&'a str> {
         param(&self.params, name)
     }
+}
+
+/// The device whose name stands in a `From` or a `To`.
+pub fn device(address: &str) -> Option<DeviceId> {
+    let uri = Uri::read(Address::read(address)?.uri)?;
+    DeviceId::parse(uri.user.as_deref()?).ok()
 }
 
 /// Some phones write a semicolon with nothing behind it. That says nothing, so it is skipped.

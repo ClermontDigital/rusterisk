@@ -14,13 +14,17 @@ use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
 use sound::{Out, Sound};
 use tokio::sync::watch;
 use tracing::{error, warn};
-use types::{Now, SoundEvent, SoundOrder, limits::SOUND_PACKET_BYTES};
+use types::{
+    Now, SoundEvent, SoundOrder,
+    limits::{APP_SOUND_PORT, SOUND_PACKET_BYTES},
+};
 
 use crate::{
     addresses::Addresses,
     complaints::Complaints,
     queue::{Full, Message, Receiver, Sender},
     settings::{Mark, StartError, mark, open_port},
+    voicemail::Voicemail,
     watchdog::{self, Pulse},
     world::Clock,
 };
@@ -74,21 +78,28 @@ pub struct Ports {
     poll: Poll,
     /// Kept here too, because Linux forgets a call to wake up when the last owner goes.
     waker: Arc<Waker>,
-    /// The place of a port in here is also its token.
+    /// The place of a port in here is also its token. The last one is for the sound of all apps, and
+    /// `Sound` knows it as `APP_SOUND_PORT`, whatever its number is.
     sockets: Vec<(u16, UdpSocket)>,
 }
 
 impl Ports {
-    pub fn open(listen: Ipv4Addr, ports: RangeInclusive<u16>) -> Result<Self, StartError> {
+    pub fn open(
+        listen: Ipv4Addr,
+        ports: RangeInclusive<u16>,
+        app_port: u16,
+    ) -> Result<Self, StartError> {
         let poll = Poll::new().map_err(StartError::System)?;
         let waker = Waker::new(poll.registry(), ORDERS).map_err(StartError::System)?;
-        let mut sockets = Vec::with_capacity(ports.len());
-        for (place, port) in ports.enumerate() {
+        let mut sockets = Vec::with_capacity(ports.len() + 1);
+        let all = ports.map(|port| (port, port));
+        let all = all.chain([(APP_SOUND_PORT, app_port)]);
+        for (place, (name, port)) in all.enumerate() {
             let mut socket = UdpSocket::from_std(open_port(listen, port)?);
             poll.registry()
                 .register(&mut socket, Token(place), Interest::READABLE)
                 .map_err(StartError::System)?;
-            sockets.push((port, socket));
+            sockets.push((name, socket));
         }
         mark(sockets.iter().map(|(_, socket)| socket), Mark::Sound);
         Ok(Self {
@@ -104,9 +115,14 @@ impl Ports {
     }
 
     fn send(&self, port: u16, to: SocketAddr, packet: &[u8]) -> io::Result<()> {
-        // They are in order, one after the other.
-        let place = self.sockets.binary_search_by_key(&port, |(port, _)| *port);
-        let socket = place.ok().and_then(|place| self.sockets.get(place));
+        let socket = self.sockets.split_last().and_then(|(apps, others)| {
+            if port == APP_SOUND_PORT {
+                return Some(apps);
+            }
+            // They are in order, one after the other.
+            let place = others.binary_search_by_key(&port, |(port, _)| *port);
+            others.get(place.ok()?)
+        });
         let Some((_, socket)) = socket else {
             return Err(io::Error::other("there is no such port"));
         };
@@ -121,6 +137,7 @@ pub struct SoundThread<B> {
     pub orders: Receiver<SoundOrder>,
     pub to_exchange: Sender<Input>,
     pub addresses: watch::Receiver<Addresses>,
+    pub voicemail: Voicemail,
 }
 
 impl<B: Bridge> SoundThread<B> {
@@ -206,6 +223,7 @@ impl<B: Bridge> SoundThread<B> {
                 warn!(unsaid, port, %error, "sound could not be sent");
             }
         }
+        self.voicemail.sound(out.recorded.drain(..));
         for event in out.events.drain(..) {
             let Err(Full(event)) = self.to_exchange.send(Input::Sound(event)) else {
                 continue;
@@ -238,6 +256,7 @@ mod tests {
     use types::Lane;
 
     use super::*;
+    use crate::voicemail;
     use crate::{
         queue::{Crowd, queue},
         test_support::{Diary, HERE, LANES, free_ports, hear, leg, phone},
@@ -342,6 +361,7 @@ mod tests {
             orders,
             to_exchange,
             addresses,
+            voicemail: voicemail::begin().0,
         };
         Bench {
             told,
@@ -377,6 +397,26 @@ mod tests {
         }
         assert_eq!(std::iter::from_fn(|| bench.events.next()).count(), 3);
         assert!(bench.events.is_over());
+    }
+
+    /// `Sound` knows it by the usual number, also when a test has another one.
+    #[test]
+    fn the_sound_of_all_apps_has_a_port_of_its_own() {
+        let bench = bench(4, 1);
+        let app_port = bench.ports.end() + 1;
+        let (app, address) = phone();
+        app.send_to(b"x", (HERE, app_port)).unwrap();
+        let ports = &bench.thread.ports;
+        ports.send(APP_SOUND_PORT, address, b"for an app").unwrap();
+        assert_eq!(hear(&app), (b"for an app".into(), (HERE, app_port).into()));
+        for port in [*bench.ports.end(), *bench.ports.start()] {
+            ports.send(port, address, b"from a leg").unwrap();
+            assert_eq!(hear(&app), (b"from a leg".into(), (HERE, port).into()));
+        }
+        assert!(ports.send(app_port, address, b"x").is_err());
+        bench.thread.run(&Pulse::default()).unwrap();
+        let told = bench.told.take();
+        assert!(told.contains(&Told::Received(APP_SOUND_PORT, address, 1)));
     }
 
     #[test]
@@ -461,7 +501,8 @@ mod tests {
         let (open, _) = free_ports(4);
         let marks = open.sockets.iter();
         let marks = marks.map(|(_, socket)| socket2::SockRef::from(socket).tos_v4().unwrap());
-        assert_eq!(marks.collect::<Vec<_>>(), [Mark::Sound as u32; 4]);
+        // With the one for apps.
+        assert_eq!(marks.collect::<Vec<_>>(), [Mark::Sound as u32; 4 + 1]);
     }
 
     #[test]
@@ -470,7 +511,7 @@ mod tests {
         let taken = ports.start() + 1;
         drop(open);
         let _taken = std::net::UdpSocket::bind((HERE, taken)).unwrap();
-        let error = Ports::open(HERE, ports).err().unwrap().to_string();
+        let error = Ports::open(HERE, ports, 0).err().unwrap().to_string();
         let expected = format!("UDP port {taken} on 127.0.0.1 cannot be opened: ");
         assert!(error.starts_with(&expected), "{error}");
         assert!(error.contains("Another program uses it"), "{error}");

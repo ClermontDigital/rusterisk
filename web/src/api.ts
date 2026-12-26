@@ -6,7 +6,8 @@ export type Platform = "ios" | "android";
 
 export interface Device {
   username: string;
-  kind: "desk" | "mobile";
+  /** A page in a browser has no password, and each of its connections needs a ticket. */
+  kind: "desk" | "mobile" | "browser";
   name: string | null;
   platform: Platform | null;
   /** Where a desk phone stands, if somebody has said it. A server may not say. */
@@ -28,6 +29,8 @@ export interface Extension {
   shows?: string | null;
   /** For calls to the outside in 24 hours. Null: as many as everybody. 0: nobody can be called. */
   minutes_a_day?: number | null;
+  /** The ID of the connection of another system whose extension it is. Null: nobody's. */
+  connection?: number | null;
 }
 
 /** Where a call goes. */

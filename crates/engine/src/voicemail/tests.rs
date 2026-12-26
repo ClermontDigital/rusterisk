@@ -1,0 +1,270 @@
+use std::{
+    sync::mpsc::{self, Receiver as Rung},
+    thread::JoinHandle,
+};
+
+use types::{Lane, MessageId, RecordId, Repeatable};
+
+use super::*;
+use crate::{
+    files::made_up::MadeUp,
+    queue::{Crowd, Receiver, queue},
+    test_support::{LONG, leg, record},
+};
+
+/// The thread with a disk in memory, and the exchange in the place of the test.
+struct Bench {
+    voicemail: Option<Voicemail>,
+    events: Receiver<Input>,
+    rung: Rung<()>,
+    files: MadeUp,
+    thread: JoinHandle<()>,
+}
+
+fn bench() -> Bench {
+    bench_on(MadeUp::default())
+}
+
+fn bench_on(files: MadeUp) -> Bench {
+    let (voicemail, opening) = begin();
+    let (ring, rung) = mpsc::channel();
+    let (to_exchange, events) = queue(&Crowd::default(), move || {
+        let _ = ring.send(());
+    });
+    let disk = files.clone();
+    let random = || Ok(Box::new(Repeatable::new(1)) as Box<dyn Random + Send>);
+    let most = 2_000_000_000;
+    let clock = Clock::start();
+    let thread = thread::spawn(move || {
+        opening.run_with(move || disk.clone(), random, most, clock, to_exchange);
+    });
+    Bench {
+        voicemail: Some(voicemail),
+        events,
+        rung,
+        files,
+        thread,
+    }
+}
+
+fn a() -> LegId {
+    leg(Lane::Ordinary, 1)
+}
+
+fn extension() -> ExtensionId {
+    ExtensionId::generate(&mut Repeatable::new(7))
+}
+
+fn begins(leg: LegId) -> MessageOrder {
+    MessageOrder::Begin {
+        leg,
+        record: record(),
+        extension: extension(),
+        number: Some("0491570156".into()),
+        device: None,
+    }
+}
+
+/// So many seconds of sound.
+fn sound(leg: LegId, seconds: u32) -> impl Iterator<Item = Recorded> {
+    (0..seconds * 50).map(move |packet| Recorded {
+        leg,
+        at: packet * 160,
+        sound: vec![0x2a; 160],
+    })
+}
+
+impl Bench {
+    fn voicemail(&self) -> &Voicemail {
+        self.voicemail.as_ref().unwrap()
+    }
+
+    fn next(&self) -> MessageEvent {
+        let end = Instant::now() + LONG;
+        loop {
+            match self.events.next() {
+                Some(Input::Message(event)) => return event,
+                Some(other) => panic!("{other:?}"),
+                None => {
+                    let rest = end.saturating_duration_since(Instant::now());
+                    self.rung.recv_timeout(rest).expect("a word");
+                }
+            }
+        }
+    }
+
+    /// Somebody begins, and there is room.
+    fn begins(&self, leg: LegId) {
+        self.voicemail().order(begins(leg));
+        assert_eq!(self.next(), MessageEvent::Go { leg });
+    }
+
+    /// Whether somebody has left a message, and how long it is.
+    fn left(&self) -> (RecordId, MessageId, u32) {
+        match self.next() {
+            MessageEvent::Left {
+                record,
+                extension: of,
+                message,
+                seconds,
+            } => {
+                assert_eq!(of, extension());
+                (record, message, seconds)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn change(&self, change: Change) -> Result<(), Box<str>> {
+        let runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = { runtime }.enable_time().build().unwrap();
+        runtime.block_on(self.voicemail().change(change))
+    }
+
+    fn count(&self, kind: &str) -> usize {
+        let all = self.files.all();
+        all.iter().filter(|path| path.ends_with(kind)).count()
+    }
+
+    /// Nobody wants anything any more.
+    fn end(mut self) {
+        self.voicemail = None;
+        self.thread.join().unwrap();
+    }
+}
+
+#[test]
+fn somebody_leaves_a_message() {
+    let bench = bench();
+    bench.begins(a());
+    assert!(bench.voicemail().takes_messages());
+    bench.voicemail().sound(sound(a(), 3));
+    bench.voicemail().order(MessageOrder::End { leg: a() });
+    let (of, message, seconds) = bench.left();
+    assert_eq!((of, seconds), (record(), 3));
+    assert_eq!((bench.count(".wav"), bench.count(".json")), (1, 1));
+
+    assert_eq!(bench.change(Change::Heard(extension(), message)), Ok(()));
+    assert_eq!(bench.change(Change::Delete(extension(), message)), Ok(()));
+    assert_eq!(bench.count(".json"), 0);
+    // Whoever is still speaking hears that there is nobody any more.
+    bench.begins(a());
+    assert_eq!(bench.change(Change::Erase(extension())), Ok(()));
+    assert_eq!(bench.next(), MessageEvent::No { leg: a() });
+    assert_eq!(bench.files.all(), Vec::<String>::new());
+    bench.end();
+}
+
+/// What was said is on the disk long before the end.
+#[test]
+fn it_is_written_down_while_somebody_speaks() {
+    let bench = bench();
+    bench.begins(a());
+    let before = bench.files.used();
+    bench.voicemail().sound(sound(a(), 3));
+    // Nobody has woken it.
+    let end = Instant::now() + LONG;
+    while bench.files.used() == before {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(20));
+    }
+    bench.end();
+}
+
+#[test]
+fn a_call_that_ends_before_its_turn_leaves_nothing() {
+    let bench = bench();
+    bench.begins(a());
+    let other = leg(Lane::Ordinary, 2);
+    {
+        let _hangs = bench.files.hang();
+        // This one it has to wait for.
+        bench.voicemail().order(MessageOrder::End { leg: a() });
+        while !bench.voicemail().shared.state().jobs.is_empty() {
+            thread::yield_now();
+        }
+        for _ in 0..1000 {
+            bench.voicemail().order(begins(other));
+            bench.voicemail().order(MessageOrder::End { leg: other });
+        }
+        assert!(bench.voicemail().shared.state().jobs.is_empty());
+        // The server does not wait for ever.
+        let change = Change::Erase(extension());
+        assert_eq!(bench.change(change), Err(TOO_SLOW.into()));
+    }
+    // There was no word about the other one.
+    bench.begins(leg(Lane::Ordinary, 3));
+    bench.end();
+}
+
+#[test]
+fn no_more_waits_for_a_slow_disk_than_there_is_room_for() {
+    let bench = bench();
+    bench.begins(a());
+    {
+        let _hangs = bench.files.hang();
+        let other = leg(Lane::Ordinary, 2);
+        bench.voicemail().order(MessageOrder::End { leg: other });
+        bench.voicemail().order(begins(other));
+        while !bench.voicemail().shared.state().jobs.is_empty() {
+            thread::yield_now();
+        }
+        for _ in 0..PACKETS / 100 + 5 {
+            bench.voicemail().sound(sound(a(), 2));
+        }
+        let state = bench.voicemail().shared.state();
+        assert_eq!((state.jobs.len(), state.packets), (PACKETS, PACKETS));
+        assert!(state.lost > 0);
+    }
+    assert!(matches!(bench.next(), MessageEvent::Go { .. }));
+    bench.voicemail().order(MessageOrder::End { leg: a() });
+    assert_eq!(bench.left().2, 2);
+    bench.end();
+}
+
+#[test]
+fn without_a_folder_nobody_leaves_a_message() {
+    let files = MadeUp::default();
+    files.hide_names();
+    let bench = bench_on(files);
+    bench.voicemail().order(begins(a()));
+    assert_eq!(bench.next(), MessageEvent::No { leg: a() });
+    assert!(!bench.voicemail().takes_messages());
+    bench.voicemail().sound(sound(a(), 1));
+    bench.voicemail().order(MessageOrder::End { leg: a() });
+    let change = Change::Erase(extension());
+    assert_eq!(bench.change(change), Err(NO_FOLDER.into()));
+    bench.end();
+}
+
+#[test]
+fn after_a_panic_the_next_one_can_leave_a_message() {
+    let bench = bench();
+    bench.begins(a());
+    bench.voicemail().sound(sound(a(), 3));
+    bench.files.panic();
+    let other = leg(Lane::Ordinary, 2);
+    bench.voicemail().order(begins(other));
+    // Nobody knows any more what the first one has said.
+    assert_eq!(bench.next(), MessageEvent::No { leg: a() });
+    let third = leg(Lane::Ordinary, 3);
+    bench.begins(third);
+    assert_eq!(bench.count(".part"), 1);
+    bench.voicemail().sound(sound(third, 2));
+    bench.voicemail().order(MessageOrder::End { leg: third });
+    assert_eq!(bench.left().2, 2);
+    bench.end();
+}
+
+/// The engine ends, or the exchange has failed.
+#[test]
+fn what_was_said_is_kept_when_everything_ends() {
+    let bench = bench();
+    bench.begins(a());
+    bench.voicemail().sound(sound(a(), 5));
+    let files = bench.files.clone();
+    bench.end();
+    let kinds = [".part", ".wav", ".json"];
+    let counts = kinds.map(|kind| files.all().iter().filter(|it| it.ends_with(kind)).count());
+    assert_eq!(counts, [0, 1, 1]);
+}

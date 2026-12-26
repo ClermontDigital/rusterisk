@@ -27,6 +27,7 @@ use types::{
 
 use crate::{
     addresses::Addresses,
+    apps::{Apps, Heard},
     complaints::Complaints,
     disk::{Before, Disk},
     early::Early,
@@ -87,6 +88,16 @@ impl Message for Order {
 /// `sip::Sip`, or what stands in for it in tests.
 pub trait Signalling: Send + 'static {
     fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out);
+    /// An app or a page has come in, and has shown that it is this device. Whether it may stay.
+    fn opened(
+        &mut self,
+        now: Now,
+        connection: u64,
+        from: (&DeviceId, IpAddr),
+        out: &mut Out,
+    ) -> bool;
+    /// Its connection has ended, if it was still open. `has_left`: it does not come back.
+    fn closed(&mut self, now: Now, connection: u64, has_left: bool, out: &mut Out);
     fn order(&mut self, now: Now, order: SignalOrder, out: &mut Out);
     fn site(&mut self, now: Now, site: Arc<Site>, from: ComesFrom, out: &mut Out);
     fn due(&mut self, now: Now, out: &mut Out);
@@ -137,6 +148,20 @@ pub trait Signalling: Send + 'static {
 impl Signalling for Sip {
     fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out) {
         Sip::received(self, now, path, bytes, out);
+    }
+
+    fn opened(
+        &mut self,
+        now: Now,
+        connection: u64,
+        (device, address): (&DeviceId, IpAddr),
+        out: &mut Out,
+    ) -> bool {
+        Sip::opened(self, now, connection, device, address, out)
+    }
+
+    fn closed(&mut self, now: Now, connection: u64, has_left: bool, out: &mut Out) {
+        Sip::closed(self, now, connection, has_left, out);
     }
 
     fn order(&mut self, now: Now, order: SignalOrder, out: &mut Out) {
@@ -280,6 +305,8 @@ pub struct NetworkThread<S> {
     pub signalling: S,
     pub clock: Clock,
     pub sockets: Sockets,
+    /// The connections of apps and of pages.
+    pub apps: Apps,
     /// Whether somebody that we do not know can have an answer now. `share::half_is_free`, except in
     /// tests.
     pub has_room: fn(&UdpSocket) -> bool,
@@ -355,6 +382,7 @@ impl<S: Signalling> NetworkThread<S> {
                     // What phones have said until now comes first: without calls, the exchange ends
                     // at once and hears nothing more.
                     self.read(&mut bytes);
+                    self.hear_apps();
                     self.step(S::tell_all);
                     // If there is no room for it, the exchange hangs and cannot end calls anyway.
                     let _ = self.to_exchange.send(Input::Stop);
@@ -370,6 +398,7 @@ impl<S: Signalling> NetworkThread<S> {
                 Some(found) = self.found.recv() => {
                     self.learn(|signalling, now| signalling.line_is_at(now, &found));
                 }
+                heard = self.apps.next() => self.hear(heard),
                 () = self.sockets.readable() => {}
             }
             while let Some(order) = self.orders.next() {
@@ -377,6 +406,7 @@ impl<S: Signalling> NetworkThread<S> {
             }
             self.tell_again();
             self.read(&mut bytes);
+            self.hear_apps();
             // Asked again, because what came in between can have changed it.
             if self.has_come(self.signalling.next_due()) {
                 self.step(S::due);
@@ -496,8 +526,10 @@ impl<S: Signalling> NetworkThread<S> {
             }
             Order::Site(site, from, use_it) => {
                 let names = self.sockets.has_lines().then(|| named_in(&site));
+                let is_in_use = Arc::clone(&site);
                 if self.step(|signalling, now, out| signalling.site(now, site, from, out)) {
                     self.has_site = true;
+                    self.apps.uses(&is_in_use);
                     if let Some(names) = names {
                         self.names.send_if_modified(|known| {
                             let is_new = *known != names;
@@ -612,6 +644,65 @@ impl<S: Signalling> NetworkThread<S> {
         self.step(|signalling, now, out| signalling.received(now, path, packet, out));
     }
 
+    /// What apps and pages have said by now, as many messages in a row as from desk phones.
+    fn hear_apps(&mut self) {
+        for _ in 0..PACKETS_IN_A_ROW {
+            if self.to_exchange.is_over() {
+                return;
+            }
+            let Some(heard) = self.apps.read() else {
+                return;
+            };
+            self.look_at_the_crowd();
+            self.hear(heard);
+        }
+    }
+
+    fn hear(&mut self, heard: Heard) {
+        match heard {
+            Heard::Came {
+                connection,
+                device,
+                address,
+                way,
+                may,
+            } => {
+                // First, because what `Sip` says to it at once has to go out.
+                self.apps.has(connection, way);
+                let from = (&device, address);
+                let mut may_stay = false;
+                let is_well = self.step(|signalling, now, out| {
+                    may_stay = signalling.opened(now, connection, from, out);
+                });
+                may_stay &= is_well;
+                // If nobody waits for this any more, it says that it has left.
+                let _ = may.send(may_stay);
+                if !may_stay {
+                    self.apps.has_not(connection);
+                }
+            }
+            Heard::Said {
+                connection,
+                message,
+                turn,
+            } => {
+                let path = Path::App { connection };
+                self.step(|signalling, now, out| signalling.received(now, path, &message, out));
+                // Only now the next one is read.
+                drop(turn);
+            }
+            Heard::Left {
+                connection,
+                has_left,
+            } => {
+                self.apps.has_not(connection);
+                self.step(|signalling, now, out| {
+                    signalling.closed(now, connection, has_left, out);
+                });
+            }
+        }
+    }
+
     /// Refused before anything is kept of them, new calls cost the least.
     fn look_at_the_crowd(&mut self) {
         let new_calls = self.crowd.new_calls();
@@ -643,12 +734,20 @@ impl<S: Signalling> NetworkThread<S> {
             ..
         } = &mut self.state;
         for (path, packet) in out.packets.drain(..) {
+            let (socket, remote) = match path {
+                Path::Udp { socket, remote } => (socket, remote),
+                Path::App { connection } => {
+                    if let Err(error) = self.apps.send(connection, packet)
+                        && let Some(unsaid) = troubles.apps.add(now)
+                    {
+                        warn!(unsaid, %error, "a message for an app or a page is lost");
+                    }
+                    continue;
+                }
+            };
             // Whoever we talk with or `Sip` repeats what gets lost, so nothing waits here. This step
             // can have opened a leg or signed a phone in, and then we know that address already.
-            let way = match path {
-                Path::Udp { socket, remote } => self.sockets.get(socket).zip(Some(remote)),
-                Path::App { .. } => None,
-            };
+            let way = self.sockets.get(socket).zip(Some(remote));
             let may_take = |remote: IpAddr| packet != KEEPS_OPEN && is_known(remote);
             if let Some((socket, remote)) = way
                 && !(may_take(remote.ip()) && shares.takes(now, remote.ip(), &packet))
@@ -672,8 +771,8 @@ impl<S: Signalling> NetworkThread<S> {
                 warn!(unsaid, %error, "a message could not be sent");
             }
         }
-        for connection in out.close.drain(..) {
-            error!(connection, "there is no such connection to close");
+        for (connection, why) in out.close.drain(..) {
+            self.apps.close(connection, why);
         }
         lost
     }
@@ -768,6 +867,7 @@ struct Troubles {
     room: Complaints,
     reading: Complaints,
     sending: Complaints,
+    apps: Complaints,
 }
 
 #[cfg(test)]
@@ -781,27 +881,34 @@ mod tests {
     use calls::UsedUp;
     use link::Budget;
     use rustix::net::{RecvFlags, recvfrom};
-    use sip::{Home, SeenAt};
-    use tokio::io::Interest;
+    use sip::{Closing, Home, SeenAt};
+    use tempfile::TempDir;
+    use tokio::{io::Interest, sync::Semaphore};
     use types::{
         ContactState, Dialled, DigestSum, Registration, SipDigest, Timestamp, TrunkState, WayIn,
     };
+    use webs::Got;
 
     use super::*;
     use crate::{
+        apps::{self, AppsThread, Entrance, Tickets},
         disk::{DiskThread, disk},
         files::made_up::MadeUp,
         kept::Kept,
         queue::queue,
         test_support::{
-            Diary, HERE, LANES, LONG, desk_phone_was_here, hear, leg, new_sip, phone, record,
-            signed_in,
+            Diary, Far, HERE, LANES, LONG, desk_phone_was_here, hear, leg, new_sip, own_user,
+            phone, record, signed_in, site,
         },
     };
 
     #[derive(Debug, PartialEq, Eq)]
     enum Told {
         Received(Path, usize),
+        /// Which connection, and what it was told.
+        Opened(u64, bool),
+        /// Whether it has said goodbye.
+        Closed(u64, bool),
         Order(u64),
         Due,
         /// With how many packets and events there were by then.
@@ -846,6 +953,7 @@ mod tests {
         knows_callers: bool,
         caller: Option<Path>,
         gone: Vec<IpAddr>,
+        refuses_apps: bool,
     }
 
     /// Whoever sends a new packet for each one that was read.
@@ -892,6 +1000,9 @@ mod tests {
                 let call = calls(leg(Lane::Emergency, 1), STRANGER, false);
                 out.events.push(call);
             }
+            if let (b"another page is here", Path::App { connection }) = (bytes, path) {
+                out.close.push((connection, Closing::Replaced));
+            }
             let (leg, why) = (leg(Lane::Ordinary, 1), Gone::HungUp);
             out.events.push(SignalEvent::Gone { leg, why });
             if let Some(orders) = self.order_itself.take() {
@@ -900,6 +1011,27 @@ mod tests {
                 self.due = Some(now.since_start);
             }
             assert!(bytes.first() != Some(&BROKEN), "on purpose");
+        }
+
+        /// Says something to it at once.
+        fn opened(
+            &mut self,
+            _: Now,
+            connection: u64,
+            (device, address): (&DeviceId, IpAddr),
+            out: &mut Out,
+        ) -> bool {
+            assert_eq!(address.to_string(), "192.0.2.1");
+            let is_well = !self.refuses_apps;
+            self.told.add(Told::Opened(connection, is_well));
+            let hello = format!("hello {device}");
+            let path = Path::App { connection };
+            out.packets.push((path, hello.into()));
+            is_well
+        }
+
+        fn closed(&mut self, _: Now, connection: u64, has_left: bool, _: &mut Out) {
+            self.told.add(Told::Closed(connection, has_left));
         }
 
         fn order(&mut self, _: Now, order: SignalOrder, out: &mut Out) {
@@ -1157,6 +1289,8 @@ mod tests {
         events: Receiver<Input>,
         files: MadeUp,
         disk: DiskThread<MadeUp>,
+        apps: AppsThread,
+        folder: TempDir,
         thread: NetworkThread<StandIn>,
     }
 
@@ -1176,6 +1310,14 @@ mod tests {
         let (say_found, found) = mpsc::channel(limits::TRUNKS);
         let files = MadeUp::default();
         let (disk, disk_thread) = disk(Kept::open_somewhere(files.clone()), Clock::start());
+        let folder = TempDir::new().unwrap();
+        let entrance = Entrance {
+            path: folder.path().join("ws.sock"),
+            user: own_user(),
+        };
+        let times = (Clock::start(), apps::TIMES);
+        let site = Some(Arc::new(site()));
+        let (apps, apps_thread) = apps::begin(entrance, times, Tickets::default(), site);
         let (inside, outside) = if gives_itself_orders {
             (Some(order), None)
         } else {
@@ -1199,12 +1341,14 @@ mod tests {
                 knows_callers: false,
                 caller: None,
                 gone: Vec::new(),
+                refuses_apps: false,
             },
             clock: Clock::start(),
             sockets: Sockets {
                 phones: socket,
                 lines: Vec::new(),
             },
+            apps,
             has_room: |_| true,
             rung,
             orders,
@@ -1230,9 +1374,140 @@ mod tests {
             events,
             files,
             disk: disk_thread,
+            apps: apps_thread,
+            folder,
             thread,
         };
         (bench, outside)
+    }
+
+    /// The key of the app in that site.
+    const SHOWS: &str = "app example-key";
+    const HELLO: &str = "hello d0a1b2c3d4e5f6071";
+    const ANOTHER_PAGE: &str = "another page is here";
+
+    fn said(text: &str) -> Option<Got> {
+        Some(Got::Message(text.into()))
+    }
+
+    /// The other thread is a real one here.
+    #[tokio::test]
+    async fn an_app_talks_like_a_phone_until_it_goes() {
+        let pulse = Pulse::default();
+        let (bench, orders) = bench(false).await;
+        let path = bench.folder.path().join("ws.sock");
+        let apps = std::thread::spawn(move || {
+            let runtime = crate::new_runtime().unwrap();
+            bench.apps.run(&runtime, &Pulse::default());
+        });
+        let told = bench.told.clone();
+        let far = tokio::task::spawn_blocking(move || {
+            let mut far = Far::knocks(&path, SHOWS);
+            assert_eq!(far.answer(), "ok");
+            assert_eq!(far.hears(), said(HELLO));
+            // Longer than any packet of a desk phone.
+            far.message(&"x".repeat(20_000));
+            assert_eq!(far.hears(), said("20000"));
+            // This one breaks something. The next one comes in all the same.
+            far.message("!");
+            far.message("xx");
+            assert_eq!(far.hears(), said("2"));
+            far.message(ANOTHER_PAGE);
+            assert_eq!(far.hears(), said("20"));
+            assert_eq!(far.hears(), Some(Got::Close(Some(4001))));
+            assert_eq!(far.hears(), None);
+
+            let mut second = Far::knocks(&path, SHOWS);
+            assert_eq!(second.answer(), "ok");
+            assert_eq!(second.hears(), said(HELLO));
+            second.says(&webs::browser::close(4000, "", [1, 2, 3, 4]));
+            assert_eq!(second.hears(), Some(Got::Close(Some(4000))));
+            let start = Instant::now();
+            while !told.0.lock().unwrap().contains(&Told::Closed(2, true)) {
+                assert!(start.elapsed() < LONG);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(orders);
+        });
+        let run = bench.thread.run(pending(), &pulse);
+        time::timeout(LONG, run).await.unwrap();
+        far.await.unwrap();
+        // It ends with this one.
+        apps.join().unwrap();
+        let path = Path::App { connection: 1 };
+        let expected = [
+            Told::Opened(1, true),
+            Told::Received(path, 20_000),
+            Told::Received(path, 1),
+            Told::Recovered(1, 1),
+            Told::Order(BROKEN_LEG),
+            Told::Received(path, 2),
+            Told::Received(path, 20),
+            Told::Closed(1, false),
+            Told::Opened(2, true),
+            Told::Closed(2, true),
+        ];
+        assert_eq!(bench.told.take(), expected);
+    }
+
+    #[tokio::test]
+    async fn an_app_that_is_not_in_the_site_any_more_does_not_come_in() {
+        let pulse = Pulse::default();
+        let (mut bench, orders) = bench(false).await;
+        bench.thread.signalling.refuses_apps = true;
+        let path = bench.folder.path().join("ws.sock");
+        let apps = std::thread::spawn(move || {
+            let runtime = crate::new_runtime().unwrap();
+            bench.apps.run(&runtime, &Pulse::default());
+        });
+        let far = tokio::task::spawn_blocking(move || {
+            let answer = Far::knocks(&path, SHOWS).answer();
+            drop(orders);
+            answer
+        });
+        let run = bench.thread.run(pending(), &pulse);
+        time::timeout(LONG, run).await.unwrap();
+        assert_eq!(far.await.unwrap(), "401");
+        apps.join().unwrap();
+        assert_eq!(bench.told.take()[0], Told::Opened(1, false));
+    }
+
+    #[tokio::test]
+    async fn what_an_app_has_said_before_a_stop_is_heard() {
+        let pulse = Pulse::default();
+        let (bench, _orders) = bench(false).await;
+        let turn = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+        let said = Heard::Said {
+            connection: 5,
+            message: b"000".into(),
+            turn,
+        };
+        bench.apps.say().send(said).unwrap();
+        let events = bench.events;
+        let run = bench.thread.run(ready(()), &pulse);
+        time::timeout(LONG, run).await.unwrap();
+        let path = Path::App { connection: 5 };
+        assert_eq!(bench.told.take(), [Told::Received(path, 3)]);
+        let urgent: Vec<_> = std::iter::from_fn(|| events.next_urgent()).collect();
+        assert!(matches!(urgent[..], [Input::Signal(_), Input::Stop]));
+    }
+
+    /// The keys that count are those of the site that `Sip` has.
+    #[tokio::test]
+    async fn the_other_thread_goes_by_the_site_that_is_in_use() {
+        let (mut bench, _orders) = bench(false).await;
+        let revision = |bench: &Bench| bench.apps.site().map(|site| site.revision);
+        assert_eq!(revision(&bench), Some(7));
+        for (new, expected) in [(8, 8), (u64::from(BROKEN), 8), (9, 9)] {
+            let site = Arc::new(Site {
+                revision: new,
+                ..site()
+            });
+            let (use_it, _in_use) = mpsc::channel(1);
+            let order = Order::Site(site, ComesFrom::Server, use_it);
+            bench.thread.carry_out(order);
+            assert_eq!(revision(&bench), Some(expected));
+        }
     }
 
     #[tokio::test]
@@ -1816,6 +2091,7 @@ mod tests {
             signalling: new_sip(Arc::new(crate::test_support::site())),
             clock: old.clock,
             sockets: old.sockets,
+            apps: old.apps,
             has_room: old.has_room,
             rung: old.rung,
             orders: old.orders,

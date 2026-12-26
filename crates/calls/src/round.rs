@@ -9,9 +9,9 @@
 //!
 //! A phone that hears a recording has no other one. Then it gets its answers at once, and no offer.
 
-use std::time::Duration;
+use std::{mem, time::Duration};
 
-use types::{OfferId, Rejection, Sdp, Side, SignalOrder, SoundOrder};
+use types::{Clip, OfferId, Rejection, Sdp, Side, SignalOrder, SoundKind, SoundOrder};
 
 use crate::leg::{End, Leg, Office};
 
@@ -51,6 +51,10 @@ pub struct Party {
     answered: Option<Answered>,
     /// The number of our next round.
     next: u32,
+    /// Its phone has put the call on hold, so the other one has nobody to listen to.
+    holds: bool,
+    /// What it hears of ours while it is in a call. `None`: nothing.
+    hears: Option<Clip>,
 }
 
 /// There is one at a time for each phone, because sound takes no other one.
@@ -99,6 +103,8 @@ impl Party {
             round: None,
             answered: None,
             next,
+            holds: false,
+            hears: None,
         }
     }
 
@@ -128,6 +134,53 @@ impl Party {
             tells,
             until: now.saturating_add(ROUND_TIME),
         });
+    }
+
+    /// The other one has left the call. Nothing that it has said counts any more, and somebody else
+    /// may say something else in a round that has the same number.
+    pub fn is_left_alone(&mut self) {
+        (self.knows, self.tried, self.crossed) = (None, None, 0);
+        if let Some(round) = &mut self.round {
+            round.tells = None;
+        }
+        if let Some(answered) = &mut self.answered {
+            answered.knew = None;
+        }
+    }
+
+    // Music.
+
+    /// Its phone has said what it does with its sound from now on. A line that does not listen but
+    /// speaks has its own music, and that is what the other one hears.
+    pub fn turned(&mut self, sends: bool, hears: bool) {
+        let is_line = matches!(self.end.sound, SoundKind::Trunk { .. });
+        self.holds = !(hears || is_line && sends);
+    }
+
+    /// Whoever listens while the other one holds the call hears music, and nothing else.
+    pub fn hears_music(&mut self, other: &Self, office: &mut Office) {
+        self.hears((other.holds && !self.holds).then_some(Clip::Hold), office);
+    }
+
+    /// It hears this again and again, or nothing of ours any more.
+    pub fn hears(&mut self, clip: Option<Clip>, office: &mut Office) {
+        if mem::replace(&mut self.hears, clip) == clip {
+            return;
+        }
+        let leg = self.leg.id;
+        office.sound(match clip {
+            Some(clip) => SoundOrder::Play {
+                leg,
+                clips: vec![clip],
+                repeat: true,
+            },
+            None => SoundOrder::Silence { leg },
+        });
+    }
+
+    /// Sound has ended what it heard, because it is joined to somebody now.
+    pub fn has_heard_enough(&mut self) {
+        self.hears = None;
     }
 
     // What the others need to know.
@@ -286,6 +339,18 @@ impl Party {
         }
     }
 
+    /// Asks sound what this phone has to be told about the other one, as if that was its turn.
+    pub fn asks_about(&mut self, other: &Self, office: &mut Office) {
+        let id = self.next_of_ours();
+        self.offer(id, Some(other), office);
+    }
+
+    fn next_of_ours(&mut self) -> OfferId {
+        let (by, n) = (Side::Us, self.next);
+        self.next = self.next.saturating_add(1);
+        OfferId { by, n }
+    }
+
     /// Does what can be done now. Says whether there was anything, because then more may be
     /// possible.
     pub fn go_on(&mut self, other: Option<&Self>, office: &mut Office) -> bool {
@@ -319,9 +384,8 @@ impl Party {
             None => self.not_before <= office.now,
         };
         if is_behind && can_begin {
-            let (by, n) = (Side::Us, self.next);
-            self.next = self.next.saturating_add(1);
-            self.offer(OfferId { by, n }, other, office);
+            let id = self.next_of_ours();
+            self.offer(id, other, office);
             return true;
         }
         false

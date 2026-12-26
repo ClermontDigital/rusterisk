@@ -14,6 +14,14 @@ use crate::{
     },
 };
 
+struct Older;
+
+impl CarryOut for Older {
+    fn carry_out(&self, _: Task) -> BoxFuture<'_, Result<(), NotDone>> {
+        Box::pin(async { Err(NotDone::Impossible) })
+    }
+}
+
 impl Office {
     async fn until_there_are(&self, extension: &str, count: usize) {
         until(|| async {
@@ -163,7 +171,7 @@ async fn a_mailbox_that_cannot_be_erased_is_tried_until_it_is() {
     assert!(lock(&office.hands.done).contains(&Task::Erase(old)));
 }
 
-/// The engine of today takes no orders about messages.
+/// An engine from before it took messages knows no orders about them.
 #[tokio::test]
 async fn nothing_is_done_and_nothing_is_forgotten_without_an_order() {
     let office = Office::new().await;
@@ -172,7 +180,7 @@ async fn nothing_is_done_and_nothing_is_forgotten_without_an_order() {
     let keeper = Keeper {
         voicemail: office.voicemail.clone(),
         db: office.db.clone(),
-        engine: Arc::new(NotYet),
+        engine: Arc::new(Older),
         mail: office.mail.clone(),
         timing: office::FAST,
     };

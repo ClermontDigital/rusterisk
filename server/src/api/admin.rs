@@ -28,6 +28,7 @@ use crate::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
         SecretHash, kind_name,
     },
+    voicemail::VoicemailState,
     warnings::free_percent,
 };
 
@@ -325,7 +326,10 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     let nobody_rings = state.db.callbacks_without_phone().await.ok();
     let callback_without_phone =
         nobody_rings.map(|lines| lines.into_iter().map(NobodyRingsView::from).collect());
-    let voicemail = state.voicemail.health();
+    let mut voicemail = state.voicemail.health();
+    if state.engine.takes_messages() == Some(false) {
+        voicemail.state = VoicemailState::Off;
+    }
     let problems = state.engine.problems().into_iter();
     let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
         row: broken.row.into(),
@@ -395,6 +399,9 @@ pub struct ExtensionView {
     shows: Option<String>,
     /// For calls to the outside in 24 hours. Null: as many as everybody has.
     minutes_a_day: Option<u32>,
+    /// The ID of the connection of another system whose extension this is. Null: it belongs to
+    /// the administrators alone.
+    connection: Option<u32>,
 }
 
 /// Leaves the digest out: it is as good as the password.
@@ -420,6 +427,7 @@ impl ExtensionView {
             next: extension.then.and_then(|then| numbers.target(then)),
             shows: extension.shows.as_ref().map(FullNumber::to_string),
             minutes_a_day: extension.minutes_a_day,
+            connection: extension.owner.map(|owner| owner.0),
         }
     }
 }
@@ -437,10 +445,16 @@ impl From<&Device> for DeviceView {
     }
 }
 
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ExtensionView>>, ApiError> {
+/// All of them. For the connection of another system, there are only its own.
+pub async fn list(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<Json<Vec<ExtensionView>>, ApiError> {
     let stored = state.db.stored().await?;
     let numbers = Numbers::of(&stored.extensions);
+    let own = caller.who.connection();
     let extensions = stored.extensions.into_iter();
+    let extensions = extensions.filter(|extension| own.is_none() || extension.owner == own);
     let extensions = extensions.map(|extension| ExtensionView::of(extension, &numbers));
     Ok(Json(extensions.collect()))
 }
@@ -456,6 +470,8 @@ pub struct CreateExtension {
     minutes_a_day: Option<Option<i64>>,
     /// Where the desk phone stands, if somebody knows.
     office: Option<u32>,
+    /// False: it has no phone at first. The connection of another system gets no other.
+    desk_phone: Option<bool>,
 }
 
 /// A desk phone needs no more than this.
@@ -469,7 +485,8 @@ pub struct AddDeskPhone {
 pub struct CreatedExtension {
     number: String,
     name: String,
-    device: DeskCredentials,
+    /// Null if it has no desk phone.
+    device: Option<DeskCredentials>,
     applied: bool,
 }
 
@@ -492,6 +509,7 @@ impl From<NewCredentials> for DeskCredentials {
 
 pub async fn create(
     State(state): State<AppState>,
+    caller: Caller,
     asked: AskedIfNeeded<CreateExtension>,
 ) -> Result<(StatusCode, Json<CreatedExtension>), Detailed> {
     let fields = asked.fields;
@@ -499,20 +517,30 @@ pub async fn create(
     let name = DisplayName::parse(&fields.name).map_err(ApiError::from)?;
     let own = |own: Option<i64>| own.map(|own| minutes("minutes_a_day", own)).transpose();
     let minutes_a_day = fields.minutes_a_day.map(own).transpose()?;
-    let desk = NewCredentials::generate();
+    // Another system has no desk phones, and does not say how long its people call outside.
+    let of_connection = caller.who.connection().is_some();
+    let wants_desk = fields.desk_phone.unwrap_or(!of_connection);
+    if of_connection && (wants_desk || minutes_a_day.is_some()) {
+        return Err(ApiError::NO_RIGHT.into());
+    }
+    if !wants_desk && fields.office.is_some() {
+        return Err(ApiError::INVALID_FIELDS.into());
+    }
+    let desk = wants_desk.then(NewCredentials::generate);
     to_the_end(async move {
         let new = Newcomer::Extension {
             number: number.clone(),
             name: name.clone(),
-            desk: desk.phone(fields.office),
+            desk: desk.as_ref().map(|desk| desk.phone(fields.office)),
             minutes_a_day,
         };
         asked.confirmation.let_in(&state, new).await?;
-        let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
+        let username = desk.as_ref().map(|desk| &desk.username);
+        let applied = state.engine.apply_to(&number, username).await;
         let created = CreatedExtension {
             number: number.to_string(),
             name: name.to_string(),
-            device: desk.into(),
+            device: desk.map(DeskCredentials::from),
             applied,
         };
         Ok((StatusCode::CREATED, Json(created)))

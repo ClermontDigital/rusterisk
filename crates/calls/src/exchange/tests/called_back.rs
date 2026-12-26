@@ -441,3 +441,55 @@ fn whatever_breaks_while_they_call_back_no_other_call_ends() {
         assert_eq!(bench.exchange.legs.len(), legs, "{fuse}");
     }
 }
+
+/// Whoever they have reached gives them to somebody else. The call has an end from then on, and is
+/// still the last one that gives way.
+#[test]
+fn a_call_back_is_given_to_somebody_else() {
+    let mut bench = Bench::for_calls_out(site_for(person("101"), 1));
+    bench.has_dialled(phone("102", 1));
+    bench.comes(A);
+    assert_eq!(bench.goes_to(), ["102", "101"]);
+    let legs = bench.exchange.legs.keys().copied();
+    let mut phones = legs.filter(|leg| leg.maker == Maker::Exchange);
+    let first = phones.next().unwrap();
+    bench.takes_up(A, first);
+    // Only a person ends it, whatever a phone says or does not say.
+    let phone = Presence::Gone;
+    assert_eq!(bench.signal(SignalEvent::Asked { leg: first, phone }), []);
+    let is_kept = |bench: &Bench| {
+        let mut calls = bench.exchange.calls.values();
+        calls.next().unwrap().is_kept(bench.now)
+    };
+    assert!(is_kept(&bench));
+
+    bench.expects_help = false;
+    let to = Dialled::parse("911").unwrap();
+    let leg = first;
+    let joining = None;
+    let out = bench.signal(SignalEvent::Transfer { leg, to, joining });
+    let (leg, result) = (first, Err(Cause::NotAllowed));
+    let refused = Output::Signal(SignalOrder::TransferResult { leg, result });
+    assert_eq!(
+        out,
+        [refused],
+        "nobody gives emergency services to emergency services"
+    );
+
+    let to = Dialled::parse("101").unwrap();
+    let leg = first;
+    bench.signal(SignalEvent::Transfer { leg, to, joining });
+    assert!(is_kept(&bench));
+    assert_eq!(bench.goes_to(), ["101"]);
+    let legs = bench.exchange.legs.keys().copied();
+    let next = legs
+        .filter(|leg| leg.maker == Maker::Exchange)
+        .max()
+        .unwrap();
+    bench.answer(next);
+    bench.no_news(next, OfferId { by: Side::Us, n: 1 });
+    assert!(bench.exchange.calls.values().all(Call::is_joined));
+    let longest = limits::LONGEST_CALL.as_secs();
+    let out = bench.wait(longest);
+    assert!(out.contains(&end(A, Cause::TooLong)), "{out:?}");
+}

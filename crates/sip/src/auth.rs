@@ -183,6 +183,11 @@ impl Auth {
         device.and_then(|device| device.digest.as_ref())
     }
 
+    /// Of a device of the site.
+    pub fn kind(&self, device: &DeviceId) -> Option<DeviceKind> {
+        self.devices.get(device).map(|device| device.kind)
+    }
+
     /// Whether this is an app or a browser of the site.
     pub fn is_app(&self, device: &DeviceId) -> bool {
         let device = self.devices.get(device);
