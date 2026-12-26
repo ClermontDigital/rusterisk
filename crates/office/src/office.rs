@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -1594,6 +1595,17 @@ impl Office {
     }
 }
 
+thread_local! {
+    /// What happened in the office that this thread has closed last.
+    static LAST: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What happened in the office that this thread has closed last. For a test that did not go well
+/// and has not ended with a panic, which would have said it.
+pub fn last_story() -> String {
+    LAST.with_borrow(|trace| trace.join("\n"))
+}
+
 impl Drop for Office {
     fn drop(&mut self) {
         if std::thread::panicking() {
@@ -1602,6 +1614,9 @@ impl Drop for Office {
                 eprintln!("{wrong}");
             }
         }
+        let trace = std::mem::take(&mut self.trace);
+        // At the very end of a thread there is no place for it any more.
+        let _ = LAST.try_with(|last| last.replace(trace));
     }
 }
 
