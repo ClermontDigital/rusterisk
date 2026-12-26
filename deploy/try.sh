@@ -317,6 +317,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'the server does not get the most minutes of a day' $y "${server}{/^      RUSTERISK_MOST_MINUTES_A_DAY: /d;}"
   broken 'a front has the socket of the other' $y "${phones}s/^        source: phones\$/        source: web/"
   broken 'a front has the socket that the server connects to' $y "${web}s/^        source: web\$/        source: run/"
+  broken 'the front for desk phones has the socket for apps and pages' $y "${phones}s/^        source: phones\$/        source: apps/"
+  broken 'the front for pages can write where the engine listens for apps and pages' $y "${web}{/^        source: apps\$/,/^          nocopy: true\$/{/^        read_only: true\$/d;};}"
   broken 'the data of the server lies in another folder than the scripts copy from' $y 's/^        source: \/var\/lib\/rusterisk\/server$/        source: \/var\/lib\/rusterisk\/data/'
   broken 'a container has the folder of the copies' $y 's/^        source: \/var\/lib\/rusterisk\/tls\/web$/        source: \/var\/lib\/rusterisk\/copies/'
   broken 'a container has the folder of the scripts' $y 's/^        source: \/var\/lib\/rusterisk\/certificates-state$/        source: \/etc\/rusterisk/'
