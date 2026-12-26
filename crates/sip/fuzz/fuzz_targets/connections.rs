@@ -216,8 +216,11 @@ struct World {
     /// Those of the packet that went out last. A newer one takes the place of an older one.
     headers: BTreeMap<String, String>,
     open: BTreeMap<u64, Open>,
-    /// The calls that each connection has heard of or spoken of while it was open.
-    calls: BTreeMap<u64, BTreeSet<String>>,
+    /// Whose each connection was, also once it has ended.
+    was: BTreeMap<u64, &'static str>,
+    /// The calls that each device has heard of or spoken of on a connection that was open. A call
+    /// goes with its device from one connection to the next.
+    calls: BTreeMap<&'static str, BTreeSet<String>>,
     /// The front counts its connections up, and never uses a number twice.
     next: u64,
     /// Where each device has signed in last.
@@ -246,6 +249,7 @@ impl World {
             legs: Vec::new(),
             headers: BTreeMap::new(),
             open: BTreeMap::new(),
+            was: BTreeMap::new(),
             calls: BTreeMap::new(),
             next: 1,
             contacts: BTreeMap::new(),
@@ -283,17 +287,19 @@ impl World {
             let text = String::from_utf8_lossy(packet);
             if let Path::App { connection } = path {
                 let call = call_of(&text);
-                if !self.open.contains_key(connection) {
+                let Some(open) = self.open.get(connection) else {
                     // A call whose connection has ended says what it has left to say, and nobody
-                    // hears it. Nothing new goes where nobody is: no call rings there.
-                    let calls = self.calls.get(connection);
+                    // hears it. That can be the last connection of its device, on which nothing was
+                    // said of it. Nothing new goes where nobody is: no call rings there.
+                    let device = self.was.get(connection);
+                    let calls = device.and_then(|device| self.calls.get(device));
                     assert!(
                         calls.is_some_and(|calls| calls.contains(&call)),
-                        "a packet for {path:?}, which is not open, and for no call that was there"
+                        "a packet for {path:?}, which is not open, and for no call of its device"
                     );
                     continue;
-                }
-                self.calls.entry(*connection).or_default().insert(call);
+                };
+                self.calls.entry(open.device).or_default().insert(call);
                 let is_told = names_the_office(&text) && !self.office_was_named;
                 assert!(!is_told, "{path:?} hears where the office is");
                 self.remember(*path, packet);
@@ -445,6 +451,7 @@ impl World {
         if is_taken {
             let address = address.to_canonical();
             self.open.insert(connection, Open { device, address });
+            self.was.insert(connection, device);
         }
         Ok(())
     }
@@ -470,13 +477,13 @@ impl World {
             Path::App { connection } => self.open.get(&connection).copied(),
             Path::Udp { .. } => None,
         };
-        if let (Some(_), Path::App { connection }) = (open, path) {
+        if let Some(open) = open {
             let text = String::from_utf8_lossy(bytes);
             if names_the_office(&text) {
                 self.office_was_named = true;
             }
             self.calls
-                .entry(connection)
+                .entry(open.device)
                 .or_default()
                 .insert(call_of(&text));
         }
