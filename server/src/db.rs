@@ -1413,7 +1413,8 @@ mod tests {
                  then_extension TEXT REFERENCES extensions (id) ON UPDATE CASCADE,
                  then_group INTEGER REFERENCES groups (id),
                  shows      TEXT REFERENCES numbers (number) DEFERRABLE INITIALLY DEFERRED,
-                 minutes_a_day INTEGER
+                 minutes_a_day INTEGER,
+                 connection INTEGER REFERENCES connections (id) ON DELETE SET NULL
              ) STRICT;
              INSERT INTO new_extensions
                  (id, number, name, language, created_at, voicemail)

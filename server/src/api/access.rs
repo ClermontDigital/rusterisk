@@ -338,7 +338,9 @@ async fn identify(
     let who = match (access, token) {
         (_, presented) if of_connection => {
             // The API is not for pages, and nobody should have to guess which of the two counts.
-            if cookie::read(request.headers(), cookie::SESSION).is_some() {
+            // A cookie alone is no secret, and gets what nobody gets who has none.
+            let has_cookie = cookie::read(request.headers(), cookie::SESSION).is_some();
+            if presented.is_some() && has_cookie {
                 return Err(ApiError::SECRET_AND_COOKIE);
             }
             connection(state, presented, address).await?
