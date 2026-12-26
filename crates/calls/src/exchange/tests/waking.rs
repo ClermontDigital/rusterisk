@@ -214,6 +214,16 @@ fn an_app_that_could_not_be_reached_rings_again_and_one_that_declines_does_not()
     let out = bench.signal(signs_in("103", 2));
     assert_eq!(orders(out), [app(C), make_offer(C)]);
     assert_eq!(called(&mut bench, C).1, Some(call));
+
+    // Neither does an app where somebody has declined, while a desk phone still rings.
+    let mut bench = self::bench();
+    bench.register("103", 1);
+    woken(&bench.call("103"), "103");
+    called(&mut bench, B);
+    bench.signal(signs_in("103", 2));
+    called(&mut bench, C);
+    assert_eq!(bench.refuse(C, Refusal::Declined), [close(C)]);
+    assert_eq!(bench.signal(signs_in("103", 2)), []);
 }
 
 /// When the turn of somebody is over, the server hears that at once, also if nothing in the office
@@ -222,7 +232,7 @@ fn an_app_that_could_not_be_reached_rings_again_and_one_that_declines_does_not()
 fn an_app_is_not_woken_once_the_call_has_gone_on() {
     let mut site = with_apps(site_for(person("101"), 1));
     change(&mut site, "102").then = Some(to_mobile(None));
-    let mut bench = Bench::offline(site, &["101"]);
+    let mut bench = Bench::offline(site.clone(), &["101"]);
     assert_eq!(bench.handle(Input::ServerHere(true)), []);
     let call = woken(&bench.call("102"), "102");
     bench.signal(signs_in("102", 1));
@@ -235,6 +245,16 @@ fn an_app_is_not_woken_once_the_call_has_gone_on() {
     assert!(out.contains(&over(call, false)), "{out:?}");
     assert_eq!(bench.goes_to(), [ON_LINE_1]);
     assert_eq!(bench.signal(signs_in("102", 1)), []);
+
+    // Somebody declines on the app, so the turn of 102 is over at once.
+    let mut bench = Bench::offline(site, &["101"]);
+    assert_eq!(bench.handle(Input::ServerHere(true)), []);
+    let call = woken(&bench.call("102"), "102");
+    bench.signal(signs_in("102", 1));
+    called(&mut bench, B);
+    let out = bench.refuse(B, Refusal::Declined);
+    assert!(out.contains(&over(call, false)), "{out:?}");
+    assert_eq!(bench.goes_to(), [ON_LINE_1]);
 }
 
 /// An app that wakes up while there is no room rings when it signs in the next time.

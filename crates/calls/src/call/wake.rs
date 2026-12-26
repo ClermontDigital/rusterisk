@@ -31,11 +31,10 @@ pub(super) struct Waking {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum App {
-    /// It has not rung yet. It rings where it signs in next, or where it is once it has had its
-    /// time to wake up.
+    /// It rings, or it has not rung yet. Then it rings where it signs in next, or where it is once
+    /// it has had its time to wake up.
     Waits,
-    /// It rings, or it has rung and could not be reached. It rings again only where it signs in
-    /// next.
+    /// It has rung and could not be reached. It rings again only where it signs in next.
     Tried,
     /// It was busy, or somebody has declined there. That is final.
     Refused,
@@ -110,12 +109,6 @@ impl Call {
         waking.find_map(|it| it.apps.get_mut(device))
     }
 
-    fn tries(&mut self, device: &DeviceId) {
-        if let Some(app) = self.app(device) {
-            *app = App::Tried;
-        }
-    }
-
     /// Whether this app still may ring, and for whom and under which name of the call.
     fn may_ring(&self, device: &DeviceId) -> Option<(CallId, ExtensionId)> {
         let mut waking = self.waking.iter();
@@ -150,7 +143,6 @@ impl Call {
         }
         // Without room it has not rung, and still can.
         if office.room > 0 {
-            self.tries(device);
             self.ring_phone(phone, place, call, office);
         }
         Ok(())
@@ -175,11 +167,11 @@ impl Call {
             let (Some(place), Some(phone)) = (place, phone) else {
                 continue;
             };
-            // When emergency services may be calling back, it rings there already.
+            // It can ring already: it has signed in meanwhile, or emergency services may be calling
+            // back.
             if office.room == 0 || self.ringing.iter().any(|it| it.is_at(&device)) {
                 continue;
             }
-            self.tries(&device);
             self.ring_phone(phone, place, call, office);
         }
     }
