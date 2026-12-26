@@ -1012,6 +1012,12 @@ impl Help {
         {
             self.reply = Reply::NotAsked;
         }
+        // The line that the caller heard has gone, and the next one is heard only once there is an
+        // answer that was made for it. Until then the caller hears the tone, and not nothing.
+        let waits_for_answer = matches!(self.reply, Reply::NotAsked | Reply::Asked(_));
+        if waits_for_answer && self.needs_tone && self.hears_us() && self.tone == Tone::Ringing {
+            self.play_tone(office);
+        }
         match self.reply {
             Reply::NotAsked => self.ask_for_reply(like, office),
             Reply::Asked(_) => {}
