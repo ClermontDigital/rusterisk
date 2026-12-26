@@ -543,6 +543,26 @@ jobs:
       - run: node test/built.ts
       - run: npm audit
 
+  # The script for the pages of another system, see browser/README.md.
+  phone:
+    name: Phone for the pages of another system
+    container: node:24-alpine3.22@sha256:191c9f0080fcbbc6547a85dc0ff7988072214a355aabdc1d2ec55a7dae5eea8a
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: npm audit
+
   # What no test without a browser can see, see web/browser/pages.mjs.
   browser:
     name: Pages in a real browser
