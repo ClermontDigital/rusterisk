@@ -917,8 +917,11 @@ fn after_a_line_that_was_heard_the_caller_hears_the_next_thing() {
     bench.speaks();
     assert_eq!(bench.plays(TWO), [takes_answer(TWO, "a voice")]);
     assert_eq!(bench.agreed(TWO), []);
+    // The other line is heard once there is an answer that was made for it, and until then the
+    // tone, so that the caller never hears nothing.
     let out = bench.refuses(ONE, 503);
-    assert_eq!(out, [close(ONE), makes_answer(Some(TWO))]);
+    let expected = [close(ONE), rings_for_caller(), makes_answer(Some(TWO))];
+    assert_eq!(out, expected);
     assert_eq!(bench.ours(HELP, T0), [joins(TWO), listens()]);
     // Nobody is left.
     let out = bench.refuses(TWO, 503);
