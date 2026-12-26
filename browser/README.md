@@ -162,6 +162,10 @@ There can be four calls at once. A fifth caller hears that it is busy.
 - It connects again after 1, 2, 5, 10, 30 and then every 60 seconds, each time with a new ticket,
   and at once when the browser says that the network is back.
 - A call that is up lives through a new connection, and its sound then looks for a new way.
+- Before it says that it can be rung, it calls the sound check of the phone system, `*99`, and
+  hangs up as soon as sound has a way. Nobody hears that, and it is in no list of calls. If no sound
+  has a way within ten seconds, the status becomes `network_blocked`, and callers reach another
+  phone. It does that once for a network, and again when the browser says that the network is back.
 - A call that is answered and gets no sound for ten seconds ends with `no_sound`. If the sound never
   came, the status becomes `network_blocked` and the phone stops ringing, so that callers reach
   another phone.
@@ -196,12 +200,14 @@ It needs a browser with WebSocket and WebRTC. The sound is G.711, which every su
 
 The job "A phone in a real browser" in `.github/workflows/test.yml` starts the real server, the front
 for pages and the call engine in containers, and `real/phone.mjs` plays the other system: it sets up
-an account, adds the address of its pages and a connection, lets two people call in the browser, and
-serves a page with this script and a strict content security policy. Then two pages in Chrome become
-phones. One calls the other, who answers, and each hears the other: sound is counted in both ways,
-and it is G.711. They hold the call and go on, and hang up. A call is refused. 000 is not dialled. A
-newer page takes the place of an older one, and a page that goes away ends its call. Anything that
-Chrome complains about in its console fails the run.
+an account, adds the address of its pages and a connection, lets three people call in the browser,
+and serves a page with this script and a strict content security policy. Then two pages in Chrome
+become phones, and each has heard the tone of the sound check before it says that it is here. One
+calls the other, who answers, and each hears the other: sound is counted in both ways, and it is
+G.711. They hold the call and go on, and hang up. A call is refused. 000 is not dialled. A third
+page becomes a phone, one of the two gives its call to it without asking first, and those two hear
+each other. A newer page takes the place of an older one, and a page that goes away ends its call.
+Anything that Chrome complains about in its console fails the run.
 
 The same job has a third page, `real/app.js`, which stands for a mobile app. It does not use this
 script: it uses JsSIP, as an app would. `real/phone.mjs` pairs it as a phone of somebody who also has
@@ -211,9 +217,9 @@ asks for a new way for its sound as after a change of network, hangs up, and cal
 counted in both ways each time.
 
 What that does not show: the microphone is one that Chrome makes up, browser and engine are on one
-machine, and Chrome is told to take a certificate that nobody has signed. Transfers and the keypad
-are tried only against the made-up engine so far. The page that stands for an app is no mobile
-phone: nothing wakes it, and its network never changes.
+machine, and Chrome is told to take a certificate that nobody has signed. A transfer after asking
+first and the keypad are tried only against the made-up engine so far. The page that stands for an
+app is no mobile phone: nothing wakes it, and its network never changes.
 
 ## What is not there yet
 
