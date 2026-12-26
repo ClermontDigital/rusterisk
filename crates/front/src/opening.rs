@@ -302,7 +302,10 @@ mod tests {
                 };
                 front.write_all(says).unwrap();
                 let mut rest = Vec::new();
-                front.read_to_end(&mut rest).unwrap();
+                // The front can be gone before it has read all of that, which Linux calls a reset.
+                if let Err(error) = front.read_to_end(&mut rest) {
+                    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset, "{error}");
+                }
                 (visitor, rest)
             })
         }
