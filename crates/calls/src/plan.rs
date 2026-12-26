@@ -379,7 +379,7 @@ pub fn on_the_way(
     site: &Site,
     closed: &BTreeSet<ScheduleId>,
     first: &Target,
-    is_there: impl Fn(&DeviceId) -> bool,
+    is_there: impl Fn(&Device) -> bool,
 ) -> OnTheWay {
     let mut has_phones = false;
     let mut next = Some(first);
@@ -421,7 +421,7 @@ pub fn on_the_way(
         };
         let mut devices = rings.iter().flat_map(|it| &it.devices).peekable();
         has_phones |= devices.peek().is_some();
-        if devices.any(|device| is_there(&device.id)) {
+        if devices.any(&is_there) {
             return OnTheWay::Somebody;
         }
         next = then;

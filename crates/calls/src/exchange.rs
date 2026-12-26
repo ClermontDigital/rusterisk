@@ -8,10 +8,10 @@ use std::{
 
 use link::{Budget, Entry, Event, Site, Store, Trunk, Way};
 use types::{
-    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber, FullNumber,
-    GivenName, Gone, Lane, LegId, Maker, MessageEvent, MessageOrder, Now, OfferId, Random,
-    RecordId, Rejection, ScheduleId, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder,
-    Timestamp, TrunkId, TrunkState, Unusable, UseId, WayIn, Where, limits,
+    CallId, Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, EmergencyNumber,
+    ExtensionId, FullNumber, GivenName, Gone, Lane, LegId, Maker, MessageEvent, MessageOrder, Now,
+    OfferId, Random, RecordId, Rejection, ScheduleId, SignalEvent, SignalOrder, SipDigest,
+    SoundEvent, SoundOrder, Timestamp, TrunkId, TrunkState, Unusable, UseId, WayIn, Where, limits,
 };
 
 use crate::{
@@ -204,6 +204,8 @@ trait Kept: Sized {
     fn is_confirmed(&self) -> bool;
     /// Whether its next step may be to call on a line, so that it has to know how those are.
     fn may_need_a_line(&self) -> bool;
+    /// For whom it wants apps to be woken now, and under which name each of them knows the call.
+    fn wakes(&self) -> Vec<(CallId, ExtensionId)>;
 }
 
 impl Kept for Call {
@@ -237,6 +239,10 @@ impl Kept for Call {
 
     fn may_need_a_line(&self) -> bool {
         self.may_need_a_line()
+    }
+
+    fn wakes(&self) -> Vec<(CallId, ExtensionId)> {
+        self.wakes()
     }
 }
 
@@ -274,6 +280,11 @@ impl Kept for Help {
     fn may_need_a_line(&self) -> bool {
         false
     }
+
+    /// Every phone that can take it rings at once, asleep or not.
+    fn wakes(&self) -> Vec<(CallId, ExtensionId)> {
+        Vec::new()
+    }
 }
 
 /// Every call is in `calls` or in `help`, except while it takes a step. Then it is taken out with
@@ -308,6 +319,11 @@ pub struct Exchange {
     legs: BTreeMap<LegId, Known>,
     /// One for each call: when, and which.
     timers: BTreeSet<(Duration, u64)>,
+    /// The server is there, so it can send a push to an app.
+    server_is_here: bool,
+    /// What the server was told last about the apps that each call wants to be woken. It is kept
+    /// here, so that the server hears of the end also if the call breaks.
+    waking: BTreeMap<u64, Vec<(CallId, ExtensionId)>>,
     next_check: Duration,
     /// Who has called for help.
     crowd: Crowd,
@@ -362,6 +378,8 @@ impl Exchange {
             pairs: BTreeMap::new(),
             legs: BTreeMap::new(),
             timers: BTreeSet::new(),
+            server_is_here: false,
+            waking: BTreeMap::new(),
             next_check: CHECK_EVERY,
             crowd: Crowd::default(),
             redials: Redials::default(),
@@ -424,8 +442,9 @@ impl Exchange {
                 self.look_at_minutes(now, out);
             }
             Input::Closed(closed) => self.closed = closed.into_iter().collect(),
+            Input::ServerHere(is_here) => self.server_here(now, is_here, out),
             // For later stages.
-            Input::ServerHere(_) | Input::Drain(_) => {}
+            Input::Drain(_) => {}
         }
     }
 
@@ -631,7 +650,8 @@ impl Exchange {
                     address,
                     seems_gone: false,
                 };
-                self.registered(now, device, place);
+                self.registered(now, device.clone(), place);
+                self.has_signed_in(now, &device, out);
             }
             SignalEvent::Unregistered { device } => {
                 self.places.remove(&device);
@@ -1790,6 +1810,7 @@ impl Exchange {
         run: impl FnOnce(&mut C, &mut Office) -> Outcome,
     ) -> After {
         let n = call.record().n;
+        let woken = self.waking.remove(&n).unwrap_or_default();
         let was_joined = call.is_joined();
         let was_confirmed = call.is_confirmed();
         let room = self.room_for(call.lane(), was_confirmed);
@@ -1806,6 +1827,7 @@ impl Exchange {
             site: &self.site,
             closed: &self.closed,
             takes_messages: self.takes_messages,
+            can_push: self.server_is_here,
             places: &self.places,
             lines: &lines,
             passed_on: &passed_on,
@@ -1829,6 +1851,7 @@ impl Exchange {
         };
         let Ok(outcome) = catch_unwind(AssertUnwindSafe(work)) else {
             // Of the call, only its record is still good: a step hardly touches it.
+            self.tell_who_wakes(n, &woken, Vec::new(), false, out);
             self.broken(now, call.record(), was_joined, out);
             return After::Broken;
         };
@@ -1859,17 +1882,75 @@ impl Exchange {
                     let room = self.room_for(call.lane(), was_confirmed);
                     assert_eq!(room_left, room, "a leg was not counted");
                 }
+                self.tell_who_wakes(n, &woken, call.wakes(), call.is_joined(), out);
                 self.timers.insert((call.until(), n));
                 C::table(self).insert(n, call);
                 After::GoesOn
             }
             Err(why) => {
+                self.tell_who_wakes(n, &woken, Vec::new(), call.is_joined(), out);
                 for party in call.parties() {
                     party.leg.clone().end(why, out);
                 }
                 let entry = call.record().ended(now, why);
                 out.extend(entry.map(|entry| Output::Journal(Store::Calls, entry)));
                 After::Over
+            }
+        }
+    }
+
+    /// The server hears for whom the call `n` wants apps to be woken from now on, and of whom it
+    /// knows that the ringing is over for them. `before` is what it was told last.
+    fn tell_who_wakes(
+        &mut self,
+        n: u64,
+        before: &[(CallId, ExtensionId)],
+        wakes: Vec<(CallId, ExtensionId)>,
+        answered: bool,
+        out: &mut Vec<Output>,
+    ) {
+        let over = before.iter().filter(|it| !wakes.contains(it));
+        out.extend(over.map(|(call, _)| {
+            let call = *call;
+            Output::Tell(Event::RingOver { call, answered })
+        }));
+        let new = wakes.iter().filter(|it| !before.contains(it));
+        out.extend(new.map(|(call, extension)| {
+            let (call, extension) = (*call, *extension);
+            Output::Tell(Event::Ring { call, extension })
+        }));
+        if !wakes.is_empty() {
+            self.waking.insert(n, wakes);
+        }
+    }
+
+    /// A phone has signed in. Each call that wakes it hears of that.
+    fn has_signed_in(&mut self, now: Duration, device: &DeviceId, out: &mut Vec<Output>) {
+        let waking: Vec<_> = self.waking.keys().copied().collect();
+        for n in waking {
+            let call = self.calls.get(&n);
+            if call.is_some_and(|call| call.waits_for(device))
+                && let Some(call) = self.take_out::<Call>(n)
+            {
+                self.step(now, call, out, |call, office| {
+                    call.has_signed_in(device, office)
+                });
+            }
+        }
+    }
+
+    /// Without the server no push goes out. So an app that a call waits for rings now where it has
+    /// signed in last, asleep or not. New calls wait for none.
+    fn server_here(&mut self, now: Duration, is_here: bool, out: &mut Vec<Output>) {
+        let was_here = self.server_is_here;
+        self.server_is_here = is_here;
+        if is_here || !was_here {
+            return;
+        }
+        let waking: Vec<_> = self.waking.keys().copied().collect();
+        for n in waking {
+            if let Some(call) = self.take_out::<Call>(n) {
+                self.step(now, call, out, Call::push_is_off);
             }
         }
     }

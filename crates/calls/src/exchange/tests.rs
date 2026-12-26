@@ -30,6 +30,7 @@ mod room;
 mod rounds;
 mod transfer;
 mod uses;
+mod waking;
 mod ways;
 
 const STRANGER: Caller = Caller::Stranger(WayIn::LocalNetwork);
