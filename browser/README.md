@@ -7,8 +7,10 @@ of the phone system.
 It is plain TypeScript without dependencies, under the licence of this repository (Apache-2.0). Your
 system serves it to its own pages.
 
-**Where it stands:** its tests run in Node, against a browser and an engine that are made up. It has
-not been tried in a real browser yet. The contract that it follows is in
+**Where it stands:** its tests run in Node, against a browser and an engine that are made up. And
+two pages in Chrome call each other through the real server, front and call engine, on one machine,
+see "In a real browser" below. Firefox and Safari have not been tried yet, and neither has a network
+with a router between the browser and Rusterisk. The contract that it follows is in
 [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md), under "Calls in the browser" and "Other systems".
 
 ## How it fits together
@@ -190,10 +192,25 @@ npm run lint
 
 It needs a browser with WebSocket and WebRTC. The sound is G.711, which every such browser has.
 
+## In a real browser
+
+The job "A phone in a real browser" in `.github/workflows/test.yml` starts the real server, the front
+for pages and the call engine in containers, and `real/phone.mjs` plays the other system: it sets up
+an account, adds the address of its pages and a connection, lets two people call in the browser, and
+serves a page with this script and a strict content security policy. Then two pages in Chrome become
+phones. One calls the other, who answers, and each hears the other: sound is counted in both ways,
+and it is G.711. They hold the call and go on, and hang up. A call is refused. 000 is not dialled. A
+newer page takes the place of an older one, and a page that goes away ends its call. Anything that
+Chrome complains about in its console fails the run.
+
+What that does not show: the microphone is one that Chrome makes up, browser and engine are on one
+machine, and Chrome is told to take a certificate that nobody has signed. Transfers and the keypad
+are tried only against the made-up engine so far.
+
 ## What is not there yet
 
 - **A check of the sound before signing in.** Until the engine has it, a network that lets no sound
   through shows itself with the first call, as described above.
-- **A try in real browsers.**
+- **A try in Firefox and Safari, with a real headset, and over a network with a router in it.**
 - **Events and the history of calls for your server.** They are planned, see "Other systems" in the
   contract.
