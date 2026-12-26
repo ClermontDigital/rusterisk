@@ -1,11 +1,12 @@
-//! Has the engine change what callers have left, because only the engine writes there.
+//! Has the engine change what callers have left, because only the engine writes there, and take
+//! the tickets of pages in browsers.
 //!
 //! It confirms each change once that is on its disk. If this server does not hear that, it asks for
 //! the same again later, and that does no harm.
 
 use std::time::Duration;
 
-use ::types::RequestId;
+use ::types::{DeviceId, KeyHash, RequestId};
 use link::Order;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -23,8 +24,16 @@ const WAITING: usize = 4;
 
 type Say = oneshot::Sender<Result<(), NotDone>>;
 
+/// What the engine is asked for.
+enum Want {
+    /// By the keeper of the messages.
+    Messages(Task),
+    /// Whoever comes with what has this hash is this page in a browser, once and for a minute.
+    Ticket(DeviceId, KeyHash),
+}
+
 pub(super) struct Wish {
-    task: Task,
+    want: Want,
     say: Say,
 }
 
@@ -53,18 +62,23 @@ impl Asked {
         self.last += 1;
         let request = RequestId(self.last);
         self.open = Some((request, wish.say));
-        Some(match wish.task {
-            Task::MarkHeard(extension, message) => Order::MarkHeard {
+        Some(match wish.want {
+            Want::Messages(Task::MarkHeard(extension, message)) => Order::MarkHeard {
                 request,
                 extension,
                 message,
             },
-            Task::Delete(extension, message) => Order::DeleteMessage {
+            Want::Messages(Task::Delete(extension, message)) => Order::DeleteMessage {
                 request,
                 extension,
                 message,
             },
-            Task::Erase(extension) => Order::EraseMessages { request, extension },
+            Want::Messages(Task::Erase(extension)) => Order::EraseMessages { request, extension },
+            Want::Ticket(device, hash) => Order::Ticket {
+                request,
+                device,
+                hash,
+            },
         })
     }
 
@@ -83,14 +97,30 @@ impl CarryOut for Engine {
                 Some(false) => return Err(NotDone::Impossible),
                 None => return Err(NotDone::Unreachable),
             }
-            let (say, answer) = oneshot::channel();
-            let asked = async {
-                self.wishes.send(Wish { task, say }).await.ok()?;
-                answer.await.ok()
-            };
-            let answer = timeout(self.done_within, asked).await;
-            answer.ok().flatten().unwrap_or(Err(NotDone::Unreachable))
+            self.wish(Want::Messages(task)).await
         })
+    }
+}
+
+impl Engine {
+    /// Waits for its turn, and for the engine to say that it is done.
+    async fn wish(&self, want: Want) -> Result<(), NotDone> {
+        let (say, answer) = oneshot::channel();
+        let asked = async {
+            self.wishes.send(Wish { want, say }).await.ok()?;
+            answer.await.ok()
+        };
+        let answer = timeout(self.done_within, asked).await;
+        answer.ok().flatten().unwrap_or(Err(NotDone::Unreachable))
+    }
+
+    /// Has the engine take a ticket for this page in a browser. Whoever shows what has this hash
+    /// within a minute is that page, once. It comes back when the engine has it.
+    pub async fn ticket(&self, page: DeviceId, hash: KeyHash) -> Result<(), NotDone> {
+        if !self.is_connected() {
+            return Err(NotDone::Unreachable);
+        }
+        self.wish(Want::Ticket(page, hash)).await
     }
 }
 

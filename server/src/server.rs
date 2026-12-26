@@ -17,7 +17,8 @@ use tracing::{error, info, warn};
 
 use crate::{
     api::{
-        self, LINES_FOR_STRANGERS, ONE_PLAY, Service,
+        self, AT_ONCE_PER_CONNECTION, CONNECTION_USED, LINES_FOR_STRANGERS, ONE_PLAY,
+        OTHERS_AT_ONCE, REQUESTS_PER_CONNECTION, Service, TICKETS_PER_CONNECTION,
         door::OwnHost,
         limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
         web::WebFiles,
@@ -293,6 +294,11 @@ impl Server {
             trials: AtOnce::new(1),
             push_changes: Budget::new(PUSH_CHANGES_PER_MINUTE),
             playing: Recent::new(ONE_PLAY),
+            others: Semaphore::new(OTHERS_AT_ONCE),
+            connections_at_once: AtOnce::new(AT_ONCE_PER_CONNECTION),
+            connection_requests: Budget::new(REQUESTS_PER_CONNECTION),
+            tickets: Budget::new(TICKETS_PER_CONNECTION),
+            connections_used: Recent::new(CONNECTION_USED),
         };
         let app = api::router(Arc::new(service), config.timing.request);
 

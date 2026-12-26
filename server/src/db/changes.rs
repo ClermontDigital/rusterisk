@@ -9,6 +9,7 @@ use sqlx::SqliteConnection;
 use super::{
     Action, Caller, Db, DbError, Proof,
     browsers::{add_origin, remove_origin},
+    connections::{ConnectionId, NewConnection, add_connection, hand_over, new_secret},
     lines::{
         Given, Limits, LineChange, NewLine, add_line, change_limits, change_line, order_lines,
         remove_line, some_of,
@@ -26,7 +27,7 @@ use super::{
 };
 use crate::{
     mail::Caretaker,
-    types::{DeviceId, ExtensionNumber},
+    types::{DeviceId, ExtensionNumber, SecretHash},
 };
 
 #[derive(Debug, Clone)]
@@ -87,6 +88,21 @@ pub enum Change {
     /// Pages from there can be phones.
     AddOrigin(Origin),
     RemoveOrigin(Origin),
+    /// Another system can talk to this API with a secret.
+    AddConnection(Box<NewConnection>),
+    /// It gets another one.
+    NewConnectionSecret {
+        connection: ConnectionId,
+        secret: SecretHash,
+        /// The one before ends at once, with every page that came in with it.
+        stolen: bool,
+    },
+    /// The extension belongs to this connection from now on, or to none. Needs a confirmation only
+    /// if it goes to one.
+    HandOver {
+        extension: ExtensionNumber,
+        to: Option<ConnectionId>,
+    },
 }
 
 /// What one has done, for the audit record and for the mail about it. All names are those of then.
@@ -133,6 +149,7 @@ pub struct LineIs {
 pub enum Made {
     Line(NewPort),
     Office(OfficeId),
+    Connection(ConnectionId),
 }
 
 /// What a new line was given.
@@ -193,6 +210,16 @@ pub enum What {
     OwnMinutesADay,
     /// Where pages that can be phones are from.
     PageAddress,
+    /// Of another system. Also the one that an extension belongs to.
+    Connection,
+    /// What it may do.
+    Rights,
+    /// The extension numbers that it can give to its people.
+    NumberRange,
+    /// The networks that its requests come from.
+    ComesFrom,
+    /// What becomes of the secret that it had.
+    OldSecret,
 }
 
 impl What {
@@ -231,6 +258,11 @@ impl What {
             Self::Shows => "shows",
             Self::OwnMinutesADay => "own_minutes_a_day",
             Self::PageAddress => "page_address",
+            Self::Connection => "connection",
+            Self::Rights => "rights",
+            Self::NumberRange => "number_range",
+            Self::ComesFrom => "comes_from",
+            Self::OldSecret => "old_secret",
         }
     }
 
@@ -271,6 +303,11 @@ impl What {
             Self::Shows => "Number that people see who are called",
             Self::OwnMinutesADay => "Minutes a day for calls to the outside",
             Self::PageAddress => "Address of pages that can be phones",
+            Self::Connection => "Connection of another system",
+            Self::Rights => "What it may do",
+            Self::NumberRange => "Extension numbers that it can give out",
+            Self::ComesFrom => "Networks that its requests come from",
+            Self::OldSecret => "The secret that it had",
         }
     }
 
@@ -280,6 +317,8 @@ impl What {
             Self::Shows => "the main number of the line",
             Self::OwnMinutesADay => "as many as everybody has",
             Self::OfficeOfPhones => "not known",
+            Self::Connection | Self::NumberRange => "none",
+            Self::ComesFrom => "anywhere",
             _ => "not set",
         }
     }
@@ -373,6 +412,9 @@ impl DbError {
             | Self::Hours(_)
             | Self::TooManyDevices
             | Self::TooManyOrigins
+            | Self::TooManyConnections
+            | Self::NoBrowser
+            | Self::NotInRange
             | Self::LastAccount
             | Self::BreaksRule(_) => true,
             Self::NotLetIn
@@ -464,7 +506,10 @@ impl Change {
             | Self::Outside { .. }
             | Self::Newcomer(_)
             | Self::AddOrigin(_)
-            | Self::RemoveOrigin(_) => (WhyNoRoute::RouteRemoved, false),
+            | Self::RemoveOrigin(_)
+            | Self::AddConnection(_)
+            | Self::NewConnectionSecret { .. }
+            | Self::HandOver { .. } => (WhyNoRoute::RouteRemoved, false),
         }
     }
 
@@ -502,6 +547,13 @@ impl Change {
             Self::Newcomer(newcomer) => newcomer.come(connection, given).await,
             Self::AddOrigin(origin) => add_origin(connection, given, origin).await,
             Self::RemoveOrigin(origin) => remove_origin(connection, origin).await,
+            Self::AddConnection(new) => add_connection(connection, given, new).await,
+            Self::NewConnectionSecret {
+                connection: id,
+                secret,
+                stolen,
+            } => new_secret(connection, given, *id, secret, *stolen).await,
+            Self::HandOver { extension, to } => hand_over(connection, extension, *to).await,
         }
     }
 }

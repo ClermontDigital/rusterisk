@@ -22,6 +22,7 @@ mod log;
 mod newcomers;
 mod numbers;
 mod offices;
+mod others;
 mod pairing;
 mod requests;
 mod service;

@@ -3,7 +3,12 @@
 //! A route can only be added together with a rule. The guard looks the rule up again for every
 //! request and refuses a route that has none, so a route added some other way stays closed.
 
-use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
 
 use axum::{
     Router,
@@ -16,7 +21,7 @@ use axum::{
     routing::{MethodFilter, on},
 };
 use tokio::sync::SemaphorePermit;
-use tracing::error;
+use tracing::{error, warn};
 
 use super::{
     AppState, cookie,
@@ -25,7 +30,7 @@ use super::{
     limit::{Counted, network},
 };
 use crate::{
-    db::{Caller, Refusal, Session, Who},
+    db::{Asking, Caller, ConnectionId, Refusal, SECRET_MARK, Session, Who},
     types::{DeviceId, SecretHash},
 };
 
@@ -56,6 +61,38 @@ pub enum Access {
     /// Anyone with the key from a link in a mail, a few times a minute. The handler takes
     /// `LinkHash`, and checks that.
     MailLink,
+    /// An admin, or the connection of another system that has the right `people`. For such a
+    /// connection there are only its own extensions, and the database sees to that.
+    AdminOrPeople,
+    /// The same for what lets somebody in. An admin proves it again if somebody can call people
+    /// outside after that, and the handler takes `AskedIfNeeded`. A connection has nothing to
+    /// prove again: an admin has confirmed it, and each extension that it was given.
+    ConfirmedIfOutsideOrPeople,
+    /// Only such a connection.
+    People,
+}
+
+impl Access {
+    /// Whether an admin gets in, with a session or with the token of the beginning.
+    fn is_for_admins(self) -> bool {
+        matches!(
+            self,
+            Self::Admin
+                | Self::AdminIfAllowed
+                | Self::Confirmed
+                | Self::ConfirmedIfOutside
+                | Self::AdminOrPeople
+                | Self::ConfirmedIfOutsideOrPeople
+        )
+    }
+
+    /// Whether the connection of another system gets in.
+    fn is_for_connections(self) -> bool {
+        matches!(
+            self,
+            Self::AdminOrPeople | Self::ConfirmedIfOutsideOrPeople | Self::People
+        )
+    }
 }
 
 type Rules = HashMap<(Method, &'static str), Access>;
@@ -145,13 +182,18 @@ fn is_signed(request: &Request) -> bool {
     caller.is_some_and(|caller| {
         matches!(
             caller.who,
-            Who::Account(_) | Who::AdminToken | Who::Device(_)
+            Who::Account(_) | Who::AdminToken | Who::Device(_) | Who::Connection(_)
         )
     })
 }
 
-/// What a request takes up for as long as it takes to answer.
-type Held<'a> = (Option<Counted<IpAddr>>, Option<SemaphorePermit<'a>>);
+/// What a request takes up for as long as it takes to answer: one of those of its address, one of
+/// those of its connection if another system sends it, and a place in a room.
+type Held<'a> = (
+    Option<Counted<IpAddr>>,
+    Option<Counted<u32>>,
+    Option<SemaphorePermit<'a>>,
+);
 
 /// Lets a request in once all of it has arrived, or not.
 async fn admit(
@@ -162,6 +204,10 @@ async fn admit(
     let client = request.extensions().get::<Client>();
     let Client { address, is_own } = *client.ok_or(ApiError::INTERNAL)?;
     let token = bearer(request.headers());
+    let token = token.map(|hash| Presented {
+        hash,
+        of_connection: is_of_connection(request.headers()),
+    });
     let checks_people = matches!(
         access,
         Some(Access::SetupCode | Access::SignIn | Access::Confirmed)
@@ -182,29 +228,95 @@ async fn admit(
     }
     let room = match access {
         Access::Own if !is_own => return Err(ApiError::NOT_FOUND),
-        Access::Own | Access::Anyone => return Ok((request, (counted, None))),
+        Access::Own | Access::Anyone => return Ok((request, (counted, None, None))),
         Access::PairingCode => Some(&state.pairings),
         // They wait for a place where it matters, which is when a password is hashed.
         Access::SetupCode | Access::SignIn => None,
-        Access::Admin | Access::AdminIfAllowed | Access::Confirmed | Access::ConfirmedIfOutside => {
-            Some(&state.requests)
-        }
+        Access::Admin
+        | Access::AdminIfAllowed
+        | Access::Confirmed
+        | Access::ConfirmedIfOutside
+        | Access::AdminOrPeople
+        | Access::ConfirmedIfOutsideOrPeople => Some(&state.requests),
+        Access::People => Some(&state.others),
         Access::Device => Some(&state.phones),
         Access::MailLink => Some(&state.links),
     };
     let used = !request.headers().contains_key(BACKGROUND);
     // Before anything is received, so that strangers cannot take the room of others.
     identify(state, access, token.as_ref(), address, used, &mut request).await?;
+    // Other systems have a room of their own, so that none of them keeps the administrators out,
+    // and each can ask only so often.
+    let caller = request.extensions().get::<Caller>();
+    let (own, room) = match caller.and_then(|caller| caller.who.connection()) {
+        Some(connection) => (Some(count(state, connection).await?), Some(&state.others)),
+        None => (None, room),
+    };
     // A slow sender takes no room.
     receive_body(state, address, &mut request).await?;
     let Some(room) = room else {
-        return Ok((request, (counted, None)));
+        return Ok((request, (counted, own, None)));
     };
     let room = room.acquire().await.map_err(|_| ApiError::INTERNAL)?;
     // And again, because that can take half a minute. A session can have ended since, and many
     // guesses can have come this far together, of which the first have failed.
     identify(state, access, token.as_ref(), address, false, &mut request).await?;
-    Ok((request, (counted, Some(room))))
+    Ok((request, (counted, own, Some(room))))
+}
+
+/// What came as a token, hashed, and whether it looks like the secret of a connection.
+struct Presented {
+    hash: SecretHash,
+    of_connection: bool,
+}
+
+/// Counts a request of the connection of another system, and writes down once a minute that it
+/// was used.
+async fn count(state: &AppState, connection: ConnectionId) -> Result<Counted<u32>, ApiError> {
+    let now = Instant::now();
+    let at_once = state.connections_at_once.one_more(connection.0);
+    let at_once = at_once.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
+    let taken = state.connection_requests.take(&connection.0, now);
+    taken.map_err(ApiError::too_many_requests)?;
+    if !state.connections_used.has(&connection.0, now) {
+        state.connections_used.remember(connection.0, now);
+        let used = state.db.connection_used(connection, SystemTime::now());
+        if let Err(error) = used.await {
+            warn!(%error, "could not write down that a connection was used");
+        }
+    }
+    Ok(at_once)
+}
+
+/// The connection of another system whose secret this is, if it comes from where it should and
+/// may do what the route is for.
+async fn connection(
+    state: &AppState,
+    presented: Option<&SecretHash>,
+    address: IpAddr,
+) -> Result<Who, ApiError> {
+    let presented = presented.ok_or(ApiError::UNAUTHORIZED)?;
+    // The database compares hashes, so timing says nothing useful about a secret.
+    let found = state
+        .db
+        .connection_with_secret(presented, SystemTime::now());
+    // One that comes from somewhere else hears no more than one that is wrong.
+    let found = found.await?.filter(|connection| {
+        let networks = &connection.networks;
+        networks.is_empty() || networks.iter().any(|network| network.contains(address))
+    });
+    let Some(found) = found else {
+        state.record_refusal(Refusal::ConnectionSignIn, address);
+        return Err(ApiError::UNAUTHORIZED);
+    };
+    if !found.rights.people {
+        return Err(ApiError::NO_RIGHT);
+    }
+    Ok(Who::Connection(Asking {
+        id: found.id,
+        name: found.name,
+        secret: presented.clone(),
+    }))
 }
 
 /// Finds out who is asking and puts that with the request, or refuses. `used` says whether this
@@ -212,23 +324,32 @@ async fn admit(
 async fn identify(
     state: &AppState,
     access: Access,
-    token: Option<&SecretHash>,
+    token: Option<&Presented>,
     address: IpAddr,
     used: bool,
     request: &mut Request,
 ) -> Result<(), ApiError> {
     let mut signed_in: Option<Session> = None;
+    let of_connection = match access {
+        Access::People => true,
+        _ => access.is_for_connections() && token.is_some_and(|token| token.of_connection),
+    };
+    let token = token.map(|token| &token.hash);
     let who = match (access, token) {
+        (_, presented) if of_connection => {
+            // The API is not for pages, and nobody should have to guess which of the two counts.
+            if cookie::read(request.headers(), cookie::SESSION).is_some() {
+                return Err(ApiError::SECRET_AND_COOKIE);
+            }
+            connection(state, presented, address).await?
+        }
         (Access::PairingCode, _) => {
             let checked = state.pair_limit.check(address, Instant::now());
             checked.map_err(ApiError::too_many_attempts)?;
             Who::PairingCode
         }
         (Access::Anyone | Access::Own | Access::SetupCode | Access::SignIn, _) => Who::Unknown,
-        (
-            Access::Admin | Access::AdminIfAllowed | Access::Confirmed | Access::ConfirmedIfOutside,
-            Some(presented),
-        ) => {
+        (access, Some(presented)) if access.is_for_admins() => {
             let right = &state.sign_in.admin_token;
             let is_right = right.as_ref().is_some_and(|right| presented.matches(right));
             // Asked every time, because the token ends with the first account.
@@ -244,8 +365,14 @@ async fn identify(
             Who::AdminToken
         }
         (
-            Access::Admin | Access::AdminIfAllowed | Access::Confirmed | Access::ConfirmedIfOutside,
-            None,
+            Access::Admin
+            | Access::AdminIfAllowed
+            | Access::Confirmed
+            | Access::ConfirmedIfOutside
+            | Access::AdminOrPeople
+            | Access::ConfirmedIfOutsideOrPeople
+            | Access::People,
+            _,
         ) => {
             let id = cookie::read(request.headers(), cookie::SESSION);
             let id = id.ok_or(ApiError::UNAUTHORIZED)?;
@@ -319,9 +446,7 @@ fn refuse_other_sites(
 ) -> Result<(), ApiError> {
     let from_a_page = match access {
         Some(Access::SetupCode | Access::SignIn) => true,
-        Some(
-            Access::Admin | Access::AdminIfAllowed | Access::Confirmed | Access::ConfirmedIfOutside,
-        ) => !has_token,
+        Some(access) if access.is_for_admins() => !has_token,
         _ => false,
     };
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
@@ -341,6 +466,14 @@ fn bearer(headers: &HeaderMap) -> Option<SecretHash> {
     scheme
         .eq_ignore_ascii_case("bearer")
         .then(|| SecretHash::of(token.trim()))
+}
+
+/// Whether the token begins like the secret of a connection of another system. So a wrong one is
+/// not taken for a wrong admin token.
+fn is_of_connection(headers: &HeaderMap) -> bool {
+    let token = headers.get(AUTHORIZATION).and_then(|it| it.to_str().ok());
+    let token = token.and_then(|it| it.split_once(' '));
+    token.is_some_and(|(_, token)| token.trim().starts_with(SECRET_MARK))
 }
 
 impl<S: Sync> FromRequestParts<S> for Caller {
@@ -491,6 +624,12 @@ mod tests {
                         "admin, confirmed if it lets somebody call outside"
                     }
                     Access::Device => "device",
+                    Access::AdminOrPeople => "admin, or a connection with `people`",
+                    Access::ConfirmedIfOutsideOrPeople => {
+                        "admin, confirmed if it lets somebody call outside, or a connection with \
+                         `people`"
+                    }
+                    Access::People => "a connection with `people`",
                 };
                 (format!("{method} {path}"), who.into())
             })
@@ -542,8 +681,11 @@ mod tests {
                 Access::Admin
                 | Access::AdminIfAllowed
                 | Access::Confirmed
-                | Access::ConfirmedIfOutside => ["", "wrong", "device"],
-                Access::Device => ["", "wrong", "admin"],
+                | Access::ConfirmedIfOutside => ["", "wrong", "device", "rsk_wrong"],
+                Access::AdminOrPeople | Access::ConfirmedIfOutsideOrPeople => {
+                    ["", "wrong", "device", "rsk_wrong"]
+                }
+                Access::Device | Access::People => ["", "wrong", "admin", "rsk_wrong"],
             };
             let path = path
                 .replace("{number}", "101")

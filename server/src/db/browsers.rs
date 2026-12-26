@@ -164,7 +164,8 @@ impl Db {
     }
 
     /// Takes the page in a browser away from this extension. The engine closes its connection and
-    /// ends its calls with the next site. Says whether there was one.
+    /// ends its calls with the next site. Says whether there was one. The connection of another
+    /// system finds only its own extensions.
     pub async fn end_browser(
         &self,
         by: &Caller,
@@ -172,11 +173,17 @@ impl Db {
     ) -> Result<bool, DbError> {
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
-        let extension = sqlx::query("SELECT id FROM extensions WHERE number = ?")
+        let extension = sqlx::query("SELECT id, connection FROM extensions WHERE number = ?")
             .bind(number.as_str())
             .fetch_optional(&mut **tx)
             .await?
             .ok_or(DbError::NotFound)?;
+        // For the connection of another system, there are only its own.
+        let owner: Option<i64> = extension.try_get("connection")?;
+        let own = by.who.connection();
+        if own.is_some_and(|own| owner != Some(i64::from(own.0))) {
+            return Err(DbError::NotFound);
+        }
         let id: &[u8] = extension.try_get("id")?;
         let removed = sqlx::query(
             "DELETE FROM browsers WHERE extension_id = CAST(? AS TEXT) RETURNING username",

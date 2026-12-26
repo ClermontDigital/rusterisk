@@ -13,7 +13,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
-use super::{Db, DbError, changes::Changed, from_unix_seconds, mail::insert_notice, unix_seconds};
+use super::{
+    Db, DbError, changes::Changed, connections::Asking, from_unix_seconds, mail::insert_notice,
+    unix_seconds,
+};
 use crate::{
     mail::Letter,
     types::{AccountName, DeviceId, MailAddress, SecretHash},
@@ -55,6 +58,8 @@ pub enum Who {
     PairingCode,
     /// Someone with the key from a link in a mail, which may turn out not to be valid.
     MailLink,
+    /// The server of another system, with the secret of its connection.
+    Connection(Asking),
     /// Someone who has not proved anything yet.
     Unknown,
 }
@@ -73,6 +78,7 @@ impl Who {
             Self::Device(username) => ("device", Some(username.as_str())),
             Self::PairingCode => ("pairing-code", None),
             Self::MailLink => ("mail-link", None),
+            Self::Connection(asking) => ("connection", Some(asking.name.as_str())),
             Self::Unknown => ("unknown", None),
         }
     }
@@ -165,6 +171,12 @@ pub enum Action {
     /// Where such pages can be from.
     AddOrigin,
     RemoveOrigin,
+    /// Another system can talk to this API.
+    AddConnection,
+    NewConnectionSecret,
+    RemoveConnection,
+    /// An extension belongs to a connection, or no longer.
+    HandOver,
 }
 
 impl Action {
@@ -226,6 +238,10 @@ impl Action {
             Self::EndBrowser => "end_browser",
             Self::AddOrigin => "add_origin",
             Self::RemoveOrigin => "remove_origin",
+            Self::AddConnection => "add_connection",
+            Self::NewConnectionSecret => "new_connection_secret",
+            Self::RemoveConnection => "remove_connection",
+            Self::HandOver => "hand_over",
         }
     }
 
@@ -263,7 +279,9 @@ impl Action {
             | Self::ChangeNumbers
             | Self::RemoveNumbers
             | Self::AddOrigin
-            | Self::RemoveOrigin => LINE,
+            | Self::RemoveOrigin
+            | Self::AddConnection
+            | Self::NewConnectionSecret => LINE,
             Self::PlayVoicemail | Self::MarkVoicemail | Self::DeleteVoicemail => VOICEMAIL,
             _ => CHANGE,
         }
@@ -287,6 +305,8 @@ pub enum Refusal {
     Confirm,
     /// With the key from a link in a mail.
     MailLink,
+    /// With the secret of a connection of another system.
+    ConnectionSignIn,
 }
 
 impl Refusal {
@@ -300,6 +320,7 @@ impl Refusal {
             Self::SetUp => "set_up",
             Self::Confirm => "confirm",
             Self::MailLink => "voicemail_link",
+            Self::ConnectionSignIn => "connection_sign_in",
         }
     }
 
