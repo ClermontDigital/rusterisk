@@ -872,6 +872,16 @@ fn passwords_are_put_in_when_the_site_is_sent() {
     let mut without = described.clone();
     assert!(!without.open_passwords(None));
     assert_eq!(without, described);
+
+    // Two that can be read go each to its own line.
+    let mut stored = with_lines();
+    let mut lines = stored.lines.into_iter();
+    let first = signs_in(lines.next().unwrap(), &vault, "example");
+    let second = signs_in(lines.next().unwrap(), &vault, "another");
+    stored.lines = vec![first, second];
+    let mut both = describe(database(), stored, &facts());
+    assert!(both.open_passwords(Some(&vault)));
+    assert_eq!(passwords(&both), [this("example"), this("another")]);
 }
 
 /// Another password makes another site, although nobody can see it there.
