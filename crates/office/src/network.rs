@@ -51,7 +51,8 @@ const SHORTEST: Duration = Duration::from_millis(1);
 const SENT_AGAIN: Duration = Duration::from_millis(200);
 /// How often the same packet is lost while every third one is.
 const MOST_LOSSES: usize = 3;
-/// More than anyone repeats at the same time.
+/// More than anyone repeats at the same time. Sound is not among them: nobody sends it again, and
+/// where it shares a way with something else, as for a page, it would push out what is.
 const REMEMBERED: usize = 30;
 
 impl Network {
@@ -92,7 +93,9 @@ impl Network {
                     way.count -= 1;
                     return vec![SHORTEST];
                 }
-                way.lost.push_back(known_by);
+                if !is_sound(&packet.bytes) {
+                    way.lost.push_back(known_by);
+                }
                 if way.lost.len() > REMEMBERED {
                     way.lost.pop_front();
                 }
@@ -144,6 +147,11 @@ fn known_by(bytes: &[u8]) -> Vec<u8> {
         }
         _ => bytes.to_vec(),
     }
+}
+
+/// Sound, sealed or not, and what is reported about it (RFC 7983).
+fn is_sound(bytes: &[u8]) -> bool {
+    matches!(bytes.first(), Some(128..=191))
 }
 
 #[cfg(test)]
@@ -219,6 +227,35 @@ mod tests {
                 }
             }
             assert_eq!(lost, [MOST_LOSSES; 3]);
+        }
+    }
+
+    /// A page sends its sound from the port of its handshake. However much of that is lost between
+    /// two attempts, the fourth attempt arrives.
+    #[test]
+    fn sound_on_the_same_way_does_not_make_it_forget_what_was_lost() {
+        for seed in 0..10 {
+            let mut network = Network::new(Weather::EveryThird, seed);
+            let on_this_way = |bytes| Packet {
+                bytes,
+                ..packets().next().unwrap()
+            };
+            let (mut lost, mut sent) = (0, 0_u64);
+            for attempt in 0..30_u16 {
+                // Two seconds of sound between two attempts, and then as much as it takes for
+                // this attempt to be the third packet again.
+                while sent % 100 != 99 || network.ways.values().any(|way| way.count % 3 != 2) {
+                    sent += 1;
+                    let mut sound = vec![128; 172];
+                    sound[4..12].copy_from_slice(&sent.to_be_bytes());
+                    network.carry(&on_this_way(sound));
+                }
+                sent += 1;
+                let mut keys = vec![22; 543];
+                keys[4..6].copy_from_slice(&attempt.to_be_bytes());
+                lost += usize::from(network.carry(&on_this_way(keys)).is_empty());
+            }
+            assert_eq!(lost, MOST_LOSSES);
         }
     }
 
