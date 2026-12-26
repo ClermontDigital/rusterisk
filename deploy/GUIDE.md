@@ -850,3 +850,50 @@ how it ended. Do not try from the machine itself: nothing that comes from there 
 | `engine_away` | The engine did not take the connection | `docker compose ps` |
 | `closed`, `silent` | It ended as connections end, or nothing passed for too long | Nothing |
 | `fault` | Something of ours is wrong | Send that line to whoever maintains the system |
+
+### 14.5 Another system whose pages are phones
+
+This is for a platform with users of its own, whose people call in its pages with a headset. It
+needs everything of 14.1 to 14.3, with `RUSTERISK_WS_URL` in `.env`, and it is written as it will
+be. What the other system has to build is in `browser/README.md` of this repository.
+
+- **Where its pages are from.** On the page "Other systems", add the address of its pages as a
+  browser writes it: `https://`, the name, and the port if it is not 443. Only pages from an
+  address in that list can be phones.
+- **A connection.** On the same page, add a connection: a name, the extension numbers that the
+  other system can give out, and the networks that the requests of its server come from. Take a
+  range that no desk phone has and none will get. Without networks its secret works from
+  everywhere, so name them whenever its server has fixed addresses.
+- **The secret** is shown once. It goes to whoever runs the other system, by a way that only they
+  can read, and there into the place where that system keeps its secrets. Never into a mail, a
+  chat, a ticket or a repository. Only its server ever holds it: no page and no app.
+  **Look:** from the server of the other system, with the secret in a file that only it can read:
+
+      printf 'Authorization: Bearer %s\n' "$(cat secret)" |
+        curl -H @- https://pbx.example.com/api/v1/extensions
+
+  The answer is `[]`. With `401`, the request came from a network that the connection does not
+  name, or the secret is not the one that was shown.
+- **Its people.** The other system adds an extension for each of them and lets them call with a
+  page, both through the API. It can also get an extension that is there already: on the page of
+  that extension, "Hand it over to another system". That asks for your password and a code,
+  because the other system can let its person call from then on.
+  **Look:** two of its people call each other, and each hears the other.
+- **A phone that says that the network lets no sound through.** The rule for UDP 3478 of 14.1 is
+  missing, or the network of that person lets no UDP out. Try the same page from another
+  network before you change anything here.
+- **A secret that somebody else may have seen.** "New secret" on the page, with the mark that it
+  was stolen. The old one stops at once, and every page of its people has to come again. Without
+  that mark the old one works for a day more, which is for changing it without a break.
+- **When the other system goes.** Remove its connection. Its secret stops, the pages of its
+  people are phones no more, and their extensions stay, with their desk phones, and belong to
+  nobody.
+
+`docker compose logs --since 10m web` has one line for each connection, and its last word says how
+it ended. For a page that wanted to be a phone, the words of 14.4 hold, and these two:
+
+| Word | Means | Do |
+|---|---|---|
+| `turned_away` | The page had no ticket that counts, came from an address that is not in the list, or there were too many | The address of its pages in the list above, and the clock of the other system's server: a ticket lasts a minute |
+| `engine_away` | The engine could not be asked | `docker compose ps` |
+| `server_away` | It was no phone but a visitor of the pages, and the server did not take the connection | `docker compose ps` |
