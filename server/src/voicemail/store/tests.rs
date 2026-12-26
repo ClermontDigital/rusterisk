@@ -208,6 +208,24 @@ async fn a_mailbox_that_cannot_be_read_does_not_hide_the_others() {
     assert_eq!(setup.scan().await.found.mailboxes.len(), 2);
 }
 
+/// Whoever can write there could have this service read names without end.
+#[tokio::test]
+async fn a_mailbox_with_far_too_many_files_is_not_read() {
+    let setup = Setup::new();
+    let sample = setup.put(1);
+    let folder = setup.mailbox(other());
+    fs::create_dir(&folder).unwrap();
+    for n in 0..=MOST_NAMES {
+        fs::write(folder.join(n.to_string()), "").unwrap();
+    }
+    let scan = setup.scan().await;
+    assert_eq!(scan.found.unknown, HashSet::from([other()]));
+    assert!(scan.is_unreadable);
+    let problem = format!("the mailbox {}: there are too many files", other());
+    assert_eq!(scan.problems, [problem]);
+    assert_eq!(setup.messages().await, [sample.id]);
+}
+
 /// Links could lead to the secrets of this service.
 #[tokio::test]
 async fn no_link_is_followed() {
