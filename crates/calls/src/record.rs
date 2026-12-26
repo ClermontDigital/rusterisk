@@ -27,6 +27,8 @@ pub struct Record {
     pub id: RecordId,
     /// Those have a journal of their own, and what is in there was written at the beginning.
     pub is_for_help: bool,
+    /// A sound check is not: nobody has called anybody.
+    is_written: bool,
     began: Duration,
     /// Since when nobody is called any more, because the engine itself has taken the call.
     rang_until: Option<Duration>,
@@ -39,6 +41,7 @@ impl Record {
             n,
             id,
             is_for_help: false,
+            is_written: true,
             began,
             rang_until: None,
             answered: None,
@@ -50,6 +53,14 @@ impl Record {
         Self {
             is_for_help: true,
             ..Self::new(n, id, began)
+        }
+    }
+
+    /// Of a sound check, of which the journal hears nothing.
+    pub fn unwritten(self) -> Self {
+        Self {
+            is_written: false,
+            ..self
         }
     }
 
@@ -93,7 +104,7 @@ impl Record {
     /// Whoever speaks to nobody has not talked.
     pub fn ended(&self, now: Duration, why: Cause) -> Option<Entry> {
         let rang_until = self.answered.or(self.rang_until).unwrap_or(now);
-        (!self.is_for_help).then(|| Entry::Ended {
+        (!self.is_for_help && self.is_written).then(|| Entry::Ended {
             record: self.id,
             rang: seconds(self.began, rang_until),
             talked: self.answered.map_or(0, |since| seconds(since, now)),

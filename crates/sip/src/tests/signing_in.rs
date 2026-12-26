@@ -9,7 +9,8 @@ use link::{Trunk, TrunkPassword, TrunkSignIn};
 use types::{TrunkId, TrunkState, limits};
 
 use super::{
-    lines::{PROVIDER, call_out, changes, dropped, help, line, urgent, with},
+    lines::{PROVIDER, call_out, changes, dropped, help, line, mobile, urgent, with},
+    signed::is_signed,
     upkeep::breaks,
     *,
 };
@@ -856,6 +857,40 @@ fn somebody_outside_of_the_networks_gets_no_signature() {
         world.act(|sip, now, out| sip.sign_lines_out(now, out));
         assert!(world.packets.iter().all(|(at, _)| *at != path(OUTSIDE)));
     }
+}
+
+/// A first request has no signature, so it can have got to a machine outside of the networks, and
+/// no reply has come yet. A goodbye would be signed as soon as that machine asked for it.
+#[test]
+fn no_goodbye_goes_to_a_place_outside_of_the_networks() {
+    let (mut world, mut provider) = (world(vec![by_name(signs_in())]), Provider::new());
+    provider.there.clear();
+    is_at(&mut world, &[OUTSIDE]);
+    provider.goes_on(&mut world, 1.0);
+    let asked: Vec<Path> = provider.requests().iter().map(|(_, at, _)| *at).collect();
+    assert_eq!(asked, [path(OUTSIDE)]);
+    world.act(|sip, now, out| sip.sign_lines_out(now, out));
+    world.nothing_went_out();
+    assert_eq!(world.sip.lines_leaving(), 0);
+}
+
+/// A 403 to a call can be about its number. From a provider that does not let the line sign in
+/// either, it is about our password, and each further call would be one more wrong password.
+#[test]
+fn a_403_to_a_signed_call_is_about_us_while_the_line_cannot_sign_in() {
+    let (mut world, mut provider) = (world(vec![signs_in()]), Provider::new());
+    provider.password = "another word";
+    provider.goes_on(&mut world, 1.0);
+    assert_eq!(states(&world), [SignInFailed]);
+    assert!(is_signed(&mut world, leg(1), mobile(), "403 Forbidden"));
+    assert!(!is_signed(&mut world, leg(2), mobile(), "403 Forbidden"));
+    // One for help never waits.
+    assert!(is_signed(
+        &mut world,
+        urgent(1),
+        help("000"),
+        "403 Forbidden"
+    ));
 }
 
 // A line that does not sign in.

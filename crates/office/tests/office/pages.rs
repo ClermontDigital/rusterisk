@@ -3,6 +3,7 @@
 
 use link::Store;
 use office::{End, Office, PageIs, PhoneId, Setup, State, Weather, phone::Change};
+use types::limits::SOUND_CHECK_WITHIN;
 
 use crate::common::{
     SECOND, both_talk, check_sound, close, has_ended, has_left_a_message, in_all_weathers, is,
@@ -219,6 +220,39 @@ fn p8_a_page_leaves_a_message() {
         close(office);
         is_good
     });
+}
+
+/// Nobody is called. The engine answers by itself and plays a tone, and hangs up when its time is
+/// over. The journal hears nothing of it.
+#[test]
+fn p10_a_phone_and_a_page_check_their_sound() {
+    for phone in [ANNA, PAGE] {
+        in_all_weathers(|given| {
+            let weather = given.weather;
+            let mut office = open(with_a_page(given, PageIs::InTheOffice));
+            office.dial(phone, "*99");
+            let patience = office.patience() + 2 * SECOND;
+            office.wait("the tone, or the end of the call", patience, |o| {
+                o.heard_recording(phone) > 0 || has_ended(o, phone)
+            });
+            let mut is_good = office.heard_recording(phone) > 0;
+            if is_good {
+                // A page that has its sound hangs up. Whoever sits at a phone listens for a while.
+                let patience = patience + SOUND_CHECK_WITHIN;
+                office.wait("the end of the tone", patience, |o| has_ended(o, phone));
+                // A storm can take the end. On a network that loses packets, a page needs a part
+                // of that time for the keys of its sound.
+                is_good = is(&office, phone, State::Ended(End::HungUpThere));
+                let heard = office.heard_recording(phone);
+                assert!(weather != Weather::Fine || heard > 450, "{heard} packets");
+            }
+            office.run(SECOND);
+            let mut stores = office.journal.iter().map(|(store, _)| store);
+            assert!(stores.all(|store| *store != Store::Calls));
+            close(office);
+            is_good
+        });
+    }
 }
 
 /// What a page wants to change in a call, it says with sealed sound as well.

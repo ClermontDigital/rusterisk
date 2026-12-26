@@ -6,7 +6,7 @@ use std::{f64::consts::TAU, sync::LazyLock, time::Duration};
 
 use types::{
     Clip,
-    limits::{SENTENCE_LENGTH, SENTENCE_PAUSE, SILENCE_BEFORE_SENTENCE},
+    limits::{SENTENCE_LENGTH, SENTENCE_PAUSE, SILENCE_BEFORE_SENTENCE, SOUND_CHECK_LENGTH},
 };
 
 use crate::{
@@ -44,6 +44,10 @@ const RINGING_RHYTHM: [(bool, u64); 4] = [(true, 400), (false, 200), (true, 400)
 const TONE: f64 = 1000.0;
 const TONE_LENGTH: Duration = Duration::from_millis(400);
 
+/// What a phone hears that checks its sound, in Hz. No other clip has it, so that a test can tell
+/// it from them.
+const CHECK_TONE: f64 = 440.0;
+
 static SENTENCE: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let length = SENTENCE_LENGTH / NOTES.len() as u32;
     let notes = || NOTES.map(|note| tone(&[note], length)).concat();
@@ -60,6 +64,8 @@ static RINGING: LazyLock<Vec<u8>> = LazyLock::new(|| {
 
 static BEFORE_MESSAGE: LazyLock<Vec<u8>> = LazyLock::new(|| tone(&[TONE], TONE_LENGTH));
 
+static CHECK: LazyLock<Vec<u8>> = LazyLock::new(|| tone(&[CHECK_TONE], SOUND_CHECK_LENGTH));
+
 static HOLD: LazyLock<Vec<u8>> = LazyLock::new(music);
 
 /// Makes them, so that no call waits for that, and least of all one to emergency services.
@@ -67,6 +73,7 @@ pub fn prepare() {
     LazyLock::force(&SENTENCE);
     LazyLock::force(&RINGING);
     LazyLock::force(&BEFORE_MESSAGE);
+    LazyLock::force(&CHECK);
     LazyLock::force(&HOLD);
 }
 
@@ -97,9 +104,8 @@ pub fn recording(clip: Clip) -> Option<(&'static [u8], usize)> {
         Clip::Ringing => Some((RINGING.as_slice(), 0)),
         Clip::Tone => Some((BEFORE_MESSAGE.as_slice(), 0)),
         Clip::Hold => Some((HOLD.as_slice(), 0)),
-        Clip::LimitReached | Clip::Closed | Clip::NotInUse | Clip::Check | Clip::LeaveMessage => {
-            None
-        }
+        Clip::Check => Some((CHECK.as_slice(), 0)),
+        Clip::LimitReached | Clip::Closed | Clip::NotInUse | Clip::LeaveMessage => None,
     }
 }
 

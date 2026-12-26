@@ -254,6 +254,8 @@ export class Page {
   peers: Peer[] = [];
   players: Player[] = [];
   microphones: Microphone[] = [];
+  /** What the page has said in its sound checks. */
+  checks: Message[] = [];
   /** How many tickets the page has asked its server for. */
   tickets = 0;
   /** What the server of the other system does when it is asked. */
@@ -410,12 +412,37 @@ export class Page {
     await settled();
   }
 
-  /** The connection is there, and the engine takes the page as a phone. */
+  /** The connection is there, sound gets through, and the engine takes the page as a phone. */
   async connects(): Promise<void> {
+    await this.opens();
+    // Only where the page does not know its network yet.
+    if (this.howMany("INVITE") > 0) await this.hasSound();
+    await this.answers("REGISTER", 200);
+  }
+
+  /** The connection is there, and the page says the first thing. */
+  async opens(): Promise<void> {
     await settled();
     this.socket.onopen?.();
     await settled();
-    await this.answers("REGISTER", 200);
+  }
+
+  /**
+   * The engine answers the sound check, and its sound gets to the page, which then hangs up. What
+   * the page has said and made for it is put aside, so that a test sees only what comes after it.
+   */
+  async hasSound(): Promise<void> {
+    const check = this.sent("INVITE");
+    assert.equal(header(check, "To"), "<sip:*99@rusterisk.invalid>");
+    await this.answers("INVITE", 200, [["Contact", ENGINE]], "the tone");
+    this.peer.becomes("connected");
+    await settled();
+    await this.answers("BYE", 200);
+    const isOfCheck = (message: Message) => header(message, "Call-ID") === header(check, "Call-ID");
+    this.checks.push(...this.socket.sent.filter(isOfCheck));
+    this.socket.sent = this.socket.sent.filter((message) => !isOfCheck(message));
+    const peer = this.peers.pop();
+    assert.equal(peer?.isClosed, true);
   }
 
   /** A phone that is ready. */

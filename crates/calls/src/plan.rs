@@ -95,6 +95,9 @@ impl OrdinaryPlan {
 pub enum Step {
     To(Target),
     Outside(Outside),
+    /// The engine answers by itself and plays a tone, so that a phone hears whether sound gets
+    /// through to it.
+    Check,
     /// Something breaks here, to see what a fault does.
     #[cfg(any(test, feature = "faults"))]
     Break,
@@ -222,7 +225,8 @@ pub fn plan(
     };
     // It may have been removed since it signed in.
     let (own, device) = owner(site, id).ok_or(Cause::NotAllowed)?;
-    let first = fault(dialled).or_else(|| inside(site, dialled).map(Step::To));
+    let first = fault(dialled).or_else(|| feature(dialled));
+    let first = first.or_else(|| inside(site, dialled).map(Step::To));
     let (first, called) = match first {
         Some(first) => (first, None),
         None => outside(site, own, office(site, from, address), dialled)?,
@@ -604,6 +608,14 @@ pub fn shown_of(site: &Site, who: &link::Party) -> Shown {
         number: number.map(Into::into),
         name: name.map(Into::into),
     }
+}
+
+/// What a phone dials to hear whether sound gets through to it.
+pub const SOUND_CHECK: &str = "*99";
+
+/// A number that is for the engine itself. Only a phone of the site gets this far.
+fn feature(dialled: &Dialled) -> Option<Step> {
+    (dialled.as_str() == SOUND_CHECK).then_some(Step::Check)
 }
 
 /// Who has this number in the office.

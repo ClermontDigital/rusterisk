@@ -103,16 +103,18 @@ test("connections that never open are tried again more and more slowly, and then
 test("an engine that does not answer or does not take the page is left and tried again", async () => {
   const page = new Page();
   void page.phone.start();
-  await settled();
-  page.socket.onopen?.();
-  await page.passes(32_000);
+  await page.opens();
+  // First the sound check, which tells it nothing, and then it tries to sign in.
+  await page.passes(10_000 + 31_999);
+  assert.equal(page.socket.closedWith, null);
+  await page.passes(1);
   assert.deepEqual(
     [page.socket.closedWith, page.sockets.length, page.status],
     [1000, 1, "connecting"],
   );
   await page.passes(1_000);
-  page.socket.onopen?.();
-  await settled();
+  await page.opens();
+  await page.answers("INVITE", 403);
   await page.answers("REGISTER", 403);
   assert.deepEqual([page.socket.closedWith, page.sockets.length], [1000, 2]);
   await page.passes(2_000);
@@ -636,6 +638,127 @@ test("a call that never gets any sound is ended, and the phone stops ringing for
   assert.deepEqual(stateOf(page, id), ["ended", "no_sound"]);
   assert.equal(page.status, "network_blocked");
   assert.equal(page.howMany("BYE"), 1);
+  assert.equal(header(page.sent("REGISTER"), "Expires"), "0");
+});
+
+test("before it says that it is here, a page finds out whether sound gets through", async () => {
+  const page = new Page();
+  const starting = page.phone.start();
+  await page.opens();
+  const check = page.sent("INVITE");
+  assert.equal(check.uri, "sip:*99@rusterisk.invalid");
+  assert.equal(page.howMany("REGISTER"), 0);
+  await page.answers("INVITE", 100);
+  await page.answers("INVITE", 200, [["Contact", ENGINE]], "the tone");
+  assert.equal(header(page.sent("ACK"), "Call-ID"), header(check, "Call-ID"));
+  // Nobody hears the tone, and it is no call of the person.
+  page.peer.hears();
+  assert.deepEqual([page.players.length, page.phone.state.calls], [0, []]);
+  assert.deepEqual(
+    [page.howMany("BYE"), page.howMany("REGISTER"), page.status],
+    [0, 0, "connecting"],
+  );
+  // As soon as there is sound, it hangs up and signs in.
+  page.peer.becomes("connected");
+  await settled();
+  assert.equal(header(page.sent("BYE"), "Call-ID"), header(check, "Call-ID"));
+  assert.deepEqual([page.peer.isClosed, page.howMany("REGISTER")], [true, 1]);
+  await page.answers("BYE", 200);
+  await page.answers("REGISTER", 200);
+  await starting;
+  assert.equal(page.status, "ready");
+  assert.deepEqual(page.phone.state.calls, []);
+
+  // On this network it knows now. Once the browser says that the network is back, it does not.
+  for (const [isAnother, checks] of [
+    [false, 0],
+    [true, 1],
+  ] as const) {
+    page.socket.drops();
+    if (isAnother) page.isOnline();
+    await page.passes(1_000);
+    await page.opens();
+    assert.equal(page.howMany("INVITE"), checks);
+    if (isAnother) await page.hasSound();
+    await page.answers("REGISTER", 200);
+    assert.equal(page.status, "ready");
+  }
+});
+
+test("a network that lets no sound through is known before anybody calls", async () => {
+  for (const fails of [false, true]) {
+    const page = new Page();
+    const starting = page.phone.start();
+    await page.opens();
+    await page.answers("INVITE", 200, [["Contact", ENGINE]], "the tone");
+    if (fails) {
+      page.peer.becomes("failed");
+    } else {
+      await page.passes(9_999);
+      assert.deepEqual([page.status, page.howMany("BYE")], ["connecting", 0]);
+      await page.passes(1);
+    }
+    await starting;
+    // It has never said that it is here, so no call comes to it, and its other phones ring.
+    assert.deepEqual([page.status, page.howMany("BYE")], ["network_blocked", 1]);
+    assert.deepEqual([page.howMany("REGISTER"), page.phone.state.calls], [0, []]);
+    await page.answers("BYE", 200);
+    assert.equal(page.socket.closedWith, 4000);
+
+    // The person tries again, and then it is asked again.
+    const again = page.phone.start();
+    await page.connects();
+    await again;
+    assert.deepEqual([page.status, page.sockets.length, page.checks.length], ["ready", 2, 3]);
+  }
+});
+
+test("an engine that does not answer the sound check is asked to take the page all the same", async () => {
+  for (const says of [404, 486, 503]) {
+    const page = new Page();
+    const starting = page.phone.start();
+    await page.opens();
+    await page.answers("INVITE", says);
+    assert.equal(page.howMany("ACK"), 1);
+    await page.answers("REGISTER", 200);
+    await starting;
+    assert.deepEqual([page.status, page.phone.state.calls], ["ready", []]);
+    // It does not know its network yet, so the next connection asks again.
+    page.socket.drops();
+    await page.passes(1_000);
+    await page.opens();
+    assert.equal(page.howMany("INVITE"), 1);
+  }
+});
+
+test("a page that is stopped while it checks its sound does not say that it is here", async () => {
+  const page = new Page();
+  void page.phone.start();
+  await page.opens();
+  page.phone.stop();
+  assert.equal(page.status, "away");
+  await page.answers("INVITE", 200, [["Contact", ENGINE]], "the tone");
+  await page.passes(10_000);
+  assert.equal(page.status, "away");
+  for (const register of page.socket.sent.filter(({ method }) => method === "REGISTER")) {
+    assert.equal(header(register, "Expires"), "0");
+  }
+});
+
+test("a page that is away does not check its sound", async () => {
+  const page = new Page();
+  const starting = page.phone.start();
+  await page.opens();
+  await page.answers("INVITE", 404);
+  await page.answers("REGISTER", 200);
+  await starting;
+  // It has a call, so it comes back, and nobody is to ring it.
+  await page.talksTo("102");
+  page.phone.stop();
+  page.socket.drops();
+  await page.passes(1_000);
+  await page.opens();
+  assert.equal(page.howMany("INVITE"), 0);
   assert.equal(header(page.sent("REGISTER"), "Expires"), "0");
 });
 

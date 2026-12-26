@@ -24,7 +24,7 @@ Two programs do the work. The **engine** makes the calls. The **server** has the
 | Emergency calls | They go out over the lines of the site, as the section "Emergency calls" says. At a site without a line, a call from a phone that is signed in gets 503 at once, and is in an entry of its own, or in the `more` of a later one, see "The record". Room for these calls is kept free, and the limits for new calls in a second hold. The sentence for desk phones is built and tested. The engine does not use it yet, because there is no recording of it. Until then a desk phone gets 503 like everybody else once no line can be reached. A phone on a local network whose sign-in fails gets 503 as well once it has answered a challenge, and 401 if `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is `no`, which holds only once the engine has the whole last site. Both are written down. Whatever else the section "Emergency calls" marks as planned is not built. |
 | G.722 | Not in the engine yet |
 | Voicemail | Works: the engine takes messages, and the server lists, plays and mails them, and has the engine change them. Before the tone there is no greeting yet |
-| Feature codes | Not in the engine yet |
+| Feature codes | One: `*99`, the sound check, which a page of another system calls before it says that it can be rung. See "Calls" and "Calls in the browser". No other code is in the engine yet |
 | Waking a mobile phone | The engine says whose apps a push has to wake, rings an app once it has registered, and says how the ringing ended, as "Waking a mobile phone" has it. That is tried with made-up apps and a made-up server. The engine and the real server have not run together in this yet, and no real mobile phone has been woken |
 | Apps and browsers | An app gets in with its connection key and a page of another system with a ticket, both through the front for pages, and the engine carries their calls and their sound. `browser/` has the script for such a page. All of it is tried with made-up apps and pages in the tests. In Chrome, two such pages call each other through the real server, front and engine, and so does a page that stands for a mobile app: it uses JsSIP, pairs as a phone does, and gets in with its connection key. No real mobile phone has connected yet, and no browser but Chrome. See "Calls in the browser" |
 | The journal | Works in the engine, for `Started`, `Began`, `Rings`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
@@ -692,7 +692,7 @@ People sign in to the web GUI with a named account, a password and a code from a
 What someone dials is looked at in this order. The first that fits decides.
 
 1. An emergency number, in any form. See "Emergency calls".
-2. A feature code. **Planned:** `*99`, the sound check of a page in a browser.
+2. A feature code. There is one: `*99`, the sound check. The engine answers it by itself and plays a tone for ten seconds, or until the phone hangs up. Only a phone of the site gets it, nobody can be transferred to it, and the journal has no entry for it.
 3. An extension, or a group with a number of its own.
 4. A number of the public network, if the site allows its kind or has opened its country.
 
@@ -1227,7 +1227,7 @@ Every other client on that port is for the server, also one whose first piece is
 
 ## Calls in the browser
 
-**Tried in Chrome on one machine, and in no other browser yet.** What exists: administrators say who can call with a page and where pages are from, the server of another system gets tickets, the front passes such a page on, the engine lets it in with a ticket and carries its calls and its sound, and `browser/` has the script for the page. The engine is tried with a made-up page in its tests, and the script with a made-up browser and engine in its own. In the job "A phone in a real browser", two pages in Chrome call each other through the real server, front and engine, and each hears the other. Firefox, Safari, a real headset and a network with a router between the browser and the engine are still to be tried.
+**Tried in Chrome on one machine, and in no other browser yet.** What exists: administrators say who can call with a page and where pages are from, the server of another system gets tickets, the front passes such a page on, the engine lets it in with a ticket and carries its calls and its sound, and `browser/` has the script for the page. The engine is tried with a made-up page in its tests, and the script with a made-up browser and engine in its own. In the job "A phone in a real browser", two pages in Chrome check their sound and call each other through the real server, front and engine, each hears the other, and one gives its call to a third page. Firefox, Safari, a real headset and a network with a router between the browser and the engine are still to be tried.
 
 A page of another system can be a phone of an extension. It holds no password: each of its connections is opened with a ticket.
 
@@ -1242,7 +1242,7 @@ A page of another system can be a phone of an extension. It holds no password: e
 - **The connection counts as the registration,** because timers of a page in the background are slow. The engine sends a ping every 30 seconds, and two without an answer close the connection. `REGISTER` says whether the person wants to be rung.
 - **One browser for each extension.** The newest one is the phone, and the older one is closed with code 4001 and does not come back by itself. If it is in a call, it stays until that call ends.
 - **A page that is closed or loaded again ends its call.** It says goodbye with code 4000. Without that, a call ends after 30 seconds without a connection and without sound.
-- **Planned: `*99` checks the sound** before the page signs in. The engine answers it, plays a soft tone, and leaves it out of the journal. If no sound comes both ways within 5 seconds, the network blocks UDP, and callers should reach another phone. Until then the first call shows it: one that is answered and has no sound after 10 seconds is ended by the page, which then says that it does not want to be rung.
+- **`*99` checks the sound** before the page says that it wants to be rung. The engine answers it, plays a tone, and leaves it out of the journal. The page hangs up as soon as its sound has a way, and nobody hears the tone. If the engine has answered and no sound has a way within 10 seconds, the network blocks UDP: the page does not sign in, so that callers reach another phone. An engine that does not answer the check tells the page nothing. Then the first call shows it: one that is answered and has no sound after 10 seconds is ended by the page, which then says that it does not want to be rung.
 - **A page cannot call 000.** It says so and sends nothing. The engine refuses it as well, with 503, and writes it down.
 - **Why a call was refused** is in `X-Rusterisk-Why`: `limit` for a limit that is reached, `not_open` for a kind of number or a country that is closed.
 

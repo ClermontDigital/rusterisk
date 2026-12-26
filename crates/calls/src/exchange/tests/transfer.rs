@@ -462,6 +462,8 @@ fn what_is_refused_leaves_the_call_as_it_is() {
         ("000", Cause::NotAllowed),
         ("112", Cause::NotAllowed),
         ("911", Cause::NotAllowed),
+        // Whoever was given to the sound check would hear a tone and then nothing.
+        (crate::plan::SOUND_CHECK, Cause::NotAllowed),
     ] {
         for leg in [A, B] {
             bench.refuses_transfer(leg, number, None, why);

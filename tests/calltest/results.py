@@ -32,6 +32,7 @@ CALLS = {
     "10": "Signed out, gone without a word and no phone at all each get the right reply",
     "12a": "A call that has lasted as long as it may ends for both",
     "14": "A phone cannot forward its calls to anybody",
+    "19": "The sound check plays its tone for ten seconds, and ends when the phone hangs up",
 }
 SERVER = {
     "0s": "The engine starts, runs through all of this without a fault, and stops when told",
