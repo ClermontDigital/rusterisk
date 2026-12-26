@@ -7,7 +7,7 @@ use std::{
 use calls::OnLine;
 use link::{EmergencyRoute, Entry, Office, Renumbered, Store, TrunkPassword};
 use tempfile::TempDir;
-use types::{DeviceId, Lane, Where, limits};
+use types::{CallId, DeviceId, ExtensionId, Lane, Where, limits};
 
 use super::*;
 use crate::{
@@ -24,6 +24,8 @@ struct Bench {
     // Without these two, the threads end. So they go first.
     _end: oneshot::Sender<()>,
     journal: Journal,
+    /// What the exchange has for the server.
+    wakes: Wakes,
     /// This one and that of the disk.
     _threads: Threads,
     tasks: Receiver<Task>,
@@ -104,6 +106,7 @@ fn bench_of(
     let (disk, disk_thread) = disk(kept, clock);
     let journal = test_support::journal(&disk);
     let tickets = Tickets::default();
+    let wakes = Wakes::default();
     let link = LinkThread {
         link,
         clock,
@@ -111,6 +114,7 @@ fn bench_of(
         memory: memory.clone(),
         disk,
         journal: journal.clone(),
+        wakes: wakes.clone(),
         voicemail: voicemail::begin().0,
         tickets: tickets.clone(),
     };
@@ -122,6 +126,7 @@ fn bench_of(
     Bench {
         _end: end,
         journal,
+        wakes,
         _threads: Threads(vec![link_thread, thread::spawn(|| disk_thread.run())]),
         tasks,
         memory,
@@ -198,6 +203,70 @@ fn rejected(revision: u64, row: &str, start: &str, event: Option<Event>) {
     assert_eq!((r, why.len()), (revision, 1), "{why:?}");
     assert_eq!(&*why[0].row, row);
     assert!(why[0].rule.starts_with(start), "{why:?}");
+}
+
+/// What the exchange had while no server was there is for nobody: that call rings without a push.
+#[test]
+fn the_server_hears_whose_apps_a_push_has_to_wake_while_it_is_there() {
+    let bench = bench(own_user(), Some(site()));
+    let call =
+        |n: u8| CallId::parse(&format!("0b7e5f1c-3f5e-4c3f-9a51-6f0a1d2c3b{n:02x}")).unwrap();
+    let ring = |n: u8| Event::Ring {
+        call: call(n),
+        extension: ExtensionId::parse(&"7".repeat(32)).unwrap(),
+    };
+    let over = Event::RingOver {
+        call: call(2),
+        answered: true,
+    };
+    bench.wakes.add(ring(1));
+    let mut server = bench.server();
+    bench.wakes.add(ring(2));
+    bench.wakes.add(over.clone());
+    assert_eq!(server.hear(), Some(ring(2)));
+    assert_eq!(server.hear(), Some(over));
+
+    drop(server);
+    assert!(matches!(bench.task(), Task::ServerHere(false)));
+    bench.wakes.add(ring(3));
+    let mut server = bench.server();
+    // Each one leaves when it comes, and not when the thread looks around the next time.
+    let start = Instant::now();
+    for n in 4..24 {
+        bench.wakes.add(ring(n));
+        assert_eq!(server.hear(), Some(ring(n)));
+    }
+    let time = start.elapsed();
+    assert!(time < 5 * LISTEN_EVERY, "{time:?}");
+}
+
+/// A server that was away for long gets a lot of the journal. Somebody's phone rings now.
+#[test]
+fn a_push_does_not_wait_behind_the_journal() {
+    let journal = test_support::journal(&crate::disk::begin(Duration::ZERO).0);
+    journal.hello(journal.id(), None, &Each::default());
+    let entry = || Entry::LimitReached {
+        limit: "calls".into(),
+        device: None,
+    };
+    for _ in 0..2 {
+        journal.add(Store::Calls, entry(), types::Timestamp::UNIX_EPOCH);
+    }
+    let wakes = Wakes::default();
+    let ring = Event::Ring {
+        call: CallId::parse("0b7e5f1c-3f5e-4c3f-9a51-6f0a1d2c3b4e").unwrap(),
+        extension: ExtensionId::parse(&"7".repeat(32)).unwrap(),
+    };
+    let ring_itself = link::write(&ring).unwrap();
+    let next = |has_greeted| next_to_say(has_greeted, &wakes, &journal).ok().unwrap();
+
+    wakes.add(ring);
+    // For the exchange a server is only there once it has greeted. Until then the push stays.
+    let first = next(false).unwrap();
+    assert_ne!(first, ring_itself);
+    assert_eq!(next(true).as_ref(), Some(&ring_itself));
+    let second = next(true).unwrap();
+    assert!(second != first && second != ring_itself);
 }
 
 #[test]
@@ -1840,6 +1909,7 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
     let (disk, thread) = disk(Kept::open_somewhere(MadeUp::default()), clock);
     let desk = Desk {
         journal: test_support::journal(&disk),
+        wakes: Wakes::default(),
         clock,
         turned_away: Mutex::default(),
         not_used: Mutex::default(),
