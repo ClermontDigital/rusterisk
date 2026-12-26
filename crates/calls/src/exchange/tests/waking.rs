@@ -313,6 +313,31 @@ fn nobody_is_woken_for_somebody_who_is_away() {
     woken(&out, "103");
 }
 
+/// Emergency services may be calling back. An app is woken for that too, and it rings at once as
+/// well where it has signed in last, because then nobody may wait for a push.
+#[test]
+fn when_help_may_be_calling_back_an_app_is_woken_and_rings_at_once() {
+    let site = with_apps(site_for(person("104"), 1));
+    let mut bench = Bench::for_calls_out(site);
+    assert_eq!(bench.handle(Input::ServerHere(true)), []);
+    bench.has_dialled(Caller::Device(device("102", 1)));
+    woken(&bench.comes(A), "102");
+    assert_eq!(bench.goes_to(), ["102", "101"]);
+    bench.gone(A, Gone::Cancelled);
+
+    // One that has not signed in is woken, and rings when it has.
+    let device = device("102", 1);
+    bench.signal(SignalEvent::Unregistered { device });
+    let call = woken(&bench.comes(theirs(2)), "102");
+    assert_eq!(bench.goes_to(), ["101"]);
+    let out = bench.signal(signs_in("102", 1));
+    let leg = out.iter().find_map(|output| match output {
+        Output::Sound(SoundOrder::MakeOffer { leg, .. }) => Some(*leg),
+        _ => None,
+    });
+    assert_eq!(called(&mut bench, leg.unwrap()), (to("102", 1), Some(call)));
+}
+
 /// Whatever happens, and in whatever order: the server hears of the end of each ringing that it
 /// was told of, once, and of no other. What the exchange keeps of that is what the server knows.
 mod random {
