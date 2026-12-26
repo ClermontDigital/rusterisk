@@ -1,0 +1,14 @@
+{
+  "name": "rusterisk-phone-real",
+  "version": "0.0.0",
+  "description": "Makes a page a phone in a real browser, with the real call engine",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node phone.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
