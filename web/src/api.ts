@@ -9,6 +9,8 @@ export interface Device {
   kind: "desk" | "mobile";
   name: string | null;
   platform: Platform | null;
+  /** Where a desk phone stands, if somebody has said it. A server may not say. */
+  office?: number | null;
   created_at: string;
 }
 
@@ -18,6 +20,32 @@ export interface Extension {
   devices: Device[];
   /** The mailbox has so many new messages that there is little room for more. */
   nearly_full: boolean;
+  /** How long its phones ring. A server may not say. */
+  seconds?: number;
+  /** Where a call goes that nobody has taken by then. Null: it ends. */
+  next?: Target | null;
+  /** What people see whom it calls. Null: the main number of the line. */
+  shows?: string | null;
+  /** For calls to the outside in 24 hours. Null: as many as everybody. 0: nobody can be called. */
+  minutes_a_day?: number | null;
+}
+
+/** Where a call goes. */
+export type Target = { kind: "extension"; extension: string } | { kind: "group"; group: number };
+
+/** Extensions that ring together. */
+export interface Group {
+  id: number;
+  name: string;
+  /** Null: nobody can dial it. */
+  number: string | null;
+  members: string[];
+  seconds: number;
+  next: Target | null;
+}
+
+export interface NewGroup extends Applied {
+  id: number;
 }
 
 export interface Message {
@@ -91,11 +119,13 @@ export interface Status {
     /** Whether apps can connect to it. */
     takes_apps?: boolean;
     /**
-     * How many phones are in ordinary calls, and how many are in calls to emergency services. Each
-     * phone counts in one of the two, so nobody is on the phone only when both are 0.
+     * How many phones are in ordinary calls, and how many are in calls to emergency services. A
+     * call on a phone line counts as one more. Nobody is on the phone only when both are 0.
      */
     legs: number;
     emergency_legs: number;
+    /** How many are signed in. */
+    phones: number;
     warnings: string[];
   } | null;
   /** What a call to emergency services would find, for each office. Null while nobody knows. */
@@ -118,6 +148,10 @@ export interface Status {
   voicemail: { state: "ready" | "full" | "unreadable" | "off"; bytes: number; limit: number };
   /** How much of the disk with the server's data is free. Null if nobody can say. */
   disk?: { free_percent: number | null };
+  /** Lines whose password the server cannot read any more. Null while nobody knows. */
+  line_password?: { id: number; name: string }[] | null;
+  /** Lines whose extension for calls back from emergency services has no phone. */
+  callback_without_phone?: { id: number; name: string; extension: string }[] | null;
   /** Settings of the server that are not valid, so that it works as if they were not there. */
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */
@@ -146,8 +180,12 @@ export interface Problem {
 
 export interface OfficeEmergency {
   office: number;
+  /** Null if the engine has an office that the server does not know. A server may not say. */
+  name?: string | null;
   /** One of its own lines answers, only one of another office does, none does, or none is set. */
   state: "line_answers" | "other_office" | "no_line_answers" | "no_route";
+  /** Whether nothing is missing on the line that a call for help takes first. */
+  ready: boolean;
 }
 
 export interface SetAside {
@@ -216,9 +254,258 @@ export interface AuditEntry {
   extension: string | null;
   device: string | null;
   account: string | null;
+  /** The name that it had then, and its ID. */
+  office?: string | null;
+  office_id?: number | null;
+  /** The same for a group. */
+  group?: string | null;
+  group_id?: number | null;
+  /** For hours. */
+  hours?: string | null;
+  hours_id?: number | null;
+  /** And for a line. */
+  line?: string | null;
+  line_id?: number | null;
+  /** Five of our numbers at most, and how many more there are. */
+  numbers?: string | null;
+  /** Null unless this is a change that somebody has confirmed with their password. */
+  changes?: { what: string; from: string | null; to: string | null }[] | null;
   number: string | null;
   /** Null for all that is not about such a call, and when the server knows no more about one. */
   call?: EmergencyCall | null;
+}
+
+/** A place with phones. */
+export interface Office {
+  id: number;
+  name: string;
+  /** Null while nobody has said it. */
+  area_code: string | null;
+  /** Phones that call from there are in this office. */
+  networks: string[];
+  /** Its phone lines, in the order in which calls try them. */
+  lines: number[];
+  /** How many are said to stand here. */
+  desk_phones: number;
+}
+
+/** What of an office needs a confirmation. */
+export type OfficeSettings = Pick<Office, "area_code" | "networks">;
+
+/** Whether the engine uses lines. Null while nobody knows. */
+export type LinesState = "used" | "not_used_yet" | null;
+
+/** The answer to a change that is about lines. */
+export interface LinesApplied extends Applied {
+  lines: LinesState;
+}
+
+/** Where calls to one of our numbers in the public network go. */
+export type NumberTarget =
+  Target | { kind: "messages"; extension: string } | { kind: "closed" } | { kind: "not_in_use" };
+
+/** Where calls go while these hours are closed. */
+export interface WhenClosed {
+  hours: number;
+  target: NumberTarget;
+}
+
+/** A number of ours in the public network. */
+export interface OurNumber {
+  number: string;
+  name: string | null;
+  /** The ID of its line. */
+  line: number;
+  /** Whether it is what people see who are called over its line. */
+  is_main: boolean;
+  target: NumberTarget;
+  /** Null: calls always go the same way. */
+  when_closed?: WhenClosed | null;
+  /** The extensions that show it to people whom they call. */
+  shown_by?: string[];
+}
+
+export interface NewNumbers {
+  line: number;
+  numbers: {
+    number: string;
+    name: string | null;
+    target: NumberTarget;
+    when_closed: WhenClosed | null;
+  }[];
+}
+
+export type DayName =
+  "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
+
+/** Such as "08:30" to "17:00". A day can end with "24:00". */
+export interface Opening {
+  from: string;
+  to: string;
+}
+
+/** When somebody is there. */
+export interface HoursPlan {
+  name: string;
+  /** Null: the one of the site. */
+  zone: string | null;
+  week: (Opening & { day: DayName })[];
+  /** Each of these counts in place of the day of the week. */
+  special: { date: string; name: string | null; open: Opening[] }[];
+}
+
+export interface Hours extends HoursPlan {
+  id: number;
+  /** At the moment of the answer. */
+  is_open: boolean;
+}
+
+export interface HoursList {
+  /** The time zone of the site. */
+  zone: string;
+  items: Hours[];
+}
+
+/** Where a provider looks for the number that we show. */
+export type ShownIn = "nowhere" | "from" | "asserted_identity" | "remote_party_id";
+
+/** How a provider wants numbers to be written. */
+export type NumberForm =
+  "national" | "national_without_zero" | "international" | "international_with_plus";
+
+/** What people can call. The last two are 13 and 1300, and 1800. */
+export type NumberKind = "landline" | "mobile" | "shared" | "free";
+
+/** What a line signs in with. Nobody can ask the server for the password. */
+export interface LineSignIn {
+  user: string;
+  /** Whether the provider is told where this phone system is. */
+  register: boolean;
+  /** "unreadable": somebody has to enter it again. */
+  password: "set" | "unreadable";
+  password_since: string;
+}
+
+/** The same on its way to the server. Without a password, the one that is saved stays. */
+export interface SignInSettings {
+  user: string;
+  register: boolean;
+  password?: string;
+}
+
+/** What of a line can be changed with a confirmation. */
+export interface LineSettings {
+  office: number;
+  server: string;
+  /** Null: the name server of the provider says which. */
+  port: number | null;
+  networks: string[];
+  /** Whether the provider is reached through a network of the office. */
+  inside: boolean;
+  domain: string | null;
+  from_user: string | null;
+  /** Null: the provider knows us by our address. */
+  sign_in: SignInSettings | null;
+  shown_in: ShownIn;
+  sends: NumberForm;
+  /** How many it takes at once. */
+  calls: number;
+  minutes_a_day: number;
+  main_number: string;
+}
+
+/** What the call engine says of a line. */
+export interface LineNow {
+  /** When its state became this one. */
+  since: string;
+  calls: number;
+  /** In the last 24 hours. */
+  minutes: number;
+  /** Where the provider sees us, if it says so. */
+  seen_at: string | null;
+  seen_port: number | null;
+  signed_in_elsewhere: boolean;
+  /** It does not sign in, because this machine may be a copy. */
+  held_back: boolean;
+  why_failed: string | null;
+  /** Addresses that the provider uses and that are not in its networks. */
+  unlisted: string[];
+  /** Numbers that were called on it and are none of ours. */
+  unknown: string[];
+}
+
+/** What somebody says who has tried a line with a call to a mobile phone. */
+export interface Tried {
+  both_heard: boolean;
+  number_shown: boolean;
+  address_right: boolean;
+}
+
+/** A line to a phone provider. */
+export interface PhoneLine extends Omit<LineSettings, "sign_in"> {
+  id: number;
+  /** Counted from 1. */
+  place: number;
+  name: string;
+  /** The port of this machine that is only for this line. */
+  our_port: number;
+  sign_in: LineSignIn | null;
+  target: NumberTarget;
+  /** Which extension is rung when emergency services call back, besides the phone that called. */
+  callback: string | null;
+  /** Null while nobody knows. */
+  state: "not_used_yet" | "ready" | "sign_in_failed" | "no_reply" | "no_address" | null;
+  /** Null while nobody knows, and as long as no line is used. */
+  now: LineNow | null;
+  /** Who has tried it as it is. The name is empty if it was nobody with an account. */
+  proof: { at: string; by: string } | null;
+  /** Why calls to emergency services over it are not certain. A server may know more reasons. */
+  emergency_missing: string[];
+}
+
+export interface LineList {
+  lines: LinesState;
+  /** Settings of the machine without which nothing can be added that can cost money. */
+  settings_missing: string[];
+  most_minutes_a_day: number | null;
+  /** The address of this phone system, as a provider sees it. */
+  our_address: string | null;
+  /** The port that the next line gets. Null: there is no room for one. */
+  next_port: number | null;
+  /** By all calls to the outside in the last 24 hours. Null while nobody knows. */
+  minutes_used: number | null;
+  items: PhoneLine[];
+}
+
+/** What people can call, and for how long in 24 hours. */
+export interface Limits {
+  minutes_a_day: number;
+  extension_minutes_a_day: number;
+  allowed: NumberKind[];
+}
+
+export interface NewLine extends LineSettings {
+  name: string;
+  /** Only if the office has none yet, and the main number does not say it. */
+  area_code?: string;
+  target: NumberTarget;
+  callback: string | null;
+  /** With the first line, and with no other. */
+  limits?: Limits;
+}
+
+/** Said with a change that takes the last route for calls to 000 away from an office. */
+export interface Without {
+  without_emergency?: boolean;
+}
+
+export interface AddedOffice extends LinesApplied {
+  id: number;
+}
+
+export interface AddedLine extends LinesApplied {
+  id: number;
+  our_port: number;
 }
 
 /** Which entries of the record: these, or all. */
@@ -239,13 +526,22 @@ export class ApiError extends Error {
   readonly status: number;
   /** Seconds to wait, when the server asks for that. */
   readonly retryAfter: number | null;
+  /** What else the server says about it, such as which field is wrong. */
+  readonly details: Record<string, unknown>;
 
-  constructor(code: string, message: string, status = 0, retryAfter: number | null = null) {
+  constructor(
+    code: string,
+    message: string,
+    status = 0,
+    retryAfter: number | null = null,
+    details: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = "ApiError";
     this.code = code;
     this.status = status;
     this.retryAfter = retryAfter;
+    this.details = details;
   }
 }
 
@@ -334,7 +630,7 @@ interface Options {
   limit?: number;
 }
 
-async function request<T>(method: string, path: string, options: Options = {}): Promise<T> {
+export async function request<T>(method: string, path: string, options: Options = {}): Promise<T> {
   // Signing in and out is nothing that people have to look for afterwards.
   const isWork = path !== "session" && !options.parting;
   try {
@@ -443,8 +739,9 @@ export function readError(status: number, text: string, retryAfter: string | nul
   const wait = Number.isNaN(seconds) ? null : seconds;
   try {
     const { error } = JSON.parse(text) as { error: { code: unknown; message: unknown } };
-    if (typeof error.code === "string" && typeof error.message === "string") {
-      return new ApiError(error.code, error.message, status, wait);
+    const { code, message, ...details } = error;
+    if (typeof code === "string" && typeof message === "string") {
+      return new ApiError(code, message, status, wait, details);
     }
   } catch {
     // Not from the server itself.
@@ -468,11 +765,28 @@ async function proving<T>(confirm: Confirmation, answer: Promise<T>): Promise<T>
   }
 }
 
-const seg = encodeURIComponent;
+export const seg = encodeURIComponent;
 
 /** Where the list of extensions and their phones is, and the voicemail of one of them. */
-const LIST = "extensions";
+export const LIST = "extensions";
+const GROUPS = "groups";
 const voicemailOf = (number: string) => `extensions/${seg(number)}/voicemail`;
+
+/**
+ * A change that counts only with the password and a code. Without them the server looks whether it
+ * could make it, and refuses with "confirm_needed" if so.
+ */
+export function asked<T>(
+  method: string,
+  path: string,
+  body: object,
+  confirm: Confirmation | null,
+  shownBy?: string,
+): Promise<T> {
+  const options = shownBy === undefined ? {} : { shownBy };
+  if (confirm === null) return request<T>(method, path, { body, ...options });
+  return proving(confirm, request<T>(method, path, { body: { ...body, confirm }, ...options }));
+}
 
 const SESSION_STATES = ["setup", "signed_out", "off", "signed_in"];
 
@@ -505,25 +819,54 @@ export const api = {
   /** The same, for the notices to find out which phones there are. */
   extensionsUnseen: (signal: AbortSignal) =>
     request<Extension[]>("GET", LIST, { background: true, unseen: true, signal }),
-  addExtension: (number: string, name: string) =>
-    request<NewExtension>("POST", "extensions", { body: { number, name }, shownBy: LIST }),
+  /**
+   * Without `minutes` it calls nobody outside. Null: as long as everybody. The office is where its
+   * desk phone stands.
+   */
+  addExtension: (
+    number: string,
+    name: string,
+    minutes: null | undefined,
+    office: number | undefined,
+    confirm: Confirmation | null,
+  ) => {
+    const body = { number, name, minutes_a_day: minutes, office };
+    return asked<NewExtension>("POST", "extensions", body, confirm, LIST);
+  },
   renameExtension: (number: string, name: string) =>
     request<Applied>("PATCH", `extensions/${seg(number)}`, { body: { name }, shownBy: LIST }),
   deleteExtension: (number: string) =>
     request<Applied>("DELETE", `extensions/${seg(number)}`, { shownBy: LIST }),
-  addDeskPhone: (number: string) =>
-    request<NewPhone>("POST", `extensions/${seg(number)}/devices`, { shownBy: LIST }),
-  offerPairing: (number: string) => request<Pairing>("POST", `extensions/${seg(number)}/pairing`),
+  addDeskPhone: (number: string, office: number | undefined, confirm: Confirmation | null) =>
+    asked<NewPhone>("POST", `extensions/${seg(number)}/devices`, { office }, confirm, LIST),
+  offerPairing: (number: string, confirm: Confirmation | null) =>
+    asked<Pairing>("POST", `extensions/${seg(number)}/pairing`, {}, confirm),
   /** A phone may have used the code meanwhile. The answer is "not_found" then. */
   cancelPairing: (number: string, code: string, parting = false) =>
     request<void>("DELETE", `extensions/${seg(number)}/pairing`, { body: { code }, parting }),
   removePhone: (username: string) =>
     request<Applied>("DELETE", `devices/${seg(username)}`, { shownBy: LIST }),
-  newPerson: (number: string, name: string) =>
-    request<Applied>("POST", `extensions/${seg(number)}/new-person`, {
-      body: { name },
+  newPerson: (number: string, name: string, confirm: Confirmation | null) =>
+    asked<Applied>("POST", `extensions/${seg(number)}/new-person`, { name }, confirm, LIST),
+
+  changeUnanswered: (number: string, seconds: number, next: Target | null) =>
+    request<Applied>("PUT", `extensions/${seg(number)}/unanswered`, {
+      body: { seconds, next },
       shownBy: LIST,
     }),
+  changeOutside: (
+    number: string,
+    to: { shows: string | null; minutes_a_day: number | null },
+    confirm: Confirmation | null,
+  ) => asked<LinesApplied>("PUT", `extensions/${seg(number)}/outside`, to, confirm, LIST),
+
+  groups: (background: boolean, signal?: AbortSignal) =>
+    request<Group[]>("GET", GROUPS, { background, signal }),
+  addGroup: (group: Omit<Group, "id">) =>
+    request<NewGroup>("POST", GROUPS, { body: group, shownBy: GROUPS }),
+  changeGroup: (id: number, change: Partial<Omit<Group, "id">>) =>
+    request<Applied>("PATCH", `${GROUPS}/${id}`, { body: change, shownBy: GROUPS }),
+  removeGroup: (id: number) => request<Applied>("DELETE", `${GROUPS}/${id}`, { shownBy: GROUPS }),
 
   voicemail: (number: string, background: boolean, signal?: AbortSignal) =>
     request<Voicemail>("GET", voicemailOf(number), { background, signal }),

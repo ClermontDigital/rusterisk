@@ -1,14 +1,18 @@
 use std::time::SystemTime;
 
 use ::types::{
-    DeviceKind,
-    limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS},
+    DeviceKind, NumberKind, Secret,
+    limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS, GROUPS, MEMBERS_PER_GROUP},
 };
-use link::Group;
+use link::{Group as Told, NumberFormat, ShownIn};
 
 use super::*;
 use crate::{
-    types::{ConnectionKey, DeviceId, SipDigest, new_device_id, new_password},
+    db::{Hours, HoursPlan, LineSignIn, WhenClosed},
+    types::{
+        ConnectionKey, DeviceId, Host, LineUser, RingSeconds, SipDigest, new_device_id,
+        new_password,
+    },
     voicemail::office::extension_id,
 };
 
@@ -24,6 +28,8 @@ fn facts() -> Facts {
             fcm: false,
         },
         has_voicemail: true,
+        uses_lines: true,
+        most_minutes_a_day: Some(500),
     }
 }
 
@@ -40,6 +46,7 @@ fn device(kind: DeviceKind) -> Device {
             DeviceKind::Desk | DeviceKind::Browser => None,
         },
         woken_by: None,
+        office: None,
         created_at: SystemTime::UNIX_EPOCH,
     }
 }
@@ -51,15 +58,41 @@ fn extension(n: u32, devices: Vec<Device>) -> Extension {
         name: DisplayName::parse("Reception").unwrap(),
         devices,
         takes_messages: true,
+        shows: None,
+        minutes_a_day: None,
         nearly_full: false,
+        seconds: RingSeconds::default(),
+        then: None,
+    }
+}
+
+/// With 20 seconds, no number, and these extensions.
+fn group(id: u32, name: &str, members: &[u32]) -> Group {
+    Group {
+        id: GroupId(id),
+        name: DisplayName::parse(name).unwrap(),
+        number: None,
+        members: members.iter().copied().map(extension_id).collect(),
+        seconds: RingSeconds::parse(20).unwrap(),
+        then: None,
+    }
+}
+
+fn office(id: u32, name: &str, area_code: Option<&str>) -> Office {
+    Office {
+        id: OfficeId(id),
+        name: DisplayName::parse(name).unwrap(),
+        area_code: area_code.map(|code| AreaCode::parse(code).unwrap()),
+        networks: Vec::new(),
     }
 }
 
 fn stored(extensions: Vec<Extension>) -> Stored {
     Stored {
+        offices: vec![office(1, "Office", None)],
         extensions,
         has_phones: true,
-        problems: Vec::new(),
+        ..Stored::default()
     }
 }
 
@@ -220,7 +253,7 @@ fn where_calls_go_that_nobody_takes_is_left_out_alone() {
     let office = stored(vec![phones(101), phones(102), phones(103)]);
     let mut described = describe(database(), office, &facts());
     let [first, second, third] = [101, 102, 103].map(extension_id);
-    let group = |n, then| Group {
+    let group = |n, then| Told {
         id: GroupId(n),
         number: None,
         name: DisplayName::parse("Sales").unwrap(),
@@ -266,16 +299,28 @@ fn where_calls_go_that_nobody_takes_is_left_out_alone() {
 
 #[test]
 fn people_see_numbers_in_place_of_ids() {
-    let office = stored(vec![extension(101, Vec::new())]);
-    let numbers = describe(database(), office, &facts()).numbers;
-    let name = |row: String| numbers.name(refusal(&row)).row;
+    let office = Stored {
+        groups: vec![group(5, "Sales", &[101])],
+        ..stored(vec![extension(101, Vec::new())])
+    };
+    let names = describe(database(), office, &facts()).names;
+    let name = |row: String| names.name(refusal(&row)).row;
     let (known, unknown) = (extension_id(101), extension_id(102));
     let expected = "extension 101";
     assert_eq!(*name(format!("extension {known}")), *expected);
     let expected = "then of extension 101";
     assert_eq!(*name(format!("then of extension {known}")), *expected);
+    assert_eq!(*name("office 1".into()), *"office Office");
+    assert_eq!(*name("group 5".into()), *"group Sales");
+    assert_eq!(*name("then of group 5".into()), *"then of group Sales");
     for same in [
         format!("extension {unknown}"),
+        format!("office {known}"),
+        "office 2".into(),
+        "office 5".into(),
+        "group 1".into(),
+        format!("group {known}"),
+        "trunk 1".into(),
         "device d3f9c2a81b7e4d605".into(),
         "then of group 101".into(),
         "site".into(),
@@ -283,7 +328,40 @@ fn people_see_numbers_in_place_of_ids() {
     ] {
         assert_eq!(*name(same.clone()), *same);
     }
-    assert_eq!(numbers.name(refusal("site")), refusal("site"));
+    assert_eq!(names.name(refusal("site")), refusal("site"));
+}
+
+#[test]
+fn the_engine_is_told_of_every_office() {
+    let offices = vec![
+        office(1, "Head office", Some("02")),
+        office(7, "Brisbane", None),
+    ];
+    let stored = Stored {
+        offices,
+        ..stored(Vec::new())
+    };
+    let described = describe(database(), stored, &facts());
+    assert_eq!((described.left_out, described.unusable), (vec![], vec![]));
+    let offices = described.site.offices.iter();
+    let offices = offices.map(|it| (it.id.0, it.name.as_str(), &*it.area_code));
+    let expected = [(1, "Head office", "02"), (7, "Brisbane", "07")];
+    assert_eq!(offices.collect::<Vec<_>>(), expected);
+}
+
+/// Calls to emergency services depend on them, so nobody decides that without a person.
+#[test]
+fn an_office_is_never_left_out() {
+    let twice = vec![office(1, "Head office", None), office(1, "Brisbane", None)];
+    let stored = Stored {
+        offices: twice,
+        ..stored(vec![extension(101, Vec::new())])
+    };
+    let mut described = describe(database(), stored, &facts());
+    assert_eq!(rows(&described.unusable), ["office Brisbane"]);
+    described.leave_out(&[refusal("office 1")]);
+    assert_eq!(described.site.offices.len(), 2);
+    assert_eq!(described.left_out, []);
 }
 
 #[test]
@@ -324,6 +402,11 @@ fn what_is_too_much_is_left_out() {
 #[test]
 fn a_change_is_checked_as_the_engine_would() {
     let fine = stored(vec![extension(101, vec![device(DeviceKind::App)])]);
+    let broken = |stored| {
+        let (broken, names) = broken(stored);
+        let broken = broken.into_iter().map(|row| names.name(row));
+        broken.collect::<Vec<_>>()
+    };
     assert_eq!(broken(fine), []);
     let phone = device(DeviceKind::Desk);
     let twice = stored(vec![
@@ -337,6 +420,132 @@ fn a_change_is_checked_as_the_engine_would() {
     };
     let twice = stored(vec![extension(101, Vec::new()), same_number]);
     assert_eq!(rows(&broken(twice)), ["extension 101"]);
+    let same_number = Group {
+        number: ExtensionNumber::parse("101").ok(),
+        ..group(5, "Sales", &[101])
+    };
+    let twice = Stored {
+        groups: vec![same_number],
+        ..stored(vec![extension(101, Vec::new())])
+    };
+    assert_eq!(rows(&broken(twice)), ["group Sales"]);
+}
+
+#[test]
+fn the_engine_is_told_who_rings_together_and_where_calls_go() {
+    let mut first = extension(101, Vec::new());
+    first.seconds = RingSeconds::parse(15).unwrap();
+    first.then = Some(Then::Group(GroupId(5)));
+    let sales = Group {
+        number: ExtensionNumber::parse("200").ok(),
+        then: Some(Then::Extension(extension_id(103))),
+        ..group(5, "Sales", &[103, 102])
+    };
+    let office = Stored {
+        groups: vec![sales, group(9, "Support", &[102])],
+        ..stored(vec![
+            first,
+            extension(102, Vec::new()),
+            extension(103, Vec::new()),
+        ])
+    };
+    let described = describe(database(), office, &facts());
+    assert_eq!((described.left_out, described.unusable), (vec![], vec![]));
+    let site = described.site;
+    let then = Some(Target::Group(GroupId(5)));
+    assert_eq!(
+        (site.extensions[0].seconds, &site.extensions[0].then),
+        (15, &then)
+    );
+    let [second, third] = [102, 103].map(extension_id);
+    let told = |id, number, name, members, then| Told {
+        id: GroupId(id),
+        number,
+        name: DisplayName::parse(name).unwrap(),
+        members,
+        seconds: 20,
+        then,
+    };
+    let expected = [
+        told(
+            5,
+            ExtensionNumber::parse("200").ok(),
+            "Sales",
+            vec![third, second],
+            Some(Target::Extension(third)),
+        ),
+        told(9, None, "Support", vec![second], None),
+    ];
+    assert_eq!(site.groups, expected);
+}
+
+/// The calls to a number go to a group. They must still ring somewhere when one phone in it cannot
+/// be used.
+#[test]
+fn a_group_goes_only_with_its_last_member() {
+    let groups = vec![
+        group(1, "Both", &[101, 102]),
+        group(2, "Only the first", &[101]),
+        group(3, "Only the second", &[102]),
+        group(4, "Another one", &[102]),
+    ];
+    let mut second = extension(102, Vec::new());
+    second.then = Some(Then::Group(GroupId(2)));
+    let office = Stored {
+        groups,
+        ..stored(vec![extension(101, Vec::new()), second])
+    };
+    let mut described = describe(database(), office, &facts());
+    assert_eq!(described.left_out, []);
+    let refused = [
+        refusal(&format!("extension {}", extension_id(101))),
+        // Nothing is wrong with who is in it, so there is only the group itself to leave out.
+        refusal("group 4"),
+        // There is no such one.
+        refusal("group 6"),
+        refusal("group Both"),
+    ];
+    described.leave_out(&refused);
+    let site = &described.site;
+    assert_eq!(check(site), Ok(()));
+    let left = site.groups.iter();
+    let left = left.map(|it| (it.name.as_str(), &*it.members));
+    let second = [extension_id(102)];
+    let expected = [("Both", &second[..]), ("Only the second", &second[..])];
+    assert_eq!(left.collect::<Vec<_>>(), expected);
+    assert_eq!(site.extensions[0].then, None);
+    let expected = [
+        "extension 101",
+        "group Another one",
+        "group Both",
+        "group Only the first",
+        "then of extension 102",
+    ];
+    let mut left_out = rows(&described.left_out);
+    left_out.sort_unstable();
+    assert_eq!(left_out, expected);
+}
+
+/// Only an older release can have stored more.
+#[test]
+fn groups_that_are_too_many_or_too_large_are_shortened() {
+    let members: Vec<u32> = (100..101 + u32::try_from(MEMBERS_PER_GROUP).unwrap()).collect();
+    let extensions = members.iter().map(|n| extension(*n, Vec::new()));
+    let mut groups = vec![group(1, "Everybody", &members)];
+    let many = u32::try_from(GROUPS).unwrap();
+    groups.extend((2..=many + 1).map(|id| group(id, &format!("Group {id}"), &[100])));
+    let office = Stored {
+        groups,
+        ..stored(extensions.collect())
+    };
+    let described = describe(database(), office, &facts());
+    let site = &described.site;
+    assert_eq!(check(site), Ok(()));
+    assert_eq!(site.groups.len(), GROUPS);
+    assert_eq!(site.groups[0].members.len(), MEMBERS_PER_GROUP);
+    assert_eq!(site.groups[0].members[0], extension_id(100));
+    let last = format!("group Group {}", many + 1);
+    assert_eq!(rows(&described.left_out), [&*last, "group Everybody"]);
 }
 
 #[test]
@@ -360,4 +569,545 @@ fn the_content_of_a_site_does_not_depend_on_its_revision() {
         content
     );
     assert_ne!(describe_with(&[], &facts()).content().unwrap(), content);
+}
+
+/// One without a sign-in, whose calls back from emergency services go to this extension.
+fn line(id: u32, name: &str, main_number: &str, callback: Option<u32>) -> Line {
+    Line {
+        id: TrunkId(id),
+        name: DisplayName::parse(name).unwrap(),
+        office: OfficeId(1),
+        our_port: 5061 + u16::try_from(id).unwrap(),
+        main_number: FullNumber::parse(main_number).unwrap(),
+        provider: Provider {
+            server: Host::parse("sip.provider.example").unwrap(),
+            port: Some(5070),
+            networks: vec!["203.0.113.0/24".parse().unwrap()],
+            inside: false,
+            domain: Host::parse("office.example").ok(),
+            from_user: LineUser::parse("0755501234").ok(),
+            shown_in: ShownIn::From,
+            sends: NumberFormat::International,
+        },
+        sign_in: None,
+        calls: 4,
+        minutes_a_day: 300,
+        callback: callback.map(extension_id),
+        proven: None,
+    }
+}
+
+/// The same with this password, as it is sealed for it.
+fn signs_in(line: Line, vault: &Vault, password: &str) -> Line {
+    let password = Secret::parse(password).unwrap();
+    let sealed = vault.seal_password(line.id, &line.provider.server, &password);
+    Line {
+        sign_in: Some(LineSignIn {
+            user: LineUser::parse("0755501234").unwrap(),
+            password: sealed,
+            password_since: SystemTime::UNIX_EPOCH,
+            register: true,
+        }),
+        ..line
+    }
+}
+
+fn number(number: &str, line: u32, target: NumberTarget) -> Number {
+    Number {
+        number: FullNumber::parse(number).unwrap(),
+        name: None,
+        line: TrunkId(line),
+        target,
+        when_closed: None,
+    }
+}
+
+const MAIN: &str = "+61755501234";
+const OTHER: &str = "+61755500002";
+
+/// Two lines, each with its main number, and the first one with a second number.
+fn with_lines() -> Stored {
+    let at = |n| NumberTarget::Extension(extension_id(n));
+    Stored {
+        lines: vec![
+            line(1, "Reception", MAIN, Some(101)),
+            line(2, "Sales", OTHER, None),
+        ],
+        numbers: vec![
+            number(OTHER, 2, NumberTarget::Closed),
+            number(MAIN, 1, at(101)),
+            number("+61755501235", 1, NumberTarget::Messages(extension_id(102))),
+        ],
+        limits: Some(Limits {
+            minutes_a_day: 400,
+            extension_minutes_a_day: 100,
+            allowed: vec![NumberKind::Mobile],
+        }),
+        ..stored(vec![extension(101, Vec::new()), extension(102, Vec::new())])
+    }
+}
+
+#[test]
+fn an_engine_that_uses_lines_gets_them() {
+    let described = describe(database(), with_lines(), &facts());
+    assert_eq!(
+        (&described.left_out[..], &described.unusable[..]),
+        (&[][..], &[][..])
+    );
+    let site = described.site;
+    assert_eq!(
+        site.trunks[0],
+        link::Trunk {
+            id: TrunkId(1),
+            name: DisplayName::parse("Reception").unwrap(),
+            office: OfficeId(1),
+            server: "sip.provider.example".into(),
+            port: Some(5070),
+            networks: vec!["203.0.113.0/24".parse().unwrap()],
+            our_port: 5062,
+            inside: false,
+            sign_in: None,
+            domain: Some("office.example".into()),
+            from_user: Some("0755501234".into()),
+            shown_in: ShownIn::From,
+            main_number: FullNumber::parse(MAIN).unwrap(),
+            sends: NumberFormat::International,
+            calls: 4,
+            minutes_a_day: 300,
+        }
+    );
+    // Calls to emergency services go first over a line that somebody can be called back on.
+    let route = EmergencyRoute {
+        trunk: TrunkId(1),
+        callback: extension_id(101),
+    };
+    assert_eq!(site.emergency, [route]);
+    let targets: Vec<_> = site
+        .numbers
+        .iter()
+        .map(|it| (it.number.as_str(), &it.target))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            (OTHER, &Target::Say(Prompt::Closed)),
+            (MAIN, &Target::Extension(extension_id(101))),
+            ("+61755501235", &Target::Messages(extension_id(102))),
+        ]
+    );
+    assert_eq!(site.allowed, [NumberKind::Mobile]);
+    let spending = site.spending.unwrap();
+    let minutes = (spending.minutes_a_day, spending.extension_minutes_a_day);
+    assert_eq!((minutes, spending.overseas_minutes_a_day), ((400, 100), 0));
+    assert_eq!(spending.overseas, []);
+}
+
+/// Each line has its own, and one that cannot be read keeps nothing else out.
+#[test]
+fn passwords_are_put_in_when_the_site_is_sent() {
+    let vault = Vault::new([1; 32]);
+    let mut stored = with_lines();
+    let mut lines = stored.lines.into_iter();
+    let first = signs_in(lines.next().unwrap(), &vault, "example");
+    let second = signs_in(lines.next().unwrap(), &Vault::new([2; 32]), "another");
+    stored.lines = vec![first, second, line(3, "Third", "+61755500003", None)];
+    let target = NumberTarget::Closed;
+    stored.numbers.push(number("+61755500003", 3, target));
+    let described = describe(database(), stored, &facts());
+    assert_eq!(described.unusable, []);
+    let passwords = |described: &Described| {
+        let lines = described.site.trunks.iter();
+        let sign_ins = lines.map(|line| Some(line.sign_in.as_ref()?.password.clone()));
+        sign_ins.collect::<Vec<_>>()
+    };
+    let this = |password| Some(TrunkPassword::This(Secret::parse(password).unwrap()));
+    let kept = Some(TrunkPassword::Kept);
+    assert_eq!(passwords(&described), [kept.clone(), kept.clone(), None]);
+    let sign_in = described.site.trunks[0].sign_in.as_ref().unwrap();
+    assert_eq!((&*sign_in.user, sign_in.register), ("0755501234", true));
+
+    let mut opened = described.clone();
+    assert!(!opened.open_passwords(Some(&vault)));
+    assert_eq!(passwords(&opened), [this("example"), kept.clone(), None]);
+    // Nothing is new only because somebody has the key or has it not.
+    assert_eq!(opened.content().unwrap(), described.content().unwrap());
+    let mut without = described.clone();
+    assert!(!without.open_passwords(None));
+    assert_eq!(without, described);
+}
+
+/// Another password makes another site, although nobody can see it there.
+#[test]
+fn the_content_of_a_site_has_a_password_only_as_it_is_stored() {
+    let vault = Vault::new([1; 32]);
+    let with = |password: &str| {
+        let mut stored = with_lines();
+        stored.lines[0] = signs_in(stored.lines[0].clone(), &vault, password);
+        describe(database(), stored, &facts())
+    };
+    let mut one = with("example");
+    assert!(one.open_passwords(Some(&vault)));
+    let json = serde_json::to_string(&one.site).unwrap();
+    assert!(json.contains("example\""), "{json}");
+    // Whoever knows everything else in the database could try passwords, if it were only their
+    // hash. It is new each time that one is saved.
+    assert_ne!(one.content().unwrap(), with("example").content().unwrap());
+    assert_ne!(
+        one.content().unwrap(),
+        describe(database(), with_lines(), &facts())
+            .content()
+            .unwrap()
+    );
+    // Without a line that signs in, there is nothing to read.
+    let mut none = describe(database(), with_lines(), &facts());
+    assert!(none.open_passwords(None));
+}
+
+/// It would try them for each call to emergency services, and none of them works there.
+#[test]
+fn any_other_engine_gets_none() {
+    let facts = Facts {
+        uses_lines: false,
+        ..facts()
+    };
+    let without = Stored {
+        lines: Vec::new(),
+        numbers: Vec::new(),
+        limits: None,
+        ..with_lines()
+    };
+    let broken = refusal("line Sales");
+    let damaged = Stored {
+        unusable_lines: vec![broken.clone()],
+        ..with_lines()
+    };
+    let told = describe(database(), with_lines(), &facts);
+    assert_eq!(told.site, describe(database(), without, &facts).site);
+    assert_eq!((told.left_out, told.site.spending), (Vec::new(), None));
+    // One that is damaged holds nothing up there, and somebody reads of it all the same.
+    let told = describe(database(), damaged, &facts);
+    assert_eq!((told.left_out, told.unusable), (vec![broken], Vec::new()));
+}
+
+#[test]
+fn a_line_is_never_left_out() {
+    let broken = refusal("line Sales");
+    let damaged = Stored {
+        unusable_lines: vec![broken.clone()],
+        ..with_lines()
+    };
+    let described = describe(database(), damaged, &facts());
+    assert_eq!(described.unusable, [broken]);
+
+    let mut two_ports = with_lines();
+    two_ports.lines[1].our_port = 5062;
+    let described = describe(database(), two_ports, &facts());
+    assert_eq!(rows(&described.unusable), ["line Sales"]);
+    assert_eq!(described.site.trunks.len(), 2);
+
+    // Nor is the way back from emergency services.
+    let mut nobody = with_lines();
+    nobody.lines[1].callback = Some(extension_id(109));
+    let described = describe(database(), nobody, &facts());
+    assert_eq!(rows(&described.unusable), ["emergency route Sales"]);
+    assert_eq!(described.site.emergency.len(), 2);
+
+    let mut described = describe(database(), with_lines(), &facts());
+    let refused = ["trunk 1", "emergency route 1", "number +61755501234"].map(refusal);
+    described.leave_out(&refused);
+    assert_eq!(described.site.trunks.len(), 2);
+    assert_eq!(described.site.emergency.len(), 1);
+    assert_eq!(described.site.numbers.len(), 3);
+}
+
+#[test]
+fn a_number_that_leads_nowhere_is_not_in_use() {
+    let mut gone = with_lines();
+    gone.numbers[1].target = NumberTarget::Group(GroupId(9));
+    gone.numbers[2].target = NumberTarget::Extension(extension_id(109));
+    let mut described = describe(database(), gone, &facts());
+    let names = [format!("number {MAIN}"), "number +61755501235".into()];
+    assert_eq!(rows(&described.left_out), names);
+    let nobody = Target::Say(Prompt::NotInUse);
+    let targets: Vec<_> = described.site.numbers.iter().map(|it| &it.target).collect();
+    assert_eq!(targets, [&Target::Say(Prompt::Closed), &nobody, &nobody]);
+    // An engine that does not like even that gets it no more, but its line needs a main number.
+    described.leave_out(&["+61755501235", MAIN].map(|it| refusal(&format!("number {it}"))));
+    let numbers: Vec<_> = described
+        .site
+        .numbers
+        .iter()
+        .map(|it| it.number.as_str())
+        .collect();
+    assert_eq!(numbers, [OTHER, MAIN]);
+
+    let mut nowhere = with_lines();
+    nowhere.numbers[2].line = TrunkId(9);
+    let described = describe(database(), nowhere, &facts());
+    assert_eq!(described.site.numbers.len(), 2);
+}
+
+/// Voicemail is switched off for the extension, or this server sends no messages at all.
+#[test]
+fn a_number_for_messages_rings_where_nobody_takes_them() {
+    let row = "number +61755501235";
+    let targets = |described: &Described| {
+        let numbers = described.site.numbers.iter();
+        numbers.map(|it| it.target.clone()).collect::<Vec<_>>()
+    };
+    let rings = Target::Extension(extension_id(102));
+    let expected = [
+        Target::Say(Prompt::Closed),
+        Target::Extension(extension_id(101)),
+        rings,
+    ];
+    let mut off = with_lines();
+    off.extensions[1].takes_messages = false;
+    let described = describe(database(), off, &facts());
+    assert_eq!(rows(&described.left_out), [row]);
+    assert_eq!(
+        (targets(&described), described.unusable),
+        (expected.to_vec(), vec![])
+    );
+
+    let nobody = Facts {
+        has_voicemail: false,
+        ..facts()
+    };
+    let described = describe(database(), with_lines(), &nobody);
+    assert_eq!(rows(&described.left_out), [row]);
+    assert_eq!(targets(&described), expected);
+    // Nobody can save it like that. They would read of it only afterwards.
+    let mut off = with_lines();
+    off.extensions[1].takes_messages = false;
+    assert_eq!(rows(&broken(off).0), [row]);
+    // Without a line, it is no number at all, and there is nothing to say about it.
+    let no_lines = Facts {
+        uses_lines: false,
+        ..nobody
+    };
+    let described = describe(database(), with_lines(), &no_lines);
+    assert_eq!(
+        (described.left_out, described.site.numbers),
+        (vec![], vec![])
+    );
+}
+
+/// Somebody has lowered the setting since.
+#[test]
+fn nobody_gets_more_minutes_than_the_setting_allows() {
+    let facts = Facts {
+        most_minutes_a_day: Some(150),
+        ..facts()
+    };
+    let mut office = with_lines();
+    office.extensions[0].minutes_a_day = Some(151);
+    office.extensions[1].minutes_a_day = Some(0);
+    let described = describe(database(), office, &facts);
+    let minutes = described.site.extensions.iter().map(|it| it.minutes_a_day);
+    assert_eq!(minutes.collect::<Vec<_>>(), [Some(150), Some(0)]);
+    let minutes = described.site.trunks.iter().map(|it| it.minutes_a_day);
+    assert_eq!(minutes.collect::<Vec<_>>(), [150, 150]);
+    let spending = described.site.spending.unwrap();
+    let minutes = (spending.minutes_a_day, spending.extension_minutes_a_day);
+    assert_eq!(minutes, (150, 100));
+    assert_eq!(
+        rows(&described.left_out),
+        [
+            "line Reception",
+            "line Sales",
+            "limits",
+            "minutes of extension 101"
+        ]
+    );
+    let rule = "Has 150 minutes a day and not 300: RUSTERISK_MOST_MINUTES_A_DAY allows no more.";
+    assert_eq!(&*described.left_out[0].rule, rule);
+
+    // Nobody can call outside before somebody has said for how long.
+    let without = Stored {
+        limits: None,
+        ..with_lines()
+    };
+    let site = describe(database(), without, &facts).site;
+    let spending = site.spending.unwrap();
+    let minutes = (spending.minutes_a_day, spending.extension_minutes_a_day);
+    assert_eq!((minutes, site.allowed), ((0, 0), Vec::new()));
+}
+
+/// Whatever is wrong with the number that an extension shows, its phones stay.
+#[test]
+fn a_number_that_nobody_can_see_is_left_out_alone() {
+    let shows = |numbers: [Option<&str>; 2]| {
+        let mut office = with_lines();
+        for (extension, number) in office.extensions.iter_mut().zip(numbers) {
+            extension.devices = vec![device(DeviceKind::Desk)];
+            extension.shows = number.map(|number| FullNumber::parse(number).unwrap());
+            extension.minutes_a_day = Some(60);
+        }
+        office
+    };
+    let shown = |described: &Described| {
+        let extensions = described.site.extensions.iter();
+        assert!(extensions.clone().all(|it| it.devices.len() == 1));
+        assert!(extensions.clone().all(|it| it.minutes_a_day == Some(60)));
+        let shown = extensions.map(|it| it.shows.as_ref().map(FullNumber::to_string));
+        shown.collect::<Vec<_>>()
+    };
+    let second = "+61755501235";
+    let both = || shows([Some(second), Some(OTHER)]);
+    let described = describe(database(), both(), &facts());
+    assert_eq!(described.left_out, []);
+    assert_eq!(shown(&described), [Some(second.into()), Some(OTHER.into())]);
+
+    // It is on no line, or its provider shows only the main number.
+    let gone = shows([Some("+61755501299"), Some(OTHER)]);
+    let mut nowhere = both();
+    nowhere.lines[0].provider.shown_in = ShownIn::Nowhere;
+    let mut no_line = both();
+    no_line.numbers[2].line = TrunkId(9);
+    let row = "shown by extension 101";
+    // A number without a line is left out as well, in two steps.
+    let number = "number +61755501235";
+    for (office, expected) in [
+        (gone, vec![row]),
+        (nowhere, vec![row]),
+        (no_line, vec![number, number, row]),
+    ] {
+        let described = describe(database(), office, &facts());
+        assert_eq!(rows(&described.left_out), expected);
+        assert_eq!(described.unusable, []);
+        assert_eq!(shown(&described), [None, Some(OTHER.into())]);
+    }
+
+    // An engine that does not like it says the same.
+    let mut described = describe(database(), both(), &facts());
+    let row = |n| refusal(&format!("shown by extension {}", extension_id(n)));
+    described.leave_out(&[row(102), row(109), refusal("shown by extension 102")]);
+    assert_eq!(rows(&described.left_out), ["shown by extension 102"]);
+    assert_eq!(shown(&described), [Some(second.into()), None]);
+
+    // Without lines there is nobody to show it to, and nothing to say about it.
+    let no_lines = Facts {
+        uses_lines: false,
+        ..facts()
+    };
+    let described = describe(database(), both(), &no_lines);
+    assert_eq!(described.left_out, []);
+    let extensions = described.site.extensions.iter();
+    let own: Vec<_> = extensions
+        .map(|it| (it.shows.clone(), it.minutes_a_day))
+        .collect();
+    assert_eq!(own, [(None, None), (None, None)]);
+}
+
+/// The rules count the routes. Without the first one, what is wrong with the second would look like
+/// something new, and the first line could not be removed.
+#[test]
+fn a_route_is_known_by_its_line() {
+    let mut both = with_lines();
+    both.lines[1].callback = Some(extension_id(109));
+    let mut one = with_lines();
+    one.lines = vec![Line {
+        callback: Some(extension_id(109)),
+        ..one.lines.remove(1)
+    }];
+    one.numbers.truncate(1);
+    let (before, _) = broken(both);
+    let (after, names) = broken(one);
+    assert_eq!(before, after);
+    let row = names.name(after[0].clone()).row;
+    assert_eq!(&*row, "emergency route Sales");
+}
+
+/// Open on Monday.
+fn hours(id: u32, name: &str) -> Hours {
+    Hours {
+        id: ScheduleId(id),
+        plan: HoursPlan {
+            name: DisplayName::parse(name).unwrap(),
+            zone: None,
+            week: serde_json::from_value(serde_json::json!([
+                {"day": "monday", "from": "08:30", "to": "17:00"},
+            ]))
+            .unwrap(),
+            special: Vec::new(),
+        },
+    }
+}
+
+fn after_hours(stored: &mut Stored, at: usize, hours: u32, target: NumberTarget) {
+    stored.numbers[at].when_closed = Some(WhenClosed {
+        hours: ScheduleId(hours),
+        target,
+    });
+}
+
+#[test]
+fn a_number_with_hours_leads_to_one_of_two_places() {
+    let mut stored = with_lines();
+    stored.hours = vec![hours(3, "Office")];
+    after_hours(&mut stored, 1, 3, NumberTarget::Closed);
+    let described = describe(database(), stored, &facts());
+    assert_eq!((described.left_out, described.unusable), (vec![], vec![]));
+    let site = described.site;
+    let schedule = &site.schedules[..];
+    assert_eq!(schedule.len(), 1);
+    assert_eq!(
+        (schedule[0].id, &*schedule[0].zone),
+        (ScheduleId(3), "Australia/Brisbane")
+    );
+    let by_hours = Target::ByHours {
+        schedule: ScheduleId(3),
+        open: Box::new(Target::Extension(extension_id(101))),
+        closed: Box::new(Target::Say(Prompt::Closed)),
+    };
+    assert_eq!(site.numbers[1].target, by_hours);
+
+    // Without lines nothing comes of them.
+    let mut stored = with_lines();
+    stored.hours = vec![hours(3, "Office")];
+    let no_lines = Facts {
+        uses_lines: false,
+        ..facts()
+    };
+    assert_eq!(describe(database(), stored, &no_lines).site.schedules, []);
+}
+
+/// A phone that rings is better than a call that reaches nobody.
+#[test]
+fn without_its_hours_a_number_goes_the_way_that_it_goes_when_they_are_open() {
+    let rings = Target::Extension(extension_id(101));
+    let mut stored = with_lines();
+    after_hours(&mut stored, 1, 9, NumberTarget::Closed);
+    let described = describe(database(), stored, &facts());
+    assert_eq!(described.site.numbers[1].target, rings);
+
+    // The engine does not take them.
+    let mut stored = with_lines();
+    stored.hours = vec![hours(3, "Office"), hours(4, "Shop")];
+    after_hours(&mut stored, 1, 3, NumberTarget::Closed);
+    after_hours(&mut stored, 2, 4, NumberTarget::NotInUse);
+    let mut described = describe(database(), stored, &facts());
+    described.leave_out(&[refusal("schedule 3")]);
+    assert_eq!(rows(&described.left_out), ["hours Office"]);
+    assert_eq!(described.site.schedules.len(), 1);
+    assert_eq!(described.site.numbers[1].target, rings);
+    let other = &described.site.numbers[2].target;
+    assert!(matches!(other, Target::ByHours { .. }), "{other:?}");
+}
+
+#[test]
+fn messages_after_hours_ring_where_nobody_takes_them() {
+    let mut stored = with_lines();
+    stored.hours = vec![hours(3, "Office")];
+    after_hours(&mut stored, 1, 3, NumberTarget::Messages(extension_id(102)));
+    stored.extensions[1].takes_messages = false;
+    let described = describe(database(), stored, &facts());
+    let Target::ByHours { open, closed, .. } = &described.site.numbers[1].target else {
+        panic!("{:?}", described.site.numbers);
+    };
+    let at = |n| Target::Extension(extension_id(n));
+    assert_eq!((&**open, &**closed), (&at(101), &at(102)));
+    let named = [format!("number {MAIN}"), "number +61755501235".into()];
+    assert_eq!(rows(&described.left_out), named);
 }

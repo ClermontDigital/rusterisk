@@ -22,8 +22,8 @@ const NO_PUSH: Status["push"] = { apns: "not_configured", fcm: "not_configured" 
 const FINE: Status = {
   engine: "connected",
   engine_trouble: null,
-  engine_status: { version: "0.1.0", legs: 0, emergency_legs: 0, warnings: [] },
-  emergency: [{ office: 1, state: "line_answers" }],
+  engine_status: { version: "0.1.0", legs: 0, emergency_legs: 0, phones: 9, warnings: [] },
+  emergency: [{ office: 1, state: "line_answers", ready: true }],
   pending_changes: false,
   pending: null,
   set_aside: null,
@@ -308,7 +308,7 @@ test("the reason is said beside a removed phone and a change that was set aside"
 
 test("what the call engine warns of is shown in its own words", () => {
   const warnings = ["The engine is short of memory. It refuses new calls.", "Another."];
-  const engine_status = { version: "0.1.0", legs: 0, emergency_legs: 0, warnings };
+  const engine_status = { version: "0.1.0", legs: 0, emergency_legs: 0, phones: 9, warnings };
   const status = { ...FINE, engine_status };
   const [notice, ...others] = notices(status, true, [], NONE);
   assert.deepEqual(others, []);
@@ -316,22 +316,21 @@ test("what the call engine warns of is shown in its own words", () => {
   assert.deepEqual(notice?.items, warnings);
 });
 
-test("whoever can end all calls hears how many phones are in one", () => {
+test("whoever can end all calls hears whether somebody is in one", () => {
   const says = (legs: number, emergency_legs: number) =>
     whoIsCalling({
       ...FINE,
-      engine_status: { version: "0.1.0", legs, emergency_legs, warnings: [] },
+      engine_status: { version: "0.1.0", legs, emergency_legs, phones: 9, warnings: [] },
     });
   assert.equal(says(0, 0), "Nobody is on the phone now.");
-  assert.equal(says(1, 0), "1 phone is in a call now.");
-  assert.equal(says(3, 0), "3 phones are in calls now.");
+  assert.equal(says(1, 0), "Somebody is on the phone now.");
+  const three = "3 phones and phone lines are in calls.";
+  assert.equal(says(3, 0), `Somebody is on the phone now. ${three}`);
   // The engine counts calls to emergency services apart from all others.
-  const forHelp = "to emergency services now";
-  assert.equal(says(0, 1), `1 phone is in a call ${forHelp}.`);
-  assert.equal(says(0, 2), `2 phones are in calls ${forHelp}.`);
-  assert.equal(says(1, 1), `1 phone is in a call ${forHelp}, and 1 other is in a call.`);
-  assert.equal(says(2, 1), `1 phone is in a call ${forHelp}, and 2 others are in calls.`);
-  assert.equal(says(3, 2), `2 phones are in calls ${forHelp}, and 3 others are in calls.`);
+  const forHelp = "Somebody is in a call to emergency services now.";
+  assert.equal(says(0, 1), forHelp);
+  assert.equal(says(0, 2), forHelp);
+  assert.equal(says(1, 2), `${forHelp} Others are on the phone as well.`);
   const nobodyKnows = "This page does not know whether anybody is on the phone.";
   const newer = { ...FINE, engine: "new" } as unknown as Status;
   for (const status of [null, { ...FINE, engine_status: null }, newer]) {
@@ -398,6 +397,38 @@ test("a removed phone is watched until a later status says that it is done", () 
   assert.equal(stillWaiting(removals, { ...UNSAVED, engine: "unreachable" }, 200), removals);
   const unsaid = { ...FINE, pending_changes: undefined } as unknown as Status;
   assert.equal(stillWaiting(removals, unsaid, 200), removals, "nobody says whether it waits");
+});
+
+test("lines whose password is lost are named, with what that can lead to", () => {
+  const lost = (...names: string[]): Status => ({
+    ...FINE,
+    line_password: names.map((name, id) => ({ id, name })),
+  });
+  assert.deepEqual(ids(lost(), true, [], NONE), []);
+  assert.deepEqual(ids({ ...FINE, line_password: null }, true, [], NONE), []);
+  const [notice, ...others] = notices(lost("Reception", "Sales"), true, [], NONE);
+  assert.deepEqual(others, []);
+  assert.equal(notice?.title, "The password of a phone line has to be entered again");
+  assert.deepEqual(notice?.items, ["\u2068Reception\u2069", "\u2068Sales\u2069"]);
+  assert.match(notice?.text ?? "", /The call engine goes on with the password that it has/);
+  assert.match(notice?.text ?? "", /calls to emergency services may not get through\.$/);
+  const unreadable = { ...FINE, line_password: [{ id: 1 }] } as unknown as Status;
+  assert.ok(!isUnderstood(unreadable));
+});
+
+test("an extension for calls back that has no phone is named, with its line", () => {
+  const without = (...numbers: string[]): Status => ({
+    ...FINE,
+    callback_without_phone: numbers.map((extension, id) => ({ id, name: "Reception", extension })),
+  });
+  assert.deepEqual(ids(without(), true, [], NONE), []);
+  assert.deepEqual(ids({ ...FINE, callback_without_phone: null }, true, [], NONE), []);
+  const [notice, ...others] = notices(without("102"), true, [], NONE);
+  assert.deepEqual(others, []);
+  assert.equal(notice?.title, "The extension for calls back from emergency services has no phone");
+  assert.deepEqual(notice?.items, ["\u2068Reception\u2069: extension 102"]);
+  const unreadable = { ...FINE, callback_without_phone: "102" } as unknown as Status;
+  assert.ok(!isUnderstood(unreadable));
 });
 
 test("a setting that the server cannot use is named, with what does not work without it", () => {
@@ -519,7 +550,10 @@ type Offices = NonNullable<Status["emergency"]>;
 
 test("a call to emergency services that would go wrong is said before everything else", () => {
   const said = (...states: Offices[number]["state"][]) =>
-    emergencyWarning({ ...FINE, emergency: states.map((state, i) => ({ office: i + 1, state })) });
+    emergencyWarning({
+      ...FINE,
+      emergency: states.map((state, i) => ({ office: i + 1, state, ready: false })),
+    });
   const NONE_AT_ALL = "These phones cannot call emergency services.";
   assert.equal(said("no_route"), NONE_AT_ALL);
   assert.equal(
@@ -532,26 +566,60 @@ test("a call to emergency services that would go wrong is said before everything
   );
   assert.equal(
     said("line_answers", "no_line_answers", "no_line_answers"),
-    "The phones of offices 2 and 3 might not reach emergency services, because no phone line answers.",
+    "The phones of office 2 and office 3 might not reach emergency services, because no phone line answers.",
   );
   // The worse of the two, because it is not better for the others.
   assert.match(said("no_route", "no_line_answers") ?? "", /^These phones cannot/);
   assert.equal(said("line_answers", "other_office"), null);
-  // Nobody is signed in, the engine has not said, or it has no phones at all.
-  assert.equal(emergencyWarning(null), NONE_AT_ALL);
-  assert.equal(emergencyWarning({ ...FINE, emergency: null }), NONE_AT_ALL);
+  // It has no site yet.
   assert.equal(said(), NONE_AT_ALL);
+  // Nobody is signed in, or the engine has not said.
+  const unknown = "This page does not know whether these phones can call emergency services.";
+  assert.equal(emergencyWarning(null), unknown);
+  assert.equal(emergencyWarning({ ...FINE, emergency: null }), unknown);
+  // A line answers, and there is nobody who could call over it.
+  assert.ok(FINE.engine_status);
+  const engine_status = { ...FINE.engine_status, phones: 0 };
+  assert.match(emergencyWarning({ ...FINE, engine_status }) ?? "", /^No phone is signed in, so/);
 });
 
 test("an office whose emergency calls show the address of another one is named", () => {
   const emergency: Offices = [
-    { office: 1, state: "line_answers" },
-    { office: 2, state: "other_office" },
+    { office: 1, state: "line_answers", ready: true },
+    { office: 2, state: "other_office", ready: false },
   ];
   const [address, ...others] = notices({ ...FINE, emergency }, true, [], NONE);
   assert.deepEqual(others, []);
   assert.equal(address?.title, "Emergency services may send help to the wrong address");
   assert.match(address?.text ?? "", /^No phone line of office 2 answers\. .*say where they are\.$/);
+});
+
+test("offices are called by their names, where the server knows them", () => {
+  const emergency: Offices = [
+    { office: 1, name: "Brisbane", state: "line_answers", ready: true },
+    { office: 2, name: "Perth", state: "no_route", ready: false },
+    { office: 3, name: null, state: "no_route", ready: false },
+  ];
+  assert.equal(
+    emergencyWarning({ ...FINE, emergency }),
+    "The phones of \u2068Perth\u2069 and office 3 cannot call emergency services.",
+  );
+});
+
+test("a line that answers is not enough to count on it for calls to 000", () => {
+  const said = (ready: unknown) => {
+    const office = { office: 1, name: "Brisbane", state: "line_answers", ready };
+    return notices({ ...FINE, emergency: [office] } as Status, true, [], NONE);
+  };
+  assert.deepEqual(said(true), []);
+  // An answer that this page cannot read is no good news.
+  for (const ready of [false, undefined, null, "new"]) {
+    const [notice, ...others] = said(ready);
+    assert.deepEqual(others, []);
+    assert.equal(notice?.title, "Do not count on calls to 000 yet");
+    assert.match(notice?.text ?? "", /^A phone line of \u2068Brisbane\u2069 answers, but some/);
+    assert.match(notice?.text ?? "", /Never try it by calling 000\.$/);
+  }
 });
 
 test("removed phones that are signed in come first, each with its extension", () => {
@@ -692,7 +760,9 @@ test("what is not right in the database is named in plain words", () => {
 
 test("a problem that does not keep a phone from calling is not made worse than it is", (t) => {
   connectApps(t);
-  const source = readFileSync(new URL("../../server/src/db.rs", import.meta.url), "utf8");
+  const source = ["db.rs", "db/groups.rs"]
+    .map((file) => readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8"))
+    .join("\n");
   for (const [start, says] of Object.entries(SMALL_PROBLEMS)) {
     const meaning = says();
     const from = source.indexOf(`"${start}`);
@@ -710,7 +780,7 @@ test("a problem that does not keep a phone from calling is not made worse than i
   const rule = "This leads in a circle.";
   for (const [row, name] of [
     ["then of extension 101", "Extension 101"],
-    ["then of group 1", "Group 1"],
+    ["then of group Orders", "Group Orders"],
   ] as const) {
     const status: Status = { ...FINE, problems: [{ row, rule }] };
     const [notice] = notices(status, true, [], NONE);
@@ -721,12 +791,44 @@ test("a problem that does not keep a phone from calling is not made worse than i
     assert.ok(item.endsWith(rule), item);
     assert.equal(takesPhone(status, "101", "d1"), true);
   }
+  // Nor does what an extension can do outside.
+  for (const [row, says] of [
+    ["shown by extension 101", "People who are called from there see the main number of the line"],
+    ["minutes of extension 101", "It cannot call people outside for as long as somebody has set."],
+  ] as const) {
+    const status: Status = { ...FINE, problems: [{ row, rule }] };
+    const [notice] = notices(status, true, [], NONE);
+    assert.equal(notice?.title, "Extension 101 does not work as it should");
+    assert.ok(notice?.items?.[0]?.startsWith(`Extension 101: ${says}`), notice?.items?.[0]);
+    assert.equal(takesPhone(status, "101", "d1"), true);
+  }
+  // One of our numbers takes no phone with it either, and is written as people write it.
+  const number = { row: "number +61755501235", rule: "Calls to it ring the extension." };
+  const [ours] = notices({ ...FINE, problems: [number] }, true, [], NONE);
+  // No line breaks inside a number.
+  const written = "Number 07\u00a05550\u00a01235";
+  assert.equal(ours?.title, `${written} does not work as it should`);
+  assert.deepEqual(ours?.items, [
+    `${written}: Calls to it do not go where they should. Calls to it ring the extension.`,
+  ]);
+  const other = { ...number, row: "number +61755501236" };
+  const [some] = notices({ ...FINE, problems: [number, other] }, true, [], NONE);
+  assert.equal(some?.title, "Some numbers do not work as they should");
+  assert.equal(takesPhone({ ...FINE, problems: [number] }, "101", "d1"), true);
+  // Nor do hours, and calls go on without them.
+  const hours = { row: "hours Office", rule: "Left out: its time zone is not known." };
+  const [closed] = notices({ ...FINE, problems: [hours] }, true, [], NONE);
+  assert.equal(closed?.title, "Some opening hours do not work as they should");
+  assert.deepEqual(closed?.items, [
+    "Opening hours Office: Calls go as if somebody was always there. Left out: its time zone is " +
+      "not known.",
+  ]);
   const left = { row: "device d1", rule: "Left out: its password is not valid." };
   assert.equal(smallProblem(left), null);
   assert.ok(!takesPhone({ ...FINE, problems: [left] }, "101", "d1"));
   assert.ok(takesPhone({ ...FINE, problems: [left] }, "101", "d2"));
   // What is still there is not said to be gone because something else is.
-  const both: Status = { ...FINE, problems: [{ row: "then of group 1", rule }, left] };
+  const both: Status = { ...FINE, problems: [{ row: "then of group Orders", rule }, left] };
   const [gone, small] = notices(both, true, [], NONE);
   assert.deepEqual([gone?.id, small?.id], ["problems", "small-problems"]);
   assert.equal(gone?.items?.length, 1);

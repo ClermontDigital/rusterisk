@@ -432,7 +432,7 @@ fn addresses_that_nobody_has_silence_no_phone(container: &Container) {
 
     let looks = || {
         let said = well(&["logs", &engine.0]);
-        said.matches("half of the send buffer is in use").count()
+        said.matches("half of a send buffer is in use").count()
     };
     let crowd = |every: &str, addresses: &[String]| {
         let mut how = vec!["--cap-add", "NET_ADMIN"];

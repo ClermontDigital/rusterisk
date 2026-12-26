@@ -705,6 +705,7 @@ fn call_from_a_leg(peer: types::Caller, lane: Lane, path: Path, context: &mut Co
         to: "<sip:0400000000@192.168.1.12>".into(),
         more: Vec::new(),
         sdp: &sdp(OFFER),
+        signer: None,
     };
     Leg::call(call, context)
 }
@@ -729,17 +730,6 @@ fn a_hidden_caller() {
     let from = "\"Anonymous\" <sip:anonymous@anonymous.invalid>;tag=";
     assert!(invite.header("From").starts_with(from));
     assert!(invite.all("X-PBX-Call-ID").is_empty());
-}
-
-#[test]
-fn an_order_for_a_later_stage_harms_no_call() {
-    let mut world = World::new();
-    let numbers = vec![FullNumber::parse("+61733334444").unwrap()];
-    world.order(SignalOrder::LetThrough { numbers });
-    let (leg, _) = talk_to_ben(&mut world, 1);
-    world.nothing_went_out();
-    world.no_event();
-    assert_eq!(world.sip.open(), [leg]);
 }
 
 #[test]

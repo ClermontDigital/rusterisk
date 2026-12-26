@@ -169,7 +169,9 @@ impl Referee {
             } => {
                 need(leg.maker == Maker::Signalling, "a leg with the wrong maker");
                 need(!self.legs.contains_key(leg), "a leg used twice");
-                let is_emergency = dialled.emergency().is_some();
+                // On a line, a number for help is one like every other.
+                let is_emergency =
+                    dialled.emergency().is_some() && !matches!(from, Caller::Trunk(_));
                 need(
                     is_emergency == (leg.lane == Lane::Emergency),
                     "a leg in the wrong lane",
@@ -406,7 +408,7 @@ impl Referee {
     }
 
     pub fn calls_order_sound(&mut self, order: &SoundOrder) {
-        self.help.calls_order_sound(order);
+        self.help.calls_order_sound(self.now, order);
         let text = format!("{order:?}");
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "calls", what, &text));
         let legs = match order {

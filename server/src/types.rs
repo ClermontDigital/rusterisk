@@ -12,6 +12,8 @@ pub use ::types::{
     KeyHash, MessageId, REALM, Secret, SipDigest,
 };
 
+use ::types::limits::RING_SECONDS;
+
 use crate::random;
 
 /// A checked piece of text.
@@ -54,6 +56,99 @@ macro_rules! secret_type {
             }
         }
     };
+}
+
+/// What people leave out when they dial a number nearby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AreaCode(&'static str);
+
+impl AreaCode {
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        let codes = ["02", "03", "07", "08"];
+        let known = codes.into_iter().find(|code| *code == value);
+        known.map(Self).ok_or(Invalid {
+            code: "invalid_area_code",
+            message: "The area code is \"02\", \"03\", \"07\" or \"08\".",
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+/// How long phones ring before a call ends, or goes somewhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingSeconds(u8);
+
+impl RingSeconds {
+    pub fn parse(value: i64) -> Result<Self, Invalid> {
+        let seconds = u8::try_from(value).ok();
+        let valid = seconds.filter(|seconds| RING_SECONDS.contains(seconds));
+        valid.map(Self).ok_or(Invalid {
+            code: "invalid_seconds",
+            message: "Phones ring for 5 to 120 seconds.",
+        })
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for RingSeconds {
+    fn default() -> Self {
+        Self(30)
+    }
+}
+
+text_type! {
+    /// A machine of a phone provider: a host name or an IPv4 address.
+    Host
+}
+
+impl Host {
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        if link::is_host(value) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(Invalid {
+                code: "invalid_host",
+                message: "This is a name such as sip.provider.example, or an IPv4 address.",
+            })
+        }
+    }
+
+    /// Nobody has a name like this, or it is this machine itself.
+    pub fn leads_nowhere(&self) -> bool {
+        let last = self.0.rsplit('.').next().unwrap_or_default();
+        let nowhere = ["invalid", "localhost", "local", "internal"];
+        nowhere.iter().any(|name| last.eq_ignore_ascii_case(name))
+    }
+
+    /// Names are the same however they are written.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+text_type! {
+    /// What a line calls itself: the name that it signs in with, or what stands in front of the @.
+    LineUser
+}
+
+impl LineUser {
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        if link::is_user(value) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(Invalid {
+                code: "invalid_user",
+                message: "A user name is 1 to 128 letters, digits and signs, without spaces, quotes, \
+                          backslashes or angle brackets.",
+            })
+        }
+    }
 }
 
 mod accounts;

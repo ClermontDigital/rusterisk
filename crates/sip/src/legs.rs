@@ -10,9 +10,9 @@ use std::{
     time::Duration,
 };
 
-use types::{Caller, DeviceId, Lane, LegId, limits};
+use types::{Caller, DeviceId, Lane, LegId, TrunkId, limits};
 
-use crate::{Path, known::Known, leg::Leg, transaction::Key, whose::Whose};
+use crate::{Path, known::Known, leg::Leg, message::Request, transaction::Key, whose::Whose};
 
 #[derive(Debug, Default)]
 pub struct Legs {
@@ -39,6 +39,14 @@ impl Legs {
         self.invites.get(key).copied()
     }
 
+    /// Whether an open call on this line has begun with the same request. A provider can send one to
+    /// us by two ways, and the phones must ring only once.
+    pub fn is_here_already(&self, line: TrunkId, request: &Request) -> bool {
+        let on_line = Caller::Trunk(line);
+        let mut open = self.iter().filter(|leg| leg.is_open());
+        open.any(|leg| leg.peer == on_line && leg.has_begun_with(request))
+    }
+
     /// Whether a leg whose requests no device counts may ask for something now.
     pub fn may_ask(&mut self, now: Duration, id: LegId) -> bool {
         let leg = self.legs.get_mut(&id);
@@ -47,6 +55,10 @@ impl Legs {
 
     pub fn has(&self, id: LegId) -> bool {
         self.legs.contains_key(&id)
+    }
+
+    pub fn is_open(&self, id: LegId) -> bool {
+        self.legs.get(&id).is_some_and(Leg::is_open)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Leg> {

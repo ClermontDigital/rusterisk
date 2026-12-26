@@ -166,52 +166,51 @@ impl<K: Eq + Hash> Recent<K> {
     }
 }
 
-/// Allows each address a number of something at the same time.
+/// Allows each key a number of something at the same time.
 #[derive(Debug)]
-pub struct AtOnce {
-    per_address: usize,
-    /// Only addresses that have some, so it is never larger than the number of connections.
-    now: Arc<Mutex<HashMap<IpAddr, usize>>>,
+pub struct AtOnce<K: Eq + Hash> {
+    per_key: usize,
+    /// Only keys that have some, so it is never larger than the number of connections.
+    now: Arc<Mutex<HashMap<K, usize>>>,
 }
 
 /// One of them, until this is dropped.
 #[derive(Debug)]
-pub struct Counted {
-    now: Arc<Mutex<HashMap<IpAddr, usize>>>,
-    address: IpAddr,
+pub struct Counted<K: Eq + Hash> {
+    now: Arc<Mutex<HashMap<K, usize>>>,
+    key: K,
 }
 
-impl AtOnce {
-    pub fn new(per_address: usize) -> Self {
+impl<K: Clone + Eq + Hash> AtOnce<K> {
+    pub fn new(per_key: usize) -> Self {
         Self {
-            per_address,
+            per_key,
             now: Arc::default(),
         }
     }
 
-    /// `None` if the address has as many as it can have.
-    pub fn one_more(&self, address: IpAddr) -> Option<Counted> {
-        let address = network(address);
+    /// `None` if the key has as many as it can have.
+    pub fn one_more(&self, key: K) -> Option<Counted<K>> {
         let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = now.get(&address).copied().unwrap_or_default();
-        if count >= self.per_address {
+        let count = now.get(&key).copied().unwrap_or_default();
+        if count >= self.per_key {
             return None;
         }
-        now.insert(address, count + 1);
+        now.insert(key.clone(), count + 1);
         Some(Counted {
             now: self.now.clone(),
-            address,
+            key,
         })
     }
 }
 
-impl Drop for Counted {
+impl<K: Eq + Hash> Drop for Counted<K> {
     fn drop(&mut self) {
         let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = now.get_mut(&self.address) {
+        if let Some(count) = now.get_mut(&self.key) {
             *count -= 1;
             if *count == 0 {
-                now.remove(&self.address);
+                now.remove(&self.key);
             }
         }
     }
@@ -402,7 +401,7 @@ mod tests {
     #[test]
     fn what_goes_on_at_once_is_counted_for_each_address() {
         let limit = AtOnce::new(2);
-        let one_more = |address: &str| limit.one_more(ip(address));
+        let one_more = |address: &str| limit.one_more(network(ip(address)));
         let first = one_more("2001:db8:0:1::1").unwrap();
         let _second = one_more("2001:db8:0:1::2").unwrap();
         assert!(one_more("2001:db8:0:1::3").is_none(), "one network");

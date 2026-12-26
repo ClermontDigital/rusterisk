@@ -7,6 +7,7 @@ use sqlx::Row;
 use super::{
     Action, Db, DbError,
     mail::insert_notice,
+    sent::ROUTE_REMOVED,
     unix_seconds,
     voicemail::{address_from, name_from},
 };
@@ -17,7 +18,7 @@ use crate::{
 
 /// Everything that lets somebody in, apart from what is asked about. Whoever adds a table decides
 /// in the test below whether it belongs here.
-const LETS_IN: [&str; 11] = [
+const LETS_IN: [&str; 13] = [
     "DELETE FROM devices WHERE kind <> 'desk'",
     "DELETE FROM pairing_codes",
     "DELETE FROM recovery_codes",
@@ -31,6 +32,10 @@ const LETS_IN: [&str; 11] = [
     "UPDATE accounts SET password_hash = NULL, totp_secret = NULL, totp_step = 0",
     // What the engine has said is settled with this, and it gets everything anew.
     "UPDATE site SET older_since = NULL, content = NULL",
+    // They can have been changed since then, and nobody has tried them as they are in the copy.
+    "UPDATE lines SET proven_at = NULL, proven_by = NULL, as_it_is_since = unixepoch()",
+    // The copy can have fewer routes to emergency services than the engine, which may be away now.
+    ROUTE_REMOVED,
 ];
 
 /// Who gets the mail about the voicemail of an extension.
@@ -126,7 +131,7 @@ mod tests {
     use Left::{Nothing, Without};
 
     /// Every table and every column, with the decision whether it lets somebody in.
-    const TABLES: [(&str, Left); 19] = [
+    const TABLES: [(&str, Left); 26] = [
         (
             "accounts",
             Without(
@@ -156,6 +161,16 @@ mod tests {
                     "extension",
                     "device",
                     "account",
+                    "office",
+                    "office_id",
+                    "group_name",
+                    "group_id",
+                    "line",
+                    "line_id",
+                    "hours",
+                    "hours_id",
+                    "changes",
+                    "numbers",
                     "number",
                     "called_at",
                     "more",
@@ -184,6 +199,7 @@ mod tests {
                     "digest",
                     "push_set_at",
                     "created_at",
+                    "office",
                 ],
             ),
         ),
@@ -203,8 +219,35 @@ mod tests {
                     "mail_confirmed",
                     "mail_recording",
                     "mail_link",
+                    "seconds",
+                    "then_extension",
+                    "then_group",
+                    "shows",
+                    "minutes_a_day",
                 ],
             ),
+        ),
+        (
+            "group_members",
+            Without(&[], &["group_id", "extension_id", "place"]),
+        ),
+        (
+            "groups",
+            Without(
+                &[],
+                &[
+                    "id",
+                    "name",
+                    "number",
+                    "seconds",
+                    "then_extension",
+                    "then_group",
+                ],
+            ),
+        ),
+        (
+            "hours",
+            Without(&[], &["id", "name", "zone", "week", "special"]),
         ),
         (
             "journal",
@@ -215,7 +258,67 @@ mod tests {
             Without(&[], &["journal", "store", "seen", "used"]),
         ),
         ("known_browsers", Nothing),
+        (
+            "limits",
+            Without(
+                &[],
+                &["one", "minutes_a_day", "extension_minutes_a_day", "allowed"],
+            ),
+        ),
+        (
+            // A line that is gone lets nobody in: the provider would have to call.
+            "lines",
+            Without(
+                &["proven_at", "proven_by"],
+                &[
+                    "as_it_is_since",
+                    "id",
+                    "place",
+                    "name",
+                    "office",
+                    "server",
+                    "port",
+                    "networks",
+                    "inside",
+                    "domain",
+                    "from_user",
+                    "user",
+                    "password",
+                    "password_since",
+                    "register",
+                    "shown_in",
+                    "sends",
+                    "our_port",
+                    "main_number",
+                    "calls",
+                    "minutes_a_day",
+                    "callback",
+                ],
+            ),
+        ),
         ("mail_notices", Nothing),
+        (
+            "numbers",
+            Without(
+                &[],
+                &[
+                    "number",
+                    "line",
+                    "name",
+                    "goes_to",
+                    "extension_id",
+                    "group_id",
+                    "hours",
+                    "closed_goes_to",
+                    "closed_extension_id",
+                    "closed_group_id",
+                ],
+            ),
+        ),
+        (
+            "offices",
+            Without(&[], &["id", "name", "area_code", "networks"]),
+        ),
         ("old_mailboxes", Without(&[], &["extension_id", "state"])),
         ("pairing_codes", Nothing),
         ("recovery_codes", Nothing),
@@ -229,7 +332,17 @@ mod tests {
             "site",
             Without(
                 &["content", "older_since"],
-                &["one", "database", "revision"],
+                &[
+                    "one",
+                    "database",
+                    "revision",
+                    "last_group",
+                    "last_hours",
+                    "last_line",
+                    "last_office",
+                    "sent_without_password",
+                    "route_removed",
+                ],
             ),
         ),
         ("steady_clock", Without(&[], &["one", "seconds", "wall"])),
@@ -282,6 +395,13 @@ mod tests {
          ('v3', 'e2', 0, 0, 1, 0, 'waiting', NULL, NULL); \
         INSERT INTO mail_notices (address, subject, text, created_at) VALUES \
          ('sam@office.example', 'Old', 'Text', 0); \
+        BEGIN; \
+        INSERT INTO lines (id, place, name, office, server, networks, inside, shown_in, sends, \
+         our_port, main_number, calls, minutes_a_day, as_it_is_since, proven_at, proven_by) \
+         VALUES (1, 1, 'Reception', 1, 'sip.provider.example', '203.0.113.7/32', 0, 'from', \
+         'national', 5062, '+61755501234', 4, 500, 0, 1, 'alice'); \
+        INSERT INTO numbers (number, line, goes_to) VALUES ('+61755501234', 1, 'closed'); \
+        COMMIT; \
         UPDATE site SET content = 'c', older_since = 1";
 
     async fn full() -> (tempfile::TempDir, Db) {

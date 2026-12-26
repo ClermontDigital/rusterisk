@@ -10,6 +10,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use ::types::{FullNumber, OfficeId};
 use link::Broken;
 use sqlx::{
     ConnectOptions, Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
@@ -23,40 +24,73 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::error;
 
 use crate::{
-    site,
+    signin::vault::Vault,
+    site::{self, MINUTES_OF, SHOWN_BY},
     types::{
         DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionId, ExtensionNumber, KeyHash,
-        Platform, PushTarget, SecretHash, SipDigest, kind_name, kind_named, new_extension_id,
+        Platform, PushTarget, RingSeconds, SecretHash, SipDigest, kind_name, kind_named,
     },
 };
 
 mod accounts;
 mod audit;
+mod changes;
 mod files;
+mod groups;
+mod hours;
 mod journal;
+mod lines;
 mod mail;
+mod newcomers;
+mod numbers;
+mod offices;
+mod outside;
+mod proof;
 mod push;
 mod restored;
+mod routes;
 mod sent;
+mod spent;
 mod voicemail;
 
-use self::audit::{Action, Keep};
 pub use self::{
     accounts::{
         DamagedAccount, ListedAccount, NewAuthenticator, NewSession, Proof, SecondFactor, Session,
         SetUp, SetupFor, StoredAccount,
     },
-    audit::{AuditEntry, Caller, Counted, Only, Refusal, Who},
+    audit::{Action, AuditEntry, Caller, Counted, Only, Refusal, Who},
+    changes::{Change, Changed, Field, LineIs, Made, NewPort, Saved, What},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
+    groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
+    hours::{Hours, HoursError, HoursPlan, NamedDay, WeekOpening},
     journal::{JournalEntry, Seen},
+    lines::{
+        Limits, Line, LineChange, LineError, LineRules, LineSignIn, NewLine, NewSignIn,
+        NobodyRings, Number, NumberGoesTo, NumberTarget, Place, Provider, WhenClosed,
+        WhenClosedGoesTo, Word, are_calls, are_networks,
+    },
     mail::{Claim, DueMail, DueNotice, Patience},
+    newcomers::{DeskPhone, Newcomer},
+    numbers::{NUMBERS_AT_ONCE, NewNumber, NewNumbers, NumbersChange},
+    offices::{NewOffice, Office, OfficeChange, OfficeError, are_office_networks},
+    outside::Outside,
+    proof::Proven,
     push::Sleeper,
     restored::{Recipient, Restored},
-    sent::Removed,
+    routes::{CallsNow, Emergency, EndsCalls, EngineSays, NoRoute, PhonesAt, WhyNoRoute},
+    sent::{Removed, RouteRemoved},
+    spent::{Spent, Whose},
     voicemail::{
         ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
         VoicemailChange, VoicemailSettings, Wanted,
     },
+};
+use self::{
+    audit::Keep,
+    groups::{nobody_uses_extension, read_groups, seconds_from, then_from},
+    hours::read_hours,
+    lines::{read_limits, read_lines, read_numbers},
+    offices::read_offices,
 };
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
@@ -86,6 +120,29 @@ pub enum DbError {
     NotFound,
     #[error("already exists")]
     AlreadyExists,
+    /// Something else has this name or this number.
+    #[error("already taken: {0:?}")]
+    Taken(Taken),
+    /// There is no extension with the number at this place, counted from 0.
+    #[error("member {0} of the group does not exist")]
+    NoSuchMember(u32),
+    #[error("what a call goes to does not exist")]
+    NoSuchTarget,
+    #[error("a line cannot be like this: {0:?}")]
+    Line(LineError),
+    #[error("an office cannot be like this: {0:?}")]
+    Office(OfficeError),
+    #[error("hours cannot be like this: {0:?}")]
+    Hours(HoursError),
+    /// It cannot go before something else is changed.
+    #[error("still in use: {0:?}")]
+    InUse(Uses),
+    /// Nobody has said that this is meant.
+    #[error("the last route to emergency services would go: {offices:?}")]
+    LastRoute {
+        why: WhyNoRoute,
+        offices: Vec<NoRoute>,
+    },
     #[error("the extension has as many devices as it can have")]
     TooManyDevices,
     #[error("this is the last account that can sign in")]
@@ -180,6 +237,15 @@ pub struct Extension {
     pub takes_messages: bool,
     /// There is hardly any room left for new messages.
     pub nearly_full: bool,
+    /// How long the phones ring.
+    pub seconds: RingSeconds,
+    /// Where a call goes that nobody has taken by then. `None`: it ends.
+    pub then: Option<Then>,
+    /// What people outside see. `None`: the main number of the line.
+    pub shows: Option<FullNumber>,
+    /// For calls to the outside. `None`: as many as everybody has. 0: nobody outside but emergency
+    /// services.
+    pub minutes_a_day: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,6 +259,8 @@ pub struct Device {
     pub connection_key: Option<KeyHash>,
     /// The provider whose pushes can wake it, if it has sent a token.
     pub woken_by: Option<&'static str>,
+    /// Where a desk phone stands, if somebody has said it.
+    pub office: Option<OfficeId>,
     pub created_at: SystemTime,
 }
 
@@ -200,28 +268,43 @@ pub struct Device {
 /// next change may be the removal of a stolen phone.
 #[derive(Debug, Default)]
 pub struct Stored {
+    pub offices: Vec<Office>,
     pub extensions: Vec<Extension>,
+    pub groups: Vec<Group>,
+    pub hours: Vec<Hours>,
+    /// Calls to the outside try them in this order.
+    pub lines: Vec<Line>,
+    pub numbers: Vec<Number>,
+    pub limits: Option<Limits>,
     /// Whether there are any phones at all, valid or not.
     pub has_phones: bool,
+    pub route_removed: RouteRemoved,
     /// What was left out or replaced.
     pub problems: Vec<Broken>,
+    /// What is not valid and cannot be left out, so that the engine gets nothing.
+    pub unusable: Vec<Broken>,
+    /// The same for an engine that uses lines. For any other, it makes no difference.
+    pub unusable_lines: Vec<Broken>,
 }
 
 /// A change to what the engine is told.
 struct SiteChange {
     tx: Transaction<'static, Sqlite>,
-    /// What was broken before. It is no reason to refuse this change, which may repair it, or
-    /// remove a stolen phone.
+    /// What was broken before, with IDs. It is no reason to refuse this change, which may repair
+    /// it, or remove a stolen phone.
     before: Vec<Broken>,
 }
 
 impl SiteChange {
-    /// Refuses it if it breaks a rule that nothing broke before.
+    /// Whether it breaks a rule that nothing broke before.
+    async fn check(&mut self) -> Result<(), DbError> {
+        let (after, names) = site::broken(read_site(&mut self.tx).await?);
+        let new = after.into_iter().find(|row| !self.before.contains(row));
+        new.map_or(Ok(()), |new| Err(DbError::BreaksRule(names.name(new))))
+    }
+
     async fn commit(mut self) -> Result<(), DbError> {
-        let after = site::broken(read_extensions(&mut self.tx).await?);
-        if let Some(new) = after.into_iter().find(|row| !self.before.contains(row)) {
-            return Err(DbError::BreaksRule(new));
-        }
+        self.check().await?;
         self.tx.commit().await?;
         Ok(())
     }
@@ -236,6 +319,10 @@ pub struct Db {
     /// begin one takes this first.
     is_held: Arc<tokio::sync::Mutex<bool>>,
     keep: Keep,
+    rules: Arc<LineRules>,
+    /// `None` if the key of this machine cannot be read.
+    vault: Option<Arc<Vault>>,
+    engine_says: Arc<dyn Fn() -> EngineSays + Send + Sync>,
 }
 
 impl Db {
@@ -306,7 +393,40 @@ impl Db {
             handed_out,
             is_held: Arc::default(),
             keep: Keep::default(),
+            rules: Arc::default(),
+            vault: None,
+            engine_says: Arc::new(EngineSays::default),
         })
+    }
+
+    /// From now on, what lines sign in with can be read.
+    pub fn with_vault(self, vault: Option<Arc<Vault>>) -> Self {
+        Self { vault, ..self }
+    }
+
+    pub fn vault(&self) -> Option<&Vault> {
+        self.vault.as_deref()
+    }
+
+    /// From now on, lines can be like this. Until then, none can be added.
+    pub fn with_line_rules(self, rules: LineRules) -> Self {
+        Self {
+            rules: Arc::new(rules),
+            ..self
+        }
+    }
+
+    /// From now on, this says what the call engine knows. So a change can say how many calls end with
+    /// it, and for how many phones emergency services see another address after it.
+    pub fn with_engine(self, says: impl Fn() -> EngineSays + Send + Sync + 'static) -> Self {
+        Self {
+            engine_says: Arc::new(says),
+            ..self
+        }
+    }
+
+    pub fn line_rules(&self) -> &LineRules {
+        &self.rules
     }
 
     pub async fn close(&self) {
@@ -386,42 +506,17 @@ impl Db {
 
     async fn begin_site_change(&self, by: &Caller) -> Result<SiteChange, DbError> {
         let mut tx = self.begin_for(by).await?;
-        let before = site::broken(read_extensions(&mut tx).await?);
+        let (before, _) = site::broken(read_site(&mut tx).await?);
         Ok(SiteChange { tx, before })
     }
 
-    /// Adds an extension with one desk phone.
-    pub async fn create_extension(
-        &self,
-        by: &Caller,
-        number: &ExtensionNumber,
-        name: &DisplayName,
-        desk: NewDevice<'_>,
-    ) -> Result<(), DbError> {
-        let id = new_extension_id().to_string();
-        let mut change = self.begin_site_change(by).await?;
-        let tx = &mut change.tx;
-        sqlx::query(
-            "INSERT INTO extensions (id, number, name, voicemail, created_at) \
-             VALUES (?, ?, ?, 1, ?)",
-        )
-        .bind(&id)
-        .bind(number.as_str())
-        .bind(name.as_str())
-        .bind(unix_seconds(SystemTime::now()))
-        .execute(&mut **tx)
-        .await
-        .map_err(already_exists)?;
-        add_device(tx, &id, &desk, None).await?;
-        let (number, device) = (number.as_str(), Some(desk.username));
-        self.record(tx, by, Action::CreateExtension, number, device)
-            .await?;
-        change.commit().await
-    }
-
-    /// Every extension in order of number, each with its desk phones first.
-    pub async fn extensions(&self) -> Result<Stored, DbError> {
-        read_extensions(&mut *self.pool.acquire().await?).await
+    /// What the engine is told, all from one moment. The extensions are in the order of their
+    /// numbers, each with its desk phones first.
+    pub async fn stored(&self) -> Result<Stored, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let stored = read_site(&mut tx).await?;
+        tx.commit().await?;
+        Ok(stored)
     }
 
     pub async fn rename_extension(
@@ -450,6 +545,7 @@ impl Db {
     ) -> Result<(), DbError> {
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
+        nobody_uses_extension(tx, number).await?;
         voicemail::erase_mailbox_of(tx, number).await?;
         let result = sqlx::query("DELETE FROM extensions WHERE number = ?")
             .bind(number.as_str())
@@ -459,55 +555,6 @@ impl Db {
         let action = Action::DeleteExtension;
         self.record(tx, by, action, number.as_str(), None).await?;
         change.commit().await
-    }
-
-    pub async fn add_desk_phone(
-        &self,
-        by: &Caller,
-        number: &ExtensionNumber,
-        desk: NewDevice<'_>,
-    ) -> Result<(), DbError> {
-        let mut change = self.begin_site_change(by).await?;
-        let tx = &mut change.tx;
-        let row = sqlx::query("SELECT id FROM extensions WHERE number = ?")
-            .bind(number.as_str())
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(DbError::NotFound)?;
-        add_device(tx, row.try_get("id")?, &desk, None).await?;
-        let (number, device) = (number.as_str(), Some(desk.username));
-        self.record(tx, by, Action::AddDeskPhone, number, device)
-            .await?;
-        change.commit().await
-    }
-
-    pub async fn create_pairing_code(
-        &self,
-        by: &Caller,
-        number: &ExtensionNumber,
-        code: &SecretHash,
-        expires_at: SystemTime,
-    ) -> Result<(), DbError> {
-        let mut tx = self.begin_for(by).await?;
-        sqlx::query("DELETE FROM pairing_codes WHERE expires_at <= ?")
-            .bind(unix_seconds(SystemTime::now()))
-            .execute(&mut *tx)
-            .await?;
-        let result = sqlx::query(
-            "INSERT INTO pairing_codes (code_hash, extension_id, expires_at, session) \
-             SELECT ?, id, ?, ? FROM extensions WHERE number = ?",
-        )
-        .bind(code.to_hex())
-        .bind(unix_seconds(expires_at))
-        .bind(by.session.as_ref().map(SecretHash::to_hex))
-        .bind(number.as_str())
-        .execute(&mut *tx)
-        .await?;
-        found(result.rows_affected())?;
-        self.record(&mut tx, by, Action::OfferPairing, number.as_str(), None)
-            .await?;
-        tx.commit().await?;
-        Ok(())
     }
 
     /// Takes back a pairing code that no phone has used yet.
@@ -669,21 +716,23 @@ async fn extension_to_pair(
     Ok(row.try_get("extension_id")?)
 }
 
-async fn read_extensions(connection: &mut SqliteConnection) -> Result<Stored, DbError> {
-    // One statement, so the answer is one moment in time.
+/// Give this a transaction, so that all of it is from one moment.
+async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError> {
+    let mut stored = Stored::default();
+    stored.offices = read_offices(connection, &mut stored.unusable).await?;
     let rows = sqlx::query(
-        "SELECT e.id, e.number, e.name AS display_name, e.voicemail, \
+        "SELECT e.id, e.number, e.name AS display_name, e.voicemail, e.seconds, \
+                e.then_extension, e.then_group, e.shows, e.minutes_a_day, \
                 (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
                  AND v.heard = 0 AND v.wanted IS NULL) AS new_messages, \
                 d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at, \
-                d.connection_key, d.push_provider, d.push_token, d.push_environment \
+                d.connection_key, d.push_provider, d.push_token, d.push_environment, d.office \
          FROM extensions e LEFT JOIN devices d ON d.extension_id = e.id \
          ORDER BY length(e.number), e.number, d.kind, d.created_at, d.username",
     )
-    .fetch_all(connection)
+    .fetch_all(&mut *connection)
     .await?;
 
-    let mut stored = Stored::default();
     let mut current: Option<(&[u8], Option<Extension>)> = None;
     for row in &rows {
         // Compared as they are, so that two bad ones are not taken for the same.
@@ -703,6 +752,13 @@ async fn read_extensions(connection: &mut SqliteConnection) -> Result<Stored, Db
         }
     }
     stored.extensions.extend(current.and_then(|(_, e)| e));
+    stored.groups = read_groups(connection, &mut stored.problems).await?;
+    stored.hours = read_hours(connection, &mut stored.problems).await?;
+    stored.lines = read_lines(connection, &mut stored.unusable_lines).await?;
+    stored.numbers = read_numbers(connection, &mut stored.problems).await?;
+    stored.limits = read_limits(connection, &mut stored.problems).await?;
+    let row = sqlx::query("SELECT route_removed FROM site").fetch_one(connection);
+    stored.route_removed = RouteRemoved::from_stored(row.await?.try_get(0)?);
     Ok(stored)
 }
 
@@ -786,8 +842,28 @@ fn extension_from(
         }
     };
     let new_messages: i64 = row.try_get("new_messages")?;
+    let whose = || format!("extension {number}");
+    let shows = text(row, "shows")?.and_then(|shown| {
+        let shown = FullNumber::parse(shown);
+        let row = || format!("{SHOWN_BY}{number}");
+        shown
+            .inspect_err(|_| problems.push(problem(row(), "Left out: it is not a number.")))
+            .ok()
+    });
+    let minutes: Option<i64> = row.try_get("minutes_a_day")?;
+    let minutes_a_day = minutes.map(|minutes| {
+        u32::try_from(minutes).unwrap_or_else(|_| {
+            let row = format!("{MINUTES_OF}{number}");
+            problems.push(problem(row, "Calls nobody outside: they are not valid."));
+            0
+        })
+    });
     Ok(Some(Extension {
         id,
+        seconds: seconds_from(row, whose, problems)?,
+        then: then_from(row, whose, problems)?,
+        shows,
+        minutes_a_day,
         number,
         name,
         devices: Vec::new(),
@@ -839,6 +915,7 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<Broken>) -> Result<Option<Dev
             target.ok().map(|target| target.provider())
         }
     };
+    let office: Option<i64> = row.try_get("office")?;
     Ok(Some(Device {
         username,
         kind,
@@ -847,6 +924,8 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<Broken>) -> Result<Option<Dev
         digest,
         connection_key,
         woken_by,
+        // The table has only those that there are.
+        office: office.and_then(|id| u32::try_from(id).ok()).map(OfficeId),
         created_at: from_unix_seconds(row.try_get("created_at")?),
     }))
 }
@@ -886,6 +965,10 @@ pub(crate) fn from_unix_seconds(seconds: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
 }
 
+/// Lines for the tests of others.
+#[cfg(test)]
+pub use lines::tests as test_lines;
+
 #[cfg(test)]
 impl Db {
     /// Something begins a change, and never ends it.
@@ -901,7 +984,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::types::{ConnectionKey, DeviceToken, PairingCode, new_device_id, new_password};
+    use crate::{
+        push::Reach,
+        site::{Facts, describe},
+        types::{ConnectionKey, DatabaseId, DeviceToken, PairingCode, new_device_id, new_password},
+    };
 
     struct Credentials {
         username: DeviceId,
@@ -959,6 +1046,7 @@ mod tests {
 
             let number = (200 + polls).to_string();
             cut_off(add(&db, &number), polls).await;
+            cut_off(db.stored(), polls).await;
             let next = (300 + polls).to_string();
             let next = timeout(Duration::from_secs(10), add(&db, &next)).await;
             next.expect("in time").unwrap();
@@ -993,7 +1081,7 @@ mod tests {
         let watch = tokio::spawn(db.clone().until_stuck(IMPATIENT));
         for _ in 0..20 {
             sleep(IMPATIENT.look_every).await;
-            let read = timeout(Duration::from_secs(1), db.extensions()).await;
+            let read = timeout(Duration::from_secs(1), db.stored()).await;
             read.expect("nobody holds it up").unwrap();
         }
         assert!(!watch.is_finished());
@@ -1164,8 +1252,8 @@ mod tests {
         std::fs::copy(dir.path().join("test.db"), &copy).unwrap();
         let copy = Db::open(&copy).await.unwrap();
         assert_eq!(
-            copy.extensions().await.unwrap().extensions,
-            db.extensions().await.unwrap().extensions
+            copy.stored().await.unwrap().extensions,
+            db.stored().await.unwrap().extensions
         );
     }
 
@@ -1197,6 +1285,57 @@ mod tests {
         (dir, migrations)
     }
 
+    /// Otherwise an update alone would give every engine a new site. The hash is what the release
+    /// before the first office of its own says of these rows.
+    #[tokio::test]
+    async fn the_first_database_still_means_the_same_site() {
+        let files = tempfile::tempdir().unwrap();
+        let first = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/0001_first.sql");
+        std::fs::copy(first, files.path().join("0001_first.sql")).unwrap();
+        let first = Migrator::new(files.path()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::open_with(&path, &first).await.unwrap();
+        let rows = format!(
+            "INSERT INTO extensions (id, number, name, created_at, voicemail) VALUES \
+             ('{one}', '101', 'Reception', 0, 1), ('{two}', '102', 'Workshop', 0, 0); \
+             INSERT INTO devices (username, extension_id, kind, digest, created_at) VALUES \
+             ('d0000000000000001', '{one}', 'desk', '{a}', 0), \
+             ('d0000000000000003', '{two}', 'desk', '{d}', 0); \
+             INSERT INTO devices (username, extension_id, kind, platform, digest, connection_key, \
+             token_hash, push_provider, push_token, push_environment, created_at) VALUES \
+             ('d0000000000000002', '{one}', 'mobile', 'ios', '{b}', '{key}', 't', 'apns', '{key}', \
+             'production', 0)",
+            one = "1".repeat(32),
+            two = "2".repeat(32),
+            a = "a".repeat(32),
+            b = "b".repeat(32),
+            d = "d".repeat(32),
+            key = "c".repeat(64),
+        );
+        sqlx::raw_sql(&rows).execute(&db.pool).await.unwrap();
+        db.close().await;
+
+        let db = Db::open(&path).await.unwrap();
+        let database = DatabaseId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let facts = Facts {
+            zone: "Australia/Brisbane".into(),
+            reach: Reach {
+                apns: true,
+                fcm: false,
+            },
+            has_voicemail: true,
+            uses_lines: true,
+            most_minutes_a_day: None,
+        };
+        let described = describe(database, db.stored().await.unwrap(), &facts);
+        assert_eq!(described.left_out, []);
+        assert_eq!(
+            described.content().unwrap(),
+            "add16b9572d86379418c9c03e5ed7015d407f26928c3d4995e3650e332584b32"
+        );
+    }
+
     #[tokio::test]
     async fn rebuilding_a_table_keeps_what_refers_to_it() {
         let (dir, db) = open().await;
@@ -1204,7 +1343,7 @@ mod tests {
         let used = new_code(&db, "101", MINUTE).await;
         let unused = new_code(&db, "101", MINUTE).await;
         pair(&db, &used).await.unwrap();
-        let before = db.extensions().await.unwrap().extensions;
+        let before = db.stored().await.unwrap().extensions;
         db.close().await;
 
         let (_files, migrations) = with_migration(
@@ -1220,7 +1359,12 @@ mod tests {
                  mail_key_hash TEXT UNIQUE,
                  mail_key_expires_at INTEGER,
                  mail_recording INTEGER NOT NULL DEFAULT 0,
-                 mail_link  INTEGER NOT NULL DEFAULT 1
+                 mail_link  INTEGER NOT NULL DEFAULT 1,
+                 seconds    INTEGER NOT NULL DEFAULT 30,
+                 then_extension TEXT REFERENCES extensions (id) ON UPDATE CASCADE,
+                 then_group INTEGER REFERENCES groups (id),
+                 shows      TEXT REFERENCES numbers (number) DEFERRABLE INITIALLY DEFERRED,
+                 minutes_a_day INTEGER
              ) STRICT;
              INSERT INTO new_extensions
                  (id, number, name, language, created_at, voicemail)
@@ -1231,7 +1375,7 @@ mod tests {
         .await;
         let path = dir.path().join("test.db");
         let db = Db::open_with(&path, &migrations).await.unwrap();
-        assert_eq!(db.extensions().await.unwrap().extensions, before);
+        assert_eq!(db.stored().await.unwrap().extensions, before);
         assert_eq!(before[0].devices.len(), 2);
         assert!(pair(&db, &unused).await.is_ok());
         // Foreign keys are back on: what belongs to the extension goes with it.
@@ -1258,8 +1402,12 @@ mod tests {
     async fn an_extension_number_is_used_once() {
         let (_dir, db) = open().await;
         add(&db, "101").await.unwrap();
-        assert!(matches!(add(&db, "101").await, Err(DbError::AlreadyExists)));
-        let extensions = db.extensions().await.unwrap().extensions;
+        let again = add(&db, "101").await;
+        assert!(
+            matches!(again, Err(DbError::Taken(Taken::ByExtension))),
+            "{again:?}"
+        );
+        let extensions = db.stored().await.unwrap().extensions;
         assert_eq!(extensions.len(), 1);
         assert_eq!(extensions[0].devices.len(), 1);
     }
@@ -1277,10 +1425,7 @@ mod tests {
         assert!(db.device_with_token(&token).await.unwrap().is_none());
         add(&db, "101").await.unwrap();
         assert!(matches!(pair(&db, &unused).await, Err(DbError::NotFound)));
-        assert_eq!(
-            db.extensions().await.unwrap().extensions[0].devices.len(),
-            1
-        );
+        assert_eq!(db.stored().await.unwrap().extensions[0].devices.len(), 1);
     }
 
     #[tokio::test]
@@ -1300,10 +1445,7 @@ mod tests {
                 .iter()
                 .all(|r| matches!(r, Ok(_) | Err(DbError::NotFound)))
         );
-        assert_eq!(
-            db.extensions().await.unwrap().extensions[0].devices.len(),
-            2
-        );
+        assert_eq!(db.stored().await.unwrap().extensions[0].devices.len(), 2);
     }
 
     #[tokio::test]
@@ -1337,7 +1479,7 @@ mod tests {
         for number in ["1000", "20", "101"] {
             add(&db, number).await.unwrap();
         }
-        let extensions = db.extensions().await.unwrap().extensions;
+        let extensions = db.stored().await.unwrap().extensions;
         let numbers: Vec<&str> = extensions.iter().map(|e| e.number.as_str()).collect();
         assert_eq!(numbers, ["20", "101", "1000"]);
     }
@@ -1352,7 +1494,7 @@ mod tests {
         }
         let changed = sqlx::query(change).bind(value).execute(&db.pool);
         assert!(changed.await.unwrap().rows_affected() > 0);
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         let other = stored.extensions.last().unwrap();
         assert_eq!(other.number.as_str(), "102");
         assert_eq!(other.devices.len(), 2);
@@ -1433,7 +1575,7 @@ mod tests {
                 assert_eq!(change.unwrap().rows_affected(), 1);
             }
         }
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         let rows: Vec<&str> = stored
             .problems
             .iter()
@@ -1483,7 +1625,7 @@ mod tests {
         let (_dir, db) = open().await;
         assert!(ExtensionNumber::parse_new("112").is_err());
         add(&db, "112").await.unwrap();
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         assert_eq!(stored.extensions[0].number.as_str(), "112");
         assert!(stored.problems.is_empty());
     }
@@ -1494,7 +1636,7 @@ mod tests {
         let mut ids = Vec::new();
         for _ in 0..2 {
             add(&db, "101").await.unwrap();
-            ids.push(db.extensions().await.unwrap().extensions[0].id);
+            ids.push(db.stored().await.unwrap().extensions[0].id);
             let number = ExtensionNumber::parse("101").unwrap();
             db.delete_extension(&Caller::admin(), &number)
                 .await
@@ -1521,7 +1663,7 @@ mod tests {
         db.add_desk_phone(&by, &number, desk.device())
             .await
             .unwrap();
-        let extension = db.extensions().await.unwrap().extensions.remove(0);
+        let extension = db.stored().await.unwrap().extensions.remove(0);
         assert_eq!(extension.name, name);
         assert_eq!(extension.devices.len(), 2);
         for _ in 2..MAX_DEVICES_PER_EXTENSION {
@@ -1538,16 +1680,16 @@ mod tests {
     #[tokio::test]
     async fn a_database_without_phones_says_so() {
         let (_dir, db) = open().await;
-        assert!(!db.extensions().await.unwrap().has_phones);
+        assert!(!db.stored().await.unwrap().has_phones);
         let desk = add(&db, "101").await.unwrap();
-        assert!(db.extensions().await.unwrap().has_phones);
+        assert!(db.stored().await.unwrap().has_phones);
         // One that cannot be read is still one.
         let bad = "UPDATE devices SET digest = 'x'";
         sqlx::query(bad).execute(&db.pool).await.unwrap();
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         assert!(stored.extensions[0].devices.is_empty() && stored.has_phones);
         db.delete_device(&Caller::admin(), &desk).await.unwrap();
-        assert!(!db.extensions().await.unwrap().has_phones);
+        assert!(!db.stored().await.unwrap().has_phones);
     }
 
     /// The engine would refuse everything for it, also the removal of a stolen phone.
@@ -1572,7 +1714,7 @@ mod tests {
             panic!("{refused:?}");
         };
         assert_eq!(&*broken.row, "device d00000000000000a1");
-        assert_eq!(db.extensions().await.unwrap().extensions.len(), 1);
+        assert_eq!(db.stored().await.unwrap().extensions.len(), 1);
     }
 
     #[tokio::test]
@@ -1588,11 +1730,11 @@ mod tests {
         assert_eq!(change.await.unwrap().rows_affected(), 1);
 
         add(&db, "103").await.unwrap();
-        let stolen = db.extensions().await.unwrap().extensions[1].devices[0].clone();
+        let stolen = db.stored().await.unwrap().extensions[1].devices[0].clone();
         let by = Caller::admin();
         db.delete_device(&by, &stolen.username).await.unwrap();
         // And it can be repaired.
         db.delete_device(&by, &bad).await.unwrap();
-        assert!(site::broken(db.extensions().await.unwrap()).is_empty());
+        assert_eq!(site::broken(db.stored().await.unwrap()).0, []);
     }
 }

@@ -18,6 +18,8 @@ const MARK: &[u8; 4] = b"talk";
 /// Two packets can be so much further apart, in samples, than they were sent. In a storm each of
 /// them takes up to 40 ms.
 const LATE: i64 = 40 * 8;
+/// More packets of silence than there are between two sounds in any test.
+const MOST_FILLED: u16 = 3000;
 /// The mark, who has sent it, how many before it, and when.
 const HEAD: usize = 14;
 pub const ULAW: u8 = 0;
@@ -321,6 +323,18 @@ fn read_payload(codec: u8, sound: &[u8]) -> Option<(u16, u32, u32)> {
     (sound == payload(codec, who, sent, passed)).then_some((who, sent, passed))
 }
 
+/// Whether somebody has said what is in this packet. Otherwise the engine plays something.
+pub fn is_said(packet: &[u8]) -> bool {
+    packet.get(12..).is_some_and(is_of_a_phone)
+}
+
+/// Whether nothing at all can be heard in it, in either kind of G.711.
+pub fn is_silence(packet: &[u8]) -> bool {
+    let sound = packet.get(12..).unwrap_or_default();
+    let is_all = |silent: u8| sound.iter().all(|byte| *byte == silent);
+    sound.len() >= SAMPLES as usize && (is_all(0xd5) || is_all(0xff))
+}
+
 /// Whether a phone has said this, in either kind of G.711.
 fn is_of_a_phone(sound: &[u8]) -> bool {
     [ULAW, ALAW].into_iter().any(|codec| {
@@ -368,9 +382,23 @@ pub struct Recording {
 pub struct Ear {
     pub heard: BTreeMap<u16, Heard>,
     pub recording: Option<Recording>,
+    /// At the other end of a line. The engine puts silence there wherever nothing comes, because
+    /// some providers end a call that says nothing. It is a part of the same stream, so the numbers
+    /// of whoever talks go on behind it.
+    pub is_filled: bool,
+    /// How many packets of silence came, and from which source all of them did.
+    pub silent: u32,
+    source: Option<u32>,
 }
 
 impl Ear {
+    pub fn new(is_filled: bool) -> Self {
+        Self {
+            is_filled,
+            ..Self::default()
+        }
+    }
+
     pub fn packet(&mut self, now: Duration, codec: u8, packet: &[u8]) -> Result<(), String> {
         let (sequence, timestamp, source, sound) = parts(codec, packet)?;
         let content = read_packet(codec, sound);
@@ -393,10 +421,28 @@ impl Ear {
         heard.length = blocks * BLOCK;
         heard.last = now;
         heard.left_out = (passed + blocks).saturating_sub(sent + 1);
-        if (heard.source, heard.sequence, heard.timestamp) == (source, sequence, timestamp) {
+        let is_same = heard.source == source;
+        let ahead = sequence.wrapping_sub(heard.sequence).cast_signed();
+        if is_same && (heard.sequence, heard.timestamp) == (sequence, timestamp) {
+            Ok(())
+        } else if self.is_filled && is_same && ahead.unsigned_abs() < MOST_FILLED {
+            (heard.sequence, heard.timestamp) = (sequence, timestamp);
             Ok(())
         } else {
             Err("source, number or time of the sound jumped".into())
+        }
+    }
+
+    /// A packet of silence, see `is_filled`.
+    pub fn silence(&mut self, codec: u8, packet: &[u8]) -> Result<(), String> {
+        let (_, _, source, _) = parts(codec, packet)?;
+        self.silent += 1;
+        let known = *self.source.get_or_insert(source);
+        let is_of_the_stream = self.heard.values().all(|heard| heard.source == source);
+        if known == source && is_of_the_stream {
+            Ok(())
+        } else {
+            Err("silence from another source than the sound".into())
         }
     }
 

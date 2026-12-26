@@ -23,7 +23,7 @@ use tracing::warn;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use types::{Lane, Net, Private, limits, may_be_named};
 
-use crate::{complaints::Discreet, link::IS_A_REST};
+use crate::{complaints::Discreet, kept::Id, link::IS_A_REST};
 
 const SITE_FILE: &str = "RUSTERISK_SITE_FILE";
 const ADDRESS: &str = "RUSTERISK_ADDRESS";
@@ -32,17 +32,22 @@ const LOCAL_NETS: &str = "RUSTERISK_LOCAL_NETS";
 const EXTERNAL_ADDRESS: &str = "RUSTERISK_EXTERNAL_ADDRESS";
 const PLACE: &str = "RUSTERISK_PLACE";
 const EMERGENCY_WITHOUT_SIGN_IN: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN";
+const MOST_MINUTES: &str = "RUSTERISK_MOST_MINUTES_A_DAY";
+const MOST_OVERSEAS_MINUTES: &str = "RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY";
+const MACHINE: &str = "RUSTERISK_MACHINE";
 const LOG: &str = "RUSTERISK_LOG";
 // Only for tests.
 const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
+const LINE_PORTS: &str = "RUSTERISK_TEST_LINE_PORTS";
 const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
 const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
 const DATA: &str = "RUSTERISK_TEST_DATA";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
 const SENTENCE: &str = "RUSTERISK_TEST_SENTENCE";
-const FOR_TESTS: [&str; 7] = [
+const FOR_TESTS: [&str; 8] = [
     PHONE_PORT,
+    LINE_PORTS,
     SOUND_PORTS,
     SOCKET,
     DATA,
@@ -162,13 +167,21 @@ pub struct Settings {
     /// Where desk phones may be.
     pub local: Vec<Net>,
     pub emergency_without_sign_in: bool,
+    /// Somebody has said that this machine is no copy of another one. It counts only on the machine
+    /// with this ID.
+    pub machine: Option<Id>,
     /// What goes into the log.
     pub log: Targets,
     pub phone_port: u16,
+    /// One for each line that there can be. `None`: they stay shut.
+    pub line_ports: Option<RangeInclusive<u16>>,
     pub sound_ports: RangeInclusive<u16>,
     pub socket: PathBuf,
     pub data: PathBuf,
     pub calls: calls::Settings,
+    /// Which of the limits for minutes are no whole number, so that they count as 0. The engine
+    /// runs all the same, because without it nobody can call for help.
+    pub no_numbers: Vec<&'static str>,
     /// Whether whoever calls for help in vain hears notes, as long as there is no recording of the
     /// sentence. For trying real phones, see `has_sentence` in `main.rs`.
     pub wants_notes: bool,
@@ -204,12 +217,15 @@ impl Settings {
             place: Place::Office,
             local: PRIVATE.map(|(address, bits)| net(address, bits)).into(),
             emergency_without_sign_in: true,
+            machine: None,
             log: Targets::new().with_default(LevelFilter::INFO),
             phone_port: limits::PHONE_PORT,
+            line_ports: Some(limits::TRUNK_PORTS),
             sound_ports: limits::SOUND_PORTS,
             socket: SERVER_SOCKET.into(),
             data: DATA_FOLDER.into(),
             calls: calls::Settings::default(),
+            no_numbers: Vec::new(),
             wants_notes: false,
             for_tests: Vec::new(),
         };
@@ -242,12 +258,34 @@ impl Settings {
                 _ => return Err(wrong(EMERGENCY_WITHOUT_SIGN_IN, "has to be yes or no")),
             };
         }
+        for (name, most) in [
+            (MOST_MINUTES, &mut settings.calls.most_minutes),
+            (
+                MOST_OVERSEAS_MINUTES,
+                &mut settings.calls.most_overseas_minutes,
+            ),
+        ] {
+            let number = get(name).map(|value| value.map(|value| value.parse().ok()));
+            match number {
+                Ok(None) => {}
+                Ok(Some(Some(number))) => *most = number,
+                Ok(Some(None)) | Err(_) => settings.no_numbers.push(name),
+            }
+        }
+        if let Some(value) = get(MACHINE)? {
+            let id = Id::parse(&value);
+            let what = "has to be the ID that is in /run/rusterisk/machine";
+            settings.machine = Some(id.ok_or_else(|| wrong(MACHINE, what))?);
+        }
         if let Some(value) = get(LOG)? {
             settings.log = log_filter(&value)?;
         }
         if let Some(value) = get(PHONE_PORT)? {
             let port: u16 = parse(PHONE_PORT, &value, "a port")?;
             settings.phone_port = port;
+        }
+        if let Some(value) = get(LINE_PORTS)? {
+            settings.line_ports = Some(line_ports(&value)?);
         }
         if let Some(value) = get(SOUND_PORTS)? {
             settings.sound_ports = sound_ports(&value)?;
@@ -285,6 +323,12 @@ impl Settings {
         let start = format!("Settings are used that are only for tests{ports}, and an office");
         let names = self.for_tests.join(", ");
         (!names.is_empty()).then(|| format!("{start} must not have them: {names}").into())
+    }
+
+    /// What is wrong with the limits for minutes.
+    pub fn about_numbers(&self) -> impl Iterator<Item = Box<str>> {
+        let names = self.no_numbers.iter();
+        names.map(|name| format!("{name} is no whole number of minutes, so it counts as 0.").into())
     }
 
     /// One for each leg. The port after it is for its reports.
@@ -413,6 +457,15 @@ fn log_filter(value: &str) -> Result<Targets, StartError> {
     } else {
         Err(wrong(LOG, format_args!("has to be {what}, not {value:?}")))
     }
+}
+
+fn line_ports(value: &str) -> Result<RangeInclusive<u16>, StartError> {
+    let range = value.split_once('-').and_then(|(first, last)| {
+        let range: RangeInclusive<u16> = first.parse().ok()?..=last.parse().ok()?;
+        (*range.start() > 0 && (1..=limits::TRUNKS).contains(&range.len())).then_some(range)
+    });
+    let what = "at most 20 ports, such as 5062-5081";
+    range.ok_or_else(|| wrong(LINE_PORTS, format_args!("has to be {what}, not {value:?}")))
 }
 
 /// Each leg needs an even port and the one after it.
@@ -563,6 +616,8 @@ mod tests {
         assert!(settings.emergency_without_sign_in);
         assert_eq!(settings.phone_port, 5060);
         assert_eq!(settings.sound_ports, 10000..=10519);
+        assert_eq!(settings.line_ports, Some(limits::TRUNK_PORTS));
+        assert_eq!(settings.machine, None);
         assert_eq!(settings.calls, calls::Settings::default());
     }
 
@@ -576,8 +631,12 @@ mod tests {
             (PLACE, "cloud"),
             (LOCAL_NETS, "192.168.1.0/24, 127.0.0.1"),
             (EMERGENCY_WITHOUT_SIGN_IN, "no"),
+            (MOST_MINUTES, "3000"),
+            (MOST_OVERSEAS_MINUTES, "60"),
+            (MACHINE, "4c4c4544-0042"),
             (LOG, "info,sip=debug"),
             (PHONE_PORT, "5070"),
+            (LINE_PORTS, "5072-5091"),
             (SOUND_PORTS, "10000-10039"),
             (SOCKET, "/tmp/engine.sock"),
             (DATA, "/tmp/data"),
@@ -595,15 +654,20 @@ mod tests {
                 .map(|net| net.parse().unwrap())
                 .into(),
             emergency_without_sign_in: false,
+            machine: Id::parse("4c4c4544-0042"),
             log: "info,sip=debug".parse().unwrap(),
             phone_port: 5070,
+            line_ports: Some(5072..=5091),
             sound_ports: 10000..=10039,
             socket: "/tmp/engine.sock".into(),
             data: "/tmp/data".into(),
             calls: calls::Settings {
                 ring: Some(Duration::from_secs(3)),
                 longest_call: Duration::from_secs(15),
+                most_minutes: 3000,
+                most_overseas_minutes: 60,
             },
+            no_numbers: Vec::new(),
             wants_notes: true,
             for_tests: FOR_TESTS.into(),
         };
@@ -752,8 +816,12 @@ mod tests {
             PLACE,
             LOCAL_NETS,
             EMERGENCY_WITHOUT_SIGN_IN,
+            MOST_MINUTES,
+            MOST_OVERSEAS_MINUTES,
+            MACHINE,
             LOG,
             PHONE_PORT,
+            LINE_PORTS,
             SOUND_PORTS,
             SOCKET,
             DATA,
@@ -789,9 +857,15 @@ mod tests {
             (LOCAL_NETS, "::ffff:10.9.0.0/112"),
             (LOCAL_NETS, "10.1.0.0/16, ::ffff:203.0.113.7"),
             (EMERGENCY_WITHOUT_SIGN_IN, "true"),
+            (MACHINE, "this one"),
             (LOG, "loud"),
             (LOG, "sip"),
             (PHONE_PORT, "65536"),
+            (LINE_PORTS, "5062"),
+            (LINE_PORTS, "5062-5061"),
+            (LINE_PORTS, "5062-5082"),
+            (LINE_PORTS, "0-19"),
+            (LINE_PORTS, "65530-65536"),
             (SOUND_PORTS, "10000"),
             (SOUND_PORTS, "10001-10040"),
             (SOUND_PORTS, "10000-10040"),
@@ -806,6 +880,26 @@ mod tests {
             let error = settings(&[(name, value)]).unwrap_err();
             assert!(error.starts_with(&format!("{name}: has to ")), "{error}");
         }
+    }
+
+    /// An engine that did not begin would be worse, because then nobody could call for help.
+    #[test]
+    fn a_wrong_limit_for_minutes_counts_as_none() {
+        for value in ["-1", "2.5", "1e3", "a lot", "300 ", "4294967296"] {
+            let set = [(MOST_MINUTES, value), (MOST_OVERSEAS_MINUTES, "7")];
+            let settings = settings(&set).unwrap();
+            assert_eq!(settings.calls.most_minutes, 0, "{value}");
+            assert_eq!(settings.calls.most_overseas_minutes, 7);
+            let said: Vec<_> = settings.about_numbers().collect();
+            let expected = "RUSTERISK_MOST_MINUTES_A_DAY is no whole number of minutes, so it \
+                            counts as 0.";
+            assert_eq!(said, [expected.into()]);
+        }
+        let not_text = Settings::from_lookup(|name| match name {
+            MOST_OVERSEAS_MINUTES => Err(wrong(name, "is not UTF-8")),
+            _ => Ok(None),
+        });
+        assert_eq!(not_text.unwrap().no_numbers, [MOST_OVERSEAS_MINUTES]);
     }
 
     fn read(json: &str) -> Result<Site, String> {

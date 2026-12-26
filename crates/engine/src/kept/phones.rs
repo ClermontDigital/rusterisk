@@ -1,12 +1,13 @@
 //! Where the phones are, so that the next start can call them. Otherwise nobody could call a phone
 //! before it signs in again, and some of them take an hour. Also where each desk phone is at home,
-//! because another start changes nothing about that.
+//! because another start changes nothing about that, and where the servers of lines are, because a
+//! call for help must not wait for a name server.
 
 use std::{io, net::SocketAddr, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use sip::Home;
-use types::{DeviceId, DigestSum, Now, Registration, Timestamp, Where};
+use sip::{Home, LineAt};
+use types::{DeviceId, DigestSum, Now, Registration, Timestamp, TrunkId, Where, limits};
 
 use crate::files::{self, Files};
 
@@ -28,6 +29,8 @@ pub struct Places {
     pub phones: Vec<Registration>,
     /// Also of phones that are signed in elsewhere or nowhere.
     pub homes: Vec<Home>,
+    /// The addresses of the servers that have a name. Whoever uses them looks at them again.
+    pub lines: Vec<LineAt>,
 }
 
 impl Places {
@@ -50,6 +53,41 @@ struct Content<P> {
     phones: P,
     /// `None`: it is from an engine that did not know of homes.
     homes: Option<Vec<HomeInFile>>,
+    /// An engine that did not know of lines says nothing.
+    #[serde(default)]
+    lines: Vec<LineInFile>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct LineInFile {
+    line: TrunkId,
+    server: Box<str>,
+    port: Option<u16>,
+    addresses: Vec<SocketAddr>,
+}
+
+impl From<&LineAt> for LineInFile {
+    fn from(line: &LineAt) -> Self {
+        Self {
+            line: line.line,
+            server: line.server.clone(),
+            port: line.port,
+            addresses: line.addresses.clone(),
+        }
+    }
+}
+
+impl From<LineInFile> for LineAt {
+    fn from(line: LineInFile) -> Self {
+        let mut addresses = line.addresses;
+        addresses.truncate(limits::ADDRESSES_PER_LINE);
+        Self {
+            line: line.line,
+            server: line.server,
+            port: line.port,
+            addresses,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -105,6 +143,7 @@ impl Phones {
             written_at,
             phones,
             homes,
+            lines,
         } = content;
         let homes = match homes {
             Some(homes) => homes.into_iter().map(Home::from).collect(),
@@ -114,7 +153,12 @@ impl Phones {
         // Below nothing, the clock is wrong, as on a machine that forgets the time without power.
         // Then the phones keep the time they had, which is an hour at most.
         let gone_for = Duration::try_from(now.duration_since(written_at)).unwrap_or_default();
-        let mut places = Places { phones, homes };
+        let lines = lines.into_iter().take(limits::TRUNKS).map(LineAt::from);
+        let mut places = Places {
+            phones,
+            homes,
+            lines: lines.collect(),
+        };
         places.go_on(gone_for);
         Ok(places)
     }
@@ -148,6 +192,7 @@ impl Phones {
                 written_at: at.wall,
                 phones: &places.phones,
                 homes: Some(places.homes.iter().map(HomeInFile::from).collect()),
+                lines: places.lines.iter().map(LineInFile::from).collect(),
             };
             files::replace_json(files, FILE, &content)?;
             self.is_saved = true;
@@ -173,7 +218,8 @@ impl Found {
             .iter()
             .map(address)
             .ne(old.homes.iter().map(address));
-        is_off || passed >= TIMES_EVERY || has_moved || is_elsewhere
+        let is_other_line = new.lines != old.lines;
+        is_off || passed >= TIMES_EVERY || has_moved || is_elsewhere || is_other_line
     }
 }
 
@@ -227,9 +273,21 @@ mod tests {
         }
     }
 
+    fn line(n: u32, server: &str, addresses: u8) -> LineAt {
+        let addresses = (1..=addresses).map(|last| ([203, 0, 113, last], 5060).into());
+        LineAt {
+            line: TrunkId(n),
+            server: server.into(),
+            port: Some(5060),
+            addresses: addresses.collect(),
+        }
+    }
+
     fn only(phones: Vec<Registration>) -> Places {
-        let homes = Vec::new();
-        Places { phones, homes }
+        Places {
+            phones,
+            ..Places::default()
+        }
     }
 
     /// Both in seconds. The wall clock begins with a day.
@@ -275,6 +333,7 @@ mod tests {
         let places = Places {
             phones: vec![phone(2, 60)],
             homes: homes.clone(),
+            lines: Vec::new(),
         };
         phones.set(at(5, 1000), places, false);
         phones.save(&files).unwrap();
@@ -337,6 +396,57 @@ mod tests {
         assert_eq!(older[1].address, homes[0].address);
     }
 
+    /// Somebody can have changed the file, so there are never more than there can be.
+    #[test]
+    fn the_next_engine_knows_where_the_lines_are() {
+        let files = MadeUp::default();
+        let mut phones = Phones::default();
+        let mut write = |seconds, lines: &[LineAt]| {
+            let places = Places {
+                lines: lines.to_vec(),
+                ..Places::default()
+            };
+            phones.set(at(seconds, seconds), places, false);
+            let is_news = phones.has_unsaved();
+            phones.save(&files).unwrap();
+            is_news
+        };
+        let read = || Phones::read(&files, at(0, 9 * DAY).wall).unwrap().lines;
+        let [one, other] = [line(1, "sip.example.com", 2), line(2, "sip.example.net", 1)];
+        assert!(write(5, &[]));
+        assert!(write(10, std::slice::from_ref(&one)));
+        assert_eq!(read(), std::slice::from_ref(&one));
+        assert!(!write(15, std::slice::from_ref(&one)));
+        assert!(write(20, &[one.clone(), other.clone()]));
+        assert_eq!(read(), [one.clone(), other]);
+        // Another address leads now.
+        let mut turned = one;
+        turned.addresses.reverse();
+        assert!(write(25, std::slice::from_ref(&turned)));
+        assert_eq!(read(), [turned]);
+
+        let many: Vec<LineAt> = (0..100).map(|n| line(n, "sip.example.com", 200)).collect();
+        assert!(write(30, &many));
+        let found = read();
+        assert_eq!(found.len(), limits::TRUNKS);
+        for line in found {
+            assert_eq!(line.addresses.len(), limits::ADDRESSES_PER_LINE);
+        }
+    }
+
+    #[test]
+    fn a_file_need_not_say_where_the_lines_are() {
+        let files = MadeUp::default();
+        let content = serde_json::json!({
+            "written_at": at(0, 1000).wall,
+            "phones": [phone(1, 60)],
+            "homes": [HomeInFile::from(&home(1, 0))],
+        });
+        files::replace_json(&files, FILE, &content).unwrap();
+        let found = Phones::read(&files, at(0, 1000).wall).unwrap();
+        assert_eq!((found.phones.len(), found.lines.len()), (1, 0));
+    }
+
     /// Then no place counts, and nothing else is lost.
     #[test]
     fn a_file_need_not_say_what_the_phones_have_signed_in_with() {
@@ -349,6 +459,7 @@ mod tests {
             written_at: at(0, 1000).wall,
             phones,
             homes: Some(homes.iter().map(HomeInFile::from).collect()),
+            lines: Vec::new(),
         };
         files::replace_json(&files, FILE, &content).unwrap();
         let found = Phones::read(&files, at(0, 1000).wall).unwrap();
@@ -456,8 +567,16 @@ mod tests {
             ..home(1, u64::MAX)
         };
         let homes = vec![longest; types::limits::PHONES_SIGNED_IN];
+        let lines = (0..limits::TRUNKS).map(|n| {
+            let server = "x".repeat(253);
+            line(u32::MAX - u32::try_from(n).unwrap(), &server, 8)
+        });
         let mut phones = Phones::default();
-        let mut places = Places { phones: all, homes };
+        let mut places = Places {
+            phones: all,
+            homes,
+            lines: lines.collect(),
+        };
         phones.set(at(5, 5), places.clone(), false);
         phones.save(&files).unwrap();
         let found = Phones::read(&files, at(5, 5).wall).unwrap();

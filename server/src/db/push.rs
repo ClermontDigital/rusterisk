@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(sleepers.len(), 1);
         assert_eq!(sleepers[0].target, target('c'));
         // Nobody may wait for the two that cannot be woken.
-        let stored = db.extensions().await.unwrap();
+        let stored = db.stored().await.unwrap();
         let mut devices = stored.extensions[0].devices.iter();
         let woken = devices.clone().filter(|device| device.woken_by.is_some());
         assert_eq!(woken.count(), 1);

@@ -712,6 +712,64 @@ impl Draft {
     }
 }
 
+/// One of our own requests, as it went out.
+#[derive(Debug, Clone, Copy)]
+pub struct Written<'a> {
+    first: &'a str,
+    /// The address in the first line, letter by letter.
+    pub uri: &'a str,
+    pub cseq: u32,
+    headers: &'a str,
+    body: &'a str,
+}
+
+impl<'a> Written<'a> {
+    /// `None` only if a `Draft` has not written it.
+    pub fn read(request: &'a [u8]) -> Option<Self> {
+        let text = str::from_utf8(request).ok()?;
+        let (head, body) = text.split_once("\r\n\r\n")?;
+        let (first, headers) = head.split_once("\r\n")?;
+        let mut numbers = headers.split("\r\n");
+        let number = numbers.find_map(|line| line.strip_prefix("CSeq: "))?;
+        let (cseq, _) = number.split_once(' ')?;
+        Some(Self {
+            first,
+            uri: first.split(' ').nth(1)?,
+            cseq: cseq.parse().ok()?,
+            headers,
+            body,
+        })
+    }
+
+    /// The same as a new request (RFC 3261, 22.2): with this branch, this number and these headers,
+    /// which take the place of those with the same names.
+    pub fn again(&self, branch: &str, cseq: u32, more: &[(&str, &str)]) -> Vec<u8> {
+        let mut lines = Lines(format!("{}\r\n", self.first));
+        for line in self.headers.split("\r\n") {
+            let (name, value) = line.split_once(": ").unwrap_or((line, ""));
+            match name {
+                // Our branch is the last word in it.
+                "Via" => {
+                    let (via, _) = value.rsplit_once(";branch=").unwrap_or((value, ""));
+                    lines.add(name, format_args!("{via};branch={branch}"));
+                }
+                "CSeq" => {
+                    let (_, method) = value.split_once(' ').unwrap_or_default();
+                    lines.add(name, format_args!("{cseq} {method}"));
+                    for (name, value) in more {
+                        lines.add(name, value);
+                    }
+                }
+                _ if more.iter().any(|(new, _)| *new == name) => {}
+                _ => lines.add(name, value),
+            }
+        }
+        lines.0.push_str("\r\n");
+        lines.0.push_str(self.body);
+        lines.0.into_bytes()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Lines(String);
 
@@ -748,6 +806,7 @@ fn reason(code: u16) -> &'static str {
         420 => "Bad Extension",
         480 => "Temporarily Unavailable",
         481 => "Call Does Not Exist",
+        482 => "Loop Detected",
         486 => "Busy Here",
         487 => "Request Terminated",
         488 => "Not Acceptable Here",

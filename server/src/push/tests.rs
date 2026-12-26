@@ -697,7 +697,10 @@ async fn no_secret_is_logged() {
 }
 
 async fn http(addr: SocketAddr, token: &str, request: &str, body: &serde_json::Value) -> String {
-    let body = body.to_string();
+    let body = match body {
+        serde_json::Value::Null => String::new(),
+        body => body.to_string(),
+    };
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let request = format!(
         "{request} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\
