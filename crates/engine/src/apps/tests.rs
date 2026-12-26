@@ -418,6 +418,9 @@ fn when_the_engine_ends_all_of_them_hear_the_last_words() {
     let (mut far, connection) = bench.app();
     let mut stranger = Far::says_at_once(&bench.path, "1 192");
     let mut waits = Far::knocks(&bench.path, &key(KEY));
+    // The thread takes them in the order in which they came. So once it has answered a third one,
+    // it has these two, and neither is still waiting at the door when it ends.
+    assert_eq!(bench.answer(&key("another-key")), "401");
     bench.apps.send(connection, b"BYE".into()).unwrap();
     let Bench { apps, .. } = &mut bench;
     let nobody = std::iter::from_fn(|| apps.read());
