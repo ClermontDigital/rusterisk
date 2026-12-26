@@ -371,6 +371,49 @@ impl ApiError {
         "origin_exists",
         "Pages from this address can be phones already.",
     );
+    pub const TOO_MANY_CONNECTIONS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "too_many_connections",
+        "There are as many connections of other systems as there can be. Remove one first.",
+    );
+    pub const CONNECTION_EXISTS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "connection_exists",
+        "A connection of another system has this name already.",
+    );
+    pub const NO_BROWSER: Self = Self::new(
+        StatusCode::CONFLICT,
+        "no_browser",
+        "Nobody has said that the person of this extension calls with a page in a browser.",
+    );
+    pub const NOT_IN_RANGE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "not_in_range",
+        "This connection cannot give out this number. An administrator says which ones it can.",
+    );
+    pub const SECRET_AND_COOKIE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "secret_and_cookie",
+        "A request with the secret of a connection must not have a session cookie as well.",
+    );
+    /// For the connection of another system.
+    pub const NO_RIGHT: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "no_right",
+        "This connection may not do that. An administrator says what it may do.",
+    );
+    pub const ENGINE_UNREACHABLE: Self = Self {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: "engine_unreachable",
+        message: "The call engine cannot be reached right now. Try again in a moment.",
+        retry_after: Some(Duration::from_secs(5)),
+    };
+    pub const TICKET_REFUSED: Self = Self {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: "ticket_refused",
+        message: "The call engine did not take the ticket. Try again in a moment.",
+        retry_after: Some(Duration::from_secs(5)),
+    };
     pub const SITE_FULL: Self = Self::new(
         StatusCode::CONFLICT,
         "site_full",
@@ -567,6 +610,30 @@ impl ApiError {
         }
     }
 
+    /// For the connection of another system that asks too often.
+    pub fn too_many_requests(wait: Duration) -> Self {
+        Self {
+            retry_after: Some(wait),
+            ..Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_requests",
+                "This connection asks too often. Wait before you try again.",
+            )
+        }
+    }
+
+    /// The same for tickets.
+    pub fn too_many_tickets(wait: Duration) -> Self {
+        Self {
+            retry_after: Some(wait),
+            ..Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_tickets",
+                "This connection asks for too many tickets. Wait before you try again.",
+            )
+        }
+    }
+
     /// The same with these words.
     pub fn saying(self, message: &str) -> Response {
         self.answer(message, &Map::new())
@@ -649,6 +716,10 @@ impl From<DbError> for ApiError {
             DbError::TooManyDevices => Self::TOO_MANY_DEVICES,
             DbError::TooManyOrigins => Self::TOO_MANY_ORIGINS,
             DbError::Taken(Taken::Origin) => Self::ORIGIN_EXISTS,
+            DbError::TooManyConnections => Self::TOO_MANY_CONNECTIONS,
+            DbError::Taken(Taken::ConnectionName) => Self::CONNECTION_EXISTS,
+            DbError::NoBrowser => Self::NO_BROWSER,
+            DbError::NotInRange => Self::NOT_IN_RANGE,
             DbError::Taken(Taken::Name) => Self::NAME_EXISTS,
             DbError::Taken(Taken::OfficeName) => Self::OFFICE_NAME_EXISTS,
             DbError::Taken(Taken::HoursName) => Self::HOURS_NAME_EXISTS,
@@ -822,7 +893,9 @@ impl From<DbError> for Detailed {
             .with("rule", &*rule),
             DbError::Taken(taken) => {
                 let field = match taken {
-                    Taken::Name | Taken::OfficeName | Taken::HoursName => "name",
+                    Taken::Name | Taken::OfficeName | Taken::HoursName | Taken::ConnectionName => {
+                        "name"
+                    }
                     Taken::ByGroup | Taken::ByExtension => "number",
                     Taken::Origin => "origin",
                 };

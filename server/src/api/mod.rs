@@ -6,6 +6,7 @@ mod admin;
 mod audio;
 mod audit;
 mod browsers;
+mod connections;
 mod cookie;
 mod credentials;
 mod device;
@@ -74,6 +75,15 @@ pub const LINES_FOR_STRANGERS: usize = 60;
 /// A player asks for a recording in several parts. All of them are one time of listening.
 pub const ONE_PLAY: Duration = Duration::from_secs(10 * 60);
 
+/// The servers of other systems: how many of their requests have room at the same time, how many
+/// of them each can send at once and in a minute, and how many tickets each gets in a minute.
+pub const OTHERS_AT_ONCE: usize = 16;
+pub const AT_ONCE_PER_CONNECTION: usize = 5;
+pub const REQUESTS_PER_CONNECTION: usize = 600;
+pub const TICKETS_PER_CONNECTION: usize = 100;
+/// That a connection was used is written down this often.
+pub const CONNECTION_USED: Duration = Duration::from_secs(60);
+
 pub struct Service {
     pub gate: Gate,
     /// Where everything is that has to be kept.
@@ -114,6 +124,16 @@ pub struct Service {
     pub push_changes: Budget<DeviceId>,
     /// Who plays which message, once it is in the audit record.
     pub playing: Recent<(String, MessageId)>,
+    /// Room for the requests of other systems, so that none of them keeps the admin out.
+    pub others: Semaphore,
+    /// The requests of each connection of another system, by its ID: at the same time, and in a
+    /// minute.
+    pub connections_at_once: AtOnce<u32>,
+    pub connection_requests: Budget<u32>,
+    /// The tickets that each of them gets in a minute.
+    pub tickets: Budget<u32>,
+    /// Which of them was used in the last minute, so that this is written down once.
+    pub connections_used: Recent<u32>,
 }
 
 type AppState = Arc<Service>;
@@ -138,8 +158,8 @@ pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
 
 fn routes() -> Routes {
     use Access::{
-        Admin, AdminIfAllowed, Anyone, Confirmed, ConfirmedIfOutside, Device, MailLink, Own,
-        PairingCode, SetupCode,
+        Admin, AdminIfAllowed, AdminOrPeople, Anyone, Confirmed, ConfirmedIfOutside,
+        ConfirmedIfOutsideOrPeople, Device, MailLink, Own, PairingCode, People, SetupCode,
     };
     Routes::default()
         .add(Anyone, Method::GET, "/healthz", healthz)
@@ -151,9 +171,14 @@ fn routes() -> Routes {
             "/api/v1/engine/try-again",
             admin::try_site_again,
         )
-        .add(Admin, Method::GET, "/api/v1/extensions", admin::list)
         .add(
-            ConfirmedIfOutside,
+            AdminOrPeople,
+            Method::GET,
+            "/api/v1/extensions",
+            admin::list,
+        )
+        .add(
+            ConfirmedIfOutsideOrPeople,
             Method::POST,
             "/api/v1/extensions",
             admin::create,
@@ -317,16 +342,47 @@ fn routes() -> Routes {
             numbers::change_outside,
         )
         .add(
-            ConfirmedIfOutside,
+            ConfirmedIfOutsideOrPeople,
             Method::PUT,
             "/api/v1/extensions/{number}/browser",
             browsers::allow,
         )
         .add(
-            Admin,
+            AdminOrPeople,
             Method::DELETE,
             "/api/v1/extensions/{number}/browser",
             browsers::end,
+        )
+        .add(
+            People,
+            Method::POST,
+            "/api/v1/extensions/{number}/browser/tickets",
+            connections::ticket,
+        )
+        .add(
+            ConfirmedIfOutside,
+            Method::PUT,
+            "/api/v1/extensions/{number}/connection",
+            connections::hand_over,
+        )
+        .add(Admin, Method::GET, "/api/v1/connections", connections::list)
+        .add(
+            Confirmed,
+            Method::POST,
+            "/api/v1/connections",
+            connections::create,
+        )
+        .add(
+            Confirmed,
+            Method::POST,
+            "/api/v1/connections/{id}/secret",
+            connections::new_secret,
+        )
+        .add(
+            Admin,
+            Method::DELETE,
+            "/api/v1/connections/{id}",
+            connections::remove,
         )
         .add(Admin, Method::GET, "/api/v1/origins", browsers::origins)
         .add(
@@ -831,6 +887,11 @@ mod tests {
             trials: AtOnce::new(1),
             push_changes: Budget::new(10),
             playing: Recent::new(ONE_PLAY),
+            others: Semaphore::new(OTHERS_AT_ONCE),
+            connections_at_once: AtOnce::new(AT_ONCE_PER_CONNECTION),
+            connection_requests: Budget::new(REQUESTS_PER_CONNECTION),
+            tickets: Budget::new(TICKETS_PER_CONNECTION),
+            connections_used: Recent::new(CONNECTION_USED),
         })
     }
 

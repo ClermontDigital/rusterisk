@@ -69,6 +69,8 @@ pub enum Taken {
     HoursName,
     /// Pages from this address can be phones already.
     Origin,
+    /// A connection of another system has this name.
+    ConnectionName,
 }
 
 /// What still needs the extension or the group that somebody wants to remove.

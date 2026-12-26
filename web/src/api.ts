@@ -29,6 +29,8 @@ export interface Extension {
   shows?: string | null;
   /** For calls to the outside in 24 hours. Null: as many as everybody. 0: nobody can be called. */
   minutes_a_day?: number | null;
+  /** The ID of the connection of another system whose extension it is. Null: nobody's. */
+  connection?: number | null;
 }
 
 /** Where a call goes. */

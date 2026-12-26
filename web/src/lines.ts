@@ -449,6 +449,11 @@ export const FIELDS: Record<string, string> = {
   shows: "Number that people see who are called",
   own_minutes_a_day: "Minutes a day for calls to the outside",
   page_address: "Address of the pages",
+  connection: "Connection of another system",
+  rights: "What it may do",
+  number_range: "Extension numbers that it can give out",
+  comes_from: "Networks that its requests come from",
+  old_secret: "The secret that it had",
 };
 
 /** One field of a line, as people read it. */

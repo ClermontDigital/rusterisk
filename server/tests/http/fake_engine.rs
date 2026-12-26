@@ -12,8 +12,8 @@ use std::{
 };
 
 use ::types::{
-    CallId, DeviceId, ExtensionId, JournalId, OfficeId, PhoneModel, Timestamp, TrunkId, TrunkState,
-    Where,
+    CallId, DeviceId, DeviceKind, ExtensionId, JournalId, KeyHash, OfficeId, PhoneModel, Timestamp,
+    TrunkId, TrunkState, Where,
     limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
 };
 use link::{
@@ -131,6 +131,8 @@ struct State {
     keeps_messages: bool,
     /// Every order about messages, whatever came of it.
     changes: Vec<Order>,
+    /// The tickets that it has taken, each with its page in a browser.
+    tickets: Vec<(DeviceId, KeyHash)>,
     /// How they are, by their names. One that is not here has no answer from its provider.
     lines: HashMap<String, LineStatus>,
     /// Rows that this engine does not take, although they follow the rules of the link. Tests name
@@ -206,6 +208,7 @@ impl FakeEngine {
                     turned_away: 0,
                     silent_after: SILENT_AFTER,
                     silences: 0,
+                    tickets: Vec::new(),
                     mistakes: Vec::new(),
                 }),
                 events: broadcast::channel(64).0,
@@ -269,6 +272,11 @@ impl FakeEngine {
     /// Every order about messages, whatever came of it.
     pub fn changes(&self) -> Vec<Order> {
         lock(&self.shared.state).changes.clone()
+    }
+
+    /// The tickets that it has taken, each with its page in a browser, the oldest first.
+    pub fn tickets(&self) -> Vec<(DeviceId, KeyHash)> {
+        lock(&self.shared.state).tickets.clone()
     }
 
     /// The line of this name is like this from now on. Its ID is put in later.
@@ -673,7 +681,29 @@ impl Shared {
             Order::Seen { store, seq } => {
                 return lock(&self.state).seen(store, seq).map(|()| None);
             }
-            Order::Ticket { .. } => return Some(None),
+            Order::Ticket {
+                request,
+                device,
+                hash,
+            } => {
+                // Like the engine: only for a page in a browser that its site has.
+                let (has_answer, failed) = {
+                    let mut state = lock(&self.state);
+                    let extensions = state.site.iter().flat_map(|site| &site.extensions);
+                    let mut devices = extensions.flat_map(|extension| &extension.devices);
+                    let is_page =
+                        devices.any(|it| it.kind == DeviceKind::Browser && it.id == device);
+                    if is_page {
+                        state.tickets.push((device, hash));
+                    }
+                    let failed = (!is_page).then(|| "no such page".into());
+                    (state.fault != Fault::NoAnswer, failed)
+                };
+                if has_answer {
+                    say(stream, &Event::Done { request, failed }).await?;
+                }
+                return Some(None);
+            }
             Order::MarkHeard { request, .. }
             | Order::DeleteMessage { request, .. }
             | Order::EraseMessages { request, .. } => {

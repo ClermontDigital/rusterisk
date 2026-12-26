@@ -10,6 +10,7 @@ use super::{
     Action, DbError, NewDevice, Taken, add_device, already_exists,
     browsers::allow_browser,
     changes::{Changed, What},
+    connections::may_give,
     found,
     groups::no_group_has,
     lines::Given,
@@ -28,11 +29,12 @@ use crate::types::{
 /// Whoever gets a phone, or an extension.
 #[derive(Debug, Clone)]
 pub enum Newcomer {
-    /// An extension with one desk phone.
+    /// An extension, with one desk phone or with no phone at all. The connection of another
+    /// system gets only one without, and only with a number that it can give out.
     Extension {
         number: ExtensionNumber,
         name: DisplayName,
-        desk: DeskPhone,
+        desk: Option<DeskPhone>,
         /// For how many minutes it can call outside, if somebody has said so. Without a word it
         /// calls nobody there once the site has limits for that.
         minutes_a_day: Option<Option<u32>>,
@@ -97,15 +99,20 @@ struct Known {
 }
 
 impl Known {
+    /// For the connection of another system, there are only its own.
     async fn read(
         connection: &mut SqliteConnection,
+        given: &Given<'_>,
         number: &ExtensionNumber,
     ) -> Result<Self, DbError> {
-        let row = sqlx::query("SELECT id, name FROM extensions WHERE number = ?")
+        let row = sqlx::query("SELECT id, name, connection FROM extensions WHERE number = ?")
             .bind(number.as_str())
             .fetch_optional(connection)
             .await?
             .ok_or(DbError::NotFound)?;
+        if !given.may_touch(row.try_get("connection")?) {
+            return Err(DbError::NotFound);
+        }
         Ok(Self {
             id: row.try_get("id")?,
             name: String::from_utf8_lossy(row.try_get("name")?).into_owned(),
@@ -119,6 +126,19 @@ impl Newcomer {
         connection: &mut SqliteConnection,
         given: &Given<'_>,
     ) -> Result<Changed, DbError> {
+        let mut changed = self.come_alone(connection, given).await?;
+        // An administrator has confirmed the connection, and each extension that it was given.
+        if given.connection.is_some() {
+            changed.needs_confirmation = false;
+        }
+        Ok(changed)
+    }
+
+    async fn come_alone(
+        &self,
+        connection: &mut SqliteConnection,
+        given: &Given<'_>,
+    ) -> Result<Changed, DbError> {
         match self {
             Self::Extension {
                 number,
@@ -126,11 +146,11 @@ impl Newcomer {
                 desk,
                 minutes_a_day,
             } => {
-                let new = (number, name, desk);
+                let new = (number, name, desk.as_ref());
                 add_extension(connection, given, new, *minutes_a_day).await
             }
             Self::DeskPhone { number, desk } => {
-                let Known { id, name } = Known::read(connection, number).await?;
+                let Known { id, name } = Known::read(connection, given, number).await?;
                 let mut changed = Changed::of(Action::AddDeskPhone);
                 desk.come(connection, &id, &mut changed).await?;
                 about(connection, changed, number, &id, name).await
@@ -140,7 +160,7 @@ impl Newcomer {
                 code,
                 expires_at,
             } => {
-                let Known { id, name } = Known::read(connection, number).await?;
+                let Known { id, name } = Known::read(connection, given, number).await?;
                 offer(connection, given, &id, code, *expires_at).await?;
                 let changed = Changed::of(Action::OfferPairing);
                 about(connection, changed, number, &id, name).await
@@ -151,7 +171,7 @@ impl Newcomer {
                 about(connection, changed, number, &id, name.to_string()).await
             }
             Self::Browser { number, username } => {
-                let Known { id, name } = Known::read(connection, number).await?;
+                let Known { id, name } = Known::read(connection, given, number).await?;
                 let mut changed = Changed::of(Action::AllowBrowser);
                 if !allow_browser(connection, given, &id, username).await? {
                     // Nothing to confirm, and nothing to record.
@@ -185,19 +205,30 @@ async fn about(
 async fn add_extension(
     connection: &mut SqliteConnection,
     given: &Given<'_>,
-    (number, name, desk): (&ExtensionNumber, &DisplayName, &DeskPhone),
+    (number, name, desk): (&ExtensionNumber, &DisplayName, Option<&DeskPhone>),
     minutes_a_day: Option<Option<u32>>,
 ) -> Result<Changed, DbError> {
     let id = new_extension_id().to_string();
+    // The connection of another system makes only its own, with the numbers that it was given.
+    let owner = match (given.connection, desk) {
+        (Some(owner), None) => {
+            may_give(connection, owner, number).await?;
+            Some(owner.0)
+        }
+        (Some(_), Some(_)) => return Err(DbError::NotLetIn),
+        (None, _) => None,
+    };
     no_group_has(connection, number, None).await?;
     let added = sqlx::query(
-        "INSERT INTO extensions (id, number, name, voicemail, created_at, minutes_a_day) \
-         VALUES (?, ?, ?, 1, ?, CASE WHEN EXISTS (SELECT 1 FROM limits) THEN 0 END)",
+        "INSERT INTO extensions (id, number, name, voicemail, created_at, connection, \
+         minutes_a_day) \
+         VALUES (?, ?, ?, 1, ?, ?, CASE WHEN EXISTS (SELECT 1 FROM limits) THEN 0 END)",
     )
     .bind(&id)
     .bind(number.as_str())
     .bind(name.as_str())
     .bind(unix_seconds(given.now))
+    .bind(owner)
     .execute(&mut *connection)
     .await;
     added.map_err(|error| match already_exists(error) {
@@ -216,7 +247,9 @@ async fn add_extension(
     };
     changed.action = Action::CreateExtension;
     changed.extension = Some((number.to_string(), name.to_string()));
-    desk.come(connection, &id, &mut changed).await?;
+    if let Some(desk) = desk {
+        desk.come(connection, &id, &mut changed).await?;
+    }
     changed.needs_confirmation = changed.has_more_minutes;
     Ok(changed)
 }
@@ -304,7 +337,7 @@ impl Db {
         let new = Newcomer::Extension {
             number: number.clone(),
             name: name.clone(),
-            desk: desk.into(),
+            desk: Some(desk.into()),
             minutes_a_day: None,
         };
         self.let_in(by, new).await
