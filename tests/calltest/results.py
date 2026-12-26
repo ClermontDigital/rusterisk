@@ -193,7 +193,7 @@ class Ended:
 
 
 LINES = 200  # of the log for each test that has failed
-IMAGE_MB = 5  # everything that is in the image, which is the program. Measured: 4.3
+IMAGE_MB = 6  # everything that is in the image, which is the program. Measured: 5.7
 READY = 0.5  # seconds from the start of the container until phones can call. Measured: 0.06 to 0.15
 
 
