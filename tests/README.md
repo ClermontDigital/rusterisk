@@ -16,6 +16,7 @@ without a network.
     tests/run.sh --hostile   messages that nobody should send, while two phones talk
     tests/run.sh --faults    an engine that is broken on purpose
     tests/run.sh --stand-ins phones that other people have written
+    tests/run.sh --long      100 calls at once, again and again for half an hour
     tests/run.sh --selftest  only prove that the checks of the sound and of the lines work
     tests/try.sh             start the engine with two phones, to call by hand
 
@@ -78,7 +79,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | P1 | A fault ends one call and no other, and nothing is left of it. A call for help goes on | `f1`, `f5`. engine: `a_fault_ends_one_call_and_no_other`. sound: `an_emergency_call_goes_on_after_a_panic`, `a_panic_in_a_report_that_is_due`. calls: `an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up` |
 | P2 | A pause ends no call, and does not cost the server its connection. If the exchange fails or stalls, phones hear that their call is over. Whatever stalls, they can call again within 10 seconds | `f2`, `f3`, `f4`. engine: `a_thread_that_stalls_ends_the_program_soon`, `phones_hear_that_their_call_is_over_when_the_exchange_has_failed`, `phones_hear_that_their_call_is_over_when_the_exchange_hangs` |
 | P3 | Room for the end of every call is kept free, and a leg that only one part knows is found and ended | engine: `the_end_of_every_possible_leg_still_fits`, `what_does_not_fit_ends_its_leg`, `a_leg_that_only_one_side_knows_does_not_stay` |
-| M1 | 100 calls at once need at most 5 MB, and half of one processor. They leave at most 2 MB behind, and after 300 calls that the engine has forgotten, 300 more cost at most 0.1 MB. Half of their sound is through the engine within 0.2 ms, and 999 of 1,000 packets within 5 ms | `s6` |
+| M1 | 100 calls at once need at most 5 MB, and half of one processor. They leave at most 2 MB behind, and after 300 calls that the engine has forgotten, 300 more cost at most 0.1 MB. Half of their sound is through the engine within 0.2 ms, and 999 of 1,000 packets within 5 ms. Placed again and again for half an hour, they need at most 8 MB with the calls that have just ended, every call is in the journal, and memory is no more than 0.15 MB larger at the end than in the middle of that time | `s6`. Once a week: `l1` |
 | M2 | The image has at most 6 MB, and the engine is ready for calls half a second after its start, with a site and without one | `0r`, `s7` |
 | R1 | An offer may come late, in the first `INVITE` and in every other one | `t3`. office: `a_late_offer_in_the_first_invite`, `a_late_offer_during_a_call` |
 | R2 | Both sides want something at the same moment, and both get it | office: `both_want_something_at_once`, `both_have_their_answers_soon` |
@@ -134,7 +135,7 @@ A test that needs a repair of the engine first is marked: with `should_panic` in
 use is never marked, because everyone can read this. It is repaired first, and
 its test comes with the repair.
 
-Two things take too long for every change. They run once a week, and whenever
+Three things take too long for every change. They run once a week, and whenever
 someone starts them on GitHub:
 
 - `fuzz.yml` throws bytes at each parser for an hour. On every change it is five
@@ -149,6 +150,12 @@ someone starts them on GitHub:
 - `storms.yml` runs `crates/office` with 20 times as many storms. For one test:
   `OFFICE_TIMES=20 cargo test --package office <name>`. On GitHub each run has other
   storms. To repeat one, take the `OFFICE_LUCK` that it says at the beginning.
+- `long.yml` runs `tests/run.sh --long`: all 100 calls that there can be at once, with
+  sound, hung up and placed again, for half an hour. The limits for sound, for the
+  processor are those of `s6`. Every call has to be in the journal, and memory must not
+  be larger at the end than in the middle of the time. It settles in the first seven
+  minutes, so a run of less than 15 says nothing about that, and says so:
+  `LONG_MINUTES=5 tests/run.sh --long`.
 
 ## Adding a test
 

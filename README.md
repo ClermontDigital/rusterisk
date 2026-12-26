@@ -36,6 +36,7 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 | 200 phones sign in, 100 calls begin | 0.2 s each at most | 1 s each |
 | Memory of the engine's own with 100 calls | 2.6 MB | 5 MB |
 | Work for one processor with 100 calls | 7 to 22 %, measured 21 times in ten runs | 50 % |
+| 100 calls at once, hung up and placed again for half an hour, which are 17,100 calls. This runs by itself and not on every change | Every call is written down and no packet is lost. 1 and 23 of 17 million packets were later than 5 ms. 9 and 14 % of one processor, 5.9 MB at most, and no more memory at the end than after seven minutes. Measured twice | 1 packet in 1,000 lost or late, 50 %, 8 MB, and 0.15 MB more at the end than in the middle |
 | Size of the engine's image, which has nothing in it but the program | 5.7 MB | 6 MB |
 | From its start until phones can call | 0.06 to 0.15 s | 0.5 s |
 | The time that a message needs through the program in front, with TLS | 0.01 to 0.04 ms for half of them, depending on the machine. That is 1.0 to 2.3 times what the same machine needs for it without TLS and without the program | 0.1 ms, and 3.4 times |
