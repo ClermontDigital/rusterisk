@@ -11,9 +11,14 @@ ARG CARGO_BUILD_JOBS
 # or something is in it that only tests may have.
 ARG RUSTERISK_RELEASE
 # This takes longer to build, and makes a smaller program. What sets a call up is built to be small.
-# What works on every packet of sound is built to be fast: that is the `--config` below.
+# What works on every packet of sound is built to be fast: the sound itself, what seals it for a
+# browser, and the cipher and the hash of that. Those are the crates in `FAST`.
 ENV CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
     CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+ENV FAST="--config profile.release.package.sound.opt-level=3 \
+    --config profile.release.package.sealed.opt-level=3 \
+    --config profile.release.package.aes.opt-level=3 \
+    --config profile.release.package.sha1.opt-level=3"
 WORKDIR /src
 
 # Build the dependencies on their own first, so that a change to our code does not repeat it.
@@ -37,14 +42,12 @@ COPY crates/webs/Cargo.toml crates/webs/
 COPY server/Cargo.toml server/
 RUN for crate in crates/* server; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
  && echo 'fn main() {}' > crates/engine/src/main.rs \
- && cargo build --release --locked --config 'profile.release.package.sound.opt-level=3' \
-      --package engine
+ && cargo build --release --locked $FAST --package engine
 
 COPY crates ./crates
 # Cargo goes by file times, and these files can be older than the placeholders above.
 RUN find crates -name '*.rs' -exec touch {} + \
- && cargo build --release --locked --config 'profile.release.package.sound.opt-level=3' \
-      --package engine
+ && cargo build --release --locked $FAST --package engine
 # A new volume takes over the owner of the folder that it is mounted at.
 RUN install -d -o 10002 -g 10002 -m 0755 /empty
 # What callers leave is for the group of the server as well. What is made in there gets that group.
