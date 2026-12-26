@@ -160,7 +160,7 @@ impl Db {
     /// Where pages that can be phones are from, in the order in which they were added.
     pub async fn origins(&self) -> Result<Vec<PageAddress>, DbError> {
         let mut connection = self.pool.acquire().await?;
-        read_origins(&mut *connection, &mut Vec::new()).await
+        read_origins(&mut connection, &mut Vec::new()).await
     }
 
     /// Takes the page in a browser away from this extension. The engine closes its connection and
