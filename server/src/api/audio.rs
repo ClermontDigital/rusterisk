@@ -194,11 +194,23 @@ mod tests {
                 value.map(|value| value.to_str().unwrap().to_owned())
             };
             assert_eq!(header(CONTENT_TYPE).as_deref(), Some("audio/wav"));
+            assert_eq!(header(ACCEPT_RANGES).as_deref(), Some("bytes"));
             assert_eq!(header(CONTENT_LENGTH), Some(expected.len().to_string()));
             assert_eq!(header(CONTENT_RANGE).as_deref(), content_range);
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             assert!(body == expected, "{range:?}");
         }
+
+        // A part of one version only. We name no version, so that is all of it.
+        let mut headers = HeaderMap::new();
+        headers.insert(RANGE, HeaderValue::from_static("bytes=10-99"));
+        headers.insert(IF_RANGE, HeaderValue::from_static("\"a version\""));
+        let recording = office.voicemail.open(&place).await.unwrap();
+        let response = play(recording, &headers);
+        assert_eq!(response.status(), 200);
+        assert!(!response.headers().contains_key(CONTENT_RANGE));
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(body == whole[..]);
 
         let mut headers = HeaderMap::new();
         headers.insert(RANGE, HeaderValue::from_static("bytes=32044-"));
@@ -207,5 +219,29 @@ mod tests {
         assert_eq!(response.status(), 416);
         assert_eq!(response.headers()[CONTENT_RANGE], "bytes */32044");
         assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+    }
+
+    #[tokio::test]
+    async fn a_recording_that_is_cut_short_does_not_end_like_a_whole_one() {
+        let office = Office::new().await;
+        let (extension, _) = office.add("101").await;
+        let sample = Sample::new(ago(60), 1);
+        office.leave(extension, &sample);
+        let place = crate::db::MessagePlace {
+            number: number("101"),
+            extension,
+            message: sample.id,
+        };
+        let recording = office.voicemail.open(&place).await.unwrap();
+        // Most of it goes while somebody is about to listen.
+        let file = office.folder(extension).join(format!("{}.wav", sample.id));
+        let file = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+        file.set_len(100).unwrap();
+
+        let response = play(recording, &HeaderMap::new());
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()[CONTENT_LENGTH], "32044");
+        let body = to_bytes(response.into_body(), usize::MAX).await;
+        assert!(body.is_err(), "{body:?}");
     }
 }
