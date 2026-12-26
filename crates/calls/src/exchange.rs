@@ -24,8 +24,8 @@ use crate::{
     minutes::{Minutes, OnLine, OnLines, UsedUp},
     places::{Listener, New, Room, Stage, Who},
     plan::{
-        ForHelp, OrdinaryPlan, can_hear, emergency, kind_of, lines, not_connected, office, owner,
-        plan, written,
+        ForHelp, OrdinaryPlan, Step, can_hear, emergency, kind_of, lines, not_connected, office,
+        owner, plan, written,
     },
     reach::Reach,
     record::{Attempt, Crowd, Earlier, Record, Whose, Written},
@@ -895,20 +895,23 @@ impl Exchange {
             )
         });
         arrival.dialled = dialled;
-        match plan.unwrap_or(Err(Cause::Broken)) {
-            _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
+        let plan = plan.unwrap_or(Err(Cause::Broken));
+        // The journal hears nothing of a sound check, whether it gets a place or not.
+        let is_check = matches!(&plan, Ok(plan) if plan.first == Step::Check);
+        let plan = match plan {
+            _ if self.has_stopped => Err(Cause::Full),
             // This comes before the question whether the engine is full, because the phone itself
             // can do something about it.
-            Ok(plan) if !self.can_start(&arrival, plan.goes_out()) => {
-                self.refuse(now, arrival, from, Cause::DeviceFull, out);
-            }
-            Ok(_) if self.room_for(leg.lane, trunk.is_none()) == 0 => {
-                self.refuse(now, arrival, from, Cause::Full, out);
-            }
+            Ok(plan) if !self.can_start(&arrival, plan.goes_out()) => Err(Cause::DeviceFull),
+            Ok(_) if self.room_for(leg.lane, trunk.is_none()) == 0 => Err(Cause::Full),
             Ok(plan) if trunk.is_some_and(|trunk| !self.can_come_in(now, trunk, &plan)) => {
-                self.refuse(now, arrival, from, Cause::Busy, out);
+                Err(Cause::Busy)
             }
+            plan => plan,
+        };
+        match plan {
             Ok(plan) => self.begin(now, arrival, from, plan, out),
+            Err(why) if is_check => out.push(Output::Signal(SignalOrder::End { leg, why })),
             Err(why) => self.refuse(now, arrival, from, why, out),
         }
     }
@@ -1622,8 +1625,14 @@ impl Exchange {
         let record = Record::new(self.new_call(), record, now);
         // Of a phone it says nothing about a line.
         let ours = FullNumber::parse(dialled.as_str()).ok();
-        let began = record.began(from.clone(), dialled);
-        out.push(Output::Journal(Store::Calls, began));
+        let record = match plan.first {
+            Step::Check => record.unwritten(),
+            _ => {
+                let began = record.began(from.clone(), dialled);
+                out.push(Output::Journal(Store::Calls, began));
+                record
+            }
+        };
         // It costs nothing to be called.
         let end = End {
             who: from,

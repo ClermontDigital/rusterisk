@@ -176,6 +176,13 @@ const PATIENCE = 32_000;
 const PATIENCE_CALL = 200_000;
 /** A call that is answered and has no sound after this long is over. */
 const NO_SOUND_AFTER = 10_000;
+/** What a page dials to find out whether sound gets through. The engine answers it by itself. */
+const SOUND_CHECK = "*99";
+/**
+ * A network that has let no sound through by then lets none through. A call waits as long for its
+ * sound, and the engine plays its tone for as long.
+ */
+const SOUND_WITHIN = NO_SOUND_AFTER;
 /** How long the sound may be gone before it looks for a new way. */
 const NEW_WAY_AFTER = 3_000;
 /** A connection that has held for this long was a good one, and the next try comes soon again. */
@@ -212,6 +219,12 @@ interface Live extends Call {
   awaitsAnswer: boolean;
   hadSound: boolean;
   isTransferred: boolean;
+  /** The sound check, which the page makes by itself and shows to nobody. */
+  isCheck: boolean;
+  /** The engine has answered it. */
+  wasAnswered: boolean;
+  /** Something that waits to hear how it fares: sound has come, or it is over. */
+  told: (() => void) | null;
 }
 
 interface Waiting {
@@ -263,6 +276,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   /** The engine has taken this connection as our phone. */
   let isRegistered = false;
   let isAsking = false;
+  /** Sound has got through on this network, so nobody has to try that again. */
+  let hasSound = false;
   let tries = 0;
   let unopened = 0;
   let stopTrying: (() => void) | null = null;
@@ -285,7 +300,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       needs_click: needsClick,
       extension: ticket?.extension ?? null,
       name: ticket?.name ?? null,
-      calls: calls.map(({ id, record, direction, number, name, state, muted, why }) => ({
+      calls: shown().map(({ id, record, direction, number, name, state, muted, why }) => ({
         id,
         record,
         direction,
@@ -311,8 +326,12 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   }
 
   const isOver = (call: Live) => call.state === "ended";
+  /** The calls of the person. The sound check is none of them. */
+  function shown(): Live[] {
+    return calls.filter((call) => !call.isCheck);
+  }
   const live = () => calls.filter((call) => !isOver(call));
-  const found = (id: string) => calls.find((call) => call.id === id && call.state !== "ended");
+  const found = (id: string) => shown().find((call) => call.id === id && call.state !== "ended");
 
   // --- The connection ---
 
@@ -354,7 +373,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     opened.onopen = () => {
       if (socket !== opened) return;
       isOpen = true;
-      void register(isWanted);
+      void comeIn();
     };
     opened.onmessage = (event) => {
       if (socket === opened && typeof event.data === "string") receive(event.data);
@@ -404,6 +423,55 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     const seconds = TRIES[Math.min(tries, TRIES.length - 1)] ?? 60;
     tries += 1;
     stopTrying = world.later(() => void connect(), seconds * 1000);
+  }
+
+  /**
+   * Says that the person wants to be rung, once sound has got through on this network. Otherwise a
+   * caller would be the first to find out, and would hear nothing.
+   */
+  async function comeIn(): Promise<void> {
+    const used = socket;
+    if (isWanted && !hasSound) {
+      const gets = await checkSound();
+      if (socket !== used) return;
+      if (gets === false && isWanted) {
+        // It has not said that it is here, so there is nothing to take back.
+        isWanted = false;
+        become("network_blocked");
+        leaveIfDone();
+        return;
+      }
+      hasSound = gets === true;
+    }
+    await register(isWanted);
+  }
+
+  /**
+   * Calls the sound check. `false`: the engine has answered, and no sound has got through in its
+   * time. `null`: nobody can say, because the engine has not answered, and the first call shows it.
+   */
+  function checkSound(): Promise<boolean | null> {
+    const call = begin("out", SOUND_CHECK, null);
+    call.isCheck = true;
+    return new Promise((resolve) => {
+      const stop = world.later(() => settle(), SOUND_WITHIN);
+      function settle(): void {
+        if (call.told === null) return;
+        call.told = null;
+        stop();
+        resolve(call.hadSound ? true : call.wasAnswered ? false : null);
+        if (call.state === "talking") {
+          leave(call, "ended");
+          return;
+        }
+        // It is taken back as soon as the engine has said anything to it.
+        call.isTakenBack = true;
+        if (call.isHeard && call.invite !== null) takeBack(call, call.invite);
+        finish(call, "hung_up");
+      }
+      call.told = settle;
+      void dial(call, SOUND_CHECK);
+    });
   }
 
   /** Says whether the person wants to be rung. The connection itself counts as being there. */
@@ -613,6 +681,9 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       awaitsAnswer: false,
       hadSound: false,
       isTransferred: false,
+      isCheck: false,
+      wasAnswered: false,
+      told: null,
     };
     calls.push(call);
     return call;
@@ -629,6 +700,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     call.track = null;
     if (call.player) call.player.srcObject = null;
     call.player = null;
+    call.told?.();
     changed();
     world.later(() => {
       calls.splice(calls.indexOf(call), 1);
@@ -669,6 +741,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       // Then the engine picks what it knows from all of it.
     }
     peer.ontrack = (event) => {
+      // Nobody has to hear the tone of the sound check.
+      if (call.isCheck) return;
       const player = call.player ?? world.player();
       call.player = player;
       player.autoplay = true;
@@ -678,7 +752,10 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     };
     peer.onconnectionstatechange = () => {
       if (call.peer !== peer) return;
-      if (peer.connectionState === "connected") call.hadSound = true;
+      if (peer.connectionState === "connected") {
+        call.hadSound = true;
+        call.told?.();
+      }
       if (peer.connectionState === "failed") noSound(call);
     };
     peer.oniceconnectionstatechange = () => {
@@ -744,7 +821,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   function noSound(call: Live): void {
     const never = !call.hadSound;
     leave(call, "no_sound");
-    if (!never || !isWanted) return;
+    // Whoever made the sound check says what follows from it.
+    if (!never || !isWanted || call.isCheck) return;
     isWanted = false;
     void register(false);
     become("network_blocked");
@@ -888,6 +966,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     }
     // From here on both know the call, so whoever gives it up now has to say goodbye.
     call.state = "talking";
+    call.wasAnswered = true;
     watch(call);
     changed();
     try {
@@ -1096,6 +1175,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     open?.close(LEFT);
   });
   world.onOnline(() => {
+    // It may be another network, and that one is not known yet.
+    hasSound = false;
     if (isWanted && socket === null) void connect();
   });
 
@@ -1133,7 +1214,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (status === "ready") return;
       if (socket !== null && isOpen) {
         become("connecting");
-        await register(true);
+        await comeIn();
       } else {
         await connect();
       }

@@ -32,9 +32,12 @@ NUMBERS = {
     "183": 1, "184": 1, "185": 0, "186": 1,
     "187": 1, "188": 1,
     "189": 1, "190": 1, "191": 1,
+    "192": 1,
 }
 UNKNOWN = "199"
 RINGS_WITHIN = 15  # seconds that the engine waits for a phone to say that it rings
+SOUND_CHECK = "*99"
+SOUND_CHECK_SECONDS = 10  # how long the engine plays its tone to a phone that does not hang up
 
 
 def legs_with_sound():
@@ -243,6 +246,17 @@ class Speaker(SipPhone):
                 break
         return False
 
+    def sounds(self, seconds):
+        """How many packets with something to hear come in this time. Silence is one byte only."""
+        deadline, count = time.monotonic() + seconds, 0
+        while (left := deadline - time.monotonic()) > 0:
+            self.sound.settimeout(left)
+            try:
+                count += len(set(self.sound.recv(2048)[12:])) > 8
+            except TimeoutError:
+                break
+        return count
+
 
 def first_words(site):
     """2j. The caller speaks as soon as it has the answer, sooner than anybody could."""
@@ -273,7 +287,7 @@ def wrong_numbers(site):
         # There is no line, so nobody outside has a number.
         "0733334444", "+61733334444", "001164211234567",
         # Nothing listens to these yet. The last one is only in an engine that breaks on purpose.
-        "*", "%23", "*97", "*99", "*990",
+        "*", "%23", "*97", "*98", "*99%23", "*9", "*990",
         # What is no number at all, also around one that would ring.
         "s", "anybody", site.username(own), f"{own}x", f"{own},30", f"{own}&{UNKNOWN}",
         f"{own}%26{UNKNOWN}", f"{own}%00", "%24%7B182%7D", f"{own}%2b", f"+{own}",
@@ -354,3 +368,29 @@ def forwards_nothing(site):
         check(got.answered, f"191 could not call 190: {got}")
         check(len(target.incoming) == 1, "190 was called because 189 said so")
     return f"to {len(others)} addresses, and nobody was called there"
+
+
+def sound_check(site):
+    """19. A phone dials the sound check. The engine answers by itself, and plays its tone."""
+    with site.sip("192", kind=Speaker) as phone:
+        got = phone.invite(SOUND_CHECK, keep=True)
+        started = time.monotonic()
+        check(got.answered, f"192 dials {SOUND_CHECK} and gets {got}")
+        check(not got.progress, f"nothing rings in a sound check: {got}")
+        port = int(got.responses[-1].body.split("m=audio ")[1].split()[0])
+        # A phone sends what its microphone hears at once, and so the engine knows where it is.
+        phone.say(port, 1, b"hello")
+        heard = phone.sounds(2)
+        # Half a second of silence comes first, and then 50 packets in a second.
+        check(heard >= 50, f"192 heard the tone in only {heard} packets of two seconds")
+        check(got.call.ended.wait(SOUND_CHECK_SECONDS + 2),
+              f"the sound check goes on for more than {SOUND_CHECK_SECONDS + 2} s")
+        took = got.call.ended_at - started
+        check(abs(took - SOUND_CHECK_SECONDS) < AT_ONCE,
+              f"the sound check was over after {took:.1f} s, not {SOUND_CHECK_SECONDS} s")
+        # Whoever has its sound hangs up, as a page does.
+        got = phone.invite(SOUND_CHECK, keep=True)
+        check(got.answered, f"192 dials {SOUND_CHECK} again and gets {got}")
+        got.call.hangup()
+        check(phone.invite(SOUND_CHECK).answered, "after a sound check, there is no place for one")
+    return f"the tone was in {heard} packets of two seconds, and it ended after {took:.1f} s"
