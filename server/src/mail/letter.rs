@@ -654,10 +654,13 @@ impl Caretaker {
                 | Action::AddNumbers
                 | Action::CreateExtension
                 | Action::AddDeskPhone
-                | Action::AddOffice => {
+                | Action::AddOffice
+                | Action::AddOrigin => {
                     format!("- {what}: {to}\n")
                 }
-                Action::RemoveLine | Action::RemoveNumbers => format!("- {what}: {from}\n"),
+                Action::RemoveLine | Action::RemoveNumbers | Action::RemoveOrigin => {
+                    format!("- {what}: {from}\n")
+                }
                 // They are the same as before. Only where they stand is new.
                 Action::PlaceDeskPhones if field.what == What::DeskPhones => {
                     format!("- {what}: {to}\n")
@@ -671,7 +674,7 @@ impl Caretaker {
         let introduced = match changed.action {
             Action::AddLine | Action::AddOffice => "This is what it has:",
             Action::RemoveOffice => "It had no line and no desk phone.",
-            Action::RemoveLine | Action::RemoveNumbers => "This is gone:",
+            Action::RemoveLine | Action::RemoveNumbers | Action::RemoveOrigin => "This is gone:",
             Action::AddNumbers => "These are new:",
             Action::ChangeNumbers => "This is about:",
             Action::ProveLine => {
@@ -938,6 +941,18 @@ fn what_was_done(changed: &Changed) -> (String, String) {
         Action::NewPerson => (
             format!("An extension that can call outside has a new person: {extension}"),
             format!("given an extension to a new person: {extension}"),
+        ),
+        Action::AllowBrowser => (
+            format!("Somebody who can call outside can call in a browser: {extension}"),
+            format!("let the extension {extension} call with a page in a browser"),
+        ),
+        Action::AddOrigin => (
+            "Pages from one more address can be phones".into(),
+            "added an address of pages that can be phones".into(),
+        ),
+        Action::RemoveOrigin => (
+            "Pages from an address cannot be phones any more".into(),
+            "removed an address of pages that can be phones".into(),
         ),
         Action::AddNumbers => (
             format!("Phone numbers were added: {line}"),

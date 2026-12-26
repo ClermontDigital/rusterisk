@@ -6,7 +6,8 @@ export type Platform = "ios" | "android";
 
 export interface Device {
   username: string;
-  kind: "desk" | "mobile";
+  /** A page in a browser has no password, and each of its connections needs a ticket. */
+  kind: "desk" | "mobile" | "browser";
   name: string | null;
   platform: Platform | null;
   /** Where a desk phone stands, if somebody has said it. A server may not say. */

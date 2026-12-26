@@ -35,7 +35,8 @@ fn facts() -> Facts {
 fn device(kind: DeviceKind) -> Device {
     let username = new_device_id();
     Device {
-        digest: SipDigest::new(&username, &new_password()),
+        // A page in a browser has no password.
+        digest: (kind != DeviceKind::Browser).then(|| SipDigest::new(&username, &new_password())),
         username,
         kind,
         name: None,
@@ -153,7 +154,7 @@ fn the_engine_gets_what_it_needs_and_no_names_of_phones() {
     for (sent, (device, can_wake)) in reception.devices.iter().zip(expected) {
         assert_eq!(sent.id, device.username);
         assert_eq!(sent.kind, device.kind);
-        assert_eq!(sent.digest.as_ref(), Some(&device.digest));
+        assert_eq!(sent.digest, device.digest);
         assert_eq!(sent.connection_key, device.connection_key);
         assert_eq!((sent.can_wake, sent.office), (can_wake, None));
     }
@@ -1094,4 +1095,34 @@ fn messages_after_hours_ring_where_nobody_takes_them() {
     assert_eq!((&**open, &**closed), (&at(101), &at(102)));
     let named = [format!("number {MAIN}"), "number +61755501235".into()];
     assert_eq!(rows(&described.left_out), named);
+}
+
+#[test]
+fn a_page_in_a_browser_goes_to_the_engine_and_where_pages_are_from() {
+    use ::types::{Origin, limits::ORIGINS};
+
+    use crate::db::PageAddress;
+
+    let (desk, page) = (device(DeviceKind::Desk), device(DeviceKind::Browser));
+    let address = |n: usize| PageAddress {
+        origin: Origin::parse(&format!("https://office{n}.example.com")).unwrap(),
+        created_at: SystemTime::UNIX_EPOCH,
+    };
+    let office = Stored {
+        origins: (0..=ORIGINS).map(address).collect(),
+        ..stored(vec![extension(101, vec![desk, page.clone()])])
+    };
+    let described = describe(database(), office, &facts());
+    assert_eq!(described.unusable, []);
+    let told = &described.site.extensions[0].devices[1];
+    assert_eq!((&told.id, told.kind), (&page.username, DeviceKind::Browser));
+    // It has no password, and nothing else that only a phone has.
+    assert_eq!((&told.digest, told.connection_key), (&None, None));
+    assert_eq!((told.can_wake, told.office), (false, None));
+    // One more than there can be is left out, and the engine takes the rest.
+    assert_eq!(described.site.origins.len(), ORIGINS);
+    assert_eq!(described.site.origins[0], address(0).origin);
+    let last = format!("address of pages {}", address(ORIGINS).origin);
+    assert_eq!(rows(&described.left_out), [last.as_str()]);
+    assert_eq!(check(&described.site), Ok(()));
 }
