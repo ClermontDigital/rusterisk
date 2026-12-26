@@ -488,7 +488,9 @@ impl World {
                 .insert(call_of(&text));
         }
         let out = self.act(|sip, now, out| sip.received(now, path, bytes, out));
-        let is_annas = path == at(ANNA_AT);
+        // Her phone says in its sign-in where it listens, and that can be another port than the one
+        // that it speaks from. What comes from there is hers as well, as for what goes out.
+        let is_annas = ip(path) == ip(at(ANNA_AT));
         if open.is_none() && !is_annas {
             assert!(out == Out::default(), "{path:?} was heard");
             return;
