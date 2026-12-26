@@ -1226,7 +1226,7 @@ Every other client on that port is for the server, also one whose first piece is
 
 ## Calls in the browser
 
-**Not tried with a real browser yet.** What exists: administrators say who can call with a page and where pages are from, the server of another system gets tickets, the front passes such a page on, the engine lets it in with a ticket and carries its calls and its sound, and `browser/` has the script for the page. The engine is tried with a made-up page in its tests, and the script with a made-up browser and engine in its own.
+**Tried in Chrome on one machine, and in no other browser yet.** What exists: administrators say who can call with a page and where pages are from, the server of another system gets tickets, the front passes such a page on, the engine lets it in with a ticket and carries its calls and its sound, and `browser/` has the script for the page. The engine is tried with a made-up page in its tests, and the script with a made-up browser and engine in its own. In the job "A phone in a real browser", two pages in Chrome call each other through the real server, front and engine, and each hears the other. Firefox, Safari, a real headset and a network with a router between the browser and the engine are still to be tried.
 
 A page of another system can be a phone of an extension. It holds no password: each of its connections is opened with a ticket.
 
