@@ -36,6 +36,7 @@ mod accounts;
 mod audit;
 mod browsers;
 mod changes;
+mod connections;
 mod files;
 mod groups;
 mod hours;
@@ -62,6 +63,10 @@ pub use self::{
     audit::{Action, AuditEntry, Caller, Counted, Only, Refusal, Who},
     browsers::PageAddress,
     changes::{Change, Changed, Field, LineIs, Made, NewPort, Saved, What},
+    connections::{
+        Asking, CONNECTIONS, Connection, ConnectionId, ConnectionSecret, NETWORKS_PER_CONNECTION,
+        NewConnection, NumberRange, Rights, SECRET_MARK,
+    },
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
     hours::{Hours, HoursError, HoursPlan, NamedDay, WeekOpening},
@@ -150,6 +155,14 @@ pub enum DbError {
     TooManyDevices,
     #[error("there are as many addresses of pages as there can be")]
     TooManyOrigins,
+    #[error("there are as many connections of other systems as there can be")]
+    TooManyConnections,
+    /// Nobody has said that the person of this extension calls with a page in a browser.
+    #[error("the extension has no page in a browser")]
+    NoBrowser,
+    /// A connection can only make extensions with the numbers that it was given.
+    #[error("the number is none of those that the connection can give out")]
+    NotInRange,
     #[error("this is the last account that can sign in")]
     LastAccount,
     /// Whoever asked for this was let in, but no longer would be.
@@ -251,6 +264,9 @@ pub struct Extension {
     /// For calls to the outside. `None`: as many as everybody has. 0: nobody outside but emergency
     /// services.
     pub minutes_a_day: Option<u32>,
+    /// The connection of another system whose extension this is. `None`: it belongs to the
+    /// administrators alone.
+    pub owner: Option<ConnectionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,6 +518,9 @@ impl Db {
             }
             (Who::Account(_), None) => false,
             (Who::AdminToken, _) => !accounts::any_account(&mut *tx).await?,
+            (Who::Connection(asking), _) => {
+                connections::still_works(&mut tx, asking, SystemTime::now()).await?
+            }
             // The change itself finds nothing when their phone, code or link is gone.
             (Who::Device(_) | Who::PairingCode | Who::MailLink | Who::Unknown, _) => true,
         };
@@ -737,7 +756,7 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     stored.offices = read_offices(connection, &mut stored.unusable).await?;
     let rows = sqlx::query(
         "SELECT e.id, e.number, e.name AS display_name, e.voicemail, e.seconds, \
-                e.then_extension, e.then_group, e.shows, e.minutes_a_day, \
+                e.then_extension, e.then_group, e.shows, e.minutes_a_day, e.connection, \
                 (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
                  AND v.heard = 0 AND v.wanted IS NULL) AS new_messages, \
                 d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at, \
@@ -884,8 +903,12 @@ fn extension_from(
             0
         })
     });
+    let owner: Option<i64> = row.try_get("connection")?;
     Ok(Some(Extension {
         id,
+        owner: owner
+            .and_then(|id| u32::try_from(id).ok())
+            .map(ConnectionId),
         seconds: seconds_from(row, whose, problems)?,
         then: then_from(row, whose, problems)?,
         shows,

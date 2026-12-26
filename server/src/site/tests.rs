@@ -63,6 +63,7 @@ fn extension(n: u32, devices: Vec<Device>) -> Extension {
         nearly_full: false,
         seconds: RingSeconds::default(),
         then: None,
+        owner: None,
     }
 }
 

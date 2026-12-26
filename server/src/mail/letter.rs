@@ -847,6 +847,14 @@ fn what_was_done(changed: &Changed) -> (String, String) {
     let extension = changed.extension.as_ref();
     let extension = extension.map_or_else(String::new, |(number, name)| format!("{number} {name}"));
     let is_new = |what| changed.fields.iter().any(|field| field.what == what);
+    // Of another system: the one that this is about, or that an extension goes to.
+    let connection = changed
+        .fields
+        .iter()
+        .find(|field| field.what == What::Connection);
+    let connection = connection
+        .and_then(|field| field.to.as_deref())
+        .unwrap_or_default();
     let is_more = |what| {
         let minutes = |value: &Option<String>| value.as_ref()?.parse::<u32>().ok();
         let mut fields = changed.fields.iter();
@@ -953,6 +961,18 @@ fn what_was_done(changed: &Changed) -> (String, String) {
         Action::RemoveOrigin => (
             "Pages from an address cannot be phones any more".into(),
             "removed an address of pages that can be phones".into(),
+        ),
+        Action::AddConnection => (
+            format!("Another system can use the phones: {connection}"),
+            format!("added the connection {connection} for another system, and has its secret"),
+        ),
+        Action::NewConnectionSecret => (
+            format!("The connection of another system has a new secret: {connection}"),
+            format!("made a new secret for the connection {connection}"),
+        ),
+        Action::HandOver => (
+            format!("An extension belongs to another system: {extension}"),
+            format!("handed the extension {extension} over to the connection {connection}"),
         ),
         Action::AddNumbers => (
             format!("Phone numbers were added: {line}"),
