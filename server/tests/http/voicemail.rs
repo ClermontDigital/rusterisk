@@ -89,6 +89,8 @@ async fn a_message_is_heard_and_deleted_on_a_phone() {
     assert_eq!(messages(&test, &token).await[0]["heard"], false);
     assert_eq!(mark(&test, &token, &message).await, 204);
     assert_eq!(messages(&test, &token).await[0]["heard"], true);
+    // The engine hears of it a moment later. A message that is deleted before that is only deleted.
+    until(async || !test.engine.changes().is_empty()).await;
     // Nor is it forgotten when this service starts again.
     test.stop().await;
     test.start_again().await;
