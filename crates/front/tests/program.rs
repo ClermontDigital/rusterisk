@@ -1388,7 +1388,7 @@ fn an_app_on_the_port_for_pages_is_a_phone_of_the_engine() {
     assert_eq!(asks.first, Preface { client, tls });
     let key = "6f0c6d1e".into();
     assert!(asks.who == Who::App { key });
-    let mut passed = asks.is_told(Answer::ComeIn);
+    let mut passed = asks.hears(Answer::ComeIn);
     assert_eq!(app.receive(COME_IN.len()), COME_IN.as_bytes());
     // From here on there are frames, which are nothing to the front.
     app.send(ASKED);
@@ -1453,7 +1453,7 @@ fn whoever_may_not_be_a_phone_hears_why() {
     for (answer, hears, word) in answers {
         let mut app = client.connect(front.at);
         app.send(AS_AN_APP.as_bytes());
-        let mut refused = engine.next_asks().is_told(answer);
+        let mut refused = engine.next_asks().hears(answer);
         let said = heard(&mut app);
         assert!(said.starts_with(&format!("HTTP/1.1 {hears}\r\n")), "{said}");
         assert!(said.ends_with("Connection: close\r\n\r\n"), "{said}");
