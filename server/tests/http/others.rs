@@ -146,6 +146,7 @@ async fn another_system_makes_its_people_and_gets_tickets_for_their_pages() {
         "ticket": ticket,
         "expires_at": got["expires_at"],
         "ws_url": "wss://pbx.example/ws",
+        "device": known.id.as_str(),
         "extension": "201",
         "name": "Kim",
     });
