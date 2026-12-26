@@ -443,8 +443,10 @@ async fn a_new_secret_ends_the_one_before_in_a_day_or_at_once() {
     };
     let kim = json!({"number": "201", "name": "Kim"});
     assert_eq!(test.call("POST", EXTENSIONS, &first, kim).await.status, 201);
-    let allowed = test.call("PUT", &browser_path("201"), &first, Value::Null);
-    assert_eq!(allowed.await.status, 200);
+    let allowed = test
+        .call("PUT", &browser_path("201"), &first, Value::Null)
+        .await;
+    assert_eq!(allowed.status, 200);
     let page_before = page(&test, "201").unwrap().id;
 
     let path = format!("{CONNECTIONS}/{id}/secret");
@@ -491,8 +493,10 @@ async fn without_the_engine_there_is_no_ticket_and_there_are_only_so_many() {
         test.call("POST", EXTENSIONS, &secret, kim).await.status,
         201
     );
-    let allowed = test.call("PUT", &browser_path("201"), &secret, Value::Null);
-    assert_eq!(allowed.await.status, 200);
+    let allowed = test
+        .call("PUT", &browser_path("201"), &secret, Value::Null)
+        .await;
+    assert_eq!(allowed.status, 200);
     let ask = async || {
         test.call("POST", &ticket_path("201"), &secret, Value::Null)
             .await
