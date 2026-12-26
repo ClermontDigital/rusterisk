@@ -1,8 +1,11 @@
 //! Other systems: their connections, the extensions that are their own, and the tickets with which
 //! their pages become phones.
 
+use std::time::Duration;
+
 use ::types::{DeviceKind, KeyHash};
 use serde_json::{Value, json};
+use tokio::time::sleep;
 
 use crate::{
     lines::{confirmed, office},
@@ -51,6 +54,19 @@ fn page(test: &TestServer, number: &str) -> Option<link::Device> {
     devices
         .into_iter()
         .find(|it| it.kind == DeviceKind::Browser)
+}
+
+/// Waits until the server says this of the engine. An office with an account has no token of the
+/// first hour any more, so somebody who is signed in has to ask.
+async fn until_engine(test: &TestServer, alice: &mut Person, engine: &str) {
+    for _ in 0..2_000 {
+        let status = alice.call(test, "GET", "/api/v1/status", Value::Null);
+        if status.await.json()["engine"] == engine {
+            return;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the engine never was {engine}");
 }
 
 fn ticket_path(number: &str) -> String {
@@ -473,7 +489,10 @@ async fn a_new_secret_ends_the_one_before_in_a_day_or_at_once() {
     assert_eq!(refused.refusal(), (404, json!({"code": "not_found"})));
     let record = alice.call(&test, "GET", "/api/v1/audit", Value::Null).await;
     let record = record.json();
-    let newest = &record["entries"][0];
+    // A secret that works no more leaves a note when it is tried, some time after its answer.
+    let mut entries = record["entries"].as_array().unwrap().iter();
+    let newest = entries.find(|it| it["action"] != "connection_sign_in");
+    let newest = newest.unwrap();
     let changes = json!([
         {"what": "connection", "from": null, "to": "Platform"},
         {"what": "old_secret", "from": null, "to": "ended at once"},
@@ -503,14 +522,14 @@ async fn without_the_engine_there_is_no_ticket_and_there_are_only_so_many() {
     };
 
     test.engine.stop();
-    test.until_status("unreachable", false).await;
+    until_engine(&test, &mut alice, "unreachable").await;
     let refused = ask().await;
     assert_eq!(
         refused.refusal(),
         (503, json!({"code": "engine_unreachable"}))
     );
     test.engine.start_again();
-    test.until_status("connected", false).await;
+    until_engine(&test, &mut alice, "connected").await;
 
     // A hundred in a minute, and the one that was refused has counted.
     for n in 1..100 {

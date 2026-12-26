@@ -77,6 +77,7 @@ async fn the_password_is_shown_once_and_kept_nowhere() {
             "next": null,
             "shows": null,
             "minutes_a_day": null,
+            "connection": null,
         }])
     );
 

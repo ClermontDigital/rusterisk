@@ -1,4 +1,7 @@
 {
+  "DELETE connections/1": {
+    "applied": true
+  },
   "DELETE devices/d1": {
     "applied": true
   },
@@ -22,6 +25,9 @@
   "DELETE numbers": {
     "applied": true,
     "lines": "not_used_yet"
+  },
+  "DELETE origins": {
+    "applied": true
   },
   "GET accounts": [
     {
@@ -217,8 +223,27 @@
     ],
     "more": false
   },
+  "GET connections": [
+    {
+      "created_at": "2026-01-31T09:30:00Z",
+      "extensions": 1,
+      "first_number": "200",
+      "has_secret": true,
+      "id": 1,
+      "last_number": "299",
+      "last_used_at": null,
+      "name": "Website",
+      "networks": [
+        "203.0.113.20/32"
+      ],
+      "rights": [
+        "people"
+      ]
+    }
+  ],
   "GET extensions": [
     {
+      "connection": null,
       "devices": [
         {
           "created_at": "2026-01-31T09:30:00Z",
@@ -248,6 +273,7 @@
   ],
   "GET extensions, one goes to a group": [
     {
+      "connection": null,
       "devices": [
         {
           "created_at": "2026-01-31T09:30:00Z",
@@ -270,6 +296,7 @@
       "shows": null
     },
     {
+      "connection": null,
       "devices": [
         {
           "created_at": "2026-01-31T09:30:00Z",
@@ -291,6 +318,7 @@
   ],
   "GET extensions, one in another office": [
     {
+      "connection": null,
       "devices": [
         {
           "created_at": "2026-01-31T09:30:00Z",
@@ -310,6 +338,7 @@
       "shows": null
     },
     {
+      "connection": null,
       "devices": [
         {
           "created_at": "2026-01-31T09:30:00Z",
@@ -329,8 +358,9 @@
       "shows": null
     }
   ],
-  "GET extensions, one shows a number": [
+  "GET extensions, one of another system": [
     {
+      "connection": 1,
       "devices": [
         {
           "created_at": "2026-01-31T09:30:00Z",
@@ -339,6 +369,36 @@
           "office": null,
           "platform": null,
           "username": "d8"
+        },
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "browser",
+          "name": null,
+          "office": null,
+          "platform": null,
+          "username": "d9"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "101",
+      "seconds": 30,
+      "shows": null
+    }
+  ],
+  "GET extensions, one shows a number": [
+    {
+      "connection": null,
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": null,
+          "platform": null,
+          "username": "d10"
         }
       ],
       "minutes_a_day": 0,
@@ -350,6 +410,7 @@
       "shows": "+61755501235"
     },
     {
+      "connection": null,
       "devices": [
         {
           "created_at": "2026-01-31T09:30:00Z",
@@ -357,7 +418,7 @@
           "name": null,
           "office": null,
           "platform": null,
-          "username": "d9"
+          "username": "d11"
         }
       ],
       "minutes_a_day": null,
@@ -966,6 +1027,12 @@
       "networks": [
         "192.168.7.0/24"
       ]
+    }
+  ],
+  "GET origins": [
+    {
+      "created_at": "2026-01-31T09:30:00Z",
+      "origin": "https://office.example.com"
     }
   ],
   "GET session": {
@@ -2017,11 +2084,11 @@
       "removed_phones": [
         {
           "extension": "102",
-          "username": "d10"
+          "username": "d12"
         },
         {
           "extension": null,
-          "username": "d11"
+          "username": "d13"
         }
       ],
       "second_places": [],
@@ -2085,19 +2152,19 @@
           "address": "203.0.113.9",
           "also_at": "198.51.100.7",
           "extension": "101",
-          "username": "d12"
+          "username": "d14"
         },
         {
           "address": "198.51.100.7",
           "also_at": "203.0.113.9",
           "extension": "102",
-          "username": "d13"
+          "username": "d15"
         },
         {
           "address": "192.0.2.20",
           "also_at": "2001:db8::7",
           "extension": "103",
-          "username": "d14"
+          "username": "d16"
         }
       ],
       "set_aside": null,
@@ -2391,6 +2458,14 @@
     "expires_at": "2026-01-31T09:30:00Z",
     "setup_code": "secret"
   },
+  "POST connections": {
+    "id": 1,
+    "secret": "secret"
+  },
+  "POST connections/1/secret": {
+    "applied": true,
+    "secret": "secret"
+  },
   "POST engine/try-again": {
     "applied": true
   },
@@ -2409,7 +2484,7 @@
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d15"
+      "username": "d17"
     },
     "name": "Kitchen",
     "number": "103"
@@ -2419,7 +2494,7 @@
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d16"
+      "username": "d18"
     }
   },
   "POST extensions/101/new-person": {
@@ -2452,9 +2527,18 @@
     "id": 2,
     "lines": "not_used_yet"
   },
+  "POST origins": {
+    "applied": true
+  },
   "PUT desk-phones/office": {
     "applied": true,
     "lines": "not_used_yet"
+  },
+  "PUT extensions/101/browser": {
+    "applied": true
+  },
+  "PUT extensions/101/connection": {
+    "applied": true
   },
   "PUT extensions/101/outside": {
     "applied": true,
@@ -2882,6 +2966,253 @@
       }
     }
   ],
+  "audit entries of other systems": [
+    {
+      "account": null,
+      "action": "add_origin",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "https://office.example.com",
+          "what": "page_address"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 3,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "add_connection",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "Website",
+          "what": "connection"
+        },
+        {
+          "from": null,
+          "to": "people",
+          "what": "rights"
+        },
+        {
+          "from": null,
+          "to": "200 to 299",
+          "what": "number_range"
+        },
+        {
+          "from": null,
+          "to": "203.0.113.20/32",
+          "what": "comes_from"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 4,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "hand_over",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "Website",
+          "what": "connection"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": "101",
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 5,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "allow_browser",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": "d9",
+      "extension": "101",
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 6,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "new_connection_secret",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "Website",
+          "what": "connection"
+        },
+        {
+          "from": null,
+          "to": "ended at once",
+          "what": "old_secret"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 7,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "remove_connection",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "Website",
+          "to": null,
+          "what": "connection"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 8,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "remove_origin",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": "https://office.example.com",
+          "to": null,
+          "what": "page_address"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "hours": null,
+      "hours_id": null,
+      "id": 9,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
   "audit entries of phones that call outside": [
     {
       "account": null,
@@ -2897,7 +3228,7 @@
         }
       ],
       "clock_wrong": false,
-      "device": "d15",
+      "device": "d17",
       "extension": "103",
       "group": null,
       "group_id": null,
@@ -2924,7 +3255,7 @@
       "call": null,
       "changes": null,
       "clock_wrong": false,
-      "device": "d17",
+      "device": "d19",
       "extension": "103",
       "group": null,
       "group_id": null,

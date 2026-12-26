@@ -106,8 +106,14 @@ async fn a_message_is_heard_and_deleted_on_a_phone() {
     let sheet = test.folder("101").join(format!("{}.json", message.id));
     until(async || !sheet.exists()).await;
     let changes = test.engine.changes();
-    assert!(matches!(changes.first(), Some(Order::MarkHeard { .. })));
-    assert!(matches!(changes.last(), Some(Order::DeleteMessage { .. })));
+    assert!(
+        matches!(changes.first(), Some(Order::MarkHeard { .. })),
+        "{changes:?}"
+    );
+    assert!(
+        matches!(changes.last(), Some(Order::DeleteMessage { .. })),
+        "{changes:?}"
+    );
     let expected = ["play", "mark", "delete"].map(|what| format!("{what}_voicemail device"));
     assert_eq!(record(&test).await, expected);
 }
