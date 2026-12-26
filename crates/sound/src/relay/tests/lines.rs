@@ -736,6 +736,33 @@ fn our_offer_to_a_line_stays_open_until_an_answer_can_be_used() {
     call.bench.ours(leg, our(1), Some(A));
 }
 
+/// A line that calls without an offer gets ours with our answer, and says once what it makes of
+/// it. If that is of no use, the round is over, unlike our first offer to a line that we call. So
+/// the next round can begin.
+#[test]
+fn an_offer_that_a_line_asked_for_does_not_stay_open() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.sound.public(Some(ip(PUBLIC)));
+    let kind = SoundKind::Trunk {
+        networks: vec![NETWORK.parse().unwrap()],
+        emergency: false,
+        inside: false,
+    };
+    let (leg, wait) = (A, true);
+    assert_eq!(bench.order(SoundOrder::Open { leg, kind, wait }), []);
+    bench.open(B, B_IP);
+    bench.make_offer(B, A);
+    bench.take_answer(B, &sdp(B_IP, 6000, "8 101"));
+    bench.late_offer(A, their(0), B);
+    let events = bench.order(take_answer(A, their(0), "hello"));
+    assert_eq!(events, unusable(A, their(0), Unusable::Malformed));
+
+    let id = our(0);
+    bench.ours(A, id, Some(B));
+    let events = bench.order(take_answer(A, id, &sdp(LINE_IP, 9000, "8")));
+    assert_eq!(events[0], SoundEvent::Agreed { leg: A, id });
+}
+
 /// Later both sides can change something as well.
 #[test]
 fn an_answer_of_a_line_is_agreed_in_each_round_and_one_of_a_phone_in_none() {
