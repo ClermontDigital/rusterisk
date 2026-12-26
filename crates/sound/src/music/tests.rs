@@ -57,6 +57,31 @@ fn nobody_hears_where_it_begins_again() {
     assert!(seam <= largest / 2.0, "{seam} of {largest}");
 }
 
+/// The first note has hardly begun in the first thousandth of a second. What is heard there is what
+/// still rings of the last ones.
+#[test]
+fn the_last_notes_ring_on_into_the_beginning() {
+    let loudness = loudness(&MUSIC[..SECOND / 1000]);
+    assert!(loudness > 200.0, "{loudness}");
+}
+
+/// A note that is there at once clicks, and so does one that breaks off.
+#[test]
+fn a_note_comes_and_goes_softly() {
+    let whole: f64 = OVERTONES.iter().sum();
+    let (rise, last) = (samples(12), samples(RINGS_FOR) - 1);
+    for note in CHORDS.concat() {
+        let tone = frequency(note);
+        for at in 0..rise {
+            let most = whole * at as f64 / rise as f64;
+            assert!(sound(tone, at).abs() <= most, "{note} {at}");
+        }
+        for at in last - 8..=last {
+            assert!(sound(tone, at).abs() < 0.001, "{note} {at}");
+        }
+    }
+}
+
 #[test]
 fn each_note_can_be_heard_when_it_comes() {
     let step = 2 * SECOND / 5;
