@@ -14,11 +14,12 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
 | Voicemail | A call that nobody takes can end in a message, after a tone. People listen to it on the web pages, or get it by mail. There is no greeting yet |
 | Lines to the outside, with numbers, opening hours, limits for what they cost, and emergency calls | Built, from the engine to the web pages, and tested with made-up providers. No line has been tried with a real provider yet |
+| Calls in a browser, for the pages of another system | Built. Somebody who is signed in to another system makes and takes calls on its pages, with a headset, and the sound is encrypted. Two pages in Chrome call each other through the real server, the program in front and the engine, on one machine. Firefox, Safari, and a network with a router between the browser and Rusterisk have not been tried yet. See [browser/README.md](browser/README.md) |
 | Desk phones outside the office | Designed, not built yet |
-| Server: accounts, extensions, pairing, mail, pushes | Works with the new engine, and both are tested together. Pushes are tested against a stand-in for the engine, which does not ask for them yet |
+| Server: accounts, extensions, pairing, mail, pushes | Works with the new engine, and both are tested together. The engine says whose apps a push has to wake, and rings an app once it has signed in. The server's pushes are tested against a stand-in for the engine: nobody has tried the two together in this yet, or with a real mobile phone |
 | The program in front, which encrypts the web pages and the connections of desk phones outside the office | Built, and tested by itself with stand-ins for the engine and the server behind it. Only the compose file for an installation starts it, and that is not for use yet |
 | Web pages | Work, and are tested without a server |
-| Installation, updates and backups | The scripts for updates and the compose file for an installation are built and tested, and not for use yet. The guide for an installation, and backups, are not there |
+| Installation, updates and backups | The scripts for updates and the compose file for an installation are built and tested, and not for use yet. [A guide](deploy/GUIDE.md) for a machine in Google Cloud or in an office is written, and nobody has gone through it on a real machine. Backups are not there |
 | Mobile app and SDK | In a repository of their own, not public yet. The app cannot connect to the new engine yet |
 
 An earlier version of Rusterisk was a management service for Asterisk. This one replaces it, and uses nothing of Asterisk.
@@ -71,6 +72,7 @@ Whoever tries the program in front by hand: it takes the connection of a page as
 |---|---|
 | `crates/` | The engine |
 | `server/`, `web/` | The server and its web pages. See [web/README.md](web/README.md) |
+| `browser/` | The phone for the pages of another system. See [browser/README.md](browser/README.md) |
 | `tests/` | Calls between real softphones. See [tests/README.md](tests/README.md) |
 | `docs/` | How it works, and why |
 

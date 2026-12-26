@@ -4,9 +4,9 @@
 compose file that it uses have only run with stand-ins for the server and the engine. The compose
 file opens no port for pages or for phones over the internet yet. The engine is on the network of
 the machine itself and opens UDP 5060 and the ports for sound there. Who reaches those is decided
-by the firewall of 3.3 and by `RUSTERISK_PLACE`. And Rusterisk has no line to the outside yet, so
-nobody can call 000 or any other emergency number with it. Do not use it as the phone system of an
-office.
+by the firewall of 3.3 and by `RUSTERISK_PLACE`. And no line to the outside has been tried with a
+real phone provider yet, so take it that nobody can call 000 or any other emergency number with it.
+Do not use it as the phone system of an office.
 
 Rusterisk is a phone system for an office, written new in Rust, with a call engine of its own.
 This guide leads from an empty machine in Google Cloud to a running installation, and then through
