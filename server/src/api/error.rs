@@ -361,6 +361,16 @@ impl ApiError {
         "too_many_devices",
         "This extension has as many devices as it can have. Remove one first.",
     );
+    pub const TOO_MANY_ORIGINS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "too_many_origins",
+        "There are as many addresses of pages as there can be. Remove one first.",
+    );
+    pub const ORIGIN_EXISTS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "origin_exists",
+        "Pages from this address can be phones already.",
+    );
     pub const SITE_FULL: Self = Self::new(
         StatusCode::CONFLICT,
         "site_full",
@@ -637,6 +647,8 @@ impl From<DbError> for ApiError {
         match error {
             DbError::NotFound => Self::NOT_FOUND,
             DbError::TooManyDevices => Self::TOO_MANY_DEVICES,
+            DbError::TooManyOrigins => Self::TOO_MANY_ORIGINS,
+            DbError::Taken(Taken::Origin) => Self::ORIGIN_EXISTS,
             DbError::Taken(Taken::Name) => Self::NAME_EXISTS,
             DbError::Taken(Taken::OfficeName) => Self::OFFICE_NAME_EXISTS,
             DbError::Taken(Taken::HoursName) => Self::HOURS_NAME_EXISTS,
@@ -812,6 +824,7 @@ impl From<DbError> for Detailed {
                 let field = match taken {
                     Taken::Name | Taken::OfficeName | Taken::HoursName => "name",
                     Taken::ByGroup | Taken::ByExtension => "number",
+                    Taken::Origin => "origin",
                 };
                 Self::from(ApiError::from(DbError::Taken(taken))).with("field", field)
             }

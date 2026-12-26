@@ -140,7 +140,9 @@ impl Callers {
         let (mut extensions, mut phones) = (0, 0);
         for id in now.0.difference(&self.0) {
             let row = sqlx::query(
-                "SELECT count(*) AS phones FROM devices WHERE extension_id = CAST(? AS TEXT)",
+                "SELECT (SELECT count(*) FROM devices WHERE extension_id = CAST(?1 AS TEXT)) \
+                      + (SELECT count(*) FROM browsers WHERE extension_id = CAST(?1 AS TEXT)) \
+                 AS phones",
             )
             .bind(id)
             .fetch_one(&mut *connection)

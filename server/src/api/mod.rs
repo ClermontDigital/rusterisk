@@ -5,6 +5,7 @@ mod accounts;
 mod admin;
 mod audio;
 mod audit;
+mod browsers;
 mod cookie;
 mod credentials;
 mod device;
@@ -314,6 +315,31 @@ fn routes() -> Routes {
             Method::PUT,
             "/api/v1/extensions/{number}/outside",
             numbers::change_outside,
+        )
+        .add(
+            ConfirmedIfOutside,
+            Method::PUT,
+            "/api/v1/extensions/{number}/browser",
+            browsers::allow,
+        )
+        .add(
+            Admin,
+            Method::DELETE,
+            "/api/v1/extensions/{number}/browser",
+            browsers::end,
+        )
+        .add(Admin, Method::GET, "/api/v1/origins", browsers::origins)
+        .add(
+            Confirmed,
+            Method::POST,
+            "/api/v1/origins",
+            browsers::add_origin,
+        )
+        .add(
+            Confirmed,
+            Method::DELETE,
+            "/api/v1/origins",
+            browsers::remove_origin,
         )
         .add(Admin, Method::GET, "/api/v1/groups", groups::list)
         .add(Admin, Method::POST, "/api/v1/groups", groups::create)

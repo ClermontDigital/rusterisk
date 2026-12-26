@@ -67,6 +67,8 @@ pub enum Taken {
     OfficeName,
     /// Some hours have it.
     HoursName,
+    /// Pages from this address can be phones already.
+    Origin,
 }
 
 /// What still needs the extension or the group that somebody wants to remove.

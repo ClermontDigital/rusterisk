@@ -184,8 +184,8 @@ function change(entry: AuditEntry): string {
       return `${by} reset the account ${account}`;
     case "restored":
       return (
-        `${by} ended the wait after a restore. Every session, app, code, link and password from ` +
-        "before is gone. Desk phones that were kept still work"
+        `${by} ended the wait after a restore. Every session, app, page in a browser, code, ` +
+        "link and password from before is gone. Desk phones that were kept still work"
       );
     case "delete_account":
       return own ? `${account} removed their own account` : `${by} removed the account ${account}`;
@@ -211,6 +211,14 @@ function change(entry: AuditEntry): string {
       return `${by} confirmed the email address for the voicemail of ${extension}`;
     case "change_unanswered":
       return `${by} changed what happens when nobody answers ${extension}`;
+    case "allow_browser":
+      return `${by} let ${extension} call with a page in a browser, as ${device}`;
+    case "end_browser":
+      return `${by} ended the calls in a browser of ${extension}, which were ${device}`;
+    case "add_origin":
+      return `${by} added an address of pages that can be phones`;
+    case "remove_origin":
+      return `${by} removed an address of pages that can be phones`;
     case "change_outside":
       return `${by} changed how ${extension} calls the outside`;
     case "add_group":

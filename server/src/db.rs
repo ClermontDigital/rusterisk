@@ -34,6 +34,7 @@ use crate::{
 
 mod accounts;
 mod audit;
+mod browsers;
 mod changes;
 mod files;
 mod groups;
@@ -59,6 +60,7 @@ pub use self::{
         SetUp, SetupFor, StoredAccount,
     },
     audit::{Action, AuditEntry, Caller, Counted, Only, Refusal, Who},
+    browsers::PageAddress,
     changes::{Change, Changed, Field, LineIs, Made, NewPort, Saved, What},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     groups::{GoesTo, Group, GroupChange, NewGroup, Taken, Then, Use, User, Uses, Why},
@@ -87,6 +89,7 @@ pub use self::{
 };
 use self::{
     audit::Keep,
+    browsers::{read_browsers, read_origins},
     groups::{nobody_uses_extension, read_groups, seconds_from, then_from},
     hours::read_hours,
     lines::{read_limits, read_lines, read_numbers},
@@ -145,6 +148,8 @@ pub enum DbError {
     },
     #[error("the extension has as many devices as it can have")]
     TooManyDevices,
+    #[error("there are as many addresses of pages as there can be")]
+    TooManyOrigins,
     #[error("this is the last account that can sign in")]
     LastAccount,
     /// Whoever asked for this was let in, but no longer would be.
@@ -254,7 +259,8 @@ pub struct Device {
     pub kind: DeviceKind,
     pub name: Option<DeviceName>,
     pub platform: Option<Platform>,
-    pub digest: SipDigest,
+    /// A page in a browser has none, and every phone has one.
+    pub digest: Option<SipDigest>,
     /// Every app has one. `None` if what is stored is not valid.
     pub connection_key: Option<KeyHash>,
     /// The provider whose pushes can wake it, if it has sent a token.
@@ -276,6 +282,8 @@ pub struct Stored {
     pub lines: Vec<Line>,
     pub numbers: Vec<Number>,
     pub limits: Option<Limits>,
+    /// Where the pages are from that can be phones.
+    pub origins: Vec<PageAddress>,
     /// Whether there are any phones at all, valid or not.
     pub has_phones: bool,
     pub route_removed: RouteRemoved,
@@ -511,7 +519,7 @@ impl Db {
     }
 
     /// What the engine is told, all from one moment. The extensions are in the order of their
-    /// numbers, each with its desk phones first.
+    /// numbers, each with its desk phones first and its page in a browser last.
     pub async fn stored(&self) -> Result<Stored, DbError> {
         let mut tx = self.pool.begin().await?;
         let stored = read_site(&mut tx).await?;
@@ -640,17 +648,24 @@ impl Db {
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
         let row = sqlx::query(
-            "SELECT number FROM extensions \
-             WHERE id = (SELECT extension_id FROM devices WHERE username = ?)",
+            "SELECT number FROM extensions WHERE id IN \
+             (SELECT extension_id FROM devices WHERE username = ?1 \
+              UNION ALL SELECT extension_id FROM browsers WHERE username = ?1)",
         )
         .bind(username.as_str())
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(DbError::NotFound)?;
-        sqlx::query("DELETE FROM devices WHERE username = ?")
-            .bind(username.as_str())
-            .execute(&mut **tx)
-            .await?;
+        // A page in a browser is one of the phones, and goes the same way.
+        for sql in [
+            "DELETE FROM devices WHERE username = ?",
+            "DELETE FROM browsers WHERE username = ?",
+        ] {
+            sqlx::query(sql)
+                .bind(username.as_str())
+                .execute(&mut **tx)
+                .await?;
+        }
         // Whatever is stored there must not keep the phone from being removed.
         let number = String::from_utf8_lossy(row.try_get("number")?);
         self.record(tx, by, Action::DeleteDevice, &number, Some(username))
@@ -752,6 +767,8 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
         }
     }
     stored.extensions.extend(current.and_then(|(_, e)| e));
+    read_browsers(connection, &mut stored).await?;
+    stored.origins = read_origins(connection, &mut stored.problems).await?;
     stored.groups = read_groups(connection, &mut stored.problems).await?;
     stored.hours = read_hours(connection, &mut stored.problems).await?;
     stored.lines = read_lines(connection, &mut stored.unusable_lines).await?;
@@ -762,6 +779,22 @@ async fn read_site(connection: &mut SqliteConnection) -> Result<Stored, DbError>
     Ok(stored)
 }
 
+/// Whether this extension can have one more phone. Its page in a browser counts as one.
+async fn has_room(connection: &mut SqliteConnection, extension_id: &str) -> Result<(), DbError> {
+    let row = sqlx::query(
+        "SELECT (SELECT count(*) FROM devices WHERE extension_id = ?1) \
+              + (SELECT count(*) FROM browsers WHERE extension_id = ?1) AS devices",
+    )
+    .bind(extension_id)
+    .fetch_one(connection)
+    .await?;
+    let devices = usize::try_from(row.try_get::<i64, _>("devices")?).unwrap_or(usize::MAX);
+    if devices >= MAX_DEVICES_PER_EXTENSION {
+        return Err(DbError::TooManyDevices);
+    }
+    Ok(())
+}
+
 /// Adds a desk phone, or a mobile phone when its details are given.
 async fn add_device(
     connection: &mut SqliteConnection,
@@ -769,14 +802,7 @@ async fn add_device(
     device: &NewDevice<'_>,
     mobile: Option<&NewMobile<'_>>,
 ) -> Result<(), DbError> {
-    let row = sqlx::query("SELECT count(*) AS devices FROM devices WHERE extension_id = ?")
-        .bind(extension_id)
-        .fetch_one(&mut *connection)
-        .await?;
-    let devices = usize::try_from(row.try_get::<i64, _>("devices")?).unwrap_or(usize::MAX);
-    if devices >= MAX_DEVICES_PER_EXTENSION {
-        return Err(DbError::TooManyDevices);
-    }
+    has_room(connection, extension_id).await?;
     let kind = if mobile.is_some() {
         DeviceKind::App
     } else {
@@ -892,6 +918,7 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<Broken>) -> Result<Option<Dev
         problem("Left out: the digest of its password is not valid.");
         return Ok(None);
     };
+    let digest = Some(digest);
     let Some(kind) = kind_named(text(row, "kind")?.unwrap_or_default()) else {
         problem("Left out: it is no kind of phone.");
         return Ok(None);

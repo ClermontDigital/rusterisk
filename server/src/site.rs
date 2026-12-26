@@ -391,8 +391,10 @@ fn whole_site(database: DatabaseId, stored: Stored, facts: &Facts) -> Site {
         .map(|it| it.plan.schedule(it.id, &facts.zone))
         .collect();
     let numbers = stored.numbers.into_iter();
+    let origins = stored.origins.into_iter();
     Site {
         zone: facts.zone.clone(),
+        origins: origins.map(|it| it.origin).collect(),
         emergency: routes.collect(),
         offices: stored.offices.into_iter().map(office_for_engine).collect(),
         extensions: extensions.map(|it| for_engine(it, facts)).collect(),
@@ -513,7 +515,7 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
     let device = |device: &Device| link::Device {
         id: device.username.clone(),
         kind: device.kind,
-        digest: Some(device.digest.clone()),
+        digest: device.digest.clone(),
         connection_key: device.connection_key,
         can_wake: device
             .woken_by
@@ -537,7 +539,7 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
 /// Leaves out what is too much. The database takes no more than this, unless a release allowed
 /// more.
 fn shorten(site: &mut Site, left_out: &mut Vec<Broken>) {
-    use ::types::limits::{DEVICES, EXTENSIONS, GROUPS, MEMBERS_PER_GROUP};
+    use ::types::limits::{DEVICES, EXTENSIONS, GROUPS, MEMBERS_PER_GROUP, ORIGINS};
     let mut leave_out = |row: String, most: usize, what: &str| {
         left_out.push(Broken {
             row: row.into(),
@@ -560,6 +562,10 @@ fn shorten(site: &mut Site, left_out: &mut Vec<Broken>) {
     }
     for group in site.groups.drain(GROUPS.min(site.groups.len())..) {
         leave_out(format!("group {}", group.name), GROUPS, "groups");
+    }
+    for origin in site.origins.drain(ORIGINS.min(site.origins.len())..) {
+        let row = format!("address of pages {origin}");
+        leave_out(row, ORIGINS, "addresses of pages");
     }
     for group in &mut site.groups {
         if group.members.len() > MEMBERS_PER_GROUP {

@@ -2,12 +2,13 @@
 
 use std::time::SystemTime;
 
-use ::types::{FullNumber, OfficeId, TrunkId};
+use ::types::{FullNumber, OfficeId, Origin, TrunkId};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
 use super::{
     Action, Caller, Db, DbError, Proof,
+    browsers::{add_origin, remove_origin},
     lines::{
         Given, Limits, LineChange, NewLine, add_line, change_limits, change_line, order_lines,
         remove_line, some_of,
@@ -83,6 +84,9 @@ pub enum Change {
     },
     /// Needs a confirmation only if somebody can call people outside then.
     Newcomer(Newcomer),
+    /// Pages from there can be phones.
+    AddOrigin(Origin),
+    RemoveOrigin(Origin),
 }
 
 /// What one has done, for the audit record and for the mail about it. All names are those of then.
@@ -108,6 +112,8 @@ pub struct Changed {
     pub ends_calls: Option<EndsCalls>,
     /// Not everything does: a newcomer may not, and what only makes people more careful does not.
     pub needs_confirmation: bool,
+    /// Somebody asked for what there is already, so there is nothing to record.
+    pub is_the_same: bool,
     /// What it means for calls to emergency services, if anything.
     pub emergency: Option<Emergency>,
     pub made: Option<Made>,
@@ -185,6 +191,8 @@ pub enum What {
     Shows,
     /// Of one extension.
     OwnMinutesADay,
+    /// Where pages that can be phones are from.
+    PageAddress,
 }
 
 impl What {
@@ -222,6 +230,7 @@ impl What {
             Self::Allowed => "allowed",
             Self::Shows => "shows",
             Self::OwnMinutesADay => "own_minutes_a_day",
+            Self::PageAddress => "page_address",
         }
     }
 
@@ -261,6 +270,7 @@ impl What {
             Self::Allowed => "Kinds of numbers that can be called",
             Self::Shows => "Number that people see who are called",
             Self::OwnMinutesADay => "Minutes a day for calls to the outside",
+            Self::PageAddress => "Address of pages that can be phones",
         }
     }
 
@@ -289,6 +299,7 @@ impl Changed {
             has_more_minutes: false,
             ends_calls: None,
             needs_confirmation: true,
+            is_the_same: false,
             emergency: None,
             made: None,
         }
@@ -314,7 +325,7 @@ impl Changed {
             Action::TakeBackProof => self.line.is_some(),
             action => action.is_about_a_newcomer(),
         };
-        !self.fields.is_empty() || can_be_bare
+        !self.is_the_same && (!self.fields.is_empty() || can_be_bare)
     }
 
     /// The numbers that this is about. Of many, only the first five.
@@ -361,6 +372,7 @@ impl DbError {
             | Self::Office(_)
             | Self::Hours(_)
             | Self::TooManyDevices
+            | Self::TooManyOrigins
             | Self::LastAccount
             | Self::BreaksRule(_) => true,
             Self::NotLetIn
@@ -450,7 +462,9 @@ impl Change {
             | Self::ChangeNumbers(_)
             | Self::RemoveNumbers(_)
             | Self::Outside { .. }
-            | Self::Newcomer(_) => (WhyNoRoute::RouteRemoved, false),
+            | Self::Newcomer(_)
+            | Self::AddOrigin(_)
+            | Self::RemoveOrigin(_) => (WhyNoRoute::RouteRemoved, false),
         }
     }
 
@@ -486,6 +500,8 @@ impl Change {
                 change_outside(connection, given, extension, to).await
             }
             Self::Newcomer(newcomer) => newcomer.come(connection, given).await,
+            Self::AddOrigin(origin) => add_origin(connection, given, origin).await,
+            Self::RemoveOrigin(origin) => remove_origin(connection, origin).await,
         }
     }
 }

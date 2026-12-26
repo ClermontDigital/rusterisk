@@ -448,6 +448,7 @@ export const FIELDS: Record<string, string> = {
   allowed: "Kinds of numbers that can be called",
   shows: "Number that people see who are called",
   own_minutes_a_day: "Minutes a day for calls to the outside",
+  page_address: "Address of the pages",
 };
 
 /** One field of a line, as people read it. */
