@@ -13,6 +13,7 @@ test("addresses lead to their pages", () => {
     "lines",
     "numbers",
     "emergency",
+    "systems",
     "activity",
     "account",
     "setup",

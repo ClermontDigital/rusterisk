@@ -477,6 +477,7 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 | `GET /lines` | anyone | The same page, with the lines |
 | `GET /lines/{line}` | anyone | The same page, with one line, or with the form for a new one at `/lines/add` |
 | `GET /emergency` | anyone | The same page, with what is missing for calls to emergency services |
+| `GET /systems` | anyone | The same page, with the connections of other systems and the addresses of their pages |
 | `GET /activity` | anyone | The same page, with the audit record |
 | `GET /account` | anyone | The same page, with the accounts |
 | `GET /pair` | anyone | The same page. The address in a pairing QR code, for a phone without the app |
@@ -646,7 +647,7 @@ None of these exists yet. A route moves into the table above together with the c
 
 - **Emergencies first.** The first words of every page are that these phones cannot call emergency services, or might not reach them, or that the page does not know, and to call from a mobile phone. It does not know while it is loading, when it has a fault, and where nobody has signed in. Pages for people who may be elsewhere say not to count on the office's desk phones in an emergency. The words go only when the server says for every office that a phone line answers, its own or one of another office, and that a phone is signed in. Then a notice says for which offices something is still missing, see "A line that somebody has tried".
 - **Only what is known.** When the server does not answer, a page says that it cannot tell whether calls work, and to try one. It keeps the last warning about the engine. "Now rings", "removed" and "cancelled" are said only when the server has confirmed them. A new mobile phone "now rings" only if the server can also wake it. Otherwise the page says that it rings while the app is open. Until the engine takes apps, the page says instead that mobile phones cannot take calls yet. After a sign-out, the page says that a change was not done only if it knows that.
-- **Shown once, never lost.** The password of a desk phone, a setup code and recovery codes stay on the screen until someone says that they are safe, even when the page changes or the session ends. After the session has ended, they are covered until someone asks to see them. That keeps eyes away, not hands. If the answer that had them is lost, the page says what to do.
+- **Shown once, never lost.** The password of a desk phone, a setup code, recovery codes and the secret of a connection stay on the screen until someone says that they are safe, even when the page changes or the session ends. After the session has ended, they are covered until someone asks to see them. That keeps eyes away, not hands. If the answer that had them is lost, the page says what to do.
 - **Where a call goes.** The page of an extension and the one of groups say in one sentence what happens when nobody answers. An extension without a phone does not ring, so there it says that calls go straight on.
 - **What goes and what stays.** Before a message is deleted or a number is given to a new person, the page says what will be gone for good. Where recordings are sent by mail, it says that they stay in the mail account.
 - **Who else can see and hear it.** Above the messages of an extension, one sentence says who else sees who called, and who can play the messages.

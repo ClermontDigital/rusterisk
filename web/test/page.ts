@@ -210,6 +210,8 @@ export function server(answers: Server = {}): Server {
     "GET extensions/101/voicemail": () => VOICEMAIL,
     "GET accounts": () => [ACCOUNT],
     "GET audit": () => ({ entries: [], more: false }),
+    "GET connections": () => [],
+    "GET origins": () => [],
     ...answers,
   };
 }

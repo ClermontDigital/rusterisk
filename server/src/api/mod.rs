@@ -545,6 +545,7 @@ fn routes() -> Routes {
         .add(Anyone, Method::GET, "/lines", web::page)
         .add(Anyone, Method::GET, "/lines/{line}", web::page)
         .add(Anyone, Method::GET, "/emergency", web::page)
+        .add(Anyone, Method::GET, "/systems", web::page)
         .add(Anyone, Method::GET, "/activity", web::page)
         .add(Anyone, Method::GET, "/account", web::page)
         .add(Anyone, Method::GET, "/pair", web::page)
