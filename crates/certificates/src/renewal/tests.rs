@@ -374,6 +374,7 @@ fn an_authority_that_says_no_or_nothing_leaves_everything_as_it_was() {
         ),
         ("order", problem("caa"), "a CAA record"),
         ("order", problem("somethingNew"), "does not know"),
+        ("order", problem("badNonce"), "several times in a row"),
         ("order", text("<html>"), unclear),
         ("name", text(&"[".repeat(60_000)), unclear),
         (
