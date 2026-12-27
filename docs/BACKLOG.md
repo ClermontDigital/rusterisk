@@ -40,7 +40,7 @@ Rusterisk is not ready for production. An office also needs these:
 - Test with real pushes, real phones, mobile networks and the front.
 - Let one caller use only a part of the 10 pushes a minute that a phone can get. Someone who redials all the time can use them up, and other calls then do not wake that phone.
 - Take missed calls in the app from call records.
-- When the first engine takes apps, let the status say so, and let the pages go by that instead of `APPS` in `web/src/engine.ts`. An older engine may run beside newer pages.
+- The engine takes apps, and the status says so in `engine_status.takes_apps`. Before the first app is given to anybody, let the pages go by that instead of `APPS` in `web/src/engine.ts`. Until then they say that mobile phones cannot take calls yet. An older engine may run beside newer pages.
 
 ## Voicemail
 

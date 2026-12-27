@@ -73,7 +73,6 @@ const DATA_FOLDER: &str = "/var/lib/engine";
 /// Where the messages are that callers leave. The server reads them there.
 const VOICEMAIL_FOLDER: &str = "/voicemail";
 /// The server counts in the same ones.
-const MEGABYTE: u64 = 1_000_000;
 
 /// Where phones may be in an office, unless the settings say something else: all private ranges,
 /// because phones often have a network of their own.
@@ -298,8 +297,9 @@ impl Settings {
         }
         // Of one that makes no sense, the server says so on its pages, and both use the usual one.
         let megabytes = get(VOICEMAIL_MB)?.and_then(|value| value.parse::<u32>().ok());
+        let megabytes = megabytes.filter(|it| limits::VOICEMAIL_UNITS.contains(it));
         if let Some(megabytes) = megabytes {
-            settings.voicemail_bytes = u64::from(megabytes) * MEGABYTE;
+            settings.voicemail_bytes = u64::from(megabytes) * limits::VOICEMAIL_UNIT;
         }
         if let Some(value) = get(MACHINE)? {
             let id = Id::parse(&value);
@@ -661,6 +661,21 @@ mod tests {
         assert_eq!(settings.line_ports, Some(limits::TRUNK_PORTS));
         assert_eq!(settings.machine, None);
         assert_eq!(settings.calls, calls::Settings::default());
+    }
+
+    /// The server reads the same setting, and both have to mean the same space.
+    #[test]
+    fn the_space_for_messages_is_what_the_server_makes_of_it() {
+        let bytes = |value| {
+            let settings = settings(&[(VOICEMAIL_MB, value)]).unwrap();
+            settings.voicemail_bytes
+        };
+        assert_eq!(limits::VOICEMAIL_BYTES, 2_000_000_000);
+        assert_eq!(bytes("10"), 10_000_000);
+        assert_eq!(bytes("1000000000"), 1_000_000_000_000_000);
+        for wrong in ["9", "0", "1000000001", "-1", "many"] {
+            assert_eq!(bytes(wrong), limits::VOICEMAIL_BYTES, "{wrong}");
+        }
     }
 
     #[test]

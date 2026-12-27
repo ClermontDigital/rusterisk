@@ -239,7 +239,8 @@ impl Config {
             }
         }
         if let Some(value) = get("RUSTERISK_VOICEMAIL_MB") {
-            let megabytes = number("RUSTERISK_VOICEMAIL_MB", &value, 10..=1_000_000_000);
+            let allowed = ::types::limits::VOICEMAIL_UNITS;
+            let megabytes = number("RUSTERISK_VOICEMAIL_MB", &value, allowed);
             if let Some(megabytes) = self.or_ignore(megabytes) {
                 self.voicemail.space = u64::from(megabytes) * MEGABYTE;
             }
@@ -609,6 +610,12 @@ mod tests {
         assert_eq!(default.dir, PathBuf::from("/voicemail"));
         assert_eq!(default.keep_for.as_secs(), 90 * 86_400);
         assert_eq!(default.space, 2_000_000_000);
+        // The call engine reads the same setting, and has to make the same of it.
+        assert_eq!(default.space, ::types::limits::VOICEMAIL_BYTES);
+        for wrong in ["9", "0", "1000000001"] {
+            let config = with("RUSTERISK_VOICEMAIL_MB", wrong).unwrap();
+            assert_eq!(config.voicemail.space, default.space, "{wrong}");
+        }
         assert!(voicemail("RUSTERISK_ADMINS_PLAY_VOICEMAIL", "yes").admins_play);
         let days = voicemail("RUSTERISK_VOICEMAIL_DAYS", "3650").keep_for;
         assert_eq!(days.as_secs(), 3650 * 86_400);
