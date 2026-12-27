@@ -365,6 +365,53 @@ async fn a_message_in_two_mailboxes_counts_once() {
     assert_eq!(messages_of("102").await, [message_id(1)]);
 }
 
+/// The data is older than the files, or the files came from somewhere else. Nobody can hear such
+/// messages, so they must not stay for good.
+#[tokio::test]
+async fn a_mailbox_that_belongs_to_nobody_goes_when_messages_of_its_age_go() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let id_101 = id_of(&db, "101").await;
+    let id = |n: u32| ExtensionId::parse(&format!("{n:032x}")).unwrap();
+    let (stranger, unreadable, passing) = (id(1), id(2), id(3));
+    let start = SystemTime::now();
+    let disk = Found {
+        mailboxes: HashMap::from([
+            (id_101, vec![message(1, false, start)]),
+            (stranger, vec![message(2, false, start - 1000 * DAY)]),
+            (passing, vec![message(3, false, start)]),
+        ]),
+        unknown: HashSet::from([unreadable]),
+        ..Found::default()
+    };
+    let look = async |disk: &Found, after: Duration, elapsed: Duration| {
+        let followed = db.follow_files(disk, KEEP, start + after, Some(elapsed));
+        let unknown = followed.await.unwrap().unknown;
+        // The message of somebody who is known has its own time, which is not asked about here.
+        let mut tasks = db.tasks().await.unwrap();
+        tasks.retain(|task| matches!(task, Task::Erase(_)));
+        (unknown, tasks)
+    };
+    // They are counted, nobody sees them, and nothing is asked of the engine yet, however old
+    // their files say that they are: the time counts from when they were found.
+    assert_eq!(look(&disk, Duration::ZERO, DAY).await, (3, vec![]));
+    // The mailbox of somebody who is known is none of them.
+    assert_eq!(messages(&db, "101").await.len(), 1);
+    // One that goes by itself is nobody's worry any more.
+    let mut disk = disk;
+    disk.mailboxes.remove(&passing);
+    assert_eq!(look(&disk, DAY, DAY).await, (2, vec![]));
+    assert_eq!(look(&disk, 89 * DAY, 88 * DAY).await, (2, vec![]));
+    // After the time for which messages are kept, they go like a mailbox whose person has left.
+    let erase = vec![Task::Erase(stranger), Task::Erase(unreadable)];
+    assert_eq!(look(&disk, 91 * DAY, 2 * DAY).await, (0, erase.clone()));
+    assert_eq!(look(&disk, 92 * DAY, DAY).await, (0, erase));
+    db.mailbox_erased(stranger).await.unwrap();
+    db.mailbox_erased(unreadable).await.unwrap();
+    let left = all(id_101, vec![message(1, false, start)]);
+    assert_eq!(look(&left, 92 * DAY, DAY).await, (0, vec![]));
+}
+
 /// Nobody may ever hear what was left for the person before them.
 #[tokio::test]
 async fn a_mailbox_is_to_be_erased_until_the_engine_says_that_it_is() {

@@ -245,6 +245,12 @@ impl Keeper {
                 let problem = "messages have changed or are gone, and nobody has asked for that";
                 memory.complaints.add(problem);
             }
+            if followed.unknown > 0 {
+                let problem = "there are messages on the disk that belong to no extension here. \
+                               Nobody can hear them, and they are erased when messages of their \
+                               age are";
+                memory.complaints.add(problem);
+            }
             again = Again::Sometime;
         }
         // Also when the files cannot be read here. The engine may well reach them.
