@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::{
-    lines::{confirmed, office},
+    lines::{LINES, confirmed, first, office},
     people::{Browser, Person, change, database},
     support::{Response, TestServer},
 };
@@ -221,6 +221,26 @@ async fn another_system_makes_its_people_and_gets_tickets_for_their_pages() {
     let list = list.json();
     assert_eq!(list[0]["extensions"], 1);
     assert!(list[0]["last_used_at"].is_string(), "{list}");
+}
+
+/// What another system makes calls nobody outside until an administrator gives it minutes. That
+/// holds as well for one that was there before the office had its first line.
+#[tokio::test]
+async fn its_extensions_have_no_minutes_when_the_first_line_comes_later() {
+    let (test, mut alice) = office().await;
+    let (_, secret) = add(&test, &mut alice, platform()).await;
+    let kim = json!({"number": "201", "name": "Kim"});
+    let made = test.call("POST", EXTENSIONS, &secret, kim).await;
+    assert_eq!(made.status, 201, "{made:?}");
+    // Whoever adds the line is told of the two of the office, and of nobody else.
+    let asked = alice.call(&test, "POST", LINES, first()).await;
+    let (status, error) = asked.refusal();
+    assert_eq!((status, &error["code"]), (403, &json!("confirm_needed")));
+    assert_eq!(error["can_call_outside"]["extensions"], 2, "{error}");
+    let added = confirmed(&test, &mut alice, "POST", LINES, &first()).await;
+    assert_eq!(added.status, 201, "{added:?}");
+    assert_eq!(test.extension("201").unwrap().minutes_a_day, Some(0));
+    assert_eq!(test.extension("101").unwrap().minutes_a_day, None);
 }
 
 #[tokio::test]
