@@ -1138,6 +1138,9 @@ impl Call {
             self.longest = Some(office.now.saturating_add(office.settings.longest_call));
         }
         self.ends = self.longest.unwrap_or(Duration::MAX);
+        // Somebody talks, so the way to the outside that was looked for is over. Whatever comes
+        // after this call is given to somebody else begins anew.
+        self.dialling = None;
         self.stop_ringing(Cause::AnsweredElsewhere, office);
         // One of them can hold the call from the beginning.
         self.play_music(office);

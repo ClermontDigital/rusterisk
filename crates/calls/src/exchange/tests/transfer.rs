@@ -734,6 +734,44 @@ fn a_call_that_only_rings_goes_on_for_somebody_else() {
     }
 }
 
+/// The same where the new one has an app that a push wakes. The server has heard of that ringing
+/// already, so it hears of it once, and of its end.
+#[test]
+fn the_server_hears_once_of_a_ringing_that_goes_on_for_somebody_else() {
+    let told_of = |out: &[Output]| {
+        let rings = out.iter().filter_map(|output| match output {
+            Output::Tell(Event::Ring { call, .. }) => Some(*call),
+            _ => None,
+        });
+        rings.collect::<Vec<CallId>>()
+    };
+    let mut site = office();
+    let app = &mut change(&mut site, "105").devices[0];
+    (app.kind, app.can_wake) = (DeviceKind::App, true);
+    let mut bench = Bench::at_office(site);
+    bench.talks(A, "101", "102");
+    bench.handle(Input::ServerHere(true));
+    let out = bench.call_from(SECOND, Caller::Device(device("102", 1)), "105");
+    let [call] = told_of(&out)[..] else {
+        panic!("{out:?}");
+    };
+
+    let out = bench.transfers(B, "105", Some(SECOND));
+    assert!(out.contains(&result(B, Ok(()))), "{out:?}");
+    assert!(told_of(&out).is_empty(), "{out:?}");
+    assert_eq!(bench.exchange.calls.len(), 1);
+    assert_eq!(bench.exchange.waking.len(), 1);
+
+    // Whoever waits gives up, and that is the end of it for the server as well.
+    let out = bench.gone(A, Gone::HungUp);
+    let over = Output::Tell(Event::RingOver {
+        call,
+        answered: false,
+    });
+    assert!(out.contains(&over), "{out:?}");
+    assert!(bench.is_empty() && bench.exchange.waking.is_empty());
+}
+
 /// The other call has to be theirs, and somebody has to be there in one of them.
 #[test]
 fn which_two_calls_can_become_one() {
