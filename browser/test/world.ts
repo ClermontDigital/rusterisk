@@ -59,6 +59,7 @@ export class Track {
   enabled = true;
   readyState = "live";
   copies: Track[] = [];
+  onended: (() => void) | null = null;
 
   clone(): Track {
     const copy = new Track();
@@ -68,6 +69,13 @@ export class Track {
 
   stop(): void {
     this.readyState = "ended";
+  }
+
+  /** The headset is pulled out, or the person takes the microphone back. Nobody has stopped it. */
+  ends(): void {
+    this.readyState = "ended";
+    for (const copy of this.copies) copy.readyState = "ended";
+    this.onended?.();
   }
 }
 
@@ -117,6 +125,8 @@ export class Peer {
   tracks: Track[] = [];
   /** The browser takes its time with what the engine says about the sound. */
   takesLong = false;
+  /** Something that happens while the browser changes over to another microphone. */
+  whileReplacing: (() => void) | null = null;
   private waits: (() => void)[] = [];
   ontrack: ((event: { streams: unknown[]; track: unknown }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
@@ -136,6 +146,8 @@ export class Peer {
       track,
       dtmf: { insertDTMF: (keys: string) => this.keys.push(keys) },
       replaceTrack: async (next: Track) => {
+        this.whileReplacing?.();
+        if (this.isClosed) throw new Error("It is closed.");
         this.tracks[place] = next;
       },
     }));
@@ -202,6 +214,7 @@ export class Player {
   autoplay = false;
   srcObject: unknown = null;
   sink: string | null = null;
+  muted = false;
   isPlaying = false;
   /** The browser lets nothing play before the person has clicked something. */
   isAllowed: boolean;
@@ -409,6 +422,22 @@ export class Page {
   ): Promise<void> {
     const tag = code > 100 && method !== "REGISTER" ? "engine" : null;
     this.socket.says(replyTo(this.sent(method), code, "It says so", tag, more, body));
+    await settled();
+  }
+
+  /** The newest change that the page has asked for in that call, such as a hold. */
+  change(call: string): Message {
+    const isIt = (message: Message) =>
+      message.method === "INVITE" && header(message, "Call-ID") === call;
+    const found = this.socket.sent.filter(isIt).at(-1);
+    assert.ok(found, `the page has asked for no change in ${call}`);
+    assert.ok(tagOf(header(found, "To") ?? ""), `what the page sent last in ${call} began it`);
+    return found;
+  }
+
+  /** The engine says what it thinks of that change. */
+  async agrees(call: string, code = 200, body = "their answer to the hold"): Promise<void> {
+    this.socket.says(replyTo(this.change(call), code, "It says so", "engine", [], body));
     await settled();
   }
 

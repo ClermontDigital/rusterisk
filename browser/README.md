@@ -30,6 +30,14 @@ So each new connection asks your system again whether this person may still call
 leaves, stop giving them tickets, and send `DELETE /api/v1/extensions/{number}/browser`: that closes
 the page's connection and ends its calls.
 
+**When somebody signs out of your system,** end the phone as well. A ticket is asked for only when
+a connection is opened, and a connection that is open stays for up to 12 hours, and for as long as
+a call is up. So the page calls `phone.stop()` and closes the window of the phone when the person
+signs out (a `BroadcastChannel` tells it from your other windows), and when your server ends a
+session itself, it sends `DELETE /api/v1/extensions/{number}/browser` and then `PUT` again. A
+sign-out that does neither leaves a phone that rings and dials as that person, on a computer that
+somebody else may sit at next.
+
 **When a number goes to another of your people,** send
 `POST /api/v1/extensions/{number}/new-person` with `{"name":"…"}` first, and then step 3 again for
 the new person. That takes away what was the person's before: the page, the messages and where
@@ -73,6 +81,12 @@ What this route has to take care of:
 - **It refuses requests from other pages:** a `POST` with your protection against forged requests,
   and only with `Sec-Fetch-Site: same-origin`.
 - **It is never cached,** and a ticket is never written to a log.
+- **It gives one person a few tickets a minute, and no more.** All your people share the 100 of
+  your connection, so one page that asks again and again would keep everybody else from
+  connecting.
+
+Have the administrator name the networks of your server when the connection is made (step 1).
+The secret then works from nowhere else.
 
 | Answer of Rusterisk | Means |
 |---|---|
@@ -241,12 +255,17 @@ button.onclick = () => phone.start();
 | `ready` | It can call, and it rings |
 | `away` | It does not ring. `stop()` was called. A call that is up goes on |
 | `elsewhere` | Another page of theirs is the phone now. A button with `start()` brings it back here |
-| `no_microphone` | The browser gives it no microphone. Say how to allow it, then `start()` again |
+| `no_microphone` | The browser gives it no microphone, or the microphone has gone, such as a headset that was pulled out. It does not ring. Say how to allow it, then `start()` again |
 | `network_blocked` | This network lets no sound through. Their other phones ring. `start()` tries again |
 | `refused` | It gets no ticket, or the phone system does not take it. It keeps trying |
 
 `needs_click` is true while the browser will not play sound until the person has clicked something.
 Show a button then, and call `start()` in its click.
+
+The browser shows its sign for the microphone for as long as the phone can ring or a call is up,
+also while nobody talks. With `away`, `elsewhere` and `network_blocked` the phone gives the
+microphone back as soon as its last call is over, and `start()` opens it again. Tell your people,
+so that the sign means something to them.
 
 ### Calls
 
@@ -290,6 +309,14 @@ country is closed, and `elsewhere` that another phone of the same person took th
 | `stop()` | Away. `start()` brings it back |
 
 There can be four calls at once. A fifth caller hears that it is busy.
+
+**One microphone, one conversation.** The person talks in one call at a time. `answer()`, `call()`
+and `hold(id, false)` make every other call wait from that moment: it becomes `held`, nothing of the
+room goes to it, and it is not heard. The phone system plays its music to it. If the phone system
+refuses that, the call waits all the same, and only the music is missing. Before somebody has
+answered, a call that the page makes carries nothing of the room either. A call that is answered
+while the person talks in another one again begins as `held`. `hold(id, false)` takes a call back,
+and `transferTo(id, other)` joins the one that waits with the one in which the person has asked.
 
 ### What it does by itself
 
@@ -358,8 +385,6 @@ page that stands for an app is no mobile phone: nothing wakes it, and its networ
 
 ## What is not there yet
 
-- **A check of the sound before signing in.** Until the engine has it, a network that lets no sound
-  through shows itself with the first call, as described above.
 - **A try in Firefox and Safari, with a real headset, and over a network with a router in it.**
 - **Events and the history of calls for your server.** They are planned, see "Other systems" in the
   contract. So nothing tells your server that a message was left: it asks.
