@@ -320,9 +320,38 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   }
 
   function become(next: Status): void {
+    release();
     if (status === next) return;
     status = next;
     changed();
+  }
+
+  /**
+   * Gives the microphone back once nobody can be rung here and no call is up, so that the sign of
+   * the browser for it goes out. `start()` opens it again.
+   */
+  function release(): void {
+    if (isWanted || microphone === null || calls.some((call) => call.state !== "ended")) return;
+    for (const track of microphone.getTracks()) track.stop();
+    microphone = null;
+  }
+
+  /** Opens a microphone, and hears when it goes: a headset is pulled out, or the person takes it back. */
+  async function openMicrophone(id: string | null): Promise<MediaStream> {
+    const stream = await world.microphone(id);
+    for (const track of stream.getAudioTracks()) {
+      track.onended = () => {
+        if (microphone !== stream) return;
+        // A phone that rings and is not heard is worse than one that does not ring.
+        microphone = null;
+        if (!isWanted) return;
+        isWanted = false;
+        if (socket !== null && isOpen) void register(false);
+        become("no_microphone");
+        leaveIfDone();
+      };
+    }
+    return stream;
   }
 
   const isOver = (call: Live) => call.state === "ended";
@@ -701,6 +730,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     if (call.player) call.player.srcObject = null;
     call.player = null;
     call.told?.();
+    release();
     changed();
     world.later(() => {
       calls.splice(calls.indexOf(call), 1);
@@ -720,6 +750,52 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     open.close(LEFT);
   }
 
+  /**
+   * One microphone, one conversation. A call carries the room only while it is the one in which the
+   * person talks, and one that waits is not heard either, whatever the phone system has said to its
+   * hold. The sound check never carries the room.
+   */
+  function sounds(call: Live): void {
+    const isSpoken = call.state === "talking" && !call.isCheck;
+    if (call.track) call.track.enabled = isSpoken && !call.muted;
+    if (call.player) call.player.muted = call.state === "held";
+  }
+
+  /** The other calls in which the person talks now. */
+  function spoken(but: Live): Live[] {
+    return live().filter((call) => call !== but && !call.isCheck && call.state === "talking");
+  }
+
+  /** Whatever else is up waits from now on, because this call gets the microphone. */
+  function holdOthers(call: Live): void {
+    const others = spoken(call);
+    for (const other of others) {
+      // At once, and not only when the phone system has agreed.
+      other.state = "held";
+      sounds(other);
+      void tellOfHold(other);
+    }
+    if (others.length > 0) changed();
+  }
+
+  /** The phone system plays its music to a call that waits. If it refuses, only the music is missing. */
+  async function tellOfHold(call: Live): Promise<void> {
+    try {
+      await weChange(call, { direction: "sendonly" });
+    } catch {
+      // It waits all the same: nothing of the room goes there, and it is not heard.
+    }
+  }
+
+  /**
+   * A call that is answered is the one in which the person talks. If they have gone back to
+   * another one meanwhile, it waits, as they chose last.
+   */
+  function comesUp(call: Live): void {
+    call.state = !call.isCheck && spoken(call).length > 0 ? "held" : "talking";
+    sounds(call);
+  }
+
   /** The sound of one call: our microphone goes there, and what comes is played. */
   function soundOf(call: Live): RTCPeerConnection {
     const peer = world.peer();
@@ -728,7 +804,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     if (source && microphone) {
       // One of its own, so that one call can be muted and another one not.
       call.track = source.clone();
-      call.track.enabled = !call.muted;
+      sounds(call);
       peer.addTrack(call.track, microphone);
     }
     try {
@@ -747,6 +823,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       call.player = player;
       player.autoplay = true;
       player.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+      sounds(call);
       void sinkOf(player, chosen.speaker);
       play(player);
     };
@@ -965,7 +1042,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       return;
     }
     // From here on both know the call, so whoever gives it up now has to say goodbye.
-    call.state = "talking";
+    comesUp(call);
     call.wasAnswered = true;
     watch(call);
     changed();
@@ -973,7 +1050,9 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       await call.peer?.setRemoteDescription({ type: "answer", sdp: reply.body });
     } catch {
       leave(call, "failed");
+      return;
     }
+    if (call.state === "held") void tellOfHold(call);
   }
 
   function whyRefused(reply: Message): End {
@@ -1055,7 +1134,9 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (call.invite !== invite) return;
       send(ringing(call, invite, 200, "OK", described(peer)));
       call.invite = null;
-      call.state = "talking";
+      // If it waits, the phone system is not told, because its `ACK` is still to come: the caller
+      // hears nothing until the person takes the call.
+      comesUp(call);
       watch(call);
       changed();
     } catch {
@@ -1196,7 +1277,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       const isGone = microphone?.getAudioTracks().every((track) => track.readyState === "ended");
       if (microphone === null || isGone) {
         try {
-          opening ??= world.microphone(chosen.microphone ?? null);
+          opening ??= openMicrophone(chosen.microphone ?? null);
           microphone = await opening;
         } catch {
           become("no_microphone");
@@ -1241,6 +1322,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (!isRegistered || microphone === null) throw new Error("The phone is not connected.");
       if (live().length >= MOST_CALLS) throw new Error("There are too many calls at once.");
       const call = begin("out", wanted, null);
+      holdOthers(call);
       changed();
       void dial(call, wanted);
       return { type: "call", id: call.id };
@@ -1248,7 +1330,9 @@ export function createPhone(options: Options, world: World = browser()): Phone {
 
     answer(id) {
       const call = need(id);
-      if (call.direction === "in" && call.state === "ringing") void pickUp(call);
+      if (call.direction !== "in" || call.state !== "ringing") return;
+      holdOthers(call);
+      void pickUp(call);
     },
 
     hangUp(id) {
@@ -1269,7 +1353,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     mute(id, on) {
       const call = need(id);
       call.muted = on;
-      if (call.track && call.state !== "held") call.track.enabled = !on;
+      sounds(call);
       changed();
     },
 
@@ -1277,9 +1361,11 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       const call = need(id);
       if (call.invite !== null || (call.state === "held") === on) return;
       await weChange(call, { direction: on ? "sendonly" : "sendrecv" });
-      // Nothing of the room goes out while it waits.
-      if (call.track) call.track.enabled = !on && !call.muted;
-      if (call.state !== "ended") call.state = on ? "held" : "talking";
+      if (call.state === "ended") return;
+      // Nothing of the room goes out while it waits, and whoever is taken back gets the microphone.
+      call.state = on ? "held" : "talking";
+      if (!on) holdOthers(call);
+      sounds(call);
       changed();
     },
 
@@ -1329,20 +1415,34 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (ringer && (devices.ringer ?? devices.speaker) !== undefined) {
         await sinkOf(ringer, chosen.ringer ?? chosen.speaker);
       }
-      if (devices.microphone === undefined || microphone === null) return;
-      const next = await world.microphone(devices.microphone);
+      const before = microphone;
+      if (devices.microphone === undefined || before === null) return;
+      const next = await openMicrophone(devices.microphone);
       const source = next.getAudioTracks()[0];
       for (const call of live()) {
-        if (!call.track || !source) continue;
+        const old = call.track;
+        if (!old || !source) continue;
         const track = source.clone();
-        track.enabled = call.track.enabled;
-        const sender = call.peer?.getSenders().find((sender) => sender.track === call.track);
-        await sender?.replaceTrack(track);
-        call.track.stop();
+        // It says nothing until it is known what the call wants now: the person may mute it, or
+        // the call may end, while the browser changes over.
+        track.enabled = false;
+        try {
+          await call.peer?.getSenders().find((sender) => sender.track === old)?.replaceTrack(track);
+        } catch {
+          // The call is on its way out.
+        }
+        if (call.track !== old) {
+          track.stop();
+          continue;
+        }
+        old.stop();
         call.track = track;
+        sounds(call);
       }
-      for (const track of microphone.getTracks()) track.stop();
-      microphone = next;
+      for (const track of before.getTracks()) track.stop();
+      // It may have been given back meanwhile. Then `start()` opens the one that was chosen.
+      if (microphone === before) microphone = next;
+      else for (const track of next.getTracks()) track.stop();
     },
   };
   return phone;
