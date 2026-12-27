@@ -208,6 +208,7 @@ mod tests {
                 value.map(|value| value.to_str().unwrap().to_owned())
             };
             assert_eq!(header(CONTENT_TYPE).as_deref(), Some("audio/wav"));
+            assert_eq!(header(CACHE_CONTROL).as_deref(), Some("no-store"));
             assert_eq!(header(ACCEPT_RANGES).as_deref(), Some("bytes"));
             assert_eq!(header(CONTENT_LENGTH), Some(expected.len().to_string()));
             assert_eq!(header(CONTENT_RANGE).as_deref(), content_range);
@@ -233,6 +234,7 @@ mod tests {
         assert_eq!(response.status(), 416);
         assert_eq!(response.headers()[CONTENT_RANGE], "bytes */32044");
         assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
     }
 
     #[tokio::test]
