@@ -1,7 +1,7 @@
 //! Other systems: their connections, the extensions that are their own, and the tickets with which
 //! their pages become phones.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::types::{DeviceKind, KeyHash};
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use tokio::time::sleep;
 
 use crate::{
     lines::{confirmed, office},
-    people::{Browser, Person},
+    people::{Browser, Person, change, database},
     support::{Response, TestServer},
 };
 
@@ -407,6 +407,14 @@ async fn an_administrator_hands_an_extension_over_and_takes_it_back() {
         );
     }
 
+    // A request that does not say to whom takes nothing back.
+    for nothing in [Value::Null, json!({})] {
+        let unsaid = alice.call(&test, "PUT", hand_over, nothing).await;
+        assert_eq!(unsaid.status, 400);
+        assert!(page(&test, "101").is_some());
+    }
+    assert_eq!(numbers(&ask("GET", EXTENSIONS).await), [json!(["101", id])]);
+
     // Taking it back makes nobody able to do more, and the page goes with it.
     let to_nobody = json!({"connection": null});
     let back = alice.call(&test, "PUT", hand_over, to_nobody).await;
@@ -446,6 +454,41 @@ async fn an_administrator_hands_an_extension_over_and_takes_it_back() {
     assert_eq!(list.json(), json!([]));
     let gone = alice.call(&test, "DELETE", &path, Value::Null).await;
     assert_eq!(gone.refusal(), (404, json!({"code": "not_found"})));
+}
+
+#[tokio::test]
+async fn the_secret_before_works_for_a_day_and_no_longer() {
+    let (test, mut alice) = office().await;
+    let (id, first) = add(&test, &mut alice, platform()).await;
+    let works = async |secret: &str| {
+        let asked = test.call("GET", EXTENSIONS, secret, Value::Null).await;
+        asked.status == 200
+    };
+    let path = format!("{CONNECTIONS}/{id}/secret");
+    let renewed = confirmed(&test, &mut alice, "POST", &path, &json!({})).await;
+    assert_eq!(renewed.status, 200, "{renewed:?}");
+    let second = renewed.json()["secret"].as_str().unwrap().to_owned();
+    assert!(works(&first).await && works(&second).await);
+
+    // It is written down until when: a day from the moment at which the new one was made.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_secs()).unwrap();
+    let day = 24 * 60 * 60;
+    let mut db = database(&test).await;
+    let until = "SELECT old_secret_until FROM connections";
+    let until: i64 = sqlx::query_scalar(until).fetch_one(&mut db).await.unwrap();
+    assert!((now + day - 60..=now + day).contains(&until), "{until}");
+
+    // A second before that it still works, and from that second on it does not.
+    let set = async |to: i64| {
+        let sql = format!("UPDATE connections SET old_secret_until = {to}");
+        change(&test, &sql).await;
+    };
+    set(now + 30).await;
+    assert!(works(&first).await);
+    set(now - 1).await;
+    assert!(!works(&first).await);
+    assert!(works(&second).await);
 }
 
 #[tokio::test]

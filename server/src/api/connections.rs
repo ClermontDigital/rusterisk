@@ -239,7 +239,9 @@ pub async fn remove(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandOver {
-    /// The ID of the connection that the extension belongs to from now on. Null: to none.
+    /// The ID of the connection that the extension belongs to from now on. Null: to none. It has
+    /// to be said: a request that says nothing takes no extension back.
+    #[serde(deserialize_with = "Option::deserialize")]
     connection: Option<u32>,
 }
 
