@@ -248,41 +248,137 @@ fn whoever_does_not_know_the_password_gets_nothing() {
 }
 
 /// Somebody who knows a call could give the address of somebody else, who would get the sound.
+/// And a question can be sent again by whoever has seen it, from one address or from many.
 #[test]
-fn an_address_that_does_not_answer_gets_little() {
+fn an_address_that_does_not_answer_gets_no_sound() {
     let mut world = World::ready();
     let us = world.door.ours().clone();
     let theirs = world.browser.words.name.clone();
     let question = stun::question([1; 12], (&us.name, &theirs), &us.password, true);
     world.wait(1.0);
-    for _ in 0..20 {
-        world.comes(at(CAFE), &question).unwrap();
+    for port in 0..20 {
+        for from in [at(CAFE), SocketAddr::from(([198, 51, 100, 9], 1000 + port))] {
+            world.comes(from, &question).unwrap();
+        }
         world.wait(0.05);
     }
     assert!(!world.door.has_proven(world.now, at(CAFE)));
-    world.sent.clear();
+    assert_eq!(world.door.addresses().count(), APP_ADDRESSES_PER_LEG);
     let went: Vec<_> = (0..50).filter_map(|number| world.says(number)).collect();
-    let many = went.iter().filter(|to| **to == at(CAFE)).count();
-    assert_eq!(many, UNPROVEN_PACKETS);
-    // The rest goes to where somebody has answered.
-    assert_eq!(went.len(), 50);
-    assert_eq!(went.last(), Some(&at(HOME)));
+    assert_eq!(went, vec![at(HOME); 50]);
+
+    // Nor when the one that has answered has been silent for too long.
+    world.wait(APP_ADDRESS_GOOD_FOR.as_secs_f64() - 3.0);
+    world.comes(at(CAFE), &question).unwrap();
+    assert_eq!(world.says(50), Some(at(HOME)));
+    world.wait(1.0);
+    world.comes(at(CAFE), &question).unwrap();
+    assert_eq!(world.says(51), None);
+    // All that has gone elsewhere are our answers and our own questions.
+    let elsewhere = world.sent.iter().filter(|(to, _)| *to != at(HOME));
+    let (mut answers, mut questions) = (0, 0);
+    for (_, packet) in elsewhere {
+        match (is_answer(packet), named(packet).is_some()) {
+            (true, _) => answers += 1,
+            (_, true) => questions += 1,
+            _ => panic!("something else has gone to an address that has not answered"),
+        }
+    }
+    assert_eq!(answers, 42);
+    assert!(questions > 0);
+}
+
+/// However many addresses ask, a call has only so many questions of ours in a second for those
+/// that have not answered. Each gets its answer.
+#[test]
+fn many_addresses_together_are_asked_little() {
+    let mut world = World::new();
+    world.ask();
+    let us = world.door.ours().clone();
+    let theirs = world.browser.words.name.clone();
+    let question = stun::question([1; 12], (&us.name, &theirs), &us.password, false);
+    world.wait(1.0);
+    world.sent.clear();
+    for port in 0..100 {
+        let from = SocketAddr::from(([198, 51, 100, 9], 1000 + port));
+        world.comes(from, &question).unwrap();
+    }
+    let ours = |sent: &[(SocketAddr, Vec<u8>)]| {
+        let questions = sent.iter().filter(|(_, packet)| named(packet).is_some());
+        questions.count()
+    };
+    let most = usize::from(UNPROVEN_CHECKS_PER_SECOND);
+    assert_eq!(ours(&world.sent), most);
+    assert_eq!(world.sent.len(), 100 + most);
+
+    // What is repeated counts among them, and it ends.
+    world.sent.clear();
+    let begun = world.now;
+    while let Some(due) = world.door.next_due() {
+        assert!(due > world.now);
+        world.now = due;
+        let mut out = Vec::new();
+        assert_eq!(world.door.due(world.now, &mut out), Ok(Got::Nothing));
+        world.sent.extend(out);
+    }
+    assert!(world.now - begun < Duration::from_secs(4));
+    assert_eq!(ours(&world.sent), world.sent.len());
+    assert!(
+        (1..=4 * most).contains(&world.sent.len()),
+        "{}",
+        world.sent.len()
+    );
+    // The one that has answered is asked as before.
+    world.wait(ASK_AGAIN.as_secs_f64());
+    world.heard.clear();
+    world.ask();
+    assert_eq!(world.heard, [Heard::Question, Heard::Answer(at(HOME))]);
 }
 
 /// Keys alone do not say that somebody hears us. An address has to have answered as well, and
 /// not too long ago.
 #[test]
-fn nobody_hears_us_before_an_address_has_answered() {
-    let mut world = World::new();
-    world.browser.answers = false;
-    world.ask();
-    assert_eq!(world.shake(), Ok(Got::Ready));
-    assert!(world.door.is_ready() && !world.door.is_heard(world.now));
-    world.browser.answers = true;
-    world.ask();
+fn nobody_hears_us_unless_an_address_has_answered_lately() {
+    let mut world = World::ready();
     assert!(world.door.is_heard(world.now));
     world.wait(APP_ADDRESS_GOOD_FOR.as_secs_f64());
     assert!(world.door.is_ready() && !world.door.is_heard(world.now));
+    // That it asks does not say it either.
+    world.browser.answers = false;
+    world.ask();
+    assert!(!world.door.is_heard(world.now));
+    world.browser.answers = true;
+    world.wait(REPEAT_AFTER.as_secs_f64());
+    world.ask();
+    assert!(world.door.is_heard(world.now));
+}
+
+/// A question shows nothing about who has sent it. So it begins no handshake, and what the
+/// browser repeats counts once it has answered ours.
+#[test]
+fn a_handshake_begins_only_where_somebody_has_answered() {
+    let mut world = World::new();
+    world.browser.answers = false;
+    world.ask();
+    assert_eq!(world.shake(), Ok(Got::Nothing));
+    assert!(!world.door.is_ready() && !world.browser.is_ready());
+    assert!(world.sent.iter().all(|(_, packet)| stun::is_stun(packet)));
+    assert_eq!(world.sent.len(), 2);
+
+    world.browser.answers = true;
+    world.wait(REPEAT_AFTER.as_secs_f64());
+    world.ask();
+    assert!(world.door.has_proven(world.now, at(HOME)));
+    let mut got = Got::Nothing;
+    for _ in 0..40 {
+        world.wait(0.05);
+        got = world.shake().unwrap();
+        if got != Got::Nothing {
+            break;
+        }
+    }
+    assert_eq!(got, Got::Ready);
+    assert_eq!(world.says(1), Some(at(HOME)));
 }
 
 /// An answer that it could not have has to be made up.
@@ -303,9 +399,12 @@ fn an_answer_needs_our_question_and_the_password() {
         let answer = stun::answer(id, at(HOME), password);
         assert!(!world.door.answered(world.now, at(from), &answer));
     }
-    // Until then the same question is asked again.
+    // Until then the same question is asked again. Not at once: ours has its own times.
     world.ask();
-    assert_eq!(world.sent[2].1, asked);
+    assert_eq!(world.sent.len(), 3);
+    world.wait(REPEAT_AFTER.as_secs_f64());
+    world.ask();
+    assert_eq!(world.sent[3].1, asked);
     let answer = stun::answer(id, at(HOME), &password);
     assert!(world.door.answered(world.now, at(HOME), &answer));
     // It counts once.
@@ -344,7 +443,7 @@ fn our_question_goes_again_until_it_is_answered() {
     assert_eq!(after.len(), usize::from(CHECKS_AGAIN));
     assert!(!world.door.has_proven(world.now, at(HOME)));
 
-    // Each question of theirs begins it anew, and an answer ends it.
+    // The next question of theirs begins it anew, and an answer ends it.
     world.ask();
     assert_eq!(world.sent[0], asked);
     assert_eq!(world.door.next_due(), Some(world.now + REPEAT_AFTER));
@@ -408,6 +507,7 @@ fn whoever_is_silent_for_too_long_gets_nothing_any_more() {
     world.ask();
     assert_eq!(world.says(22), None);
     world.browser.answers = true;
+    world.wait(REPEAT_AFTER.as_secs_f64());
     world.ask();
     assert_eq!(world.says(23), Some(at(HOME)));
 }

@@ -3,15 +3,18 @@
 //!
 //! Its SDP names addresses, but anyone can write anything there, so nobody reads them. An address
 //! counts when a question has come from it that is signed with the password of this call. Then we
-//! ask it the same, because the sender of a packet can be forged, and an address that has not
-//! replied gets no more than a few packets. Our question goes again a few times, because it can
-//! get lost like anything else.
+//! ask it the same, because the sender of a packet can be forged and a question can be sent again
+//! by whoever has seen it. An address that has not replied gets our answer and our question, and
+//! nothing else: no sound, and nothing of a handshake counts from there. Our question goes again a
+//! few times, because it can get lost like anything else.
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use types::{
     Random,
-    limits::{APP_ADDRESS_GOOD_FOR, APP_ADDRESSES_PER_LEG, CHECKS_AGAIN, UNPROVEN_PACKETS},
+    limits::{
+        APP_ADDRESS_GOOD_FOR, APP_ADDRESSES_PER_LEG, CHECKS_AGAIN, UNPROVEN_CHECKS_PER_SECOND,
+    },
 };
 
 use crate::{
@@ -119,22 +122,18 @@ struct Place {
     proven: Option<Duration>,
     /// Our question, as long as it waits for its answer.
     asked: Option<Id>,
-    /// How often it has gone since they asked last, and when it goes again.
+    /// How often it has gone in this series, and when it goes again.
     asks: u8,
     again_at: Option<Duration>,
-    /// Beside questions and answers, before it has proven anything.
-    sent: usize,
     /// When it was said that ours should go there. The last one counts.
     nominated: Option<Duration>,
 }
 
 impl Place {
-    fn is_good(&self, now: Duration) -> bool {
+    /// Somebody there has answered our question, and not too long ago.
+    fn is_proven(&self, now: Duration) -> bool {
         let is_new = |at: Duration| now.saturating_sub(at) < APP_ADDRESS_GOOD_FOR;
-        match self.proven {
-            Some(at) => is_new(at),
-            None => is_new(self.heard) && self.sent < UNPROVEN_PACKETS,
-        }
+        self.proven.is_some_and(is_new)
     }
 
     /// Our question has gone to it once more.
@@ -143,6 +142,25 @@ impl Place {
         let wait = REPEAT_AFTER * (1 << (self.asks / 2).min(2));
         self.asks = self.asks.saturating_add(1);
         self.again_at = (self.asks <= CHECKS_AGAIN).then_some(now + wait);
+    }
+}
+
+/// Our questions to addresses that have not answered, in the second that began then. They are
+/// counted for the whole door, however many addresses ask.
+#[derive(Debug, Default)]
+struct Checks {
+    since: Duration,
+    gone: u8,
+}
+
+impl Checks {
+    /// Counts one more. `false` if it has to wait for its next turn.
+    fn may_go(&mut self, now: Duration) -> bool {
+        if now.saturating_sub(self.since) >= Duration::from_secs(1) {
+            (self.since, self.gone) = (now, 0);
+        }
+        self.gone = self.gone.saturating_add(1);
+        self.gone <= UNPROVEN_CHECKS_PER_SECOND
     }
 }
 
@@ -159,6 +177,7 @@ pub struct Door {
     before: Option<Round>,
     newest: Round,
     places: Vec<Place>,
+    checks: Checks,
     handshake: Option<Handshake>,
     seals: Option<(Sealer, Opener)>,
 }
@@ -179,6 +198,7 @@ impl Door {
             before: None,
             newest: Round { ours, theirs: None },
             places: Vec::new(),
+            checks: Checks::default(),
             handshake: None,
             seals: None,
         }
@@ -243,8 +263,7 @@ impl Door {
     /// Whether what we seal now can reach somebody: there are keys, and an address has shown that
     /// they are there.
     pub fn is_heard(&self, now: Duration) -> bool {
-        let is_there = |place: &Place| place.proven.is_some() && place.is_good(now);
-        self.is_ready() && self.places.iter().any(is_there)
+        self.is_ready() && self.places.iter().any(|place| place.is_proven(now))
     }
 
     /// `None` if the question is not signed as it should be. Then nothing has changed, and there is
@@ -289,14 +308,22 @@ impl Door {
         let is_fresh = place
             .proven
             .is_some_and(|at| now.saturating_sub(at) < ASK_AGAIN);
-        if !is_fresh {
+        // While ours waits for its next turn, a question that comes changes nothing of it.
+        let waits = place.again_at.is_some_and(|at| at > now);
+        if !is_fresh && !waits {
             // The same one until it is answered.
             let id = *place.asked.get_or_insert(fresh);
-            (place.asks, place.again_at) = (0, None);
+            if place.again_at.take().is_none() {
+                // None is under way, so this begins one.
+                place.asks = 0;
+            }
             // Ours goes first, so that its answer is here before anything else comes from there.
             if let Some(words) = &round.theirs {
-                let names = (words.name.as_str(), round.ours.name.as_str());
-                out.push((from, stun::ask(id, names, &words.password)));
+                if place.is_proven(now) || self.checks.may_go(now) {
+                    let names = (words.name.as_str(), round.ours.name.as_str());
+                    out.push((from, stun::ask(id, names, &words.password)));
+                }
+                // One that could not go counts like one that got lost.
                 place.is_asked(now);
             }
         }
@@ -326,7 +353,7 @@ impl Door {
     /// Whether this address has shown that somebody is there who knows this call.
     pub fn has_proven(&self, now: Duration, address: SocketAddr) -> bool {
         let place = self.places.iter().find(|place| place.address == address);
-        place.is_some_and(|place| place.proven.is_some() && place.is_good(now))
+        place.is_some_and(|place| place.is_proven(now))
     }
 
     /// The new one is there when this returns. Gives the one that had to go for it.
@@ -350,15 +377,16 @@ impl Door {
             asked: None,
             asks: 0,
             again_at: None,
-            sent: 0,
             nominated: None,
         });
         gone
     }
 
+    /// Only one that has answered: that it was said that ours should go somewhere shows nothing.
     fn used(places: &[Place], now: Duration) -> Option<SocketAddr> {
-        let good = places.iter().filter(|place| place.is_good(now));
-        good.max_by_key(|place| (place.nominated, place.proven, place.heard))
+        let proven = places.iter().filter(|place| place.is_proven(now));
+        proven
+            .max_by_key(|place| (place.nominated, place.proven, place.heard))
             .map(|place| place.address)
     }
 
@@ -382,12 +410,15 @@ impl Door {
         match first {
             // RFC 7983 and RFC 5761 say what begins how.
             20..=63 => {
-                let mut replies = Vec::new();
-                let Some(handshake) = &mut self.handshake else {
+                // Only from where somebody has answered us. What is repeated meanwhile counts
+                // once they have.
+                let is_proven = self.has_proven(now, from);
+                let Some(handshake) = self.handshake.as_mut().filter(|_| is_proven) else {
                     return Ok(Got::Nothing);
                 };
+                let mut replies = Vec::new();
                 let done = handshake.receive(now, packet, &mut replies);
-                self.reply(now, from, replies, out);
+                out.extend(replies.into_iter().map(|reply| (from, reply)));
                 self.agree(done)
             }
             128..=191 => {
@@ -415,25 +446,6 @@ impl Door {
         Ok(Got::Ready)
     }
 
-    fn reply(
-        &mut self,
-        now: Duration,
-        to: SocketAddr,
-        replies: Vec<Vec<u8>>,
-        out: &mut Vec<(SocketAddr, Vec<u8>)>,
-    ) {
-        let replies = replies.into_iter();
-        out.extend(replies.filter_map(|reply| Some((self.may_go(now, to)?, reply))));
-    }
-
-    /// Counts a packet to there. `None` if nothing may go there any more.
-    fn may_go(&mut self, now: Duration, to: SocketAddr) -> Option<SocketAddr> {
-        let place = self.places.iter_mut().find(|place| place.address == to)?;
-        place.is_good(now).then_some(())?;
-        place.sent = place.sent.saturating_add(1);
-        Some(to)
-    }
-
     pub fn next_due(&self) -> Option<Duration> {
         let handshake = self.handshake.as_ref().and_then(Handshake::next_due);
         let questions = self.places.iter().filter_map(|place| place.again_at);
@@ -452,8 +464,10 @@ impl Door {
             };
             // Not to one that has said nothing for too long.
             if now.saturating_sub(place.heard) < APP_ADDRESS_GOOD_FOR {
-                let names = (words.name.as_str(), round.ours.name.as_str());
-                out.push((place.address, stun::ask(id, names, &words.password)));
+                if place.is_proven(now) || self.checks.may_go(now) {
+                    let names = (words.name.as_str(), round.ours.name.as_str());
+                    out.push((place.address, stun::ask(id, names, &words.password)));
+                }
                 place.is_asked(now);
             }
         }
@@ -474,7 +488,7 @@ impl Door {
         let mut replies = Vec::new();
         let done = handshake.due(now, &mut replies);
         if let Some(to) = self.to(now) {
-            self.reply(now, to, replies, out);
+            out.extend(replies.into_iter().map(|reply| (to, reply)));
         }
         self.agree(done)
     }
@@ -484,15 +498,13 @@ impl Door {
     pub fn seal(&mut self, now: Duration, packet: Vec<u8>) -> Option<(SocketAddr, Vec<u8>)> {
         let to = self.to(now)?;
         let (sealer, _) = self.seals.as_mut()?;
-        let sealed = sealer.sound(packet)?;
-        Some((self.may_go(now, to)?, sealed))
+        Some((to, sealer.sound(packet)?))
     }
 
     pub fn seal_report(&mut self, now: Duration, packet: Vec<u8>) -> Option<(SocketAddr, Vec<u8>)> {
         let to = self.to(now)?;
         let (sealer, _) = self.seals.as_mut()?;
-        let sealed = sealer.report(packet)?;
-        Some((self.may_go(now, to)?, sealed))
+        Some((to, sealer.report(packet)?))
     }
 }
 

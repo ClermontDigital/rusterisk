@@ -22,9 +22,12 @@ use sealed::{
     Identity, Print, Words,
     browser::{Browser, Heard},
 };
-use types::{Repeatable, limits::UNPROVEN_PACKETS};
+use types::Repeatable;
 
 use crate::talk::{self, Wanted};
+
+/// A call counts as ready here once more sealed packets than this have come from the office.
+const HEARD_BEFORE_READY: usize = 10;
 
 /// What a page calls the office. It never hears another name or an address for it.
 pub const OFFICE: &str = "rusterisk.invalid";
@@ -169,11 +172,11 @@ impl Page {
 
     /// Whether both have the keys of this call, and the office is sure where the page is. A page
     /// has the keys first, and knows that the office has them when something sealed comes from
-    /// there. And the office has checked the address of the page when more has come than it sends
-    /// to an address that it has not checked.
+    /// there. The office seals nothing for an address that it has not checked, so that says both,
+    /// and a few packets more say that the sound goes on.
     pub fn is_ready(&self, call: usize) -> bool {
         let sealed = self.sealed.get(&call);
-        sealed.is_some_and(|sealed| sealed.browser.is_ready() && sealed.heard > UNPROVEN_PACKETS)
+        sealed.is_some_and(|sealed| sealed.browser.is_ready() && sealed.heard > HEARD_BEFORE_READY)
     }
 
     /// Whether a handshake of this call came to nothing. Then it is of no use any more.
