@@ -51,12 +51,12 @@ The first release has none of these: phones that ring in turn, calls to satellit
 
 | Path | Contents |
 |---|---|
-| `crates/types` | Numbers, names, addresses, what the parts of the engine say to each other, and every limit |
+| `crates/types` | Numbers, names, addresses, what the parts of the engine say to each other, and the limits that more than one part needs |
 | `crates/link` | What the engine and the server say to each other, the site, and the rules for it |
 | `crates/calls` | All call logic |
 | `crates/sip` | SIP, written from the RFCs |
 | `crates/sound` | SDP, RTP, and the way of the sound from one phone to the other |
-| `crates/messages` | Voicemail files and prompts |
+| `crates/messages` | Voicemail files, and the rules for who may leave a message |
 | `crates/sealed` | Sound that nobody on the way can hear, for apps and pages in a browser: the questions that prove an address (ICE), the handshake for the keys (DTLS), and SRTP |
 | `crates/webs` | What goes through a WebSocket, as the side that was called has it. The front reads the request that opens one with it, and the engine the frames |
 | `crates/names` | One question to a name server, and what its answer says. It uses nothing else |
