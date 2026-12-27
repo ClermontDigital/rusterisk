@@ -11,9 +11,10 @@ const ASIDE = ["The call engine has failed with ", "The call engine keeps going 
 const TURNED_DOWN = "The call engine refused the changes, because of ";
 
 /**
- * Whether the call engine lets apps connect, so that a mobile phone can call and be called. None
- * does yet, and the status does not say it. This goes with the first one that does. Until then, the
- * tests switch it on for what the pages say from that day on.
+ * Whether the pages say that a mobile phone can call and be called. The call engine lets apps
+ * connect, and the status says so in `engine_status.takes_apps`. No app is published yet, so the
+ * pages do not go by that, and none says that a mobile phone rings. This goes when they do, see
+ * `docs/BACKLOG.md`. Until then, the tests switch it on for what the pages say from that day on.
  */
 export const APPS = { canConnect: false };
 

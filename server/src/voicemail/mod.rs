@@ -38,7 +38,7 @@ pub struct VoicemailRules {
 }
 
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-pub const MEGABYTE: u64 = 1_000_000;
+pub const MEGABYTE: u64 = ::types::limits::VOICEMAIL_UNIT;
 
 impl Default for VoicemailRules {
     fn default() -> Self {
@@ -46,7 +46,7 @@ impl Default for VoicemailRules {
             dir: "/voicemail".into(),
             admins_play: false,
             keep_for: 90 * DAY,
-            space: 2000 * MEGABYTE,
+            space: ::types::limits::VOICEMAIL_BYTES,
             free_to_record: ::types::limits::DISK_FREE_BYTES,
             zone: TimeZone::UTC,
         }
