@@ -1876,6 +1876,12 @@ impl Sip {
                 return;
             }
         };
+        // Nothing with a signature leaves the networks of the line. A call for help may go to an
+        // address outside of them, and goes without one: if somebody there wants it signed, that
+        // counts as a no, and the next line has its turn.
+        let remote = path.remote();
+        let is_listed =
+            remote.is_some_and(|at| line.networks.iter().any(|net| net.contains(at.ip())));
         let reach = lines::reach(line);
         let us = self.settings.us(reach, path);
         let host = us.host();
@@ -1896,7 +1902,7 @@ impl Sip {
             to: words.to,
             more: words.more,
             sdp,
-            signer: self.upkeep.signer(trunk),
+            signer: self.upkeep.signer(trunk).filter(|_| is_listed),
         };
         if call.bytes(us) > limits::OWN_REQUEST_BYTES - limits::SIGNATURE_BYTES {
             call.from = words.nameless;

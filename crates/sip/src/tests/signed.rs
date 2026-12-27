@@ -581,6 +581,39 @@ pub fn is_signed(world: &mut World, leg: LegId, called: ToSend, says: &str) -> b
     is_signed
 }
 
+/// Nothing with a signature leaves the networks of the line, also not in a call for help: whoever
+/// answers at an address that only a name or the site has named gets nothing to try passwords on.
+#[test]
+fn a_call_for_help_outside_of_the_networks_of_its_line_is_never_signed() {
+    const OUTSIDE: &str = "1/192.0.2.10:5060";
+    let outside = Trunk {
+        server: "192.0.2.10".into(),
+        ..account()
+    };
+    for kind in 0..KINDS.len() {
+        let mut world = world(vec![outside.clone()]);
+        call_out(&mut world, urgent(1), 1, help("000"));
+        let invite = world.got_one(OUTSIDE, "INVITE");
+        world.send(OUTSIDE, &asks(&invite, kind, "provider", "n1"));
+        // It counts as a no, and the next line has its turn.
+        let ack = world.got_one(OUTSIDE, "ACK");
+        let unsigned = [Vec::<&str>::new(), Vec::new()];
+        assert_eq!(signed_with_the_same(&invite), unsigned);
+        assert_eq!(signed_with_the_same(&ack), unsigned);
+        assert!(matches!(world.event(), SignalEvent::Refused { .. }));
+        world.wait(60.0);
+        world.nothing_went_out();
+    }
+    // Inside of them, the same call is signed.
+    let mut world = world(vec![account()]);
+    assert!(is_signed(
+        &mut world,
+        urgent(1),
+        help("000"),
+        "403 Forbidden"
+    ));
+}
+
 /// Each one is another wrong password, and some providers shut an address out for that.
 #[test]
 fn ordinary_calls_wait_while_a_provider_refuses_our_password() {
