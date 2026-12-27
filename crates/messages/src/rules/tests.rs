@@ -89,12 +89,59 @@ fn only_a_few_at_once() {
 }
 
 #[test]
-fn everybody_who_hides_the_number_is_one() {
+fn everybody_who_hides_the_number_is_one_caller_of_each_mailbox() {
     let mut bench = Bench::default();
     bench.begin(asks(1, "")).unwrap();
     bench.begin(asks(2, "")).unwrap();
+    // Not one for the whole office: a third mailbox takes one as well.
+    let third = bench.begin(asks(3, "")).unwrap();
+    bench.begin(asks(3, "")).unwrap();
     assert_eq!(bench.begin(asks(3, "")), Err(No::Busy));
+    bench.end(third, 1000);
     bench.begin(asks(3, "101")).unwrap();
+}
+
+/// Hiding a number costs nothing. Whoever does it to use up the hour of one mailbox leaves the
+/// others open to everybody else who shows none.
+#[test]
+fn callers_without_a_number_have_ten_in_an_hour_at_each_mailbox() {
+    let mut bench = Bench::default();
+    for _ in 0..MESSAGES_PER_CALLER {
+        bench.leave(asks(1, "")).unwrap();
+        bench.now += SECOND;
+    }
+    assert_eq!(bench.leave(asks(1, "")), Err(No::TooOften));
+    // Somebody with a number is another caller there, and nobody was at the next mailbox.
+    bench.leave(asks(1, "0491570156")).unwrap();
+    for _ in 0..MESSAGES_PER_CALLER {
+        bench.leave(asks(2, "")).unwrap();
+    }
+    assert_eq!(bench.leave(asks(2, "")), Err(No::TooOften));
+    bench.leave(asks(3, "")).unwrap();
+    // The first place at the first mailbox comes back after its hour.
+    bench.now = MESSAGES_PER_CALLER_WITHIN;
+    bench.leave(asks(1, "")).unwrap();
+    assert_eq!(bench.leave(asks(1, "")), Err(No::TooOften));
+    assert_eq!(bench.leave(asks(2, "")), Err(No::TooOften));
+
+    // What was there before a restart counts for its mailbox, and for no other.
+    let mut bench = Bench::default();
+    let sheet = Sheet {
+        left_at: wall(),
+        seconds: 1,
+        number: None,
+        device: None,
+        heard: true,
+    };
+    for n in 1..=MESSAGES_PER_CALLER {
+        let now = (bench.now, wall());
+        bench
+            .boxes
+            .found(now, extension(1), message(n), &sheet, 1000);
+    }
+    bench.messages = 100;
+    assert_eq!(bench.leave(asks(1, "")), Err(No::TooOften));
+    bench.leave(asks(2, "")).unwrap();
 }
 
 #[test]

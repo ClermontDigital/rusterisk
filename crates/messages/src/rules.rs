@@ -13,8 +13,15 @@ use types::{
 
 use crate::{Recording, Sheet};
 
-/// The number that somebody calls from. All who have none count as one.
+/// The number that somebody calls from. All who have none count as one caller of each mailbox, and
+/// not as one for the whole office: hiding a number costs nothing, so whoever does it to fill the
+/// count must not keep everybody else who shows none from every other mailbox.
 type From = Option<Box<str>>;
+
+/// Whether this is the caller who asks. One without a number is the same one only where they ask.
+fn is_caller(asks: &Asks, from: &From, extension: ExtensionId) -> bool {
+    *from == asks.from && (from.is_some() || extension == asks.extension)
+}
 
 /// A message that is on the disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,8 +95,8 @@ impl No {
 pub struct Boxes {
     boxes: BTreeMap<ExtensionId, BTreeMap<MessageId, Known>>,
     open: BTreeMap<LegId, Asks>,
-    /// Who has left one lately, and until when that counts. The oldest first.
-    lately: Vec<(Duration, From)>,
+    /// Who has left one lately and for whom, and until when that counts. The oldest first.
+    lately: Vec<(Duration, From, ExtensionId)>,
 }
 
 impl Boxes {
@@ -107,14 +114,14 @@ impl Boxes {
         // One from the future was left before the clock was set.
         let age = Duration::try_from(age).unwrap_or_default();
         if let Some(rest) = MESSAGES_PER_CALLER_WITHIN.checked_sub(age) {
-            self.counts(now.saturating_add(rest), sheet.number.clone());
+            self.counts(now.saturating_add(rest), sheet.number.clone(), extension);
         }
         self.add(extension, id, Known::new(sheet, bytes));
     }
 
-    fn counts(&mut self, until: Duration, from: From) {
-        let place = self.lately.partition_point(|(at, _)| *at <= until);
-        self.lately.insert(place, (until, from));
+    fn counts(&mut self, until: Duration, from: From, extension: ExtensionId) {
+        let place = self.lately.partition_point(|(at, ..)| *at <= until);
+        self.lately.insert(place, (until, from, extension));
     }
 
     fn add(&mut self, extension: ExtensionId, id: MessageId, known: Known) {
@@ -133,7 +140,7 @@ impl Boxes {
         let open =
             |counts: &dyn Fn(&Asks) -> bool| self.open.values().filter(|it| counts(it)).count();
         let in_box = open(&|it| it.extension == asks.extension);
-        let from_caller = open(&|it| it.from == asks.from);
+        let from_caller = open(&|it| is_caller(asks, &it.from, it.extension));
         let both = open(&|it| it == asks);
         if self.open.len() >= RECORDINGS
             || in_box >= RECORDINGS_PER_MAILBOX
@@ -141,8 +148,9 @@ impl Boxes {
         {
             return Err(No::Busy);
         }
-        self.lately.retain(|(until, _)| *until > now);
-        let lately = self.lately.iter().filter(|(_, from)| *from == asks.from);
+        self.lately.retain(|(until, ..)| *until > now);
+        let lately = self.lately.iter();
+        let lately = lately.filter(|(_, from, extension)| is_caller(asks, from, *extension));
         if lately.count() + from_caller >= MESSAGES_PER_CALLER {
             return Err(No::TooOften);
         }
@@ -185,7 +193,7 @@ impl Boxes {
     /// It is on the disk.
     pub fn left(&mut self, now: Duration, asks: Asks, id: MessageId, bytes: u64) {
         let until = now.saturating_add(MESSAGES_PER_CALLER_WITHIN);
-        self.counts(until, asks.from.clone());
+        self.counts(until, asks.from.clone(), asks.extension);
         let known = Known {
             from: asks.from,
             is_heard: false,
