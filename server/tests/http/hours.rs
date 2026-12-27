@@ -1,5 +1,6 @@
 //! When somebody is there, and where calls to a number go at all other times.
 
+use jiff::{Timestamp, tz::TimeZone};
 use serde_json::{Value, json};
 
 use crate::{
@@ -84,6 +85,36 @@ async fn hours_are_added_changed_and_removed() {
         ["add_hours", "Office", office],
     ]);
     assert_eq!(Value::from(entries), expected);
+}
+
+/// The list names the time zone of the site, and hours that name none are open by its clock.
+#[tokio::test]
+async fn hours_without_a_zone_go_by_the_clock_of_the_site() {
+    // Fourteen hours ahead of UTC, so the two clocks never show the same hour.
+    let name = "Pacific/Kiritimati";
+    let zone = TimeZone::get(name).unwrap();
+    let test = TestServer::with(|config| config.voicemail.zone = zone.clone()).await;
+    let there = Timestamp::now().to_zoned(zone);
+    let days = [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    ];
+    let day = days[usize::try_from(there.weekday().to_monday_zero_offset()).unwrap()];
+    // Open from the hour before this one to the end of the next one, as far as that is today.
+    let (from, to) = ((there.hour() - 1).max(0), (there.hour() + 2).min(24));
+    let (from, to) = (format!("{from:02}:00"), format!("{to:02}:00"));
+    let week = json!([{"day": day, "from": from, "to": to}]);
+    let plan = json!({"name": "Desk", "zone": null, "week": week, "special": []});
+    let added = test.admin("POST", HOURS, plan).await;
+    assert_eq!(added.status, 201, "{added:?}");
+    let list = test.admin("GET", HOURS, Value::Null).await.json();
+    assert_eq!(list["zone"], name);
+    assert_eq!(list["items"][0]["is_open"], true);
 }
 
 #[tokio::test]

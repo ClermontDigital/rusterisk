@@ -425,7 +425,7 @@ mod tests {
             header::{AUTHORIZATION, RANGE, RETRY_AFTER},
         },
     };
-    use jiff::tz::TimeZone;
+    use jiff::{Timestamp, tz::TimeZone};
     use serde_json::{Value, json};
     use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
     use tower::ServiceExt;
@@ -448,7 +448,7 @@ mod tests {
         },
         voicemail::{
             DAY,
-            office::{Office, Sample, ago, message_id, number, recording, rules, until},
+            office::{Office, Sample, ago, delete, message_id, number, recording, rules, until},
         },
     };
 
@@ -737,13 +737,17 @@ mod tests {
         older(7 * 86_400 - 60).await;
         assert_eq!(site.get(LINK, &old).await.status, 200);
         older(61).await;
-        for (method, path) in [
-            (Method::GET, LINK.to_owned()),
-            (Method::GET, format!("{LINK}/audio")),
-            (Method::PUT, format!("{LINK}/heard")),
-        ] {
-            let answer = site.call(method, &path, &old, "").await;
-            assert_eq!(answer.refusal(), (403, "link_expired".into()), "{path}");
+        // However often it is used, it is no guess.
+        for round in 0..4 {
+            for (method, path) in [
+                (Method::GET, LINK.to_owned()),
+                (Method::GET, format!("{LINK}/audio")),
+                (Method::PUT, format!("{LINK}/heard")),
+            ] {
+                let answer = site.call(method, &path, &old, "").await;
+                let expired = (403, "link_expired".to_owned());
+                assert_eq!(answer.refusal(), expired, "{path} in round {round}");
+            }
         }
         let renew = format!("{LINK}/renew");
         assert_eq!(site.call(Method::POST, &renew, &old, "").await.status, 204);
@@ -894,8 +898,9 @@ mod tests {
             let sample = Sample::new(ago(600) + u64::from(counter), counter);
             site.office.leave(site.extension, &sample);
         }
+        let mut last = String::new();
         for (counter, nearly_full) in [(44, false), (45, true)] {
-            site.leave(counter).await;
+            last = site.leave(counter).await;
             let list = site.get("/api/v1/extensions", "admin").await.json();
             assert_eq!(list[0]["nearly_full"], nearly_full, "{counter}");
             let shown = site
@@ -908,6 +913,37 @@ mod tests {
             );
             assert_eq!(shown["nearly_full"], nearly_full, "{counter}");
         }
+
+        // Only new messages are in the way of more.
+        site.pair("101").await;
+        let heard = format!("/api/v1/device/voicemail/{last}/heard");
+        assert_eq!(site.call(Method::PUT, &heard, "101", "").await.status, 204);
+        let list = site.get("/api/v1/extensions", "admin").await.json();
+        assert_eq!(list[0]["nearly_full"], false);
+        let shown = site
+            .get(&format!("{EXTENSION}/voicemail"), "admin")
+            .await
+            .json();
+        assert_eq!(shown["messages"].as_array().unwrap().len(), 45);
+        assert_eq!(shown["nearly_full"], false);
+    }
+
+    #[tokio::test]
+    async fn a_message_is_shown_with_the_day_on_which_it_goes() {
+        let site = Site::new().await;
+        site.pair("101").await;
+        site.leave(1).await;
+        let left_at = site.office.messages("101").await[0].left_at;
+        let goes = Timestamp::try_from(left_at + rules().keep_for).unwrap();
+        let day = goes.to_zoned(TimeZone::UTC).date().to_string();
+
+        let shown = site
+            .get(&format!("{EXTENSION}/voicemail"), "admin")
+            .await
+            .json();
+        assert_eq!(shown["messages"][0]["delete_on"], day);
+        let own = site.get("/api/v1/device/voicemail", "101").await.json();
+        assert_eq!(own["messages"][0]["delete_on"], day);
     }
 
     #[tokio::test]
@@ -1047,6 +1083,24 @@ mod tests {
         assert_eq!(answer.refusal(), (503, "recording_unavailable".into()));
         std::fs::rename(&away, &volume).unwrap();
         assert_eq!(site.get(&audio, "101").await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn a_recording_that_is_gone_is_a_message_that_is_gone() {
+        let site = Site::new().await;
+        site.pair("101").await;
+        let id = site.leave(1).await;
+        let audio = format!("/api/v1/device/voicemail/{id}/audio");
+        // The files are gone, and the list has not yet followed them.
+        delete(&site.office.folder(site.extension), message_id(1));
+        let answer = site.get(&audio, "101").await;
+        assert_eq!(answer.refusal(), (404, "message_not_found".into()));
+        // Which makes the list follow.
+        until(|| async {
+            let messages = site.office.messages("101").await;
+            messages.is_empty().then_some(())
+        })
+        .await;
     }
 
     #[tokio::test]

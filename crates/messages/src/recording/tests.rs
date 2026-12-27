@@ -37,6 +37,20 @@ fn a_law_is_read_as_the_standard_says() {
     assert!(steps.collect::<Vec<_>>().is_sorted_by(|a, b| a < b));
 }
 
+/// What has been given away is still a part of it.
+#[test]
+fn what_is_written_down_still_counts() {
+    let mut recording = Recording::default();
+    recording.add(0, &[0x55; 8_000]);
+    let whole = (recording.length(), recording.bytes());
+    assert_eq!(whole.0, Duration::from_secs(1));
+    // Half a second of it waits for packets that are late.
+    assert_eq!(recording.ready().len(), 8_000);
+    assert_eq!((recording.length(), recording.bytes()), whole);
+    assert_eq!(recording.rest().len(), 8_000);
+    assert_eq!((recording.length(), recording.bytes()), whole);
+}
+
 #[test]
 fn packets_come_in_any_order() {
     let mut recording = Recording::default();

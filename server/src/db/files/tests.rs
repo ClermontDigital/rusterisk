@@ -1,9 +1,9 @@
 use super::{
     super::{
-        Caller, Owner,
+        Caller, Owner, VoicemailChange,
         tests::{add, open},
         voicemail::tests::{
-            DAY, KEEP, PATIENCE, SAM, ago, confirm, entry, follow, id_of, look, message,
+            DAY, KEEP, PATIENCE, SAM, ago, change, confirm, entry, follow, id_of, look, message,
             message_id, messages, number, record, want,
         },
     },
@@ -117,6 +117,42 @@ async fn messages_go_when_their_time_is_up_and_not_when_a_clock_jumps() {
         "it was left a second after the start"
     );
     assert_eq!(record(&db, 1).await, [entry("delete_voicemail", "system")]);
+    // That is asked for once, however long the engine takes.
+    assert!(look(now + DAY, Some(DAY)).await);
+    let expected = [
+        entry("delete_voicemail", "system"),
+        entry("create_extension", "admin-token"),
+    ];
+    assert_eq!(record(&db, 2).await, expected);
+}
+
+/// Time that has gone by is not taken back when the clock on the wall is, and a message has its
+/// time from when it was found.
+#[tokio::test]
+async fn a_clock_that_is_set_back_takes_no_time_back() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let id_101 = id_of(&db, "101").await;
+    let start = SystemTime::now();
+    let long_ago = start - 100 * DAY;
+    let disk = all(id_101, vec![message(1, false, long_ago)]);
+    let look = async |disk: &Found, now: SystemTime, elapsed: Duration| {
+        let followed = db.follow_files(disk, KEEP, now, Some(elapsed)).await;
+        followed.unwrap();
+        db.tasks().await.unwrap()
+    };
+    assert_eq!(look(&disk, start, DAY).await, []);
+    assert_eq!(look(&disk, start + 89 * DAY, 89 * DAY).await, []);
+    assert_eq!(look(&disk, start, DAY).await, []);
+    let delete = [Task::Delete(id_101, message_id(1))];
+    assert_eq!(look(&disk, start + DAY, DAY).await, delete);
+
+    // One that is found now, as with a volume that was put back, is kept as long as any other.
+    let both = vec![message(1, false, long_ago), message(2, false, long_ago)];
+    let disk = all(id_101, both);
+    for _ in 0..2 {
+        assert_eq!(look(&disk, start + DAY, DAY).await, delete);
+    }
 }
 
 #[tokio::test]
@@ -166,6 +202,101 @@ async fn room_is_made_only_for_what_someone_has_received() {
     look(&db, id_101, new(49)).await;
     assert_eq!(db.tasks().await.unwrap().len(), 4);
     assert!(nearly_full().await);
+}
+
+/// Or it would stay, heard, for as long as heard messages stay.
+#[tokio::test]
+async fn a_message_whose_time_is_up_is_deleted_and_not_marked() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    confirm(&db, "101", SAM).await;
+    let id_101 = id_of(&db, "101").await;
+    let start = SystemTime::now();
+    let hour = Duration::from_secs(60 * 60);
+    let mut on_disk = vec![message(1, false, start - DAY)];
+    on_disk.extend((2..=41).map(|n| message(n, false, start)));
+    let disk = all(id_101, on_disk);
+    db.follow_files(&disk, hour, start, None).await.unwrap();
+    db.mail_sent(&[message_id(1)], true).await.unwrap();
+    let later = db.follow_files(&disk, hour, start + hour, Some(hour));
+    later.await.unwrap();
+    let delete = [Task::Delete(id_101, message_id(1))];
+    assert_eq!(db.tasks().await.unwrap(), delete);
+}
+
+/// What somebody has asked to have deleted is not in the way of new messages any more.
+#[tokio::test]
+async fn what_is_going_makes_no_other_message_count_as_heard() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    confirm(&db, "101", SAM).await;
+    let id_101 = id_of(&db, "101").await;
+    let since = ago(DAY);
+    let new = |count: u32| -> Vec<_> { (1..=count).map(|n| message(n, false, since)).collect() };
+    look(&db, id_101, new(39)).await;
+    db.mail_sent(&[message_id(1)], true).await.unwrap();
+    for n in [38, 39] {
+        want(&db, message_id(n), Wanted::Delete).await;
+    }
+    look(&db, id_101, new(41)).await;
+    let expected = [38, 39].map(|n| Task::Delete(id_101, message_id(n)));
+    assert_eq!(db.tasks().await.unwrap(), expected);
+}
+
+/// A mail says that there is something new to hear.
+#[tokio::test]
+async fn only_a_new_message_of_an_open_mailbox_waits_for_its_mail() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    confirm(&db, "101", SAM).await;
+    let id_101 = id_of(&db, "101").await;
+    let since = ago(DAY);
+    let due = async || {
+        let due = db.due_mails(SystemTime::now(), PATIENCE).await;
+        due.unwrap().len()
+    };
+    // It was heard before this service has seen it.
+    assert!(!look(&db, id_101, vec![message(1, true, since)]).await);
+    assert_eq!(due().await, 0);
+    // It was heard before its mail went out, and nobody here has asked for that.
+    let two = |heard: bool| vec![message(1, true, since), message(2, heard, since)];
+    assert!(look(&db, id_101, two(false)).await);
+    assert_eq!(due().await, 1);
+    look(&db, id_101, two(true)).await;
+    assert_eq!(due().await, 0);
+    // It came while voicemail was switched off, as with a volume that was put back.
+    let switch = |on: bool| VoicemailChange {
+        on: Some(on),
+        ..VoicemailChange::default()
+    };
+    change(&db, "101", switch(false)).await;
+    let mut three = two(true);
+    three.push(message(3, false, since));
+    assert!(!look(&db, id_101, three).await);
+    change(&db, "101", switch(true)).await;
+    assert_eq!(due().await, 0);
+}
+
+/// What nobody may hear any more goes before what somebody only wants gone.
+#[tokio::test]
+async fn mailboxes_that_are_no_more_come_first() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    add(&db, "102").await.unwrap();
+    let (old, other) = (id_of(&db, "101").await, id_of(&db, "102").await);
+    let disk = Found {
+        mailboxes: HashMap::from([
+            (old, vec![message(1, false, ago(DAY))]),
+            (other, vec![message(2, false, ago(2 * DAY))]),
+        ]),
+        ..Found::default()
+    };
+    follow(&db, &disk).await;
+    want(&db, message_id(2), Wanted::Delete).await;
+    let by = Caller::admin();
+    db.delete_extension(&by, &number("101")).await.unwrap();
+    let expected = [Task::Erase(old), Task::Delete(other, message_id(2))];
+    assert_eq!(db.tasks().await.unwrap(), expected);
 }
 
 #[tokio::test]
