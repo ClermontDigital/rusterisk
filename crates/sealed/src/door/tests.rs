@@ -254,12 +254,14 @@ fn an_address_that_does_not_answer_gets_no_sound() {
     let mut world = World::ready();
     let us = world.door.ours().clone();
     let theirs = world.browser.words.name.clone();
-    let question = stun::question([1; 12], (&us.name, &theirs), &us.password, true);
+    // Each has a question of its own: the same one from two addresses would be a repeated one.
+    let ask = |id: u8| stun::question([id; 12], (&us.name, &theirs), &us.password, true);
+    let question = ask(1);
     world.wait(1.0);
     for port in 0..20 {
-        for from in [at(CAFE), SocketAddr::from(([198, 51, 100, 9], 1000 + port))] {
-            world.comes(from, &question).unwrap();
-        }
+        world.comes(at(CAFE), &question).unwrap();
+        let from = SocketAddr::from(([198, 51, 100, 9], 1000 + u16::from(port)));
+        world.comes(from, &ask(port + 2)).unwrap();
         world.wait(0.05);
     }
     assert!(!world.door.has_proven(world.now, at(CAFE)));
@@ -288,6 +290,48 @@ fn an_address_that_does_not_answer_gets_no_sound() {
     assert!(questions > 0);
 }
 
+/// A browser never sends one question from two addresses. Whoever has overheard one and sends it
+/// again from elsewhere takes no place and none of the questions that we have for new addresses,
+/// so a page that has moved is still asked at once.
+#[test]
+fn a_question_that_is_repeated_from_elsewhere_gets_nothing() {
+    let mut world = World::ready();
+    world.wait(1.0);
+    let question = world.browser.ask();
+    world.comes(at(HOME), &question).unwrap();
+    world.sent.clear();
+    for port in 0..100 {
+        let from = SocketAddr::from(([198, 51, 100, 9], 1000 + port));
+        assert_eq!(world.comes(from, &question), Ok(Got::Nothing));
+    }
+    assert_eq!(world.sent, []);
+    assert_eq!(world.door.addresses().collect::<Vec<_>>(), [at(HOME)]);
+    // From where it came first, the same one is answered again.
+    world.comes(at(HOME), &question).unwrap();
+    assert!(world.sent.iter().any(|(_, packet)| is_answer(packet)));
+    // And the page is asked at once where it is next.
+    world.browser.address = at(CAFE);
+    world.ask();
+    assert!(world.door.has_proven(world.now, at(CAFE)));
+}
+
+/// Nor after many other questions, which is some minutes of a call.
+#[test]
+fn a_question_is_still_known_after_many_others() {
+    let mut world = World::ready();
+    world.wait(1.0);
+    let first = world.browser.ask();
+    world.comes(at(HOME), &first).unwrap();
+    for _ in 0..200 {
+        let question = world.browser.ask();
+        world.comes(at(HOME), &question).unwrap();
+    }
+    world.sent.clear();
+    assert_eq!(world.comes(at(CAFE), &first), Ok(Got::Nothing));
+    assert_eq!(world.sent, []);
+    assert_eq!(world.door.addresses().collect::<Vec<_>>(), [at(HOME)]);
+}
+
 /// However many addresses ask, a call has only so many questions of ours in a second for those
 /// that have not answered. Each gets its answer.
 #[test]
@@ -296,12 +340,12 @@ fn many_addresses_together_are_asked_little() {
     world.ask();
     let us = world.door.ours().clone();
     let theirs = world.browser.words.name.clone();
-    let question = stun::question([1; 12], (&us.name, &theirs), &us.password, false);
+    let ask = |id: u8| stun::question([id; 12], (&us.name, &theirs), &us.password, false);
     world.wait(1.0);
     world.sent.clear();
     for port in 0..100 {
-        let from = SocketAddr::from(([198, 51, 100, 9], 1000 + port));
-        world.comes(from, &question).unwrap();
+        let from = SocketAddr::from(([198, 51, 100, 9], 1000 + u16::from(port)));
+        world.comes(from, &ask(port + 1)).unwrap();
     }
     let ours = |sent: &[(SocketAddr, Vec<u8>)]| {
         let questions = sent.iter().filter(|(_, packet)| named(packet).is_some());
@@ -520,8 +564,8 @@ fn there_are_never_too_many_addresses() {
     let mut known = vec![at(HOME)];
     for port in 1..100 {
         world.wait(0.01);
-        let from = SocketAddr::from(([198, 51, 100, 9], port));
-        let question = stun::question([1; 12], (&us.name, &theirs), &us.password, false);
+        let from = SocketAddr::from(([198, 51, 100, 9], u16::from(port)));
+        let question = stun::question([port; 12], (&us.name, &theirs), &us.password, false);
         let mut out = Vec::new();
         let (now, fresh) = (world.now, world.fresh());
         let asked = world
