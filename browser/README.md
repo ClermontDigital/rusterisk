@@ -255,7 +255,7 @@ button.onclick = () => phone.start();
 | `ready` | It can call, and it rings |
 | `away` | It does not ring. `stop()` was called. A call that is up goes on |
 | `elsewhere` | Another page of theirs is the phone now. A button with `start()` brings it back here |
-| `no_microphone` | The browser gives it no microphone, or the microphone has gone, such as a headset that was pulled out. It does not ring. Say how to allow it, then `start()` again |
+| `no_microphone` | The browser gives it no microphone, or the microphone has gone, such as a headset that was pulled out. It does not ring, and a call that rang in that moment ends as `missed`, so that another phone of the person or the mailbox takes it. A call that is up is heard again once `use({ microphone })` or `start()` has opened a microphone. Say how to allow it, then `start()` again |
 | `network_blocked` | This network lets no sound through. Their other phones ring. `start()` tries again |
 | `refused` | It gets no ticket, or the phone system does not take it. It keeps trying |
 
@@ -264,8 +264,10 @@ Show a button then, and call `start()` in its click.
 
 The browser shows its sign for the microphone for as long as the phone can ring or a call is up,
 also while nobody talks. With `away`, `elsewhere` and `network_blocked` the phone gives the
-microphone back as soon as its last call is over, and `start()` opens it again. Tell your people,
-so that the sign means something to them.
+microphone back as soon as its last call is over, and `start()` opens it again. With `refused`, and
+while it connects again after a lost connection, the phone cannot ring and keeps the microphone all
+the same: it may ring again at any moment, and the browser may ask the person before it opens a
+microphone anew. `stop()` gives it back. Tell your people, so that the sign means something to them.
 
 ### Calls
 
@@ -310,10 +312,12 @@ country is closed, and `elsewhere` that another phone of the same person took th
 
 There can be four calls at once. A fifth caller hears that it is busy.
 
-**One microphone, one conversation.** The person talks in one call at a time. `answer()`, `call()`
-and `hold(id, false)` make every other call wait from that moment: it becomes `held`, nothing of the
-room goes to it, and it is not heard. The phone system plays its music to it. If the phone system
-refuses that, the call waits all the same, and only the music is missing. Before somebody has
+**One microphone, one conversation.** The person talks in one call at a time. `answer()` and
+`call()` make every other call wait from that moment: it becomes `held`, nothing of the room goes to
+it, and it is not heard. The phone system plays its music to it. If the phone system refuses that,
+the call waits all the same, and only the music is missing. `hold(id, false)` does the same once the
+phone system has agreed to take the call back: until then that call still waits and the other one
+still talks, and if the phone system refuses, nothing changes and `hold` rejects. Before somebody has
 answered, a call that the page makes carries nothing of the room either. A call that is answered
 while the person talks in another one again begins as `held`. `hold(id, false)` takes a call back,
 and `transferTo(id, other)` joins the one that waits with the one in which the person has asked.

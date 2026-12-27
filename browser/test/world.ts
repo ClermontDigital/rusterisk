@@ -148,6 +148,8 @@ export class Peer {
       replaceTrack: async (next: Track) => {
         this.whileReplacing?.();
         if (this.isClosed) throw new Error("It is closed.");
+        // As in a browser: the sender has the next one only once it has changed over.
+        await Promise.resolve();
         this.tracks[place] = next;
       },
     }));

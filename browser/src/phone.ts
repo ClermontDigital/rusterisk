@@ -284,6 +284,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   let microphone: MediaStream | null = null;
   /** The person is being asked for it. */
   let opening: Promise<MediaStream> | null = null;
+  /** The last time that the calls changed over to another microphone. */
+  let carrying: Promise<void> = Promise.resolve();
   let chosen: Partial<ChosenDevices> = {};
   let ringer: HTMLAudioElement | null = null;
   const calls: Live[] = [];
@@ -339,19 +341,69 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   /** Opens a microphone, and hears when it goes: a headset is pulled out, or the person takes it back. */
   async function openMicrophone(id: string | null): Promise<MediaStream> {
     const stream = await world.microphone(id);
-    for (const track of stream.getAudioTracks()) {
-      track.onended = () => {
-        if (microphone !== stream) return;
-        // A phone that rings and is not heard is worse than one that does not ring.
-        microphone = null;
-        if (!isWanted) return;
-        isWanted = false;
-        if (socket !== null && isOpen) void register(false);
-        become("no_microphone");
-        leaveIfDone();
-      };
-    }
+    for (const track of stream.getAudioTracks()) track.onended = () => gone(stream);
     return stream;
+  }
+
+  /** The microphone that the phone has is there no more. */
+  function gone(stream: MediaStream): void {
+    if (microphone !== stream) return;
+    // A phone that rings and is not heard is worse than one that does not ring.
+    microphone = null;
+    for (const call of calls) {
+      if (call.direction !== "in" || call.state !== "ringing") continue;
+      // Whoever answered it here would not be heard. Another phone or the mailbox takes it.
+      if (call.invite !== null) {
+        say(ringing(call, call.invite, 480, "Temporarily Unavailable"));
+      }
+      finish(call, "missed");
+    }
+    if (!isWanted) return;
+    isWanted = false;
+    if (socket !== null && isOpen) void register(false);
+    become("no_microphone");
+    leaveIfDone();
+  }
+
+  const hasEnded = (stream: MediaStream) =>
+    stream.getAudioTracks().every((track) => track.readyState === "ended");
+
+  /**
+   * Puts a copy of this microphone into every call that is up, in the place of the copy that the
+   * call has. A call whose microphone has gone is heard again by that.
+   */
+  function carryOver(stream: MediaStream): Promise<void> {
+    // One at a time. A browser gives a sender its next copy only when it has changed over, so
+    // two that changed over together would each take the copy of before for the one to replace.
+    carrying = carrying.then(() => carried(stream));
+    return carrying;
+  }
+
+  async function carried(stream: MediaStream): Promise<void> {
+    const source = stream.getAudioTracks()[0];
+    for (const call of live()) {
+      const old = call.track;
+      if (isOver(call) || !old || !source) continue;
+      const track = source.clone();
+      // It says nothing until it is known what the call wants now: the person may mute it, or
+      // the call may end, while the browser changes over.
+      track.enabled = false;
+      const sender = call.peer?.getSenders().find((sender) => sender.track === old);
+      try {
+        await sender?.replaceTrack(track);
+      } catch {
+        // The browser refuses, or the call is on its way out. The call keeps what it has.
+        track.stop();
+        continue;
+      }
+      if (call.track !== old || isOver(call)) {
+        track.stop();
+        continue;
+      }
+      old.stop();
+      call.track = track;
+      sounds(call);
+    }
   }
 
   const isOver = (call: Live) => call.state === "ended";
@@ -1274,16 +1326,28 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     },
 
     async start() {
-      const isGone = microphone?.getAudioTracks().every((track) => track.readyState === "ended");
-      if (microphone === null || isGone) {
+      if (microphone === null || hasEnded(microphone)) {
+        let opened: MediaStream;
         try {
           opening ??= openMicrophone(chosen.microphone ?? null);
-          microphone = await opening;
+          opened = await opening;
         } catch {
           become("no_microphone");
           return;
         } finally {
           opening = null;
+        }
+        if (microphone !== null && microphone !== opened && !hasEnded(microphone)) {
+          // Another one was chosen meanwhile. The calls have that one, so it stays.
+          for (const track of opened.getTracks()) track.stop();
+        } else {
+          const last = microphone;
+          microphone = opened;
+          if (last !== null && last !== opened) for (const track of last.getTracks()) track.stop();
+          // A call that was up when the microphone went is heard again.
+          if (live().length > 0) await carryOver(opened);
+          // It has gone meanwhile, or the last call has ended and has given it back.
+          if (microphone !== opened) return phone.start();
         }
       }
       isWanted = true;
@@ -1415,34 +1479,24 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (ringer && (devices.ringer ?? devices.speaker) !== undefined) {
         await sinkOf(ringer, chosen.ringer ?? chosen.speaker);
       }
-      const before = microphone;
-      if (devices.microphone === undefined || before === null) return;
+      if (devices.microphone === undefined) return;
+      // With no microphone open and no call up, `start()` opens the one that was chosen.
+      if (microphone === null && live().length === 0) return;
       const next = await openMicrophone(devices.microphone);
-      const source = next.getAudioTracks()[0];
-      for (const call of live()) {
-        const old = call.track;
-        if (!old || !source) continue;
-        const track = source.clone();
-        // It says nothing until it is known what the call wants now: the person may mute it, or
-        // the call may end, while the browser changes over.
-        track.enabled = false;
-        try {
-          await call.peer?.getSenders().find((sender) => sender.track === old)?.replaceTrack(track);
-        } catch {
-          // The call is on its way out.
-        }
-        if (call.track !== old) {
-          track.stop();
-          continue;
-        }
-        old.stop();
-        call.track = track;
-        sounds(call);
+      if (chosen.microphone !== devices.microphone) {
+        // Another one was chosen while this one opened. The choice that came last wins.
+        for (const track of next.getTracks()) track.stop();
+        return;
       }
-      for (const track of before.getTracks()) track.stop();
-      // It may have been given back meanwhile. Then `start()` opens the one that was chosen.
-      if (microphone === before) microphone = next;
-      else for (const track of next.getTracks()) track.stop();
+      await carryOver(next);
+      // What was there goes.
+      const last = microphone;
+      microphone = next;
+      if (last !== null && last !== next) for (const track of last.getTracks()) track.stop();
+      // It may have gone while the calls changed over, and nobody was told.
+      if (hasEnded(next)) gone(next);
+      // It may be needed by nobody any more by now.
+      release();
     },
   };
   return phone;
