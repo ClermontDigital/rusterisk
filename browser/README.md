@@ -138,6 +138,7 @@ In Rails, for example:
 ```ruby
 class VoicemailController < ApplicationController
   ID = /\A[0-9a-f]{32}\z/
+  PASSED_ON = %w[200 204 206 404 416 429].freeze
 
   # GET /phone/voicemail
   def index
@@ -182,9 +183,15 @@ class VoicemailController < ApplicationController
     end
   end
 
+  # Every other answer is about your system and not about your user, so the page learns nothing
+  # of it.
   def pass_on(answer)
-    response.headers["Retry-After"] = answer["Retry-After"] if answer["Retry-After"]
     response.headers["Cache-Control"] = "private, no-store"
+    unless PASSED_ON.include?(answer.code)
+      Rails.logger.warn("Rusterisk answered #{answer.code}")
+      return render json: { error: "phone_system" }, status: :bad_gateway
+    end
+    response.headers["Retry-After"] = answer["Retry-After"] if answer["Retry-After"]
     render json: answer.body.presence || "{}", status: answer.code.to_i
   end
 end
@@ -204,7 +211,11 @@ What these routes have to take care of:
   never the `Authorization` header in a log. Check the certificate of Rusterisk, and follow no
   redirect.
 - **Pass back only what the example passes back.** The other headers of Rusterisk are meant for
-  itself. Pass `Range` on, but never `If-Range`.
+  itself, and so is every answer that the example turns into a `502`: it is about your system,
+  such as its secret, and your users have no use for it. Pass `Range` on, but never `If-Range`.
+- **Limit each of your users.** The 300 requests in a minute and the ten recordings are for your
+  whole connection. Without a limit of your own for each user, such as 30 requests in a minute and
+  two recordings at once, one page can keep all colleagues from their messages.
 - **Play them on the page of the phone,** or on one that is as strict: any script on that page can
   hear what the person hears.
 - **Write down who listened.** The record of Rusterisk names your connection and the extension, and
