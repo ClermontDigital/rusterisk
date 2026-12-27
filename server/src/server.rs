@@ -17,8 +17,10 @@ use tracing::{error, info, warn};
 
 use crate::{
     api::{
-        self, AT_ONCE_PER_CONNECTION, CONNECTION_USED, LINES_FOR_STRANGERS, ONE_PLAY,
-        OTHERS_AT_ONCE, REQUESTS_PER_CONNECTION, Service, TICKETS_PER_CONNECTION,
+        self, AT_ONCE_PER_CONNECTION, CONNECTION_USED, LINES_FOR_STRANGERS,
+        MESSAGES_AT_ONCE_PER_CONNECTION, MESSAGES_PER_CONNECTION, NEW_PERSONS_PER_CONNECTION,
+        NEW_PERSONS_WITHIN, ONE_PLAY, OTHERS_AT_ONCE, RECORDINGS_PER_CONNECTION,
+        REQUESTS_PER_CONNECTION, Service, TICKETS_PER_CONNECTION,
         door::OwnHost,
         limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
         web::WebFiles,
@@ -299,6 +301,10 @@ impl Server {
             connection_requests: Budget::new(REQUESTS_PER_CONNECTION),
             tickets: Budget::new(TICKETS_PER_CONNECTION),
             connections_used: Recent::new(CONNECTION_USED),
+            messages_at_once: AtOnce::new(MESSAGES_AT_ONCE_PER_CONNECTION),
+            message_requests: Budget::new(MESSAGES_PER_CONNECTION),
+            recordings: AtOnce::new(RECORDINGS_PER_CONNECTION),
+            new_persons: Budget::every(NEW_PERSONS_PER_CONNECTION, NEW_PERSONS_WITHIN),
         };
         let app = api::router(Arc::new(service), config.timing.request);
 

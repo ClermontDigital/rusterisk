@@ -253,6 +253,8 @@ pub struct Extension {
     pub name: DisplayName,
     pub devices: Vec<Device>,
     pub takes_messages: bool,
+    /// Those that nobody has heard.
+    pub new_messages: u32,
     /// There is hardly any room left for new messages.
     pub nearly_full: bool,
     /// How long the phones ring.
@@ -917,6 +919,7 @@ fn extension_from(
         name,
         devices: Vec::new(),
         takes_messages: row.try_get("voicemail")?,
+        new_messages: u32::try_from(new_messages).unwrap_or_default(),
         nearly_full: new_messages >= NEARLY_FULL,
     }))
 }

@@ -13,6 +13,7 @@ use super::{
     changes::{Changed, Made, What},
     found, from_unix_seconds,
     lines::Given,
+    mail::add_notice_of_system,
     text, unix_seconds,
 };
 use crate::{
@@ -169,6 +170,8 @@ pub struct Asking {
     pub name: DisplayName,
     /// What it came with. Every change looks it up again.
     pub secret: SecretHash,
+    /// Whether it has the right `messages`.
+    pub hears_messages: bool,
 }
 
 impl PartialEq for Asking {
@@ -419,12 +422,23 @@ async fn end_pages(
 }
 
 async fn name_of(connection: &mut SqliteConnection, id: ConnectionId) -> Result<String, DbError> {
-    let row = sqlx::query("SELECT name FROM connections WHERE id = ?")
+    Ok(name_and_rights_of(connection, id).await?.0)
+}
+
+async fn name_and_rights_of(
+    connection: &mut SqliteConnection,
+    id: ConnectionId,
+) -> Result<(String, Rights), DbError> {
+    let row = sqlx::query("SELECT name, rights FROM connections WHERE id = ?")
         .bind(id.0)
         .fetch_optional(connection)
         .await?
         .ok_or(DbError::NotFound)?;
-    Ok(String::from_utf8_lossy(row.try_get("name")?).into_owned())
+    let name = String::from_utf8_lossy(row.try_get("name")?).into_owned();
+    let rights = text(&row, "rights")?.unwrap_or_default();
+    // One whose rights nobody can read has none.
+    let rights = Rights::named(rights.split_ascii_whitespace()).unwrap_or_default();
+    Ok((name, rights))
 }
 
 /// Hands an extension over to a connection, or takes it back. The page in a browser goes with
@@ -435,7 +449,8 @@ pub(super) async fn hand_over(
     to: Option<ConnectionId>,
 ) -> Result<Changed, DbError> {
     let row = sqlx::query(
-        "SELECT e.id, e.name, e.connection, c.name AS owner FROM extensions e \
+        "SELECT e.id, e.number, e.name, e.connection, e.mail_to, e.mail_confirmed, \
+         c.name AS owner FROM extensions e \
          LEFT JOIN connections c ON c.id = e.connection WHERE e.number = ?",
     )
     .bind(number.as_str())
@@ -451,7 +466,7 @@ pub(super) async fn hand_over(
     let owner: Option<&[u8]> = row.try_get("owner")?;
     let owner = owner.map(|name| String::from_utf8_lossy(name).into_owned());
     let new_owner = match to {
-        Some(id) => Some(name_of(connection, id).await?),
+        Some(id) => Some(name_and_rights_of(connection, id).await?),
         None => None,
     };
     let mut changed = Changed::of(Action::HandOver);
@@ -468,8 +483,20 @@ pub(super) async fn hand_over(
     sqlx::query("UPDATE extensions SET connection = ? WHERE id = ?")
         .bind(to.map(|id| id.0))
         .bind(&extension)
-        .execute(connection)
+        .execute(&mut *connection)
         .await?;
+    // Whoever confirms this and whoever reads the record see what else goes with it, and so does
+    // the person, if the mail about messages goes to an address of their own.
+    let new_owner = match new_owner {
+        Some((system, rights)) if rights.messages => {
+            if let Ok(system) = DisplayName::parse(&system) {
+                add_notice_of_system(connection, &row, &system).await?;
+            }
+            Some(format!("{system}, where its messages can be heard"))
+        }
+        Some((system, _)) => Some(system),
+        None => None,
+    };
     changed.note(What::Connection, owner, new_owner);
     // Whoever has its secret can let this person call from then on.
     changed.needs_confirmation = to.is_some();
@@ -492,6 +519,11 @@ impl Who {
             Self::Connection(asking) => Some(asking.id),
             _ => None,
         }
+    }
+
+    /// Whether a connection asks that may hear the messages of its extensions.
+    pub fn hears_messages(&self) -> bool {
+        matches!(self, Self::Connection(asking) if asking.hears_messages)
     }
 }
 

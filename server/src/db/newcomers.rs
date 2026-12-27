@@ -166,6 +166,8 @@ impl Newcomer {
                 about(connection, changed, number, &id, name).await
             }
             Self::Person { number, name } => {
+                // For the connection of another system, there are only its own.
+                Known::read(connection, given, number).await?;
                 let id = new_person(connection, number, name).await?;
                 let changed = Changed::of(Action::NewPerson);
                 about(connection, changed, number, &id, name.to_string()).await

@@ -131,6 +131,20 @@ impl Writer {
     }
 }
 
+/// To the person whose messages another system can fetch from now on, in case nobody has told
+/// them.
+pub fn heard_elsewhere(person: Person<'_>, system: &DisplayName) -> Letter {
+    Letter {
+        subject: format!("Voicemail for {person} can now be heard in {system}"),
+        text: format!(
+            "Voicemail messages for {person} can now be listened to in {system} as well, because \
+             the settings were changed. If you did not expect that, ask whoever looks after your \
+             phones.\n"
+        ),
+        recording: None,
+    }
+}
+
 /// To the address from before, in case someone else has changed it.
 pub fn moved(person: Person<'_>) -> Letter {
     Letter {
