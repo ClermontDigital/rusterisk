@@ -396,7 +396,9 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
     };
     let (backend, heard) = match sorted {
         Sorted::Phone(engine) => {
-            // It has just said who it is, which counts when somebody has to give way.
+            // The engine has let it in, and decides from now on whether it stays: no stranger
+            // who comes later takes this place.
+            front.places.keep(visit.place);
             visit.mark.passes(front.places.since());
             (engine, true)
         }

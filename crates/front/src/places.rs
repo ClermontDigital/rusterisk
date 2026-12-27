@@ -7,7 +7,9 @@
 //!
 //! After the handshake, the engine decides which desk phone stays, so the places there are a wall
 //! that it does not reach. Pages have nobody behind them who decides, so there the address that
-//! holds the most gives one up as well.
+//! holds the most gives one up as well. An app or a page that the engine has let in as a phone is
+//! the engine's to end from then on, like a desk phone: it still counts, and it gives way to
+//! nobody.
 //!
 //! A place behind the handshake counts until its holder has closed what it held, to the client
 //! and to the server. So one that gives its place up keeps it until its connection has ended,
@@ -68,6 +70,8 @@ struct Held {
     finished: bool,
     /// It has given its place up, and holds it until its connection has ended.
     leaving: bool,
+    /// The engine has let it in as a phone, and decides from then on whether it stays.
+    kept: bool,
     mark: Arc<Mark>,
     /// Ends the connection. A test has none.
     task: Option<AbortHandle>,
@@ -178,9 +182,10 @@ impl Table {
     /// Who gives up a place: of the address that holds the most, the oldest one before the end of
     /// the handshake, and after it the one on which nothing has passed for the longest time. If
     /// several addresses hold the most, it is the oldest or the most silent of all of them.
-    /// One that has given its place up already is not asked again.
+    /// One that has given its place up already is not asked again, and one that the engine has
+    /// let in as a phone is never asked and does not count for its address.
     fn who_goes(&self, finished: bool) -> Option<u64> {
-        let asked = |held: &Held| held.finished == finished && !held.leaving;
+        let asked = |held: &Held| held.finished == finished && !held.leaving && !held.kept;
         let mut holds: HashMap<Ipv4Addr, usize> = HashMap::new();
         for held in self.held.values() {
             if asked(held) {
@@ -251,6 +256,7 @@ impl Places {
             address,
             finished: false,
             leaving: false,
+            kept: false,
             mark: Arc::clone(&mark),
             task: None,
         };
@@ -282,9 +288,9 @@ impl Places {
             }
             // One at a time. Whoever asks first when that one has left gets its place, and
             // for the next one who asks, the next one goes.
-            if table.leaving == 0
-                && let Some(other) = table.who_goes(true)
-            {
+            if table.leaving == 0 {
+                // If only phones of the engine are left, nobody goes, and nobody waits for it.
+                let other = table.who_goes(true).ok_or(TooMany)?;
                 table.push_out(other);
             }
             return Ok(Finished::Soon);
@@ -296,6 +302,18 @@ impl Places {
             table.finished += 1;
         }
         Ok(Finished::Now)
+    }
+
+    /// The engine has let this connection in as a phone. From now on it gives way to nobody
+    /// here: the engine has places of its own and decides who stays in them. It does nothing
+    /// for a connection that has given its place up already, which is on its way out.
+    pub fn keep(&self, id: u64) {
+        if let Some(held) = self.table().held.get_mut(&id)
+            && held.finished
+            && !held.leaving
+        {
+            held.kept = true;
+        }
     }
 
     /// Gives the place back. Does nothing if it was taken away before.
@@ -509,6 +527,78 @@ mod tests {
         assert!(mark.pushed_out());
         assert_eq!(places.finish(id, 80), Err(TooMany));
         assert_eq!(places.taken(), (0, 4));
+    }
+
+    #[test]
+    fn a_phone_that_the_engine_has_let_in_gives_way_to_nobody() {
+        let places = Places::new(40, true);
+        let now = Instant::now();
+        let finished = |address, at| {
+            let (id, mark) = places.enter(address, now).unwrap();
+            assert_eq!(places.finish(id, at), Ok(Finished::Now));
+            (id, mark)
+        };
+        // An office has ten phones behind one address, and they are the most silent of all.
+        let phones: Vec<_> = (0..10).map(|_| finished(A, 0)).collect();
+        for (id, _) in &phones {
+            places.keep(*id);
+        }
+        // Two pages of the same office, which the engine knows nothing of. Strangers take the
+        // rest, a few from each address, so that none holds as many as the office.
+        let mut others = vec![finished(A, 5), finished(A, 6)];
+        for number in 0..28 {
+            others.push(finished(other(number % 7), 10));
+        }
+        assert_eq!(places.taken(), (0, 40));
+        // They go on coming. Each gets a place, and it is always one of theirs or a page:
+        // the phones do not count for their address, so the office holds two and not twelve.
+        let mut at = 20;
+        for number in 0..200 {
+            at += 1;
+            let (id, mark) = places.enter(other(100 + number), now).unwrap();
+            assert_eq!(places.finish(id, at), Ok(Finished::Soon));
+            let goes: Vec<u64> = others
+                .iter()
+                .filter(|(_, mark)| mark.pushed_out())
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(goes.len(), 1, "one goes for each one that comes");
+            places.leave(goes[0]);
+            others.retain(|(id, _)| *id != goes[0]);
+            assert_eq!(places.finish(id, at), Ok(Finished::Now));
+            others.push((id, mark));
+            assert!(phones.iter().all(|(_, mark)| !mark.pushed_out()));
+        }
+        assert_eq!(places.taken(), (0, 40));
+        // A phone that leaves by itself makes room like anybody else.
+        places.leave(phones[0].0);
+        assert_eq!(places.taken(), (0, 39));
+    }
+
+    #[test]
+    fn where_only_phones_of_the_engine_are_left_nobody_waits_for_a_place() {
+        let places = Places::new(2, true);
+        let now = Instant::now();
+        let enter = |address| places.enter(address, now).unwrap();
+        let (one, two) = (enter(A), enter(A));
+        assert_eq!(places.finish(one.0, 1), Ok(Finished::Now));
+        assert_eq!(places.finish(two.0, 2), Ok(Finished::Now));
+        // Before the engine has said anything, a connection is like any other.
+        let waits = enter(B);
+        places.keep(waits.0);
+        places.keep(one.0);
+        assert_eq!(places.finish(waits.0, 3), Ok(Finished::Soon));
+        assert!(two.1.pushed_out() && !one.1.pushed_out());
+        // One that is on its way out is not kept any more.
+        places.keep(two.0);
+        places.leave(two.0);
+        assert_eq!(places.finish(waits.0, 3), Ok(Finished::Now));
+        places.keep(waits.0);
+        // Both places are the engine's now. The next one is told at once that there is none.
+        let late = enter(C);
+        assert_eq!(places.finish(late.0, 4), Err(TooMany));
+        assert!(!one.1.pushed_out() && !waits.1.pushed_out());
+        assert_eq!(places.taken(), (1, 2));
     }
 
     #[test]
