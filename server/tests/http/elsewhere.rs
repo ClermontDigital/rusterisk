@@ -249,6 +249,30 @@ async fn the_people_of_another_system_hear_their_messages_there() {
     assert_eq!(record(&test, &mut alice).await, expected);
 }
 
+/// Such as on a full disk. Another system hears what is not its own, so never without a trace.
+#[tokio::test]
+async fn a_play_that_cannot_be_written_down_is_not_sent() {
+    let (test, mut alice) = office().await;
+    let (_, secret) = add(&test, &mut alice, platform()).await;
+    person(&test, &secret, "201").await;
+    let message = Message::new(1, 5);
+    leave(&test, &secret, "201", &message).await;
+    let audio = audio_path("201", &message);
+    let mut database = crate::people::database(&test).await;
+    let away = sqlx::query("ALTER TABLE audit RENAME TO away");
+    away.execute(&mut database).await.unwrap();
+    let refused = test.call("GET", &audio, &secret, Value::Null).await;
+    assert_eq!(refused.refusal(), (500, json!({"code": "internal"})));
+    // What was not written down is written down the next time.
+    let back = sqlx::query("ALTER TABLE away RENAME TO audit");
+    back.execute(&mut database).await.unwrap();
+    let whole = test.call("GET", &audio, &secret, Value::Null).await;
+    assert_eq!((whole.status, whole.body.len()), (200, RECORDING));
+    let record = record(&test, &mut alice).await;
+    let plays = record.iter().filter(|it| it.starts_with("play_voicemail"));
+    assert_eq!(plays.count(), 1);
+}
+
 #[tokio::test]
 async fn a_listener_somewhere_else_is_another_listener() {
     let (test, mut alice) = office().await;
