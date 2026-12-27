@@ -42,7 +42,7 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 
 Measured in December 2026 on the machines on which GitHub runs our tests, between desk phones, with G.711 and without encryption.
 
-**Secure:** on the port for desk phones, strangers from outside the office network get no answer and take no memory. On the port for pages they get a few places, each for seconds. No container runs as root, and our own code has no `unsafe` in it. Programs send random messages to every parser of the engine and of the front on each change. [More about security](docs/architecture/security.md).
+**Secure:** on the port for desk phones, strangers from outside the office network get no answer and take no memory. On the port for pages they get a few places, each for a minute at the most while nothing passes. No container runs as root, and our own code has no `unsafe` in it. Programs send random messages to every parser of the engine and of the front on each change. [More about security](docs/architecture/security.md).
 
 **Without faults** is a goal that nobody can promise. So the engine is built to survive its own: tests break it on purpose while people talk, and one fault ends one call and no other. [What proves which rule](tests/README.md#what-proves-which-rule).
 

@@ -66,7 +66,7 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 
 **Decided:** RTP, G.711 and G.722 are our own. For the app we use `str0m` for ICE and encryption, behind an interface of our own, and Opus.
 
-**Replaced in part by number 18:** no Opus, no conversion of sound beyond the two kinds of G.711, whether the app gets `str0m` is open again, and for desk phones we write the packet format of SRTP ourselves.
+**Replaced in part by number 18:** no Opus, no conversion of sound beyond the two kinds of G.711, whether the app gets `str0m` was open again (number 19 settles it), and for desk phones we write the packet format of SRTP ourselves.
 
 **Why:** Passing on RTP is little code, and has to be exactly right about where sound goes. Encryption is a lot of code, and nobody should write that alone.
 
