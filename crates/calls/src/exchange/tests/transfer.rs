@@ -431,6 +431,91 @@ fn a_call_that_comes_back_wakes_the_app_that_has_transferred_it() {
     assert!(bench.is_empty() && bench.exchange.waking.is_empty());
 }
 
+/// Second by second, so that nothing that is due in between is passed over.
+fn waits(bench: &mut Bench, seconds: u64) -> Vec<Output> {
+    (0..seconds).flat_map(|_| bench.wait(1)).collect()
+}
+
+/// The push goes to every app of that person, so whichever of them wakes can take the call. The
+/// one that has transferred it need not be there any more.
+#[test]
+fn a_call_that_comes_back_rings_whichever_app_wakes() {
+    let mut site = office();
+    let devices = &mut change(&mut site, "102").devices;
+    (devices[0].kind, devices[0].can_wake) = (DeviceKind::App, true);
+    let mut tablet = devices[0].clone();
+    tablet.id = device("102", 2);
+    devices.push(tablet);
+    let mut bench = Bench::at_office(site);
+    bench.talks(A, "101", "102");
+    bench.gives(B, "105");
+    bench.rings_for(A);
+    bench.handle(Input::ServerHere(true));
+    let phone = device("102", 1);
+    bench.signal(SignalEvent::Unregistered { device: phone });
+    let out = waits(&mut bench, 30);
+    let woken = out.iter().find_map(|output| match output {
+        Output::Tell(Event::Ring { call, .. }) => Some(*call),
+        _ => None,
+    });
+    let call = woken.unwrap_or_else(|| panic!("{out:?}"));
+    assert_eq!(bench.exchange.legs.len(), 1);
+
+    let place = place("102", 2);
+    let out = bench.signal(SignalEvent::Registered {
+        device: device("102", 2),
+        contact: place.contact,
+        address: place.address,
+    });
+    let back = bench.newest();
+    assert!(out.contains(&makes_offer(back, U0, A)), "{out:?}");
+    let out = bench.ours(back, U0);
+    let [Output::Signal(SignalOrder::Call { shown, .. })] = &out[..] else {
+        panic!("{out:?}");
+    };
+    assert_eq!(shown.name.as_deref(), Some("Back: Phone 101"));
+    bench.signal(rings(back));
+    let out = waits(&mut bench, RINGS);
+    let over = Output::Tell(Event::RingOver {
+        call,
+        answered: false,
+    });
+    assert!(out.contains(&over), "{out:?}");
+    assert!(out.contains(&end(A, Cause::NoAnswer)), "{out:?}");
+    assert!(bench.is_empty() && bench.exchange.waking.is_empty());
+}
+
+/// To wait for an app takes no leg, but it has an end.
+#[test]
+fn a_call_that_comes_back_ends_if_no_app_wakes() {
+    let mut site = office();
+    let app = &mut change(&mut site, "102").devices[0];
+    (app.kind, app.can_wake) = (DeviceKind::App, true);
+    let mut bench = Bench::at_office(site);
+    bench.talks(A, "101", "102");
+    bench.gives(B, "105");
+    bench.rings_for(A);
+    bench.handle(Input::ServerHere(true));
+    let phone = device("102", 1);
+    bench.signal(SignalEvent::Unregistered { device: phone });
+    let out = waits(&mut bench, 30);
+    let woken = out.iter().find_map(|output| match output {
+        Output::Tell(Event::Ring { call, .. }) => Some(*call),
+        _ => None,
+    });
+    let call = woken.unwrap_or_else(|| panic!("{out:?}"));
+    let is_over = |out: &[Output]| out.contains(&end(A, Cause::NoAnswer));
+    let within = limits::RINGS_WITHIN.as_secs();
+    assert!(!is_over(&waits(&mut bench, within - 1)));
+    let out = bench.wait(1);
+    let over = Output::Tell(Event::RingOver {
+        call,
+        answered: false,
+    });
+    assert!(out.contains(&over) && is_over(&out), "{out:?}");
+    assert!(bench.is_empty() && bench.exchange.waking.is_empty());
+}
+
 /// It does not come back for the second time.
 #[test]
 fn a_call_that_nobody_wants_has_an_end() {
