@@ -27,9 +27,9 @@ flowchart TD
     sound --> types
 ```
 
-An arrow means "uses", and all but `steady` use `types`. `calls`, `sip` and `sound` do not know each other. They share only the messages in `crates/types`, so each can be read, tested and replaced alone. A check in CI fails if one of them starts to use something new.
+An arrow means "uses", and all in the picture but `steady` use `types`. `calls`, `sip` and `sound` do not know each other. They share only the messages in `crates/types`, so each can be read, tested and replaced alone. A check in CI fails if one of them starts to use something new.
 
-`crates/messages`, for voicemail files and prompts, joins them with the voicemail stage. `crates/names` reads what a name server says about the name of a provider. It uses nothing at all, and the engine has the socket. `crates/preface` is one line of text with an address in it, and uses nothing at all. Every connection from the proxy will begin with it. `crates/steady` is the queue of the log and the watchdog. It uses nothing at all either, so that other programs can have both.
+`crates/messages`, for voicemail files and prompts, joins them with the voicemail stage. `crates/names` reads what a name server says about the name of a provider. It uses nothing at all, and the engine has the socket. `crates/preface` is one line of text with an address in it, and uses nothing at all. Every connection from the proxy will begin with it. `crates/steady` is the queue of the log and the watchdog. It uses nothing at all either, so that other programs can have both. `crates/sealed` is the encrypted sound of apps and of pages in a browser: it has no sockets and waits for nothing, and the engine gives it the packets. `crates/webs` is what goes through a WebSocket. It uses only `preface`, and the front and the engine both read with it.
 
 ## Told what happened, answer with what to do
 
@@ -104,7 +104,7 @@ A round of offer and answer about sound has an ID as well, so an answer that com
 | Who rings, and what a caller hears | `crates/calls/src/plan.rs`, then `call.rs` |
 | What counts as an emergency number | `crates/types/src/number.rs` |
 | Which country a number is in, and what is closed | `crates/types/src/numbering.rs` |
-| Any limit | `crates/types/src/limits.rs`. No other file repeats a limit |
+| Any limit of calls, signalling and sound | `crates/types/src/limits.rs`. No file of those three crates repeats one |
 | What is refused before it is read | `crates/sip/src/gate.rs` |
 | How phones sign in | `crates/sip/src/auth.rs`, `registrar.rs` |
 | Whether a phone is still there | `crates/sip/src/asking.rs` |

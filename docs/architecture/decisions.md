@@ -176,8 +176,20 @@ The contract has its rules, under "The front" and, for desk phones, under "Desk 
 
 **Why:** Converting is the most processor time that a call can cost, and the libraries for it are C. Without it the engine stays small, a call costs almost nothing, and no library in the engine is C.
 
-**Cost:** A call on a bad mobile network sounds worse with G.711 than it would with Opus. Whether the app and calls in the browser use `str0m` is open again, because it brings a library in C today. That is decided before they are built.
+**Cost:** A call on a bad mobile network sounds worse with G.711 than it would with Opus. Whether the app and calls in the browser use `str0m` was open again, because it brings a library in C today. Number 19 decides it.
 
 **Think again if:** people on mobile networks complain about the sound. The first answers need no converter: send the previous packet along with each one, or pass Opus on between two apps that both speak it.
 
 The contract has the rules for both under "Sound".
+
+## 19. The sound of apps and browsers: a handshake by others, the rest our own
+
+**Decided:** Apps and pages in a browser get their sound through `crates/sealed`. The handshake for the keys (DTLS) is the library `dimpl`, with ciphers in Rust. The questions that prove an address (ICE) and the packet format of SRTP are our own, around ciphers that others wrote, as for desk phones in number 18. We answer such questions and ask our own, and there is no relay: the engine has an address that the phone can reach, and the phone finds it. This replaces what number 7 says about `str0m`.
+
+**Why:** `str0m` brought a library in C, and far more than a server with a public address needs. What is left is small enough to read, and nothing in the engine builds C.
+
+**Cost:** The packet format and the questions are ours to get right. Tests hold the keys and the stream to the examples of the RFC and whole packets to those that another implementation makes, random input goes to every reader, and a real browser calls through it in CI. `dimpl` is young, so its version is pinned and its state is looked at before each release. A phone behind a network that lets no sound out to our address cannot call, because there is no relay.
+
+**Think again if:** many people sit behind networks that need a relay, or `dimpl` is no longer kept up.
+
+The contract has the rules under "Sound".

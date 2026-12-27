@@ -114,7 +114,6 @@ Every container runs without root and without extra rights, on a read-only file 
 ## For those who write code
 
 - Our crates contain no `unsafe` code. Indexing, `unwrap` and overflow in release builds are caught by the compiler, by lints or by a check at run time.
-- Every parser gets random input in its tests, and is fuzzed for a day before the first release.
-- Every limit is in `crates/types/src/limits.rs`.
+- Every parser of the engine and of the front gets random input in its tests, and is fuzzed for a day before the first release. The server's own readers do not have that yet.
+- Every limit of calls, signalling and sound is in `crates/types/src/limits.rs`.
 - Each dependency is pinned, has a licence that suits Apache-2.0, and is checked for known faults in CI.
-- Each stage is reviewed twice, by peers and for security, and the reviewers check the fixes.
