@@ -313,4 +313,6 @@ CREATE TABLE audit (
 ) STRICT;
 
 CREATE INDEX audit_by_kind ON audit (kind, id);
+-- What other systems do is counted apart from what everybody else does.
+CREATE INDEX audit_by_asker ON audit (kind, (who_kind = 'connection'), id);
 CREATE INDEX audit_by_device ON audit (device, id);
