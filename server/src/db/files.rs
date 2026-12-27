@@ -56,6 +56,8 @@ pub struct Followed {
     pub doubles: usize,
     /// Messages that were marked or are gone, although nobody has asked for that.
     pub unasked: usize,
+    /// Mailboxes on the disk that belong to nobody here. They go when their time is over.
+    pub unknown: usize,
 }
 
 /// Something that only the engine can do.
@@ -85,6 +87,7 @@ impl Db {
             keep_for,
         };
         erase_again(&mut tx, disk).await?;
+        let unknown = unknown_mailboxes(&mut tx, disk, &time).await?;
         let extensions = sqlx::query(
             "SELECT id, number, \
              (voicemail AND mail_confirmed AND mail_to IS NOT NULL) AS mails FROM extensions",
@@ -102,7 +105,10 @@ impl Db {
             let of = known.entry(row.try_get("extension_id")?).or_default();
             of.push(Known::read(row)?);
         }
-        let mut followed = Followed::default();
+        let mut followed = Followed {
+            unknown,
+            ..Followed::default()
+        };
         for row in &extensions {
             let id: &[u8] = row.try_get("id")?;
             let known = known.remove(id).unwrap_or_default();
@@ -298,6 +304,68 @@ async fn erase_again(connection: &mut SqliteConnection, disk: &Found) -> Result<
             .await?;
     }
     Ok(())
+}
+
+/// Folders with messages that belong to nobody here: no extension has that ID, and none ever
+/// had it as far as this database knows. That happens when the data is older than the files, or
+/// when the files came from somewhere else. Nobody can hear or delete such messages, so they
+/// are kept for as long as any message is kept, counted from when they were first found, and are
+/// erased then. Says how many there are now.
+async fn unknown_mailboxes(
+    connection: &mut SqliteConnection,
+    disk: &Found,
+    time: &Time,
+) -> Result<usize, DbError> {
+    let known = sqlx::query(
+        "SELECT id AS extension_id, NULL AS state FROM extensions \
+         UNION ALL SELECT extension_id, state FROM old_mailboxes",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let on_disk = |id: &ExtensionId| disk.mailboxes.contains_key(id) || disk.unknown.contains(id);
+    let mut ids = HashSet::new();
+    for row in &known {
+        let Some(id) = extension_id_from(row, "extension_id")? else {
+            continue;
+        };
+        ids.insert(id);
+        // What is gone by itself is nobody's worry any more. If it comes back, it is new here.
+        if text(row, "state")? == Some("unknown") && !on_disk(&id) {
+            sqlx::query("DELETE FROM old_mailboxes WHERE extension_id = ? AND state = 'unknown'")
+                .bind(id.to_string())
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+    let found = disk.mailboxes.keys().chain(&disk.unknown);
+    for id in found.filter(|id| !ids.contains(id)) {
+        sqlx::query(
+            "INSERT INTO old_mailboxes (extension_id, state, seen) VALUES (?, 'unknown', ?) \
+             ON CONFLICT (extension_id) DO NOTHING",
+        )
+        .bind(id.to_string())
+        .bind(time.steady)
+        .execute(&mut *connection)
+        .await?;
+    }
+    // The data that knows them may be back.
+    sqlx::query(
+        "DELETE FROM old_mailboxes WHERE state = 'unknown' \
+         AND extension_id IN (SELECT id FROM extensions)",
+    )
+    .execute(&mut *connection)
+    .await?;
+    let keep_for = i64::try_from(time.keep_for.as_secs()).unwrap_or(i64::MAX);
+    sqlx::query(
+        "UPDATE old_mailboxes SET state = 'erase', seen = NULL \
+         WHERE state = 'unknown' AND seen <= ?",
+    )
+    .bind(time.steady.saturating_sub(keep_for))
+    .execute(&mut *connection)
+    .await?;
+    let left = "SELECT COUNT(*) FROM old_mailboxes WHERE state = 'unknown'";
+    let left: i64 = sqlx::query_scalar(left).fetch_one(&mut *connection).await?;
+    Ok(usize::try_from(left).unwrap_or_default())
 }
 
 /// An extension whose messages are being compared.

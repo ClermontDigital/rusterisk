@@ -477,7 +477,7 @@ pub(super) async fn erase_mailbox_of(
     sqlx::query(
         "INSERT INTO old_mailboxes (extension_id, state) \
          SELECT id, 'erase' FROM extensions WHERE number = ? \
-         ON CONFLICT (extension_id) DO UPDATE SET state = 'erase'",
+         ON CONFLICT (extension_id) DO UPDATE SET state = 'erase', seen = NULL",
     )
     .bind(number.as_str())
     .execute(connection)
