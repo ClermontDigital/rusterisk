@@ -299,7 +299,7 @@ pub async fn ticket(
         .ticket(page.clone(), KeyHash::of(&ticket))
         .await;
     asked.map_err(|not_done| match not_done {
-        NotDone::Unreachable => ApiError::ENGINE_UNREACHABLE,
+        NotDone::Unreachable | NotDone::Waits => ApiError::ENGINE_UNREACHABLE,
         NotDone::Impossible | NotDone::Failed(_) => ApiError::TICKET_REFUSED,
     })?;
     Ok(Json(Ticket {

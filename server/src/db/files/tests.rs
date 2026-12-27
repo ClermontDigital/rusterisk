@@ -402,14 +402,19 @@ async fn a_mailbox_that_belongs_to_nobody_goes_when_messages_of_its_age_go() {
     disk.mailboxes.remove(&passing);
     assert_eq!(look(&disk, DAY, DAY).await, (2, vec![]));
     assert_eq!(look(&disk, 89 * DAY, 88 * DAY).await, (2, vec![]));
+    // Not while this is an older copy of the database: the newer one may know whose they are.
+    db.take_over(0, true).await.unwrap();
+    assert_eq!(look(&disk, 91 * DAY, 2 * DAY).await, (2, vec![]));
+    let newest = sqlx::query("UPDATE site SET older_since = NULL").execute(&db.pool);
+    newest.await.unwrap();
     // After the time for which messages are kept, they go like a mailbox whose person has left.
     let erase = vec![Task::Erase(stranger), Task::Erase(unreadable)];
-    assert_eq!(look(&disk, 91 * DAY, 2 * DAY).await, (0, erase.clone()));
-    assert_eq!(look(&disk, 92 * DAY, DAY).await, (0, erase));
+    assert_eq!(look(&disk, 92 * DAY, DAY).await, (0, erase.clone()));
+    assert_eq!(look(&disk, 93 * DAY, DAY).await, (0, erase));
     db.mailbox_erased(stranger).await.unwrap();
     db.mailbox_erased(unreadable).await.unwrap();
     let left = all(id_101, vec![message(1, false, start)]);
-    assert_eq!(look(&left, 92 * DAY, DAY).await, (0, vec![]));
+    assert_eq!(look(&left, 93 * DAY, DAY).await, (0, vec![]));
 }
 
 /// Nobody may ever hear what was left for the person before them.

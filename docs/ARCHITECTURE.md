@@ -1463,7 +1463,7 @@ The engine takes messages, and is the only one that writes or deletes them. Peop
 | Length of a message | 3 minutes |
 | Messages in a mailbox | 50 new and 50 heard |
 | One caller | 10 messages an hour, and at most half of a mailbox. All callers without a number count as one caller of each mailbox, so what they leave at one closes no other to them |
-| At the same time | 2 for a mailbox, 2 from a caller, 20 in all |
+| At the same time | 2 for a mailbox, 2 from a caller, 20 in all. Callers without a number are one caller of each mailbox, so for them the mailbox's 2 is what counts |
 | Space | 2 GB in all, but a mailbox under 20 MB may go beyond that. 1 GB of the disk always stays free |
 
 A full disk stops voicemail and never a call.
@@ -1490,7 +1490,7 @@ The server asks for a change with `MarkHeard`, `DeleteMessage` or `EraseMessages
 - Playing does not mark a message as heard. The app does that with `PUT .../heard`. For administrators, the pages have a button for it, because a message that only they have played is still new to the person it is for. The page of a link does it once the person has started to play the message, and never because the page was opened.
 - `heard` and a deletion show at once. The server asks the engine, and repeats it until the engine has confirmed it.
 - Messages are deleted after `RUSTERISK_VOICEMAIL_DAYS`, heard or not. There is room for 50 heard ones, so from 40 on the oldest of those go earlier.
-- Messages on the disk that belong to no extension of this data go as well. That happens when the data is older than the files, or when the files came from somewhere else. Nobody can hear them. The log of the server says that they are there, and they are erased once `RUSTERISK_VOICEMAIL_DAYS` have gone by since the server found them.
+- Messages on the disk that belong to no extension of this data go as well. That happens when the data is older than the files, or when the files came from somewhere else. Nobody can hear them. The log of the server says that they are there, and they are erased once `RUSTERISK_VOICEMAIL_DAYS` have gone by since the server found them. That does not happen while the data is known to be an older copy. The server asks for a whole mailbox to be erased only while the engine goes by the newest site of this data, and the engine erases no mailbox of an extension that its own site has.
 - New messages have room for 50 too. From 40 on, the server marks the oldest ones as heard whose recording it has sent by mail. It never does that to a message that nobody has received. With 45 or more new messages, `nearly_full` is true, and the pages tell the administrator.
 - Voicemail is on for new extensions. It is off for extensions from before it existed, until an administrator switches it on.
 - Administrators see who left a message and can delete it. They can play it only if the site allows that.
