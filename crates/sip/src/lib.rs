@@ -474,6 +474,11 @@ impl Sip {
             return;
         }
         for older in self.connections.older(device, connection) {
+            // One that stays only for its call for help goes by itself when that has ended.
+            let stays = Path::App { connection: older };
+            if self.connections.only_goes_on(stays) {
+                continue;
+            }
             out.close.push((older, Closing::Over));
             self.connection_ended(now, older, false, out);
         }
@@ -1396,10 +1401,14 @@ impl Sip {
             return None;
         }
         let connected = self.connections.get(path).cloned();
-        if self.connections.only_goes_on(path) && request.to_tag.is_none() {
+        let begins = request.to_tag.is_none() || request.method == Method::Register;
+        if self.connections.only_goes_on(path) && begins {
             // It only goes on with its call. Or a page that was replaced would take the place
-            // back, and one whose device is gone would begin something new.
-            self.reply(403, path, request, out);
+            // back, and one whose device is gone would begin something new. A sign-in is
+            // something new whatever its `To` says. A call for help hears that it has to go
+            // another way, as everywhere else.
+            let status = if is_emergency { 503 } else { 403 };
+            self.reply(status, path, request, out);
             return None;
         }
         if let Some(page) = connected

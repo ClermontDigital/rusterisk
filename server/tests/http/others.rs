@@ -245,7 +245,8 @@ async fn its_extensions_have_no_minutes_when_the_first_line_comes_later() {
     let minutes = |number: &str| {
         let all = list.as_array().unwrap().iter();
         let theirs = all.filter(|it| it["number"] == number);
-        theirs.map(|it| it["minutes_a_day"].clone()).collect::<Vec<_>>()
+        let theirs = theirs.map(|it| it["minutes_a_day"].clone());
+        theirs.collect::<Vec<_>>()
     };
     assert_eq!(minutes("201"), [json!(0)]);
     assert_eq!(minutes("101"), [Value::Null]);
