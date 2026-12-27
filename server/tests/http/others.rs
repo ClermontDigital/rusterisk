@@ -239,8 +239,16 @@ async fn its_extensions_have_no_minutes_when_the_first_line_comes_later() {
     assert_eq!(error["can_call_outside"]["extensions"], 2, "{error}");
     let added = confirmed(&test, &mut alice, "POST", LINES, &first()).await;
     assert_eq!(added.status, 201, "{added:?}");
-    assert_eq!(test.extension("201").unwrap().minutes_a_day, Some(0));
-    assert_eq!(test.extension("101").unwrap().minutes_a_day, None);
+    // The engine of this test uses no line, so the server is asked and not what it was sent.
+    let list = alice.call(&test, "GET", EXTENSIONS, Value::Null).await;
+    let list = list.json();
+    let minutes = |number: &str| {
+        let all = list.as_array().unwrap().iter();
+        let theirs = all.filter(|it| it["number"] == number);
+        theirs.map(|it| it["minutes_a_day"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(minutes("201"), [json!(0)]);
+    assert_eq!(minutes("101"), [Value::Null]);
 }
 
 #[tokio::test]

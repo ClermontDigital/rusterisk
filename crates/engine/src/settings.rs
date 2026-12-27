@@ -72,7 +72,6 @@ const FRONT_SOCKET: &str = "/run/apps/ws.sock";
 const DATA_FOLDER: &str = "/var/lib/engine";
 /// Where the messages are that callers leave. The server reads them there.
 const VOICEMAIL_FOLDER: &str = "/voicemail";
-/// The server counts in the same ones.
 
 /// Where phones may be in an office, unless the settings say something else: all private ranges,
 /// because phones often have a network of their own.

@@ -34,6 +34,8 @@ use crate::limits;
 #[derive(Debug, Default)]
 pub struct Mark {
     pushed_out: AtomicBool,
+    /// The engine has let it in as a phone, and decides how long it stays.
+    kept: AtomicBool,
     /// When a byte last passed, in milliseconds since the table was made.
     passed: AtomicU64,
 }
@@ -42,6 +44,12 @@ impl Mark {
     /// Whether its place was given to somebody else.
     pub fn pushed_out(&self) -> bool {
         self.pushed_out.load(Ordering::Relaxed)
+    }
+
+    /// Whether the engine has let it in as a phone. Then it ends when the engine ends it, so
+    /// that it has a place here for no longer than it has one there.
+    pub fn is_kept(&self) -> bool {
+        self.kept.load(Ordering::Relaxed)
     }
 
     /// A byte has passed.
@@ -313,6 +321,7 @@ impl Places {
             && !held.leaving
         {
             held.kept = true;
+            held.mark.kept.store(true, Ordering::Relaxed);
         }
     }
 
