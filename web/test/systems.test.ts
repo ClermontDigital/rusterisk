@@ -152,6 +152,53 @@ test("a new connection is confirmed, and its secret is shown once", async () => 
   assert.ok(!page.says(SECRET));
 });
 
+test("a connection that fetches voicemail says so before it is confirmed, and names its networks", async () => {
+  const sent: Bodies = [];
+  const answer = asking(sent, { id: 3, secret: SECRET });
+  const page = open("/systems", site([], { "POST connections": answer }));
+  await page.click("Add connection");
+  await until("the form", () => page.dialog());
+  page.type("Name", "Website");
+  assert.ok(page.says("Leave it empty if the address can change"));
+  page.tick("Its people hear their voicemail there");
+  await page.sees("The secret works only from these.");
+  assert.ok(page.field("Networks that its requests come from").hasAttribute("required"));
+  page.type("Networks that its requests come from", "203.0.113.20");
+  await page.click("Add connection");
+  await page.sees("They can also listen to the voicemail of those extensions,");
+  await confirm(page, "Add connection");
+  await page.sees(SECRET);
+  assert.deepEqual(onlyOne(sent), {
+    name: "Website",
+    rights: ["people", "messages"],
+    first_number: null,
+    last_number: null,
+    networks: ["203.0.113.20"],
+  });
+});
+
+test("the list says which connection fetches voicemail, and the server's word about its networks is shown", async () => {
+  const hears = { ...WEBSITE, rights: ["people", "messages"] };
+  const refusal = new Refused(400, "messages_need_networks", null, { field: "networks" });
+  const page = open("/systems", site([hears], { "POST connections": () => refusal }));
+  await page.sees("https://office.example.com");
+  const [website] = rows();
+  assert.equal(
+    website?.[1],
+    "It can add extensions for its people and let them call in a browser. It can fetch the " +
+      "voicemail of those people, so that they hear it there.",
+  );
+  await page.click("Add connection");
+  await until("the form", () => page.dialog());
+  page.type("Name", "Other");
+  await page.click("Add connection");
+  await page.sees("Enter the networks that its requests come from.");
+  assert.equal(
+    page.field("Networks that its requests come from").getAttribute("aria-invalid"),
+    "true",
+  );
+});
+
 test("what is wrong with a new connection shows at its field, before any code is typed", async () => {
   let refusal = new Refused(400, "invalid_network", null, { field: "networks" });
   const page = open("/systems", site([], { "POST connections": () => refusal }));
@@ -266,6 +313,27 @@ test("a site without other systems says nothing about them at an extension", asy
   assert.ok(!page.says("other system"));
 });
 
+test("whoever hands an extension to a system that fetches voicemail reads that first", async () => {
+  const hears = { ...WEBSITE, rights: ["people", "messages"] };
+  const answer = asking([], { applied: true });
+  const page = open(
+    "/extensions/101",
+    site([hears, OLD], {
+      "GET extensions": () => [RECEPTION],
+      "PUT extensions/101/connection": (body) => answer(body),
+    }),
+  );
+  await page.sees("This extension belongs to no other system.");
+  await page.click("Hand it over to another system");
+  await until("the form", () => page.dialog());
+  assert.ok(!page.says("fetch the voicemail"));
+  page.choose("Connection", "Website");
+  await page.sees("That system can then fetch the voicemail of 101, so say so to its person.");
+  await page.click("Hand it over");
+  await page.sees("Hand 101 over to the connection Website?");
+  assert.ok(page.says("They can also fetch the voicemail of 101: the messages that are there now"));
+});
+
 test("an extension is handed over with a confirmation", async () => {
   const sent: Bodies = [];
   let extension = RECEPTION;
@@ -289,6 +357,7 @@ test("an extension is handed over with a confirmation", async () => {
   await page.click("Hand it over");
   await page.sees("Hand 101 over to the connection Website?");
   assert.ok(page.says("Whoever has the secret of that connection can then let somebody make"));
+  assert.ok(!page.says("fetch the voicemail"));
   await confirm(page, "Hand it over");
   await page.sees("Extension 101 belongs to the connection Website now.");
   assert.deepEqual(onlyOne(sent), { connection: 1 });

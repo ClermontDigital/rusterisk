@@ -13,11 +13,11 @@ use crate::{
     support::{Response, TestServer},
 };
 
-const CONNECTIONS: &str = "/api/v1/connections";
-const EXTENSIONS: &str = "/api/v1/extensions";
+pub const CONNECTIONS: &str = "/api/v1/connections";
+pub const EXTENSIONS: &str = "/api/v1/extensions";
 
 /// Adds a connection, and gives its ID and its secret.
-async fn add(test: &TestServer, alice: &mut Person, connection: Value) -> (u64, String) {
+pub async fn add(test: &TestServer, alice: &mut Person, connection: Value) -> (u64, String) {
     let added = confirmed(test, alice, "POST", CONNECTIONS, &connection).await;
     assert_eq!(added.status, 201, "{added:?}");
     let added = added.json();
@@ -69,11 +69,11 @@ async fn until_engine(test: &TestServer, alice: &mut Person, engine: &str) {
     panic!("the engine never was {engine}");
 }
 
-fn ticket_path(number: &str) -> String {
+pub fn ticket_path(number: &str) -> String {
     format!("{EXTENSIONS}/{number}/browser/tickets")
 }
 
-fn browser_path(number: &str) -> String {
+pub fn browser_path(number: &str) -> String {
     format!("{EXTENSIONS}/{number}/browser")
 }
 
@@ -241,7 +241,6 @@ async fn nothing_else_is_open_to_another_system() {
         ("DELETE", "/api/v1/extensions/101"),
         ("PATCH", "/api/v1/extensions/101"),
         ("POST", "/api/v1/extensions/101/pairing"),
-        ("POST", "/api/v1/extensions/101/new-person"),
         ("POST", "/api/v1/extensions/101/devices"),
     ] {
         let refused = test.call(method, path, &secret, json!({})).await;

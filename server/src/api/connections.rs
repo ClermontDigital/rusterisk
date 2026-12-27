@@ -125,13 +125,27 @@ impl AddConnection {
             };
             return Err(Detailed::field("networks", invalid));
         }
+        // Neither the rights nor the networks can be changed later, and with `messages` the secret
+        // alone would be enough to hear what people were told.
+        let need_networks = Invalid {
+            code: "messages_need_networks",
+            message: "A connection that may hear messages names the networks that its requests \
+                      come from, and none that everybody is in.",
+        };
+        if rights.messages && self.networks.is_empty() {
+            return Err(Detailed::field("networks", need_networks));
+        }
         let networks = self.networks.iter().map(|network| network.parse::<Net>());
         let networks: Result<Vec<_>, _> = networks.collect();
+        let networks = networks.map_err(|invalid| Detailed::field("networks", invalid))?;
+        if rights.messages && networks.iter().any(|network| network.bits == 0) {
+            return Err(Detailed::field("networks", need_networks));
+        }
         Ok(NewConnection {
             name,
             rights,
             range,
-            networks: networks.map_err(|invalid| Detailed::field("networks", invalid))?,
+            networks,
             secret: secret.hash(),
         })
     }

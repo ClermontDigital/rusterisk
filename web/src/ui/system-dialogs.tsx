@@ -7,7 +7,14 @@ import { ifRefused, ifUnanswered } from "../errors.ts";
 import { apart } from "../extensions.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { type Connection, type PageOrigin, systemApi } from "../system-api.ts";
-import { errorAt, itsExtensions, MOST_NETWORKS, OLD_SECRET_HOURS, PEOPLE } from "../systems.ts";
+import {
+  errorAt,
+  itsExtensions,
+  MESSAGES,
+  MOST_NETWORKS,
+  OLD_SECRET_HOURS,
+  PEOPLE,
+} from "../systems.ts";
 import { ConfirmStep, useTwoSteps } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import {
@@ -30,7 +37,7 @@ interface Props {
   onClose: () => void;
 }
 
-const NETWORK_ERRORS = ["network_of_connection", "too_many_networks"];
+const NETWORK_ERRORS = ["network_of_connection", "too_many_networks", "messages_need_networks"];
 const NUMBER_PATTERN = "\\s*[1-9][0-9]{1,5}\\s*";
 const NUMBER_TITLE = "2 to 6 digits, and the first is not 0";
 
@@ -67,12 +74,13 @@ export function AddConnection({ onChanged, onClose }: Props) {
   const [first, setFirst] = useState("");
   const [last, setLast] = useState("");
   const [text, setText] = useState("");
+  const [hears, setHears] = useState(false);
   const networks = networksIn(text);
   const range = { first: first.trim() || null, last: last.trim() || null };
   const steps = useTwoSteps(async (confirm) => {
     const connection = {
       name: name.trim(),
-      rights: [PEOPLE],
+      rights: hears ? [PEOPLE, MESSAGES] : [PEOPLE],
       first_number: range.first,
       last_number: range.last,
       networks,
@@ -146,10 +154,26 @@ export function AddConnection({ onChanged, onClose }: Props) {
               maxLength={8}
             />
           </fieldset>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={hears}
+              onChange={(event) => setHears(event.target.checked)}
+            />
+            Its people hear their voicemail there
+          </label>
+          <p className="hint">
+            The other system can then fetch, mark and delete the messages of its extensions. This
+            cannot be changed later, and it needs the networks below.
+          </p>
           <LongField
             label="Networks that its requests come from"
-            hint={`Such as 203.0.113.20, the address of its server. Up to ${MOST_NETWORKS}. Leave it empty if the address can change: then the secret works from anywhere.`}
-            required={false}
+            hint={
+              hears
+                ? `Such as 203.0.113.20, the address of its server. Up to ${MOST_NETWORKS}. The secret works only from these.`
+                : `Such as 203.0.113.20, the address of its server. Up to ${MOST_NETWORKS}. Leave it empty if the address can change: then the secret works from anywhere.`
+            }
+            required={hears}
             value={text}
             onChange={setText}
             error={errors.networks}
@@ -173,6 +197,13 @@ export function AddConnection({ onChanged, onClose }: Props) {
           Whoever has its secret can let the people of its extensions make and take calls in a
           browser{range.first === null ? "." : ", and can add extensions for more people."}
         </p>
+        {hears && (
+          <p>
+            <strong>They can also listen to the voicemail of those extensions,</strong> mark it as
+            heard and delete it. That holds for each extension that you hand over to it later, with
+            the messages that are there then.
+          </p>
+        )}
         <dl className="which">
           <dt>Numbers that it can give out</dt>
           <dd>{range.first === null ? "none" : `${range.first} to ${range.last}`}</dd>

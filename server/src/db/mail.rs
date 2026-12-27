@@ -17,7 +17,7 @@ use super::{
     },
 };
 use crate::{
-    mail::{Letter, Person, moved},
+    mail::{Letter, Person, heard_elsewhere, moved},
     types::{DisplayName, ExtensionNumber, MailAddress, MessageId},
 };
 
@@ -305,11 +305,35 @@ pub(super) async fn add_notice(
     connection: &mut SqliteConnection,
     extension: &SqliteRow,
 ) -> Result<(), DbError> {
+    tell_person(connection, extension, moved).await
+}
+
+/// Whoever gets the mail of this extension is told that another system can fetch its messages
+/// from now on, if they had confirmed that the address was theirs. Give this the transaction that
+/// hands the extension over.
+pub(super) async fn add_notice_of_system(
+    connection: &mut SqliteConnection,
+    extension: &SqliteRow,
+    system: &DisplayName,
+) -> Result<(), DbError> {
+    tell_person(connection, extension, |person| {
+        heard_elsewhere(person, system)
+    })
+    .await
+}
+
+/// Puts a letter in line for the confirmed address of an extension, if it has one. The row has
+/// `number`, `name`, `mail_to` and `mail_confirmed`.
+async fn tell_person(
+    connection: &mut SqliteConnection,
+    extension: &SqliteRow,
+    letter: impl FnOnce(Person<'_>) -> Letter,
+) -> Result<(), DbError> {
     let confirmed: bool = extension.try_get("mail_confirmed")?;
     let Some(address) = address_from(extension)?.filter(|_| confirmed) else {
         return Ok(());
     };
-    // Something damaged there must not keep the address from being taken away.
+    // Something damaged there must not keep the change from being made.
     let number = ExtensionNumber::parse(text(extension, "number")?.unwrap_or_default());
     let (Ok(number), Ok(name)) = (number, name_from(extension, "name")) else {
         return Ok(());
@@ -318,7 +342,7 @@ pub(super) async fn add_notice(
         name: &name,
         number: &number,
     };
-    insert_notice(connection, &address, &moved(person)).await
+    insert_notice(connection, &address, &letter(person)).await
 }
 
 /// Puts a mail in line that is not about a message.
