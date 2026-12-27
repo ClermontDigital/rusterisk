@@ -26,8 +26,13 @@ impl Setup {
         setup
     }
 
+    /// One that takes them also has the newest site, without which no mailbox is erased.
     async fn until_it_takes(&self, takes_them: Option<bool>) {
-        until(|| async { (self.engine.takes_messages() == takes_them).then_some(()) }).await;
+        let is_so = || {
+            let has_site = takes_them != Some(true) || self.engine.has_site();
+            self.engine.takes_messages() == takes_them && has_site
+        };
+        until(|| async { is_so().then_some(()) }).await;
     }
 
     async fn until_asked(&self, times: usize) {
@@ -84,6 +89,33 @@ async fn what_is_not_done_is_said() {
     setup.until_it_takes(None).await;
     let unreachable = Err(NotDone::Unreachable);
     assert_eq!(setup.engine.carry_out(task).await, unreachable);
+    assert_eq!(setup.fake.changes().len(), 1);
+}
+
+/// With other data than ours, a mailbox that we do not know may be somebody's.
+#[tokio::test]
+async fn no_mailbox_is_erased_while_the_engine_goes_by_other_data() {
+    let setup = Setup::that_takes_messages(QUICK).await;
+    let (extension, message) = one();
+    let theirs = link::Site {
+        database: DatabaseId::parse(&"7".repeat(32)).unwrap(),
+        ..setup.fake.site().unwrap()
+    };
+    setup.fake.stop();
+    setup.until_it_takes(None).await;
+    setup.fake.has(Some(theirs));
+    setup.fake.start_again();
+    setup.until_trouble(Some("other_database")).await;
+    until(|| async {
+        let _ = setup.engine.look();
+        (setup.engine.takes_messages() == Some(true)).then_some(())
+    })
+    .await;
+    let erase = setup.engine.carry_out(Task::Erase(extension)).await;
+    assert_eq!(erase, Err(NotDone::Waits));
+    // What somebody wants for one message of theirs is another matter.
+    let delete = Task::Delete(extension, message);
+    assert_eq!(setup.engine.carry_out(delete).await, Ok(()));
     assert_eq!(setup.fake.changes().len(), 1);
 }
 

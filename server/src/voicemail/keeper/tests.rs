@@ -275,6 +275,18 @@ async fn an_engine_that_is_away_is_asked_once() {
     assert_eq!(engine.asked(), 1);
 }
 
+/// What has to wait for the engine's settings holds up nothing else.
+#[tokio::test]
+async fn what_has_to_wait_is_passed_over() {
+    let office = Office::new().await;
+    office.with_wishes(2).await;
+    let engine = Idle::says(Err(NotDone::Waits));
+    let keeper = office.keeper(engine.clone(), office::FAST);
+    let looked = keeper.look(&mut Memory::default()).await;
+    assert_eq!(looked.unwrap(), Again::Later);
+    assert_eq!(engine.asked(), 2);
+}
+
 /// However much is wanted, the files are looked at again in between.
 #[tokio::test]
 async fn only_so_much_is_done_before_the_next_look() {

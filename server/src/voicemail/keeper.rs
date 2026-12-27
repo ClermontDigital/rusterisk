@@ -154,6 +154,9 @@ pub enum NotDone {
     Unreachable,
     #[error("the call engine cannot do that")]
     Impossible,
+    /// Not with what the engine goes by now. The next thing may well be done.
+    #[error("the call engine does not have the newest settings")]
+    Waits,
     #[error("the call engine has failed: {0}")]
     Failed(Box<str>),
 }
@@ -323,6 +326,7 @@ impl Keeper {
                     let problem = format!("messages were not changed or deleted: {error}");
                     memory.complaints.add(&problem);
                 }
+                Err(NotDone::Waits) => {}
                 // The others would only fail in the same way.
                 Err(NotDone::Unreachable | NotDone::Impossible) => break,
             }

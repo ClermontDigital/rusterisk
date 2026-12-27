@@ -450,7 +450,7 @@ pub const SHORTEST_MESSAGE: Duration = Duration::from_secs(2);
 pub const MESSAGES_REPLY_WITHIN: Duration = Duration::from_secs(2);
 pub const NEW_MESSAGES: usize = 50;
 pub const HEARD_MESSAGES: usize = 50;
-/// All callers without a number count as one.
+/// All callers without a number count as one caller of each mailbox.
 pub const MESSAGES_PER_CALLER: usize = 10;
 pub const MESSAGES_PER_CALLER_WITHIN: Duration = HOUR;
 /// One caller can fill one part in this many of a mailbox.

@@ -310,7 +310,8 @@ async fn erase_again(connection: &mut SqliteConnection, disk: &Found) -> Result<
 /// had it as far as this database knows. That happens when the data is older than the files, or
 /// when the files came from somewhere else. Nobody can hear or delete such messages, so they
 /// are kept for as long as any message is kept, counted from when they were first found, and are
-/// erased then. Says how many there are now.
+/// erased then. Not while this is known to be an older copy of the database: the newer one may
+/// know whose they are. Says how many there are now.
 async fn unknown_mailboxes(
     connection: &mut SqliteConnection,
     disk: &Found,
@@ -338,7 +339,7 @@ async fn unknown_mailboxes(
         }
     }
     let found = disk.mailboxes.keys().chain(&disk.unknown);
-    for id in found.filter(|id| !ids.contains(id)) {
+    for id in found.filter(|id| !ids.contains(*id)) {
         sqlx::query(
             "INSERT INTO old_mailboxes (extension_id, state, seen) VALUES (?, 'unknown', ?) \
              ON CONFLICT (extension_id) DO NOTHING",
@@ -358,7 +359,8 @@ async fn unknown_mailboxes(
     let keep_for = i64::try_from(time.keep_for.as_secs()).unwrap_or(i64::MAX);
     sqlx::query(
         "UPDATE old_mailboxes SET state = 'erase', seen = NULL \
-         WHERE state = 'unknown' AND seen <= ?",
+         WHERE state = 'unknown' AND seen <= ? \
+         AND (SELECT older_since FROM site) IS NULL",
     )
     .bind(time.steady.saturating_sub(keep_for))
     .execute(&mut *connection)
