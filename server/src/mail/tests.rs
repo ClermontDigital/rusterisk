@@ -196,6 +196,29 @@ async fn a_recording_that_cannot_be_read_is_left_out() {
     assert!(mail.key("key").is_some());
 }
 
+/// So is one that is too large for a mail.
+#[tokio::test]
+async fn a_recording_that_is_too_large_is_left_out() {
+    let site = Site::new(FakeServer::start().await).await;
+    let change = VoicemailChange {
+        mail_recording: Some(true),
+        ..VoicemailChange::default()
+    };
+    site.change(change).await;
+    let sample = Sample::new(ago(60), 1);
+    site.office.leave(site.extension, &sample);
+    let folder = site.office.folder(site.extension);
+    let file = folder.join(format!("{}.wav", sample.id));
+    let file = fs::OpenOptions::new().write(true).open(file).unwrap();
+    file.set_len(LARGEST_RECORDING + 1).unwrap();
+    site.run();
+    let mail = site.until_received(1).await.remove(0);
+    assert!(!mail.text.contains("audio/wav"));
+    assert!(mail.key("key").is_some());
+    // And nobody has tried to send it first.
+    assert_eq!(site.server.connections(), 1);
+}
+
 /// Nothing that a caller sends gets into a mail, except for digits and a plus.
 #[tokio::test]
 async fn callers_cannot_write_into_a_mail() {
@@ -319,15 +342,57 @@ async fn a_mail_that_was_cancelled_is_not_sent() {
     site.office.keep();
     site.leave(1);
     let mail = until(|| async { site.due().await.pop() }).await;
+    let left = || site.mailer.messages.left(site.extension, Instant::now());
+    let job = site.mailer.choose(vec![mail]).unwrap();
+    assert_eq!(left(), PER_EXTENSION - 1);
     let by = Caller::admin();
     site.office
         .db
         .want(&by, Owner::Everyone, &message_id(1), Wanted::Delete)
         .await
         .unwrap();
-    let outcome = site.mailer.send(Job::One(Box::new(mail))).await;
+    let outcome = site.mailer.send(job).await;
     assert_eq!(outcome, Outcome::NotTried);
     assert_eq!(site.server.connections(), 0);
+    // It is no mail of this hour.
+    assert_eq!(left(), PER_EXTENSION);
+}
+
+/// A mail that the server refuses is no mail of this hour either. One that it took before the
+/// connection ended is: it may have arrived.
+#[tokio::test]
+async fn only_a_mail_that_cannot_have_arrived_is_not_counted() {
+    for (mood, counted) in [(Mood::RefusesRecipients, 0), (Mood::HangsUpAtTheEnd, 1)] {
+        let site = Site::new(FakeServer::start().await).await;
+        site.server.is(mood);
+        site.office.keep();
+        site.leave(1);
+        let mail = until(|| async { site.due().await.pop() }).await;
+        let job = site.mailer.choose(vec![mail]).unwrap();
+        assert_eq!(site.mailer.send(job).await, Outcome::Done);
+        let left = site.mailer.messages.left(site.extension, Instant::now());
+        assert_eq!(left, PER_EXTENSION - counted);
+    }
+}
+
+/// It says how many messages it is for, and not how many there were when it was chosen.
+#[tokio::test]
+async fn the_mail_about_many_counts_those_that_are_still_there() {
+    let site = Site::new(FakeServer::start().await).await;
+    site.office.keep();
+    for n in 1..=3 {
+        site.leave(n);
+    }
+    let mails = until(|| async { Some(site.due().await).filter(|due| due.len() == 3) }).await;
+    let by = Caller::admin();
+    site.office
+        .db
+        .want(&by, Owner::Everyone, &message_id(2), Wanted::Delete)
+        .await
+        .unwrap();
+    assert_eq!(site.mailer.send(Job::Many(mails)).await, Outcome::Done);
+    let many = "2 more voicemail messages for Reception (101)";
+    assert_eq!(site.server.subjects(), [many]);
 }
 
 #[tokio::test]
@@ -553,6 +618,23 @@ async fn a_mail_that_is_refused_is_tried_again_and_does_not_hold_up_others() {
     assert_eq!(site.server.received().len(), 1);
 }
 
+/// A no from the mail server is an answer. So it does not count towards the few times that a mail
+/// may go without one.
+#[tokio::test]
+async fn a_mail_can_be_refused_more_often_than_it_can_go_without_an_answer() {
+    let site = Site::new(FakeServer::start().await).await;
+    site.server.is(Mood::RefusesRecipients);
+    site.run();
+    site.leave(1);
+    until(|| async {
+        let due = site.due().await;
+        due.first().filter(|mail| mail.tries > TIMEOUTS).map(|_| ())
+    })
+    .await;
+    site.server.is(Mood::Good);
+    site.until_received(1).await;
+}
+
 #[tokio::test]
 async fn it_is_tried_for_a_day() {
     let site = Site::with(FakeServer::start().await, MailTiming::default()).await;
@@ -648,6 +730,42 @@ async fn a_notice_is_tried_again() {
     site.server.is(Mood::Good);
     let mail = site.until_received(1).await.remove(0);
     assert_eq!(mail.to, [SAM]);
+}
+
+/// A notice goes before the messages, but not one that has failed more often than they have: it
+/// must not keep them waiting.
+#[tokio::test]
+async fn a_notice_that_has_failed_waits_for_the_messages() {
+    let site = Site::new(FakeServer::start().await).await;
+    let (other, _) = site.office.add("102").await;
+    let unchanged = VoicemailChange::default();
+    site.office.mail_to("102", ALEX, unchanged).await;
+    // Sam hears that mail for 101 does not come to them any more.
+    let gone = VoicemailChange {
+        mail_to: Some(None),
+        ..VoicemailChange::default()
+    };
+    site.change(gone).await;
+    site.office.keep();
+    site.office.leave(other, &Sample::new(ago(600), 1));
+    site.office.voicemail.look_soon();
+    until(|| async { (site.due().await.len() == 1).then_some(()) }).await;
+    let line = Line {
+        receivers: Receivers::Everyone,
+        sending: JoinSet::new(),
+        busy: HashMap::new(),
+        backoff: Backoff::new(QUICK.try_again, QUICK.try_again),
+        paused: None,
+    };
+    let Some(Job::Notice(notice)) = site.mailer.next(&line).await.unwrap() else {
+        panic!("the notice goes first");
+    };
+    // It fails once, and the message has not been tried.
+    let (db, now) = (&site.office.db, SystemTime::now());
+    assert!(db.claim_notice(notice.id, now).await.unwrap());
+    db.notice_refused(notice.id, now).await.unwrap();
+    let next = site.mailer.next(&line).await.unwrap();
+    assert!(matches!(next, Some(Job::One(_))));
 }
 
 /// The data can be an older copy, with the address of somebody who has left.

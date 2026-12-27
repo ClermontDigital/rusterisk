@@ -219,6 +219,66 @@ fn no_more_waits_for_a_slow_disk_than_there_is_room_for() {
     assert!(matches!(bench.next(), MessageEvent::Go { .. }));
     bench.voicemail().order(MessageOrder::End { leg: a() });
     assert_eq!(bench.left().2, 2);
+    // Whoever comes then has all the room again.
+    let third = leg(Lane::Ordinary, 3);
+    bench.begins(third);
+    bench.voicemail().sound(sound(third, 2));
+    bench.voicemail().order(MessageOrder::End { leg: third });
+    assert_eq!(bench.left().2, 2);
+    bench.end();
+}
+
+/// The server asks again and again while the disk does not answer.
+#[test]
+fn only_so_many_changes_wait_for_a_slow_disk() {
+    let bench = bench();
+    bench.begins(a());
+    let change = Change::Erase(extension());
+    {
+        let _hangs = bench.files.hang();
+        bench.voicemail().order(MessageOrder::End { leg: a() });
+        while !bench.voicemail().shared.state().jobs.is_empty() {
+            thread::yield_now();
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = { runtime }.enable_time().build().unwrap();
+        let answers = runtime.block_on(async {
+            let mut asked = tokio::task::JoinSet::new();
+            for _ in 0..=CHANGES {
+                let voicemail = bench.voicemail().clone();
+                asked.spawn(async move { voicemail.change(change).await });
+            }
+            asked.join_all().await
+        });
+        let count = |why: &str| answers.iter().filter(|it| **it == Err(why.into())).count();
+        assert_eq!((count(TOO_MANY), count(TOO_SLOW)), (1, CHANGES));
+    }
+    // When it answers again, there is room again.
+    while !bench.voicemail().shared.state().jobs.is_empty() {
+        thread::yield_now();
+    }
+    assert_eq!(bench.change(change), Ok(()));
+    bench.end();
+}
+
+/// Whoever cannot leave a message hears so, and does not wait for the tone.
+#[test]
+fn whoever_is_refused_hears_of_it() {
+    let bench = bench();
+    let for_help = leg(Lane::Emergency, 1);
+    bench.voicemail().order(begins(for_help));
+    assert_eq!(bench.next(), MessageEvent::No { leg: for_help });
+    bench.end();
+}
+
+/// Nobody goes on speaking to a disk that takes no more.
+#[test]
+fn a_disk_that_fills_up_ends_the_message() {
+    let bench = bench();
+    bench.begins(a());
+    bench.files.limit(bench.files.used() + 1000);
+    bench.voicemail().sound(sound(a(), 3));
+    assert_eq!(bench.next(), MessageEvent::No { leg: a() });
     bench.end();
 }
 
