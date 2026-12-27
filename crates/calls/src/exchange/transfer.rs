@@ -207,6 +207,11 @@ impl Exchange {
         for known in self.legs.values_mut().filter(|it| it.call == gone.n) {
             known.call = record.n;
         }
+        // What the server was told for the call that goes counts as told for the one that stays.
+        // So it hears of no ringing twice, and of its end also if this step breaks.
+        if let Some(mut told) = self.waking.remove(&gone.n) {
+            self.waking.entry(record.n).or_default().append(&mut told);
+        }
         let after = self.step(now, call, out, |call, office| run(call, other, office));
         if after == After::Broken {
             let entry: Option<Entry> = gone.ended(now, Cause::Broken);
