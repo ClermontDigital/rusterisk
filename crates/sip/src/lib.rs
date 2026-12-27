@@ -744,7 +744,7 @@ impl Sip {
 
     /// Phones that are not in the new site any more, that have a new password, or that are of another
     /// kind now, are signed out and lose their calls, except those for help. If they came through a
-    /// connection, it is closed.
+    /// connection, it is closed, at once or when its call for help has ended.
     ///
     /// The exchange also ends those calls, but only the ones that it has heard of by then.
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
@@ -775,8 +775,16 @@ impl Sip {
         for leg in lost {
             self.step_or(None, now.since_start, leg, out, |leg, cx| leg.sign_out(cx));
         }
-        // Also of those that have not signed in yet.
+        // Also of those that have not signed in yet. One that carries a call for help stays
+        // until that has ended, or the call would lose its phone, and can do nothing else.
         for connection in self.connections.of(&devices) {
+            let path = Path::App { connection };
+            let is_for_help =
+                |leg: &Leg| leg.is_open() && leg.id.lane == Lane::Emergency && leg.path == path;
+            if self.legs.iter().any(is_for_help) {
+                self.connections.stays_for_help(now.since_start, connection);
+                continue;
+            }
             out.close.push((connection, Closing::Over));
             self.connection_ended(now.since_start, connection, false, out);
         }
@@ -1388,8 +1396,9 @@ impl Sip {
             return None;
         }
         let connected = self.connections.get(path).cloned();
-        if connected.as_ref().is_some_and(|it| it.is_replaced) && request.to_tag.is_none() {
-            // It only goes on with its call. Or it would take the place back.
+        if self.connections.only_goes_on(path) && request.to_tag.is_none() {
+            // It only goes on with its call. Or a page that was replaced would take the place
+            // back, and one whose device is gone would begin something new.
             self.reply(403, path, request, out);
             return None;
         }
