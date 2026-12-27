@@ -305,8 +305,8 @@ fn a_tone_waits_for_the_keys() {
     assert!(page.hears().len() >= 9);
 }
 
-/// And until the page has shown that it is where it says. Keys alone are not enough: before that,
-/// hardly anything goes to its address, so the tone would be played to nobody.
+/// And until the page has shown that it is where it says. Before that nothing but our answer and
+/// our question goes to its address, and nothing of a handshake counts from there.
 #[test]
 fn a_tone_waits_until_somebody_is_there() {
     let mut bench = Bench::with_apps([10000]);
@@ -332,27 +332,44 @@ fn a_tone_waits_until_somebody_is_there() {
     };
     ours_get_lost(&mut bench);
     assert_eq!(bench.carry(&mut [&mut page]), []);
-    // Both get their keys all the same.
+    // It begins the handshake, and gets no reply: whoever has only asked can be anybody.
     let mut out = Vec::new();
     page.browser.due(bench.now, &mut out).unwrap();
+    assert!(!out.is_empty());
     for packet in out {
         bench.page_sends(page.at(), packet);
     }
-    assert_eq!(bench.carry(&mut [&mut page]), []);
-    assert!(page.browser.is_ready());
-    // Our question goes again and again, and no answer comes.
-    for _ in 0..CHECKS_AGAIN {
-        bench.now = bench.sound.next_due().unwrap();
+    assert_eq!(bench.out, Out::default());
+    // Our question goes again and again until it has gone often enough, and no answer comes.
+    let until = bench.now + Duration::from_secs(4);
+    while let Some(due) = bench.sound.next_due().filter(|due| *due <= until) {
+        bench.now = due;
         let now = bench.now();
         bench.sound.due(now, &mut bench.out);
         ours_get_lost(&mut bench);
-        let events = bench.carry(&mut [&mut page]);
-        assert!(!events.contains(&SoundEvent::Ready { leg: A }));
+        assert_eq!(bench.carry(&mut [&mut page]), []);
     }
     assert_eq!(page.hears(), Vec::<Vec<u8>>::new());
 
     // It asks again, as a browser does, and this time it hears our question and answers it.
-    assert_eq!(bench.finds(&mut page), [SoundEvent::Ready { leg: A }]);
+    assert_eq!(bench.finds(&mut page), []);
+    // Now the handshake counts, which it repeats, and with the keys the tone begins.
+    let mut events = Vec::new();
+    for _ in 0..40 {
+        bench.now += Duration::from_millis(50);
+        let now = bench.now();
+        bench.sound.due(now, &mut bench.out);
+        let mut out = Vec::new();
+        page.browser.due(bench.now, &mut out).unwrap();
+        for packet in out {
+            bench.page_sends(page.at(), packet);
+        }
+        events.extend(bench.carry(&mut [&mut page]));
+        if page.browser.is_ready() {
+            break;
+        }
+    }
+    assert_eq!(events, [SoundEvent::Ready { leg: A }]);
     for _ in 0..10 {
         bench.now = bench.sound.next_due().unwrap();
         let now = bench.now();
@@ -502,27 +519,62 @@ fn a_handshake_that_nobody_ends() {
     bench.take_offer(A, &page.sdp("actpass"));
     let answer = bench.ours(A, THEIRS, None);
     page.reads(&answer);
-    page.browser.answers = false;
     bench.finds(&mut page);
     let mut out = Vec::new();
     page.browser.due(bench.now, &mut out).unwrap();
     for packet in out {
         bench.page_sends(page.at(), packet);
     }
-    let mut sent = bench.out.packets.len();
-    bench.out.packets.clear();
+    let mut sent = std::mem::take(&mut bench.out.packets);
+    assert!(!sent.is_empty());
     let begun = bench.now;
     while bench.out.events.is_empty() {
         bench.now = bench.sound.next_due().unwrap();
         assert!(bench.now < begun + Duration::from_secs(60));
         let now = bench.now();
         bench.sound.due(now, &mut bench.out);
-        sent += std::mem::take(&mut bench.out.packets).len();
+        sent.append(&mut bench.out.packets);
     }
     assert_eq!(bench.out.events, [SoundEvent::Failed { leg: A }]);
-    // It has not shown that somebody is there. Beside those few, it is only asked whether it is.
-    let most = types::limits::UNPROVEN_PACKETS + usize::from(types::limits::CHECKS_AGAIN);
-    assert!(sent <= most, "{sent}");
+    // All of it went to where the page has answered, and to nobody else.
+    let is_to_page = |(port, to, _): &Packet| (*port, *to) == (APP_SOUND_PORT, page.at());
+    assert!(sent.iter().all(is_to_page));
+}
+
+/// A page that has only asked has not shown where it is, and somebody else can send its question
+/// again. From there no handshake begins, and nothing goes there for it.
+#[test]
+fn a_handshake_counts_only_from_where_somebody_has_answered() {
+    let mut bench = Bench::with_apps([10000]);
+    let mut page = Page::new(1, HOME);
+    bench.open_app(A, Some(HOME));
+    bench.take_offer(A, &page.sdp("actpass"));
+    let answer = bench.ours(A, THEIRS, None);
+    page.reads(&answer);
+    page.browser.answers = false;
+    assert_eq!(bench.finds(&mut page), []);
+    let mut out = Vec::new();
+    page.browser.due(bench.now, &mut out).unwrap();
+    assert!(!out.is_empty());
+    for packet in out {
+        bench.page_sends(page.at(), packet);
+    }
+    assert_eq!(bench.out, Out::default());
+    assert!(!page.browser.is_ready());
+    // Only our question goes on, as often as to anybody who does not answer.
+    let until = bench.now + Duration::from_secs(4);
+    let mut asked = 0;
+    while let Some(due) = bench.sound.next_due().filter(|due| *due <= until) {
+        bench.now = due;
+        let now = bench.now();
+        bench.sound.due(now, &mut bench.out);
+        let packets = std::mem::take(&mut bench.out.packets);
+        let is_ours = |(_, to, packet): &Packet| *to == page.at() && stun::is_stun(packet);
+        assert!(packets.iter().all(is_ours));
+        asked += packets.len();
+    }
+    assert_eq!(asked, usize::from(CHECKS_AGAIN));
+    assert_eq!(bench.out.events, []);
 }
 
 /// A router gives the place of a call that has broken off to the next one.
