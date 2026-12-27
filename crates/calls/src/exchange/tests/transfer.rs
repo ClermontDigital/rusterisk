@@ -360,6 +360,77 @@ fn a_call_that_nobody_takes_comes_back() {
     assert_eq!(bench.exchange.legs.len(), 4);
 }
 
+/// Whoever has transferred a call in an app has often put the phone away by the time that nobody
+/// has taken it. The app is woken as for any other call, and rings once it has signed in. To wait
+/// for it takes no leg.
+#[test]
+fn a_call_that_comes_back_wakes_the_app_that_has_transferred_it() {
+    let mut site = office();
+    let app = &mut change(&mut site, "102").devices[0];
+    (app.kind, app.can_wake) = (DeviceKind::App, true);
+    let mut bench = Bench::at_office(site);
+    // No push can go out yet, so the app rings where it has signed in, like any phone.
+    bench.talks(A, "101", "102");
+    bench.gives(B, "105");
+    bench.rings_for(A);
+    bench.handle(Input::ServerHere(true));
+    assert_eq!(bench.wait(29), []);
+    let out = bench.wait(1);
+    let woken = out.iter().filter_map(|output| match output {
+        Output::Tell(Event::Ring { call, extension }) => Some((*call, *extension)),
+        _ => None,
+    });
+    let woken: Vec<_> = woken.collect();
+    let [(call, whose)] = woken[..] else {
+        panic!("{out:?}");
+    };
+    assert_eq!(whose, id_of("102"));
+    let ring = Entry::Rings {
+        record: record_of(A),
+        extensions: vec![id_of("102")],
+    };
+    assert!(
+        out.contains(&Output::Journal(Store::Calls, ring)),
+        "{out:?}"
+    );
+    let is_opened = |output: &Output| matches!(output, Output::Sound(SoundOrder::Open { .. }));
+    assert!(!out.iter().any(is_opened), "{out:?}");
+    assert_eq!(bench.exchange.legs.len(), 1);
+
+    // It signs in, and rings under the name that the push has told it.
+    let place = place("102", 1);
+    let out = bench.signal(SignalEvent::Registered {
+        device: device("102", 1),
+        contact: place.contact,
+        address: place.address,
+    });
+    let back = bench.newest();
+    assert!(out.contains(&makes_offer(back, U0, A)), "{out:?}");
+    let out = bench.ours(back, U0);
+    let [
+        Output::Signal(SignalOrder::Call {
+            shown, call: name, ..
+        }),
+    ] = &out[..]
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!(shown.name.as_deref(), Some("Back: Phone 101"));
+    assert_eq!(*name, Some(call));
+    bench.signal(rings(back));
+    assert_eq!(bench.wait(RINGS - 1), []);
+
+    // It comes back once. If nobody takes it there, the server hears that as well.
+    let out = bench.wait(1);
+    let over = Output::Tell(Event::RingOver {
+        call,
+        answered: false,
+    });
+    assert!(out.contains(&over), "{out:?}");
+    assert!(out.contains(&end(A, Cause::NoAnswer)), "{out:?}");
+    assert!(bench.is_empty() && bench.exchange.waking.is_empty());
+}
+
 /// It does not come back for the second time.
 #[test]
 fn a_call_that_nobody_wants_has_an_end() {
