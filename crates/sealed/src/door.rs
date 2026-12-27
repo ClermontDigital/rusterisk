@@ -8,7 +8,7 @@
 //! nothing else: no sound, and nothing of a handshake counts from there. Our question goes again a
 //! few times, because it can get lost like anything else.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::VecDeque, net::SocketAddr, sync::Arc, time::Duration};
 
 use types::{
     Random,
@@ -145,6 +145,11 @@ impl Place {
     }
 }
 
+/// Of so many questions that came last, a door knows where each came from first. A browser asks
+/// once a second or less often while a call is up, so this is a quarter of an hour and more. It
+/// is 45 kB at the most, and only for a door that has been asked that often.
+const QUESTIONS_KNOWN: usize = 1024;
+
 /// Our questions to addresses that have not answered, in the second that began then. They are
 /// counted for the whole door, however many addresses ask.
 #[derive(Debug, Default)]
@@ -178,6 +183,8 @@ pub struct Door {
     newest: Round,
     places: Vec<Place>,
     checks: Checks,
+    /// The questions that came last, each with where it came from first.
+    known: VecDeque<(Id, SocketAddr)>,
     handshake: Option<Handshake>,
     seals: Option<(Sealer, Opener)>,
 }
@@ -199,6 +206,7 @@ impl Door {
             newest: Round { ours, theirs: None },
             places: Vec::new(),
             checks: Checks::default(),
+            known: VecDeque::new(),
             handshake: None,
             seals: None,
         }
@@ -292,10 +300,27 @@ impl Door {
             round.ours.name == ours && is_theirs && message.is_signed(&round.ours.password)
         };
         // Behind this it is somebody who knows the call.
-        if is_for(&self.newest) {
-            self.before = None;
-        } else {
+        let is_newest = is_for(&self.newest);
+        if !is_newest {
             self.before.as_ref().filter(|round| is_for(round))?;
+        } else if self.before.take().is_some() {
+            // No question with the words of before is taken from now on, so none of them has to
+            // be known any longer.
+            self.known.clear();
+        }
+        // Or somebody who has overheard one of its questions and sends it again. A browser never
+        // sends one question from two addresses, so from elsewhere it gets no place, none of our
+        // questions for new addresses, and no answer.
+        let first = self.known.iter().find(|(id, _)| *id == message.id);
+        match first.map(|(_, first)| *first) {
+            Some(first) if first != from => return None,
+            Some(_) => {}
+            None => {
+                if self.known.len() >= QUESTIONS_KNOWN {
+                    self.known.pop_front();
+                }
+                self.known.push_back((message.id, from));
+            }
         }
         let round = self.before.as_ref().unwrap_or(&self.newest);
 
