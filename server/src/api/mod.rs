@@ -98,6 +98,9 @@ pub const MUCH_SAID_EVERY: Duration = Duration::from_secs(60 * 60);
 /// after day, before the record has lost what it did first.
 pub const MUCH_IN_A_WEEK_PER_CONNECTION: usize = 5_000;
 pub const A_WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// For so long, a connection whose secret came from outside its networks needs no room in the
+/// record to be warned of: the database says once a day who has been told.
+pub const ELSEWHERE_SAID_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// That a connection was used is written down this often.
 pub const CONNECTION_USED: Duration = Duration::from_secs(60);
 
@@ -165,6 +168,8 @@ pub struct Service {
     /// The same in a week.
     pub much_in_a_week: Budget<(u32, bool)>,
     pub much_said: Recent<(u32, bool)>,
+    /// The connections whose secret has come from outside their networks within the day.
+    pub elsewhere_said: Recent<u32>,
 }
 
 type AppState = Arc<Service>;
@@ -709,8 +714,8 @@ impl Service {
             match service.db.warn_of_connection(word, connection, mail).await {
                 Ok(true) => {
                     warn!(
-                        connection = %name, about_messages,
-                        "another system does more in a day than an office does"
+                        connection = %name, about_messages, in_a_week,
+                        "another system does more than an office does"
                     );
                     service.mailer.look_soon();
                 }
@@ -730,14 +735,20 @@ impl Service {
     ) {
         let refusal = Refusal::ConnectionElsewhere;
         let now = Instant::now();
-        if !self.refusal_limit.is_worth_recording(refusal, address, now) {
+        let is_recorded = self.refusal_limit.is_worth_recording(refusal, address, now);
+        // The room in the record is one for all connections. The first time in a day that it is
+        // this one, somebody is told all the same.
+        if !is_recorded && self.elsewhere_said.has(&connection.0, now) {
             return;
         }
+        self.elsewhere_said.remember(connection.0, now);
         let service = self.clone();
         tokio::spawn(async move {
-            let recorded = service.db.record_secret_elsewhere(&name, address);
-            if let Err(error) = recorded.await {
-                error!(%error, ?refusal, "a refusal is missing from the audit record");
+            if is_recorded {
+                let recorded = service.db.record_secret_elsewhere(&name, address);
+                if let Err(error) = recorded.await {
+                    error!(%error, ?refusal, "a refusal is missing from the audit record");
+                }
             }
             let caretaker = service.caretaker.as_ref();
             let mail = caretaker.map(|to| (&to.address, to.secret_elsewhere(&name, address)));
@@ -1087,6 +1098,7 @@ mod tests {
             much: Budget::every(MUCH_PER_CONNECTION, MUCH_WITHIN),
             much_in_a_week: Budget::every(MUCH_IN_A_WEEK_PER_CONNECTION, A_WEEK),
             much_said: Recent::new(MUCH_SAID_EVERY),
+            elsewhere_said: Recent::new(ELSEWHERE_SAID_EVERY),
         })
     }
 
@@ -1237,11 +1249,45 @@ mod tests {
         };
         assert_eq!(subject, "Another system plays unusually many messages");
         assert!(text.contains("more than 5,000 voicemail messages within seven days"));
-        // What it changes is counted apart, and a week later it begins anew.
+        // What it changes is counted apart.
         state.counts_at(&caller, false, start + a_day * 2);
-        state.counts_at(&caller, true, start + a_day * 2 + A_WEEK);
+        assert!(!state.much_said.has(&(7, false), start + a_day * 2));
         tokio::task::yield_now().await;
         assert_eq!(notices(&state).await.len(), 1);
+        // What it did on the first day counts for seven days, and no longer.
+        let key = (7, true);
+        let almost = start + A_WEEK - Duration::from_secs(1);
+        assert!(state.much_in_a_week.take(&key, almost).is_err());
+        assert!(state.much_in_a_week.take(&key, start + A_WEEK).is_ok());
+    }
+
+    /// The room in the record for secrets from elsewhere is one for all connections. One of them
+    /// that fills it takes the warning from no other.
+    #[tokio::test]
+    async fn a_secret_from_many_networks_hides_no_warning_about_another() {
+        let (_dir, state) = state().await;
+        let loud = DisplayName::parse("Platform").unwrap();
+        for network in 0..=60 {
+            let address = IpAddr::from([198, 51, network, 1]);
+            state.secret_from_elsewhere(ConnectionId(7), loud.clone(), address);
+        }
+        let quiet = DisplayName::parse("Reception").unwrap();
+        let address = IpAddr::from([203, 0, 113, 9]);
+        assert!(!state.refusal_limit.is_worth_recording(
+            Refusal::ConnectionElsewhere,
+            address,
+            Instant::now()
+        ));
+        state.secret_from_elsewhere(ConnectionId(8), quiet.clone(), address);
+        // A second time it needs room like every other.
+        state.secret_from_elsewhere(ConnectionId(8), quiet, IpAddr::from([203, 0, 113, 10]));
+        let both = until(|| async { Some(notices(&state).await).filter(|it| it.len() == 2) });
+        let both = both.await;
+        let about = |name: &str| {
+            let name = format!("the connection \"{name}\"");
+            both.iter().filter(|(_, text)| text.contains(&name)).count()
+        };
+        assert_eq!((about("Platform"), about("Reception")), (1, 1), "{both:?}");
     }
 
     /// A connection of another system that asks.

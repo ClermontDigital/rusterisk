@@ -17,11 +17,11 @@ use tracing::{error, info, warn};
 
 use crate::{
     api::{
-        self, A_WEEK, AT_ONCE_PER_CONNECTION, CONNECTION_USED, LINES_FOR_STRANGERS,
-        MESSAGES_AT_ONCE_PER_CONNECTION, MESSAGES_PER_CONNECTION, MUCH_IN_A_WEEK_PER_CONNECTION,
-        MUCH_PER_CONNECTION, MUCH_SAID_EVERY, MUCH_WITHIN, NEW_PERSONS_PER_CONNECTION,
-        NEW_PERSONS_WITHIN, ONE_PLAY, OTHERS_AT_ONCE, RECORDINGS_PER_CONNECTION,
-        REQUESTS_PER_CONNECTION, Service, TICKETS_PER_CONNECTION,
+        self, A_WEEK, AT_ONCE_PER_CONNECTION, CONNECTION_USED, ELSEWHERE_SAID_EVERY,
+        LINES_FOR_STRANGERS, MESSAGES_AT_ONCE_PER_CONNECTION, MESSAGES_PER_CONNECTION,
+        MUCH_IN_A_WEEK_PER_CONNECTION, MUCH_PER_CONNECTION, MUCH_SAID_EVERY, MUCH_WITHIN,
+        NEW_PERSONS_PER_CONNECTION, NEW_PERSONS_WITHIN, ONE_PLAY, OTHERS_AT_ONCE,
+        RECORDINGS_PER_CONNECTION, REQUESTS_PER_CONNECTION, Service, TICKETS_PER_CONNECTION,
         door::OwnHost,
         limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
         web::WebFiles,
@@ -309,6 +309,7 @@ impl Server {
             much: Budget::every(MUCH_PER_CONNECTION, MUCH_WITHIN),
             much_in_a_week: Budget::every(MUCH_IN_A_WEEK_PER_CONNECTION, A_WEEK),
             much_said: Recent::new(MUCH_SAID_EVERY),
+            elsewhere_said: Recent::new(ELSEWHERE_SAID_EVERY),
         };
         let app = api::router(Arc::new(service), config.timing.request);
 
