@@ -44,6 +44,9 @@ const CHANGES: usize = 64;
 const PATIENCE: Duration = Duration::from_secs(2);
 /// After a panic. Something is wrong with this program then, and it must not go round in circles.
 const REST: Duration = Duration::from_secs(1);
+/// While there is no folder that it can use, it looks for one this often: a volume can come late,
+/// and its rights can be put right while the engine runs.
+const LOOKS_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 60_000 });
 
 type Say = oneshot::Sender<Result<(), Box<str>>>;
 
@@ -208,6 +211,7 @@ impl Opening {
             open: || Mailboxes::open(open(), most, random()?, clock.now()),
             mailboxes: None,
             written: Instant::now(),
+            looked: Instant::now(),
             refused: Complaints::default(),
             clock,
             memory,
@@ -224,6 +228,8 @@ struct VoicemailThread<F, O> {
     mailboxes: Option<Mailboxes<F>>,
     /// When what was said was last written down.
     written: Instant,
+    /// When it last looked for the folder.
+    looked: Instant,
     refused: Complaints,
     clock: Clock,
     /// How much of it the engine uses, as the main thread finds it.
@@ -235,8 +241,11 @@ struct VoicemailThread<F, O> {
 impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
     /// Ends when nobody can want anything any more. What was said until then is kept.
     fn run(mut self) {
-        self.look();
+        self.look(true);
         while let Some(jobs) = self.next() {
+            if self.mailboxes.is_none() && self.looked.elapsed() >= LOOKS_AGAIN {
+                self.look(false);
+            }
             for job in jobs {
                 self.safely(|it| it.work(job));
             }
@@ -259,21 +268,26 @@ impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
         if catch_unwind(AssertUnwindSafe(|| work(self))).is_err() {
             thread::sleep(REST);
             speakers.into_iter().for_each(|leg| self.no(leg));
-            self.look();
+            self.look(true);
         }
     }
 
-    fn look(&mut self) {
+    /// Looks for the folder and counts what is in it. `says`: whether the log hears that there is
+    /// none, which it has heard already when this only looks once more.
+    fn look(&mut self, says: bool) {
         self.mailboxes = None;
+        self.looked = Instant::now();
         let mailboxes = catch_unwind(AssertUnwindSafe(|| (self.open)()));
         match mailboxes {
             Ok(Ok(mailboxes)) => {
                 info!("taking messages");
                 self.mailboxes = Some(mailboxes);
             }
-            Ok(Err(error)) => error!(%error, "{NO_FOLDER}, so nobody can leave a message"),
+            Ok(Err(error)) if says => {
+                error!(%error, "{NO_FOLDER}, so nobody can leave a message");
+            }
             // In the log already.
-            Err(_) => {}
+            Ok(Err(_)) | Err(_) => {}
         }
         self.shared.state().takes_messages = self.mailboxes.is_some();
     }
@@ -282,14 +296,21 @@ impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
     fn next(&self) -> Option<VecDeque<Job>> {
         let is_idle = |state: &mut State| state.jobs.is_empty() && !state.is_over;
         let (state, changed) = (self.shared.state(), &self.shared.changed);
-        let is_quiet = self.mailboxes.as_ref().is_none_or(Mailboxes::is_idle);
-        let mut state = if is_quiet {
-            let waited = changed.wait_while(state, is_idle);
-            waited.unwrap_or_else(PoisonError::into_inner)
-        } else {
-            let most = WRITE_EVERY.saturating_sub(self.written.elapsed());
-            let waited = changed.wait_timeout_while(state, most, is_idle);
-            waited.unwrap_or_else(PoisonError::into_inner).0
+        // With somebody who speaks it wakes up to write, and without a folder to look for one.
+        let most = match &self.mailboxes {
+            Some(mailboxes) if mailboxes.is_idle() => None,
+            Some(_) => Some(WRITE_EVERY.saturating_sub(self.written.elapsed())),
+            None => Some(LOOKS_AGAIN.saturating_sub(self.looked.elapsed())),
+        };
+        let mut state = match most {
+            None => {
+                let waited = changed.wait_while(state, is_idle);
+                waited.unwrap_or_else(PoisonError::into_inner)
+            }
+            Some(most) => {
+                let waited = changed.wait_timeout_while(state, most, is_idle);
+                waited.unwrap_or_else(PoisonError::into_inner).0
+            }
         };
         if state.jobs.is_empty() && state.is_over {
             return None;

@@ -346,6 +346,28 @@ fn without_a_folder_nobody_leaves_a_message() {
     bench.end();
 }
 
+/// A volume that comes late, or whose rights are put right, needs no new start of the engine.
+#[test]
+fn a_folder_that_comes_later_is_found() {
+    let files = MadeUp::default();
+    files.hide_names();
+    let bench = bench_on(files);
+    bench.voicemail().order(begins(a()));
+    assert_eq!(bench.next(), MessageEvent::No { leg: a() });
+    bench.files.show_names();
+    let end = Instant::now() + LONG;
+    while !bench.voicemail().takes_messages() {
+        assert!(Instant::now() < end, "nobody looks for the folder again");
+        thread::sleep(LOOKS_AGAIN);
+    }
+    bench.begins(a());
+    bench.voicemail().sound(sound(a(), 2));
+    bench.voicemail().order(MessageOrder::End { leg: a() });
+    assert_eq!(bench.left().2, 2);
+    assert_eq!(bench.change(Change::Erase(extension())), Ok(()));
+    bench.end();
+}
+
 #[test]
 fn after_a_panic_the_next_one_can_leave_a_message() {
     let bench = bench();

@@ -182,6 +182,11 @@ impl MadeUp {
         self.state().hides_names = true;
     }
 
+    /// And from now on it says so again.
+    pub fn show_names(&self) {
+        self.state().hides_names = false;
+    }
+
     /// How many steps there were.
     pub fn steps(&self) -> usize {
         self.state().steps

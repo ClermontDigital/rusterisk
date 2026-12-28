@@ -1477,7 +1477,7 @@ A full disk stops voicemail and never a call.
 
 `<extension>` is the ID and not the number. **Planned:** `greeting.wav` beside the messages, for a greeting of the person's own.
 
-The folder belongs to the engine and to the group of the server. The engine makes folders in it with mode 0750 and files with 0640, and the bit for the group on `/voicemail` itself hands that group on. So the server can read everything in it and change nothing. If the folder is missing, or cannot be used, there are no messages, and calls go on.
+The folder belongs to the engine and to the group of the server. The engine makes folders in it with mode 0750 and files with 0640, and the bit for the group on `/voicemail` itself hands that group on. So the server can read everything in it and change nothing. If the folder is missing, or cannot be used, there are no messages, and calls go on. The engine looks for the folder again once a minute, so one that comes late is used without a new start.
 
 A recording grows as `<message>.part`. At the end it is saved and renamed, then the `.json` is written, and only then does the message exist. Parts that are left over from a crash are deleted.
 
