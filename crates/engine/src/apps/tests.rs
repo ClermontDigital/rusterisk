@@ -456,11 +456,20 @@ fn a_new_connection_of_an_app_takes_the_place_of_its_oldest() {
     bench.apps.send(newest, b"x".into()).unwrap();
 }
 
-/// Who has to go when this device takes a place.
+/// Who has to go when this app takes a place.
 fn takes(places: &mut Places, connection: u64, who: usize) -> Result<Vec<u64>, ()> {
+    comes(places, connection, (who, false))
+}
+
+/// The same for an app or a page.
+fn comes(
+    places: &mut Places,
+    connection: u64,
+    (who, is_page): (usize, bool),
+) -> Result<Vec<u64>, ()> {
     let before: Vec<_> = places.0.keys().copied().collect();
     let who = device(&format!("d{who:016x}"));
-    if !places.take(connection, &who, &Arc::default()) {
+    if !places.take(connection, (&who, is_page), &Arc::default()) {
         assert_eq!(places.0.len(), before.len());
         return Err(());
     }
@@ -494,6 +503,36 @@ fn when_all_places_are_taken_whoever_has_the_most_gives_one_up() {
     assert_eq!(takes(0), Ok(vec![0]));
 }
 
+/// Another system can have more people than there are places. Its pages leave room for the apps,
+/// which a call wakes, and take none from them.
+#[test]
+fn pages_leave_room_for_apps() {
+    let mut places = Places::default();
+    let mut next = 0..;
+    let mut comes = |who, is_page| comes(&mut places, next.next().unwrap(), (who, is_page));
+    // Two apps of one person, and then as many pages as there may be.
+    assert_eq!(comes(9000, false), Ok(vec![]));
+    assert_eq!(comes(9000, false), Ok(vec![]));
+    for who in 0..PAGE_CONNECTIONS {
+        assert_eq!(comes(who, true), Ok(vec![]));
+    }
+    // One page more gets no place, and no app loses one for it.
+    assert_eq!(comes(5000, true), Err(()));
+    // A page that is there already comes anew in its own place.
+    assert_eq!(comes(7, true), Ok(vec![9]));
+    assert_eq!(comes(7, true), Ok(vec![PAGE_CONNECTIONS as u64 + 3]));
+    // Every app still gets in, up to the last place.
+    for who in 0..APP_CONNECTIONS - PAGE_CONNECTIONS - 2 {
+        assert_eq!(comes(9001 + who, false), Ok(vec![]));
+    }
+    // With every place taken, a page still gets none from the app that has two.
+    assert_eq!(comes(5000, true), Err(()));
+    // An app does, and after that nobody gives one up.
+    assert_eq!(comes(9500, false), Ok(vec![0]));
+    assert_eq!(comes(9501, false), Err(()));
+    assert_eq!(comes(5000, true), Err(()));
+}
+
 #[test]
 fn a_panic_in_one_of_them_frees_its_place() {
     let bench = Bench::new();
@@ -509,7 +548,7 @@ fn a_panic_in_one_of_them_frees_its_place() {
         strangers: Arc::new(Semaphore::new(1)),
     };
     let hall = Arc::new(hall);
-    assert!(lock(&hall.places).take(7, &device(APP), &Arc::default()));
+    assert!(lock(&hall.places).take(7, (&device(APP), false), &Arc::default()));
     let stay = Stay {
         hall: Arc::clone(&hall),
         connection: 7,

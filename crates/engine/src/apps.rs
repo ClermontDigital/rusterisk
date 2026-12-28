@@ -33,7 +33,8 @@ use tracing::{debug, error, info, warn};
 use types::{
     DeviceId, DeviceKind, KeyHash,
     limits::{
-        APP_CONNECTIONS, APP_CONNECTIONS_PER_KEY, KEYLESS_CONNECTIONS, KEYLESS_TIME, SIP_BYTES_APP,
+        APP_CONNECTIONS, APP_CONNECTIONS_PER_KEY, KEYLESS_CONNECTIONS, KEYLESS_TIME,
+        PAGE_CONNECTIONS, SIP_BYTES_APP,
     },
 };
 use webs::{Got, Incoming, code};
@@ -417,9 +418,10 @@ impl Hall {
 
     async fn asks(self: &Arc<Self>, connection: u64, visitor: &Visitor) -> Result<Guest, No> {
         let device = self.who_is(&visitor.who)?;
+        let is_page = matches!(visitor.who, Who::Browser { .. });
         let (way, words) = Way::new();
         let cut = Arc::clone(&way.cut);
-        if !lock(&self.places).take(connection, &device, &cut) {
+        if !lock(&self.places).take(connection, (&device, is_page), &cut) {
             return Err((Answer::TooMany, "there are too many connections already"));
         }
         // From here on it leaves in any case, whatever happens.
@@ -512,24 +514,41 @@ struct Places(BTreeMap<u64, Place>);
 #[derive(Debug)]
 struct Place {
     device: DeviceId,
+    /// In a browser. Those have fewer places together than there are.
+    is_page: bool,
     cut: Arc<Notify>,
 }
 
 impl Places {
     /// When it has too many, the oldest one of the same device gives way: whoever comes anew has
-    /// given it up. When all are taken, that is so for whoever has the most. `false`: nobody has
-    /// more than one.
-    fn take(&mut self, connection: u64, device: &DeviceId, cut: &Arc<Notify>) -> bool {
+    /// given it up. When all are taken, that is so for whoever has the most, and when only those
+    /// of pages are, for the page that has the most. `false`: none of them has more than one.
+    fn take(
+        &mut self,
+        connection: u64,
+        (device, is_page): (&DeviceId, bool),
+        cut: &Arc<Notify>,
+    ) -> bool {
         let mut of: BTreeMap<&DeviceId, Vec<u64>> = BTreeMap::new();
         for (connection, place) in &self.0 {
             of.entry(&place.device).or_default().push(*connection);
         }
         let own = of.get(device).map_or(&[][..], Vec::as_slice);
-        let is_full = self.0.len() >= APP_CONNECTIONS;
+        let pages = self.0.values().filter(|it| it.is_page).count();
+        let only_pages_are_full = self.0.len() < APP_CONNECTIONS;
+        let pages_are_full = is_page && pages >= PAGE_CONNECTIONS;
+        let is_full = !only_pages_are_full || pages_are_full;
         let gives_way = if own.len() >= APP_CONNECTIONS_PER_KEY || is_full && !own.is_empty() {
             own.first()
         } else if is_full {
-            let most = of.values().filter(|it| it.len() > 1);
+            // An app that gave way would make no room among the pages, and a page that took
+            // its place would be one page more than there may be.
+            let may_go = |it: &&Vec<u64>| {
+                let first = it.first().and_then(|first| self.0.get(first));
+                let is_page = first.is_some_and(|place| place.is_page);
+                it.len() > 1 && (is_page || !pages_are_full)
+            };
+            let most = of.values().filter(may_go);
             let Some(first) = most.max_by_key(|it| it.len()).and_then(|it| it.first()) else {
                 return false;
             };
@@ -542,7 +561,12 @@ impl Places {
             place.cut.notify_one();
         }
         let (device, cut) = (device.clone(), Arc::clone(cut));
-        self.0.insert(connection, Place { device, cut });
+        let place = Place {
+            device,
+            is_page,
+            cut,
+        };
+        self.0.insert(connection, place);
         true
     }
 }

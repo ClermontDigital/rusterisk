@@ -36,6 +36,9 @@ pub const DIALLED_CHARACTERS: usize = 32;
 // Connections of apps. Those without a key have not shown yet who they are.
 
 pub const APP_CONNECTIONS: usize = 200;
+/// Of these, pages in browsers have this many together. The others are for apps, which a call
+/// has to wake, whatever another system does with its pages.
+pub const PAGE_CONNECTIONS: usize = 150;
 pub const APP_CONNECTIONS_PER_KEY: usize = 3;
 pub const KEYLESS_CONNECTIONS: usize = 100;
 pub const KEYLESS_CONNECTIONS_PER_ADDRESS: usize = 10;
