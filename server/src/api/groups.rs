@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     db::{Caller, Extension, GoesTo, Group, GroupChange, NewGroup, Then},
+    site::MESSAGES_OF,
     types::{DisplayName, ExtensionId, ExtensionNumber, Invalid, RingSeconds},
 };
 
@@ -202,7 +203,9 @@ pub async fn change_unanswered(
             .db
             .change_unanswered(&caller, &number, seconds, then.as_ref());
         changed.await?;
-        let rows = ["extension", "then of extension"].map(|what| format!("{what} {number}"));
+        // Without a next one, such calls come to its messages, unless that is one step too many.
+        let rows = ["extension ", "then of extension ", MESSAGES_OF];
+        let rows = rows.map(|what| format!("{what}{number}"));
         let applied = state.engine.apply_with(&rows).await;
         Ok(Json(Outcome { applied }))
     })

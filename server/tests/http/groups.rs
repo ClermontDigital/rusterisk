@@ -248,6 +248,43 @@ async fn whatever_is_wrong_with_a_group_is_named() {
     }
 }
 
+/// Five in a row are as far as a call goes, so the last one of them cannot lead to its messages.
+/// Whoever asks for that hears that it is not in use.
+#[tokio::test]
+async fn messages_that_would_be_a_step_too_many_are_not_said_to_be_in_use() {
+    let test = office().await;
+    for number in ["104", "105"] {
+        test.create(number).await;
+    }
+    let unanswered = |number: u32| format!("/api/v1/extensions/{number}/unanswered");
+    let voicemail = "/api/v1/extensions/105/voicemail";
+    for number in 101..105 {
+        let next = json!({"kind": "extension", "extension": (number + 1).to_string()});
+        let body = json!({"seconds": 12, "next": next});
+        let changed = test.admin("PUT", &unanswered(number), body).await;
+        assert!(changed.applied(), "{number}");
+    }
+    let ends = json!({"seconds": 12, "next": null});
+    let on = json!({"on": true});
+    for (method, path, body) in [("PUT", &*unanswered(105), &ends), ("PATCH", voicemail, &on)] {
+        let changed = test.admin(method, path, body.clone()).await;
+        assert!(!changed.applied(), "{method} {path}");
+    }
+    assert_eq!(test.extension("105").unwrap().then, None);
+    // Whatever else changes there is in use.
+    let other = test.admin("PATCH", voicemail, json!({"mail_link": false}));
+    assert!(other.await.applied());
+    // With one step less on the way, it is.
+    let changed = test.admin("PUT", &unanswered(101), ends.clone()).await;
+    assert!(changed.applied());
+    for (method, path, body) in [("PUT", &*unanswered(105), &ends), ("PATCH", voicemail, &on)] {
+        let changed = test.admin(method, path, body.clone()).await;
+        assert!(changed.applied(), "{method} {path}");
+    }
+    let told = test.extension("105").unwrap();
+    assert_eq!(told.then, Some(link::Target::Messages(told.id)));
+}
+
 #[tokio::test]
 async fn an_extension_hands_its_calls_on() {
     let test = office().await;

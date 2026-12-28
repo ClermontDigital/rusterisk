@@ -131,10 +131,14 @@ pub async fn change(
         mail_recording: body.mail_recording,
         mail_link: body.mail_link,
     };
+    let switches_on = change.on == Some(true);
     to_the_end(async move {
         state.db.change_voicemail(&caller, &number, &change).await?;
         state.mailer.look_soon();
-        Ok(state.tell_engine_of(&number).await)
+        Ok(match switches_on {
+            true => state.tell_engine_of_messages(&number).await,
+            false => state.tell_engine_of(&number).await,
+        })
     })
     .await
 }

@@ -622,6 +622,18 @@ impl Service {
         Json(Outcome { applied })
     }
 
+    /// For a change after which calls that nobody takes at an extension come to its messages.
+    /// Where those would be one step too many, the engine is not told of them, and this change
+    /// is not in use.
+    async fn tell_engine_of_messages(&self, number: &ExtensionNumber) -> Json<Outcome> {
+        let rows = [
+            format!("extension {number}"),
+            format!("{}{number}", crate::site::MESSAGES_OF),
+        ];
+        let applied = self.engine.apply_with(&rows).await;
+        Json(Outcome { applied })
+    }
+
     fn checks(&self) -> Result<&Checks, ApiError> {
         self.sign_in.checks.as_ref().ok_or(ApiError::SIGN_IN_OFF)
     }
