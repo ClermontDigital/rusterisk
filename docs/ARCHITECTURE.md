@@ -1320,7 +1320,7 @@ The server of the other system fetches the messages of one of its extensions, an
 
 There are four routes under `/api/v1/extensions/{number}/voicemail/messages`, and the table of the API has them with their answers: the list, and for one message its `audio`, `heard` with `PUT`, and `DELETE`.
 
-- **Only a connection** with `people` and `messages` gets in. Without `messages`: `403 no_right`. A session or the token of the first hour: `401`. A secret together with the cookie of a session: `400 secret_and_cookie`.
+- **Only a connection** with `people` and `messages` gets in. Without `messages`: `403 no_right`. A session, the token of a phone or the token of the first hour: `401`. A secret together with the cookie of a session: `400 secret_and_cookie`.
 - **Only its own extensions,** and only where the person may call with a page: whoever may get a ticket may listen, and nobody else. An extension that is not its own or not there: `404 not_found`, the same answer word for word. Its own without a page in a browser: `409 no_browser`.
 - **The number is part of every address** so that the other system asks for "this message of this person". A message of another of its extensions is `404 message_not_found` under this number, and so is one that is gone.
 - **`GET /api/v1/extensions` says `new_messages`** to such a connection for each extension that has a page in a browser, so that it need not ask for each of its people. Nobody else gets that field. That request is counted with the tickets and not with the messages, so the other system asks it for all its people at once and keeps the answer for a while.

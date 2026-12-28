@@ -370,13 +370,24 @@ async fn it_hears_only_its_own_people_and_each_only_their_own() {
     assert!(answers.iter().all(|answer| answer == &answers[0]));
     assert_eq!(shown(&test, &of_other, "301").await.len(), 1);
 
-    // Nobody else comes in here: no administrator, nobody without a secret, no secret together
-    // with a session, and no secret from somewhere else.
+    // Nobody else comes in here: no administrator, nobody without a secret, no phone of the
+    // person with its own token, no token of the first hour, no secret together with a session,
+    // and no secret from somewhere else.
+    let pairing = format!("{EXTENSIONS}/201/pairing");
+    let offered = alice.call(&test, "POST", &pairing, Value::Null).await;
+    let code = offered.json()["code"].as_str().unwrap().to_owned();
+    let phone = test.pair_with(&code).await.json();
+    let phone = phone["device_token"].as_str().unwrap();
+    let own = test.call("GET", "/api/v1/device/voicemail", phone, Value::Null);
+    assert_eq!(own.await.status, 200, "its own way is another");
+    let first_hour = test.admin_token();
     for (method, path) in all_four("201", &kim) {
         let signed_in = alice.call(&test, method, &path, Value::Null).await;
         assert_eq!(signed_in.status, 401, "{method} {path}");
-        let nobody = test.call(method, &path, "", Value::Null).await;
-        assert_eq!(nobody.status, 401, "{method} {path}");
+        for token in ["", phone, &first_hour] {
+            let nobody = test.call(method, &path, token, Value::Null).await;
+            assert_eq!(nobody.status, 401, "{method} {path} with {token:?}");
+        }
         let header = bearer(&secret);
         let browser = &mut alice.browser;
         let both = browser.send(&test, method, &path, &header, Value::Null);
