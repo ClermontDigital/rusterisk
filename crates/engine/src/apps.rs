@@ -108,6 +108,8 @@ pub struct Way {
     /// In bytes. It bounds the queue as well.
     room: Arc<Semaphore>,
     cut: Arc<Notify>,
+    /// It is being closed, and has only a moment left to read what was said before.
+    closing: Arc<Notify>,
 }
 
 #[derive(Debug)]
@@ -124,6 +126,7 @@ impl Way {
             words,
             room: Arc::new(Semaphore::new(WAITS_BYTES)),
             cut: Arc::default(),
+            closing: Arc::default(),
         };
         (way, next)
     }
@@ -182,7 +185,8 @@ impl Apps {
             .send(message)
     }
 
-    /// After all that was said to it before.
+    /// After all that was said to it before, if it reads that within the time for last words.
+    /// One that does not is cut then, so that it keeps no place.
     pub fn close(&mut self, connection: u64, why: Closing) {
         let Some(way) = self.ways.remove(&connection) else {
             return;
@@ -193,6 +197,7 @@ impl Apps {
         };
         // If it has just gone, there is nothing to close.
         let _ = way.words.send(Word::Close(code));
+        way.closing.notify_one();
     }
 
     pub fn uses(&self, site: &Arc<Site>) {
@@ -420,7 +425,7 @@ impl Hall {
         let device = self.who_is(&visitor.who)?;
         let is_page = matches!(visitor.who, Who::Browser { .. });
         let (way, words) = Way::new();
-        let cut = Arc::clone(&way.cut);
+        let (cut, closing) = (Arc::clone(&way.cut), Arc::clone(&way.closing));
         if !lock(&self.places).take(connection, (&device, is_page), &cut) {
             return Err((Answer::TooMany, "there are too many connections already"));
         }
@@ -445,7 +450,12 @@ impl Hall {
             return Err((Answer::Unknown, "it has just been removed"));
         }
         debug!(connection, device = ?Discreet(&device), "an app or a page has come in");
-        Ok(Guest { stay, words, cut })
+        Ok(Guest {
+            stay,
+            words,
+            cut,
+            closing,
+        })
     }
 
     /// Whom the site knows by this key, or who has got this ticket.
@@ -598,6 +608,8 @@ struct Guest {
     words: mpsc::UnboundedReceiver<Word>,
     /// Their connection has to end at once.
     cut: Arc<Notify>,
+    /// It is being closed.
+    closing: Arc<Notify>,
 }
 
 /// How a connection ends.
@@ -640,12 +652,22 @@ impl Guest {
         // Of the message that is going out.
         let mut room = None;
         let turns = Arc::new(Semaphore::new(1));
-        let (connection, every) = (self.stay.connection, self.stay.hall.times.ping_every);
+        let (connection, times) = (self.stay.connection, self.stay.hall.times);
+        let every = times.ping_every;
         let mut unanswered = 0;
         let mut ping_at = Instant::now() + every;
+        // Once it is being closed: when it is cut, if it has not read by then what was said
+        // before. The word that closes it waits behind that.
+        let mut cut_at = None;
         loop {
             tokio::select! {
                 () = self.cut.notified() => return End::Gone,
+                () = self.closing.notified(), if cut_at.is_none() => {
+                    cut_at = Some(Instant::now() + times.leaves_within);
+                }
+                () = time::sleep_until(cut_at.unwrap_or(ping_at)), if cut_at.is_some() => {
+                    return End::Gone;
+                }
                 () = time::sleep_until(ping_at) => {
                     if unanswered >= UNANSWERED {
                         return End::Gone;

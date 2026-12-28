@@ -412,6 +412,36 @@ fn a_page_hears_why_its_connection_is_closed_and_first_what_was_said_before() {
     }
 }
 
+/// A page that is removed, or whose 12 hours are over, keeps no place by not reading.
+#[test]
+fn whoever_is_closed_and_does_not_read_is_cut_after_a_moment() {
+    let mut bench = Bench::new();
+    let (_far, connection) = bench.app();
+    let room = Arc::clone(&bench.apps.ways.get(&connection).unwrap().room);
+    let message = vec![b'x'; 8 * 1024];
+    // Until the system takes no more for somebody who does not read, and one waits here.
+    let mut sent = 0;
+    loop {
+        bench.apps.send(connection, message.clone()).unwrap();
+        sent += message.len();
+        assert!(sent < 50 * WAITS_BYTES);
+        let start = Instant::now();
+        while room.available_permits() < WAITS_BYTES && start.elapsed() < 3 * QUIET.leaves_within {
+            thread::sleep(Duration::from_millis(1));
+        }
+        if room.available_permits() < WAITS_BYTES {
+            break;
+        }
+    }
+    bench.apps.close(connection, Closing::Replaced);
+    let start = Instant::now();
+    assert_eq!(bench.leaves(), (connection, false));
+    assert!(
+        start.elapsed() >= QUIET.leaves_within / 2,
+        "it had no time to read"
+    );
+}
+
 #[test]
 fn when_the_engine_ends_all_of_them_hear_the_last_words() {
     let mut bench = Bench::new();
