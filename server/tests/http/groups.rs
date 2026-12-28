@@ -285,6 +285,22 @@ async fn messages_that_would_be_a_step_too_many_are_not_said_to_be_in_use() {
     assert_eq!(told.then, Some(link::Target::Messages(told.id)));
 }
 
+/// Where an engine has refused the next step of an extension, its messages do not take the place
+/// of that step. So whoever switches them on hears that this is not in use.
+#[tokio::test]
+async fn messages_behind_a_step_that_the_engine_refused_are_not_said_to_be_in_use() {
+    let test = office().await;
+    let next = json!({"kind": "extension", "extension": "102"});
+    let body = json!({"seconds": 12, "next": next});
+    let unanswered = "/api/v1/extensions/101/unanswered";
+    assert!(test.admin("PUT", unanswered, body).await.applied());
+    let voicemail = "/api/v1/extensions/101/voicemail";
+    let on = json!({"on": true});
+    assert!(test.admin("PATCH", voicemail, on.clone()).await.applied());
+    test.engine.dislikes(&["then of extension 101"]);
+    assert!(!test.admin("PATCH", voicemail, on).await.applied());
+}
+
 #[tokio::test]
 async fn an_extension_hands_its_calls_on() {
     let test = office().await;

@@ -908,7 +908,11 @@ impl State {
         let rows = new.extensions.iter().flat_map(|extension| {
             let devices = extension.devices.iter();
             let devices = devices.map(|device| format!("device {}", device.id));
-            devices.chain([format!("extension {}", extension.number)])
+            let then = extension.then.as_ref();
+            let then = then.map(|_| format!("then of extension {}", extension.number));
+            devices
+                .chain(then)
+                .chain([format!("extension {}", extension.number)])
         });
         let groups = new.groups.iter();
         let groups = groups.flat_map(|group| {
@@ -924,9 +928,12 @@ impl State {
             known.is_some_and(|known| row.starts_with("device ") && !known.contains(row))
         };
         let as_in_site = |row: String| {
-            let mut extensions = new.extensions.iter();
-            let named = extensions.find(|it| row == format!("extension {}", it.number));
-            named.map_or(row, |it| format!("extension {}", it.id))
+            let named = new.extensions.iter().find_map(|it| {
+                let mut kinds = ["extension", "then of extension"].into_iter();
+                let kind = kinds.find(|kind| row == format!("{kind} {}", it.number))?;
+                Some(format!("{kind} {}", it.id))
+            });
+            named.unwrap_or(row)
         };
         let disliked: Vec<Broken> = rows
             .filter(|row| self.dislikes.contains(row) || is_new_phone(row))
