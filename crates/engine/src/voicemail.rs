@@ -24,6 +24,7 @@ use self::mailboxes::{Left, Mailboxes, Speaker, Why};
 use crate::{
     complaints::Complaints,
     files::{Files, Folder},
+    memory::{Level, Memory},
     queue::Sender,
     world::{Clock, SystemRandom},
 };
@@ -163,6 +164,17 @@ const TOO_MANY: &str = "there is too much to do at once";
 const TOO_SLOW: &str = "the disk for voicemail does not answer";
 const NO_FOLDER: &str = "the folder for voicemail cannot be used";
 
+/// How much memory it holds at most: the sound that waits for the thread, and for each leg that
+/// there can be a second of sound that waits for the disk, in both forms that it has on its way.
+#[cfg(test)]
+pub fn most_bytes() -> usize {
+    use types::limits::LEGS;
+
+    let (packet, second) = (160, 8000);
+    let waiting = PACKETS * (packet + size_of::<Job>() + 2 * size_of::<usize>());
+    waiting + LEGS * 2 * second
+}
+
 /// The other end of it, before it runs.
 pub struct Opening(Arc<Shared>);
 
@@ -177,10 +189,10 @@ pub fn begin() -> (Voicemail, Opening) {
 
 impl Opening {
     /// The whole life of the thread.
-    pub fn run(self, folder: &Path, most: u64, clock: Clock, to_exchange: Sender<Input>) {
+    pub fn run(self, folder: &Path, most: u64, world: (Clock, Memory), to_exchange: Sender<Input>) {
         let open = || Folder::open_for_group(folder);
         let random = || SystemRandom::new().map(|it| Box::new(it) as Box<dyn Random + Send>);
-        self.run_with(open, random, most, clock, to_exchange);
+        self.run_with(open, random, most, world, to_exchange);
     }
 
     fn run_with<F: Files>(
@@ -188,7 +200,7 @@ impl Opening {
         open: impl Fn() -> F,
         random: impl Fn() -> io::Result<Box<dyn Random + Send>>,
         most: u64,
-        clock: Clock,
+        (clock, memory): (Clock, Memory),
         to_exchange: Sender<Input>,
     ) {
         let thread = VoicemailThread {
@@ -197,6 +209,7 @@ impl Opening {
             written: Instant::now(),
             refused: Complaints::default(),
             clock,
+            memory,
             to_exchange,
             shared: self.0,
         };
@@ -212,6 +225,8 @@ struct VoicemailThread<F, O> {
     written: Instant,
     refused: Complaints,
     clock: Clock,
+    /// How much of it the engine uses, as the main thread finds it.
+    memory: Memory,
     to_exchange: Sender<Input>,
     shared: Arc<Shared>,
 }
@@ -299,6 +314,18 @@ impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
     }
 
     fn work(&mut self, job: Job) {
+        // What somebody says is held in memory until it is written, and that is in nobody's
+        // budget. So from here on no recording begins, and those that run go on.
+        if let Job::Order(MessageOrder::Begin { leg, extension, .. }) = &job
+            && self.memory.level() >= Level::Tight
+        {
+            if let Some(unsaid) = self.refused.add(self.clock.now().since_start) {
+                let why = "the engine uses more memory than it should";
+                warn!(unsaid, %extension, why, "nobody can leave a message there now");
+            }
+            self.no(*leg);
+            return;
+        }
         let Some(mailboxes) = &mut self.mailboxes else {
             match job {
                 Job::Order(MessageOrder::Begin { leg, .. }) => self.no(leg),

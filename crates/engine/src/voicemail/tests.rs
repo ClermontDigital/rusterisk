@@ -18,6 +18,7 @@ struct Bench {
     events: Receiver<Input>,
     rung: Rung<()>,
     files: MadeUp,
+    memory: Memory,
     thread: JoinHandle<()>,
 }
 
@@ -34,15 +35,17 @@ fn bench_on(files: MadeUp) -> Bench {
     let disk = files.clone();
     let random = || Ok(Box::new(Repeatable::new(1)) as Box<dyn Random + Send>);
     let most = 2_000_000_000;
-    let clock = Clock::start();
+    let world = (Clock::start(), Memory::default());
+    let memory = world.1.clone();
     let thread = thread::spawn(move || {
-        opening.run_with(move || disk.clone(), random, most, clock, to_exchange);
+        opening.run_with(move || disk.clone(), random, most, world, to_exchange);
     });
     Bench {
         voicemail: Some(voicemail),
         events,
         rung,
         files,
+        memory,
         thread,
     }
 }
@@ -131,6 +134,28 @@ impl Bench {
         self.voicemail = None;
         self.thread.join().unwrap();
     }
+}
+
+/// What is said waits in memory until it is on the disk, and nobody has counted that. So above
+/// the first level no recording begins. One that runs is kept.
+#[test]
+fn nobody_begins_a_message_while_memory_is_tight() {
+    let bench = bench();
+    let b = leg(Lane::Ordinary, 2);
+    bench.begins(a());
+    for level in [Level::Tight, Level::Short, Level::VeryShort] {
+        bench.memory.is(level);
+        bench.voicemail().order(begins(b));
+        assert_eq!(bench.next(), MessageEvent::No { leg: b });
+    }
+    bench.voicemail().sound(sound(a(), 2));
+    bench.voicemail().order(MessageOrder::End { leg: a() });
+    let (_, _, seconds) = bench.left();
+    assert_eq!(seconds, 2);
+    assert_eq!(bench.count(".wav"), 1);
+    bench.memory.is(Level::Fine);
+    bench.begins(b);
+    bench.end();
 }
 
 #[test]

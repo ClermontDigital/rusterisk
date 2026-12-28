@@ -615,10 +615,11 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             let _ = waker.wake();
         });
         let (voicemail, opening) = voicemail::begin();
+        let for_voicemail = memory.clone();
         let (folder, most) = self.voicemail;
         let clock = self.clock;
         threads.start_unwatched("voicemail", move || {
-            opening.run(&folder, most, clock, voicemail_to_exchange);
+            opening.run(&folder, most, (clock, for_voicemail), voicemail_to_exchange);
             Ok(())
         })?;
         let (stop, stopped) = oneshot::channel();
