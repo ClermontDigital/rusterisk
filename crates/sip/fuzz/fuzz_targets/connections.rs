@@ -92,6 +92,13 @@ fn names_the_office(text: &str) -> bool {
     after.any(|rest| !rest.starts_with(|next: char| next.is_ascii_digit()))
 }
 
+/// The devices whose names stand in a message: who asked, who is asked, or about whom it is.
+fn devices_in(text: &str) -> impl Iterator<Item = &'static str> {
+    DEVICES
+        .into_iter()
+        .filter(move |device| text.contains(device))
+}
+
 /// How a message names its call, however it writes that header.
 fn call_of(text: &str) -> String {
     let mut lines = text.split("\r\n").filter_map(|line| line.split_once(':'));
@@ -232,13 +239,15 @@ struct World {
     is_reply: bool,
     /// Whether Anna's phone replies when it is asked whether it is there.
     phone_says_yes: bool,
-    /// Somebody on a connection has written our address in the office. From then on it can come
-    /// back in what we reply.
-    office_was_named: bool,
-    /// The calls of which we have said something in the office that has our address there. An app
-    /// is at home in the office too, and what a call has said to it there is repeated to it
-    /// as it was said, also when it has gone out and is on a connection again.
-    said_in_office: BTreeSet<String>,
+    /// The connections on which somebody has written our address in the office. To those it can
+    /// come back in what we reply, and to no other. Not by the call: what names a call is not
+    /// always repeated byte for byte.
+    office_was_named: BTreeSet<u64>,
+    /// The calls of which we have said something in the office that has our address there, each
+    /// with the devices that the message named. An app can call for help in the office without
+    /// its connection, and what that call has said to it there is repeated to it as it was said,
+    /// also on a connection. What only another device heard in the office is for no connection.
+    said_in_office: BTreeSet<(&'static str, String)>,
     /// The number of the step, so that nothing comes twice by accident.
     n: u32,
 }
@@ -261,7 +270,7 @@ impl World {
             path: at(ANNA_AT),
             is_reply: false,
             phone_says_yes: true,
-            office_was_named: false,
+            office_was_named: BTreeSet::new(),
             said_in_office: BTreeSet::new(),
             n: 0,
         };
@@ -304,9 +313,10 @@ impl World {
                     );
                     continue;
                 };
-                let is_known = self.office_was_named || self.said_in_office.contains(&call);
+                let is_known = self.office_was_named.contains(connection)
+                    || self.said_in_office.contains(&(open.device, call.clone()));
                 let is_told = names_the_office(&text) && !is_known;
-                assert!(!is_told, "{path:?} hears where the office is");
+                assert!(!is_told, "{path:?} hears where the office is: {text}");
                 self.calls.entry(open.device).or_default().insert(call);
                 self.remember(*path, packet);
                 continue;
@@ -320,7 +330,9 @@ impl World {
                 "nobody at {path:?} has said anything"
             );
             if names_the_office(&text) {
-                self.said_in_office.insert(call_of(&text));
+                let call = call_of(&text);
+                let heard = devices_in(&text).map(|device| (device, call.clone()));
+                self.said_in_office.extend(heard);
             }
             if let Some(reply) = yes(packet).filter(|_| self.phone_says_yes) {
                 replies.push((*path, reply));
@@ -488,8 +500,10 @@ impl World {
         };
         if let Some(open) = open {
             let text = String::from_utf8_lossy(bytes);
-            if names_the_office(&text) {
-                self.office_was_named = true;
+            if let Path::App { connection } = path
+                && names_the_office(&text)
+            {
+                self.office_was_named.insert(connection);
             }
             self.calls
                 .entry(open.device)
@@ -880,13 +894,22 @@ impl World {
                 let (has_page, has_app) = (input.ratio(3u8, 4u8)?, input.ratio(3u8, 4u8)?);
                 self.site = site(digest, has_page, has_app);
                 let site = self.site.clone();
+                let for_help = |sip: &Sip| -> Vec<LegId> {
+                    let open = sip.open().into_iter();
+                    open.filter(|leg| leg.lane == Lane::Emergency).collect()
+                };
+                let before = for_help(&self.sip);
                 self.act(|sip, now, out| sip.site(now, site, out));
                 // Whoever is in the site no more has no way in any more either, unless a call
-                // for help holds the connection until it has ended.
-                let for_help = self.sip.legs(Lane::Emergency);
+                // for help of its own holds the connection until it has ended. And no call for
+                // help ends because the site is another one.
+                assert_eq!(for_help(&self.sip), before, "a call for help has ended");
                 for (connection, it) in &self.open {
                     let is_there = self.kind(it.device).is_some();
-                    let stays = is_there || for_help > 0;
+                    let path = Path::App {
+                        connection: *connection,
+                    };
+                    let stays = is_there || self.sip.has_open(Lane::Emergency, path);
                     assert!(stays, "{connection} stays open for {}", it.device);
                 }
             }
