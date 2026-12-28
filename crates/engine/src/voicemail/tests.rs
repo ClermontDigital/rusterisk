@@ -82,6 +82,15 @@ impl Bench {
         self.voicemail.as_ref().unwrap()
     }
 
+    /// Waits until the thread has taken everything that was ordered.
+    fn is_taken(&self) {
+        let end = Instant::now() + LONG;
+        while !self.voicemail().shared.state().jobs.is_empty() {
+            assert!(Instant::now() < end, "the thread takes nothing");
+            thread::yield_now();
+        }
+    }
+
     fn next(&self) -> MessageEvent {
         let end = Instant::now() + LONG;
         loop {
@@ -205,9 +214,7 @@ fn a_call_that_ends_before_its_turn_leaves_nothing() {
         let _hangs = bench.files.hang();
         // This one it has to wait for.
         bench.voicemail().order(MessageOrder::End { leg: a() });
-        while !bench.voicemail().shared.state().jobs.is_empty() {
-            thread::yield_now();
-        }
+        bench.is_taken();
         for _ in 0..1000 {
             bench.voicemail().order(begins(other));
             bench.voicemail().order(MessageOrder::End { leg: other });
@@ -231,9 +238,7 @@ fn no_more_waits_for_a_slow_disk_than_there_is_room_for() {
         let other = leg(Lane::Ordinary, 2);
         bench.voicemail().order(MessageOrder::End { leg: other });
         bench.voicemail().order(begins(other));
-        while !bench.voicemail().shared.state().jobs.is_empty() {
-            thread::yield_now();
-        }
+        bench.is_taken();
         for _ in 0..PACKETS / 100 + 5 {
             bench.voicemail().sound(sound(a(), 2));
         }
@@ -262,9 +267,7 @@ fn only_so_many_changes_wait_for_a_slow_disk() {
     {
         let _hangs = bench.files.hang();
         bench.voicemail().order(MessageOrder::End { leg: a() });
-        while !bench.voicemail().shared.state().jobs.is_empty() {
-            thread::yield_now();
-        }
+        bench.is_taken();
         let runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = { runtime }.enable_time().build().unwrap();
         let answers = runtime.block_on(async {
@@ -279,9 +282,7 @@ fn only_so_many_changes_wait_for_a_slow_disk() {
         assert_eq!((count(TOO_MANY), count(TOO_SLOW)), (1, CHANGES));
     }
     // When it answers again, there is room again.
-    while !bench.voicemail().shared.state().jobs.is_empty() {
-        thread::yield_now();
-    }
+    bench.is_taken();
     assert_eq!(bench.change(change), Ok(()));
     bench.end();
 }
