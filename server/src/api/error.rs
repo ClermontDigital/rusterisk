@@ -596,7 +596,7 @@ impl ApiError {
         ..Self::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_requests",
-            "There are too many requests from this address at the same time. Try again in a moment.",
+            "There are too many requests at the same time. Try again in a moment.",
         )
     };
 
