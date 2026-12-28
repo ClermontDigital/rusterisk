@@ -1226,7 +1226,21 @@ impl Sip {
         (self.is_from_other_end(leg, path) && leg.is_theirs(request)).then_some(leg)
     }
 
+    /// Where a leg was that is cut off, if its device speaks about it here, through another
+    /// connection of its own. The front has seen there who it is, as it had at the one that
+    /// ended. So the call goes on here, whether or not the device has signed in again.
+    fn comes_back(&self, path: Path, request: &Request) -> Option<(DeviceId, Path)> {
+        let leg = self.legs.by_tag(request.to_tag.as_deref()?)?;
+        let here = self.connections.get(path)?;
+        let is_its_own = leg.device() == Some(&here.device) && !self.connections.only_goes_on(path);
+        let waits = leg.is_cut_off() && leg.is_open() && leg.is_theirs(request);
+        (is_its_own && waits).then(|| (here.device.clone(), leg.path))
+    }
+
     fn within_call(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
+        if let Some((device, was_at)) = self.comes_back(path, request) {
+            self.is_back_at(now, &device, (path, Some(was_at)), false, out);
+        }
         let Some(leg) = self.leg_of(path, request) else {
             self.reply(481, path, request, out);
             return;
@@ -1530,16 +1544,7 @@ impl Sip {
         out.packets.push((path, reply.clone()));
         match (change, contact.map(|contact| contact.id)) {
             (Ok(Change::Here { was_at, anew }), Some(contact)) => {
-                // What was cut off can have something to say, now that there is a way again.
-                let legs = self.legs.iter().filter(|leg| leg.device() == Some(&device));
-                let cut_off: Vec<_> = legs
-                    .filter(|leg| leg.is_cut_off())
-                    .map(|leg| leg.id)
-                    .collect();
-                for leg in cut_off {
-                    self.step(now, leg, out, |leg, _| leg.phone_is_at(path, was_at, anew));
-                }
-                self.legs.phone_is_at(&device, path, was_at, anew);
+                self.is_back_at(now, &device, (path, was_at), anew, out);
                 self.is_only_at(now, &device, path, out);
                 let address = address.ip();
                 out.events.push(SignalEvent::Registered {
@@ -1559,6 +1564,27 @@ impl Sip {
         }
         // Last of all. Whoever gets this reply again would not be looked at again.
         self.replies.keep(now, key, reply);
+    }
+
+    /// The device is at this path now, and was at the other one, if that is known. What was cut
+    /// off can have something to say, now that there is a way again.
+    fn is_back_at(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        (path, was_at): (Path, Option<Path>),
+        anew: bool,
+        out: &mut Out,
+    ) {
+        let legs = self.legs.iter().filter(|leg| leg.device() == Some(device));
+        let cut_off: Vec<_> = legs
+            .filter(|leg| leg.is_cut_off())
+            .map(|leg| leg.id)
+            .collect();
+        for leg in cut_off {
+            self.step(now, leg, out, |leg, _| leg.phone_is_at(path, was_at, anew));
+        }
+        self.legs.phone_is_at(device, path, was_at, anew);
     }
 
     /// The device has signed a `REGISTER` at this address, whatever has come of it.

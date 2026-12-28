@@ -376,6 +376,85 @@ fn a_call_goes_with_its_page_to_another_network() {
     world.no_leg_is_left();
 }
 
+/// A page that the person has stopped goes on with the call that it has, and signs in nowhere.
+/// And a page whose network changes can speak about its call before it has signed in again.
+#[test]
+fn a_call_follows_a_page_that_has_not_signed_in_again() {
+    for is_stopped in [true, false] {
+        let (mut world, mut page, _) = page_is_here();
+        let (leg, invite) = page.calls(&mut world);
+        answer(&mut world, leg);
+        let ok = page.is_answered(&mut world, leg, invite.clone());
+        if is_stopped {
+            let leaves = "Contact: *\r\nExpires: 0\r\n";
+            page.says(&mut world, "REGISTER", SERVER, &to(PAGE), leaves);
+            world.got_one(FIRST, "200");
+            world.events(&[unregistered(PAGE)]);
+        }
+        world.closes(9, false);
+        if !is_stopped {
+            world.events(&[unregistered(PAGE)]);
+        }
+        world.no_event();
+        assert!(world.opens(10, PAGE));
+        // The sound has to find a new way, and it asks for one at once.
+        let caller = Caller {
+            phone: Phone::new(PAGE, "", "x7.invalid"),
+            invite,
+            leg,
+        };
+        world.send(SECOND, &caller.within("INVITE", &ok, &with_body(OFFER)));
+        world.got_one(SECOND, "100");
+        let SignalEvent::Offered { id, .. } = world.event() else {
+            panic!("no offer");
+        };
+        let sdp = sdp(ANSWER);
+        world.order(SignalOrder::Accept { leg, id, sdp });
+        let ok = world.got_one(SECOND, "200");
+        world.send(SECOND, &caller.within("ACK", &ok, ""));
+        // And what we say goes there from now on.
+        world.end(leg, Cause::HungUp);
+        world.got_one(SECOND, "BYE");
+        world.no_event();
+    }
+}
+
+/// What names a call can be read on its way, so it proves nothing. Only from where the device of
+/// a call is can anything be said about it.
+#[test]
+fn nobody_else_speaks_about_the_call_of_a_page() {
+    let mut world = World::with(with_an_app());
+    let mut page = Far::page();
+    page.is_here(&mut world);
+    let (leg, invite) = page.calls(&mut world);
+    answer(&mut world, leg);
+    let ok = page.is_answered(&mut world, leg, invite.clone());
+    // The app of the same person, on a connection of its own, with every name of the call.
+    assert!(world.opens(10, APP));
+    let mut app = Far::new(APP, "the app's");
+    app.at = SECOND;
+    signs_in(&mut world, &mut app);
+    let mut other = Far::page();
+    other.at = SECOND;
+    for method in ["INVITE", "BYE"] {
+        other.within(&mut world, (leg, invite.clone()), method, &ok);
+        world.got_one(SECOND, "481");
+        world.no_event();
+    }
+    // Also while the page is away: the app is another device.
+    world.closes(9, false);
+    world.events(&[unregistered(PAGE)]);
+    other.within(&mut world, (leg, invite.clone()), "BYE", &ok);
+    world.got_one(SECOND, "481");
+    world.no_event();
+    // The page itself, back on a new connection, is heard.
+    assert!(world.opens(11, PAGE));
+    page.at = "app/11";
+    page.within(&mut world, (leg, invite), "BYE", &ok);
+    world.got_one("app/11", "200");
+    assert_eq!(world.event(), gone(leg, Gone::HungUp));
+}
+
 /// Another page of the same person knows nothing of the call.
 #[test]
 fn a_call_does_not_go_to_another_page() {
