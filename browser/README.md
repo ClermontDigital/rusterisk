@@ -362,9 +362,12 @@ and `transferTo(id, other)` joins the one that waits with the one in which the p
   after it are still told, and the error is written to the console.
 - **Catch what the phone refuses.** `call()` throws at once when the number cannot be dialled, the
   phone is not connected or there are four calls already. `hold()`, `transfer()` and
-  `transferTo()` reject when the phone system refuses, and the call stays as it was. `use()`
-  rejects when the browser does not open the microphone that was chosen. Tell the person, and
-  leave the page as it is.
+  `transferTo()` reject when the phone system refuses, and the call stays as it was. `keypad()`
+  throws when the call cannot send keys now, such as one that still rings. `use()` rejects when
+  the browser does not open the microphone that was chosen, and the phone stays with the one that
+  it has. Tell the person, and leave the page as it is.
+- **Your route for tickets has 15 seconds.** After that the phone takes it as no ticket, and asks
+  again later.
 - **`number` and `name` of a call come from outside.** Write them as text, never as HTML.
 - **Do not call `start()` by yourself when the status becomes `elsewhere`.** Two tabs that both do
   that take the phone from each other without end. Show a button, and let the person choose.

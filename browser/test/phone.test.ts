@@ -80,6 +80,21 @@ test("a ticket that the other system does not give, or that is none, opens nothi
   }
 });
 
+test("a server of the page that never answers is given up and asked again", async () => {
+  const page = new Page();
+  page.server = () => new Promise(() => {});
+  const starting = page.phone.start();
+  await settled();
+  assert.deepEqual([page.status, page.tickets], ["connecting", 1]);
+  await page.passes(15_000);
+  await starting;
+  assert.deepEqual([page.status, page.sockets.length], ["refused", 0]);
+  page.server = async () => page.ticket();
+  await page.passes(1_000);
+  await page.connects();
+  assert.deepEqual([page.status, page.tickets], ["ready", 2]);
+});
+
 test("connections that never open are tried again more and more slowly, and then it says refused", async () => {
   const page = new Page();
   const starting = page.phone.start();
@@ -723,6 +738,12 @@ test("the keys of the keypad go into the sound", async () => {
   assert.deepEqual(page.peer.keys, ["12#"]);
   assert.throws(() => page.phone.keypad(id, "1x"), /not keys/);
   assert.throws(() => page.phone.keypad("nothing", "1"), /no such call/);
+  // The page hears when they did not go, so that it does not show them as sent.
+  page.peer.takesNoKeys = true;
+  assert.throws(() => page.phone.keypad(id, "3"), /cannot send keys/);
+  const ringing = await page.isCalled();
+  assert.throws(() => page.phone.keypad(ringing, "4"), /cannot send keys/);
+  assert.deepEqual(page.peer.keys, ["12#"]);
 });
 
 test("the engine changes the sound of a call, with its offer or with ours", async () => {
@@ -744,6 +765,14 @@ test("the engine changes the sound of a call, with its offer or with ours", asyn
   await page.asks("INVITE", ok, [], "nonsense");
   assert.equal(header(page.replied(488), "CSeq"), "7 INVITE");
   assert.equal(page.shows(id).state, "talking");
+  // An offer that the browser has taken in and cannot answer is put aside, so that the next goes.
+  page.peer.cannotAnswer = true;
+  await page.asks("INVITE", ok, [], "their third offer");
+  const refusals = page.socket.sent.filter((message) => message.code === 488);
+  assert.deepEqual([refusals.length, page.peer.signalingState], [2, "stable"]);
+  page.peer.cannotAnswer = false;
+  await page.asks("INVITE", ok, [], "their fourth offer");
+  assert.equal(page.replied(200).body, "answer to: their fourth offer");
 });
 
 test("a call is given to a number, and the engine ends it", async () => {
@@ -813,6 +842,30 @@ test("two calls are joined, and the one whose number is known is the one who sta
   const first = await page.isCalled("c1", HIDDEN);
   const second = await page.isCalled("c2", HIDDEN);
   await assert.rejects(page.phone.transferTo(first, second), /hide/);
+});
+
+test("two calls that could not be joined both end like any other", async () => {
+  const page = await Page.ready();
+  const first = await page.isCalled("c1", BEN);
+  page.phone.answer(first);
+  await settled();
+  const ok = page.replied(200);
+  const second = await page.talksTo("103");
+  const call = header(page.sent("INVITE"), "Call-ID");
+  await page.agrees("c1");
+  const joining = page.phone.transferTo(first, second);
+  await settled();
+  await page.answers("REFER", 202);
+  await joining;
+  await page.asks("NOTIFY", ok, [["Event", "refer"]], "SIP/2.0 486 Busy Here");
+  // Both are still there, and then the one who was called hangs up.
+  const theirs = page.socket.sent.filter(
+    (message) => message.method === "ACK" && header(message, "Call-ID") === call,
+  );
+  await page.asks("BYE", theirs.at(-1) ?? ok);
+  assert.deepEqual(stateOf(page, second), ["ended", "ended"]);
+  await page.asks("BYE", ok);
+  assert.deepEqual(stateOf(page, first), ["ended", "ended"]);
 });
 
 // --- Sound ---
@@ -1062,6 +1115,33 @@ test("sound that is gone for a while looks for a new way", async () => {
   assert.deepEqual(page.peer.remote.at(-1), { type: "answer", sdp: "their new way" });
 });
 
+test("a new way that both sides ask for at once is asked for once more", async () => {
+  const page = await Page.ready();
+  await page.talksTo("102");
+  page.peer.becomes("connected");
+  page.peer.becomes("disconnected");
+  await page.passes(3_000);
+  assert.equal(page.howMany("INVITE"), 2);
+  await page.answers("INVITE", 491);
+  // Whoever began the call waits longer than the other side, so the two do not meet again.
+  await page.passes(2_999);
+  assert.equal(page.howMany("INVITE"), 2);
+  await page.passes(1);
+  assert.equal(page.sent("INVITE").body, "offer 3, sendrecv, a new way");
+  await page.answers("INVITE", 491);
+  await page.passes(5_000);
+  assert.equal(page.howMany("INVITE"), 3);
+  // Any other refusal is taken as it is.
+  const other = await Page.ready();
+  await other.talksTo("102");
+  other.peer.becomes("connected");
+  other.peer.becomes("disconnected");
+  await other.passes(3_000);
+  await other.answers("INVITE", 488);
+  await other.passes(5_000);
+  assert.equal(other.howMany("INVITE"), 2);
+});
+
 test("a call lives through a new connection, and its sound takes a new way then", async () => {
   const page = await Page.ready();
   const id = await page.talksTo("102");
@@ -1214,6 +1294,31 @@ test("of two microphones that are chosen one after the other, the second is the 
   assert.deepEqual([one?.id, two?.id], ["m1", "m2"]);
   assert.deepEqual([one?.track.readyState, two?.track.readyState], ["ended", "live"]);
   assert.equal(page.peer.tracks[0], two?.track.copies[0]);
+});
+
+test("a microphone that is not there is not asked for again and again", async () => {
+  const page = await Page.ready();
+  page.missing = "m9";
+  const id = await page.talksTo("102");
+  await assert.rejects(page.phone.use({ microphone: "m9" }), /no such microphone/);
+  // The call goes on with the one that it has, and the next start does not ask for the other one.
+  page.phone.hangUp(id);
+  await page.answers("BYE", 200);
+  page.phone.stop();
+  await page.answers("REGISTER", 200);
+  const starting = page.phone.start();
+  await page.connects();
+  await starting;
+  assert.deepEqual([page.status, page.microphones.at(-1)?.id], ["ready", null]);
+
+  // One that was chosen before the phone was started, such as the headset of yesterday.
+  const next = new Page();
+  next.missing = "m9";
+  await next.phone.use({ microphone: "m9" });
+  const coming = next.phone.start();
+  await next.connects();
+  await coming;
+  assert.deepEqual([next.status, next.microphones.at(-1)?.id], ["ready", null]);
 });
 
 test("a call that rings when the microphone goes is left to whoever can take it", async () => {

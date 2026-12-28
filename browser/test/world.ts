@@ -138,6 +138,10 @@ export class Peer {
   takesLong = false;
   /** Something that happens while the browser changes over to another microphone. */
   whileReplacing: (() => void) | null = null;
+  /** The browser cannot answer what the engine offers. */
+  cannotAnswer = false;
+  /** Its sender takes no keys, such as one whose sound has gone. */
+  takesNoKeys = false;
   private waits: (() => void)[] = [];
   ontrack: ((event: { streams: unknown[]; track: unknown }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
@@ -155,7 +159,12 @@ export class Peer {
   getSenders(): unknown[] {
     return this.tracks.map((track, place) => ({
       track,
-      dtmf: { insertDTMF: (keys: string) => this.keys.push(keys) },
+      dtmf: {
+        insertDTMF: (keys: string) => {
+          if (this.takesNoKeys) throw new Error("It cannot send them.");
+          this.keys.push(keys);
+        },
+      },
       replaceTrack: async (next: Track) => {
         this.whileReplacing?.();
         if (this.isClosed) throw new Error("It is closed.");
@@ -173,6 +182,7 @@ export class Peer {
   }
 
   async createAnswer(): Promise<Described> {
+    if (this.cannotAnswer) throw new Error("It knows nothing of what is offered.");
     return { type: "answer", sdp: `answer to: ${this.remote.at(-1)?.sdp}` };
   }
 
@@ -188,6 +198,10 @@ export class Peer {
 
   async setRemoteDescription(described: Described): Promise<void> {
     if (this.isClosed) throw new Error("It is closed.");
+    if (described.type === "rollback") {
+      this.signalingState = "stable";
+      return;
+    }
     if (described.sdp === "nonsense") throw new Error("This is no description of sound.");
     if (this.takesLong) await new Promise<void>((resolve) => this.waits.push(resolve));
     this.remote.push(described);
@@ -287,6 +301,8 @@ export class Page {
   /** What the server of the other system does when it is asked. */
   server: () => Promise<unknown> = async () => this.ticket();
   hasMicrophone = true;
+  /** A microphone that was there once and is not plugged in now. */
+  missing: string | null = null;
   playsAtOnce = true;
   phone: Phone;
   private timers: Timer[] = [];
@@ -311,6 +327,7 @@ export class Page {
       codecs: () => CODECS.map(([mimeType, clockRate]) => ({ mimeType, clockRate })),
       microphone: async (id) => {
         if (!this.hasMicrophone) throw new Error("The person does not allow it.");
+        if (id !== null && id === this.missing) throw new Error("There is no such microphone.");
         const microphone = new Microphone(id);
         this.microphones.push(microphone);
         return microphone as unknown as MediaStream;
