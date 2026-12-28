@@ -77,6 +77,9 @@ const AFTER_TIMEOUT: u32 = 15;
 
 /// So that one that gets no answer does not keep the others waiting.
 const AT_ONCE: usize = 4;
+/// After so many mails in a row that had nothing to send any more, the line rests like after a
+/// fault of the database.
+const GONE_IN_A_ROW: u32 = 8;
 
 #[derive(Debug, Clone)]
 pub struct MailTiming {
@@ -159,8 +162,11 @@ enum Outcome {
     Done,
     /// No other mail would get through either.
     General,
-    /// It was not even tried, because of the database, or because someone was quicker.
+    /// It was not even tried, because of the database, or because there is no mail server.
     NotTried,
+    /// There was nothing to send any more: somebody has heard or deleted the message meanwhile,
+    /// or another one was quicker with this mail. That says nothing about the others.
+    Gone,
 }
 
 /// Who gets mail.
@@ -189,6 +195,8 @@ struct Line {
     backoff: Backoff,
     /// Since the last mail showed that none gets through, only one is tried, and not before this.
     paused: Option<Instant>,
+    /// How many in a row had nothing to send any more.
+    gone: u32,
 }
 
 impl Line {
@@ -215,10 +223,20 @@ impl Line {
             Outcome::Done => {
                 self.backoff.reset();
                 self.paused = None;
+                self.gone = 0;
             }
             Outcome::General if self.paused.is_some_and(|until| until > now) => {}
             Outcome::General => self.paused = Some(now + self.backoff.next_wait()),
             Outcome::NotTried => self.paused = Some(now + look_every),
+            // Once, somebody was quicker. Again and again, the database gives out what it does
+            // not let go, and that must not go round in circles.
+            Outcome::Gone => {
+                self.gone += 1;
+                if self.gone >= GONE_IN_A_ROW {
+                    self.gone = 0;
+                    self.paused = Some(now + look_every);
+                }
+            }
         }
     }
 }
@@ -312,6 +330,7 @@ impl Mailer {
             busy: HashMap::new(),
             backoff: Backoff::new(first, first * LONGEST_WAIT),
             paused: None,
+            gone: 0,
         };
         loop {
             if let Err(error) = self.start_due(&mut line).await {
@@ -422,7 +441,7 @@ impl Mailer {
         let mails = std::slice::from_ref(mail);
         let claimed = self.claim(mails, has_recording, link.as_ref()).await?;
         if claimed.is_empty() {
-            return Ok(Outcome::NotTried);
+            return Ok(Outcome::Gone);
         }
         let person = Person {
             name: &mail.name,
@@ -439,7 +458,7 @@ impl Mailer {
     async fn send_many(&self, sender: &Sender, mails: &[DueMail]) -> Result<Outcome, DbError> {
         let claimed = self.claim(mails, false, None).await?;
         let Some(first) = mails.first().filter(|_| !claimed.is_empty()) else {
-            return Ok(Outcome::NotTried);
+            return Ok(Outcome::Gone);
         };
         let person = Person {
             name: &first.name,
@@ -502,7 +521,7 @@ impl Mailer {
     async fn send_notice(&self, sender: &Sender, notice: &DueNotice) -> Result<Outcome, DbError> {
         let after_timeout = self.after_timeout();
         if !self.db.claim_notice(notice.id, after_timeout).await? {
-            return Ok(Outcome::NotTried);
+            return Ok(Outcome::Gone);
         }
         let letter = Letter {
             subject: notice.subject.clone(),
