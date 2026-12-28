@@ -12,7 +12,7 @@ use super::{
     AppState, Body, Outcome,
     credentials::{Asked, Confirmation},
     error::{ApiError, Detailed},
-    even_null,
+    even_null, existing_id,
     lines::{LinesOutcome, Rename, name, nets},
     to_the_end,
 };
@@ -217,5 +217,5 @@ pub async fn rename(
 
 /// One that is no number cannot exist, so it is not found.
 fn existing_office(id: &str) -> Result<OfficeId, ApiError> {
-    id.parse().map(OfficeId).map_err(|_| ApiError::NOT_FOUND)
+    existing_id(id).map(OfficeId)
 }

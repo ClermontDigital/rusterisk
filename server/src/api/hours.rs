@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     AppState, Body, Outcome,
     error::{ApiError, Detailed},
-    to_the_end,
+    existing_id, to_the_end,
 };
 use crate::{
     db::{Caller, Hours, HoursPlan, NamedDay, WeekOpening},
@@ -201,7 +201,7 @@ async fn applied(state: &AppState, plan: &HoursPlan) -> bool {
 
 /// One that is no number cannot exist, so it is not found.
 fn existing_hours(id: &str) -> Result<ScheduleId, ApiError> {
-    id.parse().map(ScheduleId).map_err(|_| ApiError::NOT_FOUND)
+    existing_id(id).map(ScheduleId)
 }
 
 /// The texts of the errors are fixed, and the limits are somewhere else.

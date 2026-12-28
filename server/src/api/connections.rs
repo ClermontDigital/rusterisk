@@ -17,7 +17,7 @@ use super::{
     admin::existing_number,
     credentials::{Asked, AskedIfNeeded},
     error::{ApiError, Detailed},
-    to_the_end,
+    existing_id, to_the_end,
 };
 use crate::{
     db::{
@@ -217,8 +217,7 @@ pub async fn new_secret(
 
 /// An ID that is no number cannot be there.
 fn existing_connection(id: &str) -> Result<ConnectionId, ApiError> {
-    let id = id.parse().ok().filter(|_| !id.starts_with('+'));
-    id.map(ConnectionId).ok_or(ApiError::NOT_FOUND)
+    existing_id(id).map(ConnectionId)
 }
 
 /// Takes a connection back. Its secret works no more, the pages in browsers of its extensions go,

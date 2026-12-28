@@ -829,6 +829,16 @@ where
     Option::deserialize(from).map(Some)
 }
 
+/// The number in an address such as `/api/v1/lines/5`, written in the one way that there is: with
+/// digits only, and with no zero in front. Whatever else stands there names nothing, so each
+/// thing has one address.
+fn existing_id(id: &str) -> Result<u32, ApiError> {
+    let is_plain = id.bytes().all(|byte| byte.is_ascii_digit());
+    let is_plain = is_plain && (id == "0" || !id.starts_with('0'));
+    let id = id.parse().ok().filter(|_| is_plain);
+    id.ok_or(ApiError::NOT_FOUND)
+}
+
 /// Runs a change to its end even if the caller hangs up. Otherwise the database could be changed
 /// without anyone telling the engine.
 async fn to_the_end<T: Send + 'static, E: From<ApiError> + Send + 'static>(
@@ -868,6 +878,29 @@ mod tests {
         },
         voicemail::{VoicemailRules, office::until},
     };
+
+    /// Or `/lines/5`, `/lines/+5` and `/lines/05` would be the same line.
+    #[test]
+    fn a_number_in_an_address_is_written_in_one_way() {
+        for (written, id) in [("0", 0), ("5", 5), ("4294967295", u32::MAX)] {
+            assert_eq!(existing_id(written).ok(), Some(id), "{written}");
+        }
+        for odd in [
+            "",
+            "+5",
+            "-5",
+            "05",
+            "00",
+            " 5",
+            "5 ",
+            "5.0",
+            "0x5",
+            "4294967296",
+            "x",
+        ] {
+            assert!(existing_id(odd).is_err(), "{odd:?}");
+        }
+    }
 
     /// Who sends the requests of these tests.
     pub const HERE: Client = Client {

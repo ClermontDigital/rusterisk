@@ -15,7 +15,7 @@ use super::{
     AppState, Body, Outcome,
     admin::existing_number,
     error::{ApiError, Detailed},
-    even_null, to_the_end,
+    even_null, existing_id, to_the_end,
 };
 use crate::{
     db::{Caller, Extension, GoesTo, Group, GroupChange, NewGroup, Then},
@@ -217,7 +217,7 @@ async fn applied(state: &AppState, name: &str) -> bool {
 
 /// One that is no number cannot exist, so it is not found.
 fn existing_group(id: &str) -> Result<GroupId, ApiError> {
-    id.parse().map(GroupId).map_err(|_| ApiError::NOT_FOUND)
+    existing_id(id).map(GroupId)
 }
 
 fn name(name: &str) -> Result<DisplayName, Detailed> {

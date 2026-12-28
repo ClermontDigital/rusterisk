@@ -18,7 +18,7 @@ use super::{
     AppState, Body, Outcome,
     credentials::Asked,
     error::{ApiError, Detailed},
-    even_null, to_the_end,
+    even_null, existing_id, to_the_end,
 };
 use crate::{
     db::{
@@ -813,7 +813,7 @@ pub async fn change_limits(
 
 /// One that is no number cannot exist, so it is not found.
 fn existing_line(id: &str) -> Result<TrunkId, ApiError> {
-    id.parse().map(TrunkId).map_err(|_| ApiError::NOT_FOUND)
+    existing_id(id).map(TrunkId)
 }
 
 pub fn name(name: &str) -> Result<DisplayName, Detailed> {
