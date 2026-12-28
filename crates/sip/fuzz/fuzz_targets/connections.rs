@@ -9,6 +9,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     net::IpAddr,
     sync::Arc,
     time::Duration,
@@ -223,8 +224,8 @@ struct World {
     /// Those of the packet that went out last. A newer one takes the place of an older one.
     headers: BTreeMap<String, String>,
     open: BTreeMap<u64, Open>,
-    /// The open ones of devices that are in the site no more, which have no leg, and since when.
-    without_leg: BTreeMap<u64, Duration>,
+    /// The open ones of devices that are in the site no more, and since when each has no leg.
+    left: BTreeMap<u64, Option<Duration>>,
     /// Whose each connection was, also once it has ended.
     was: BTreeMap<u64, &'static str>,
     /// The calls that each device has heard of or spoken of on a connection that was open. A call
@@ -264,7 +265,7 @@ impl World {
             legs: Vec::new(),
             headers: BTreeMap::new(),
             open: BTreeMap::new(),
-            without_leg: BTreeMap::new(),
+            left: BTreeMap::new(),
             was: BTreeMap::new(),
             calls: BTreeMap::new(),
             next: 1,
@@ -377,24 +378,22 @@ impl World {
     /// device stays for the legs that it has there, so that a call for help does not lose its
     /// phone, and until signalling has looked at it once more.
     fn leave(&mut self) {
-        let mut without_leg = BTreeMap::new();
-        for (connection, it) in &self.open {
-            let path = Path::App {
-                connection: *connection,
-            };
-            if self.kind(it.device).is_some() || self.sip.has_leg_at(path) {
+        for (connection, without_leg) in mem::take(&mut self.left) {
+            let Some(it) = self.open.get(&connection) else {
                 continue;
-            }
-            let since = self.without_leg.get(connection).copied();
-            let since = since.unwrap_or(self.now);
+            };
+            let since = match self.sip.has_leg_at(Path::App { connection }) {
+                true => None,
+                false => Some(without_leg.unwrap_or(self.now)),
+            };
+            let long = since.map(|since| self.now.saturating_sub(since));
             assert!(
-                self.now.saturating_sub(since) <= CONNECTION_LOOKED_AT_AGAIN,
+                long.is_none_or(|long| long <= CONNECTION_LOOKED_AT_AGAIN),
                 "{connection} stays open for {}",
                 it.device
             );
-            without_leg.insert(*connection, since);
+            self.left.insert(connection, since);
         }
-        self.without_leg = without_leg;
     }
 
     /// Whoever is signed in through a connection has one that is open. A call to anybody else would
@@ -922,6 +921,15 @@ impl World {
                 let (has_page, has_app) = (input.ratio(3u8, 4u8)?, input.ratio(3u8, 4u8)?);
                 self.site = site(digest, has_page, has_app);
                 let site = self.site.clone();
+                // Only these are looked at after each step, so that a step costs little.
+                let is_gone = |it: &Open| self.kind(it.device).is_none();
+                let gone = self.open.iter().filter(|(_, it)| is_gone(it));
+                let left = gone.map(|(connection, _)| {
+                    let without_leg = self.left.get(connection).copied().flatten();
+                    (*connection, without_leg)
+                });
+                let left: BTreeMap<_, _> = left.collect();
+                self.left = left;
                 let for_help = |sip: &Sip| -> Vec<LegId> {
                     let open = sip.open().into_iter();
                     open.filter(|leg| leg.lane == Lane::Emergency).collect()
