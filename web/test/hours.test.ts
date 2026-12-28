@@ -15,7 +15,7 @@ import { describe } from "../src/audit.ts";
 import { explain } from "../src/errors.ts";
 import { REAL } from "./answers.ts";
 import { LINE, list } from "./line.ts";
-import { open, RECEPTION, Refused, type Server, server, until, words } from "./page.ts";
+import { hurry, open, RECEPTION, Refused, type Server, server, until, words } from "./page.ts";
 
 const KITCHEN = { ...RECEPTION, number: "102", name: "Kitchen", devices: [] };
 const WORK: DayName[] = ["monday", "tuesday", "wednesday", "thursday", "friday"];
@@ -25,6 +25,7 @@ const OFFICE: Hours = {
   zone: null,
   week: WORK.map((day) => ({ day, from: "08:30", to: "17:00" })),
   special: [],
+  version: "read-1",
   is_open: true,
 };
 const SHOP: Hours = {
@@ -66,7 +67,7 @@ test("the first hours begin with what most offices have", async () => {
     site(items, {
       "POST hours": (body) => {
         sent = body as unknown as HoursPlan;
-        items.push({ ...sent, id: 4, is_open: true });
+        items.push({ ...sent, id: 4, version: "read-1", is_open: true });
         return { id: 4, applied: true };
       },
     }),
@@ -131,7 +132,7 @@ test("a change keeps what the form does not show", async () => {
   const own = { ...SHOP, zone: "Australia/Broken_Hill" };
   const change = (body: unknown) => {
     sent = body;
-    return { applied: false };
+    return { applied: false, version: "saved-1" };
   };
   const page = open("/hours", site([own], { "PUT hours/5": change }));
   await page.click("Change the hours Shop");
@@ -147,25 +148,27 @@ test("a change keeps what the form does not show", async () => {
     zone: "Australia/Broken_Hill",
     week: OFFICE.week.slice(0, 4),
     special: SHOP.special,
+    version: "read-1",
   });
 });
 
 test("days that differ are added one after the other, and go again", async () => {
-  const sent: HoursPlan[] = [];
+  const sent: (HoursPlan & { version: string })[] = [];
   let items = [SHOP];
   const page = open(
     "/hours",
     site([], {
       "GET hours": () => ({ zone: "Australia/Brisbane", items }),
       "PUT hours/5": (body) => {
-        const plan = body as unknown as HoursPlan;
+        const plan = body as unknown as HoursPlan & { version: string };
         sent.push(plan);
         const dates = plan.special.map(({ date }) => date);
         if (new Set(dates).size < dates.length) {
           return new Refused(400, "day_twice", null, { field: "special", at: 2 });
         }
-        items = [{ ...SHOP, ...plan }];
-        return { applied: true };
+        const version = `saved-${sent.length}`;
+        items = [{ ...SHOP, ...plan, version }];
+        return { applied: true, version };
       },
     }),
   );
@@ -192,11 +195,14 @@ test("days that differ are added one after the other, and go again", async () =>
     zone: "Australia/Perth",
     week: SHOP.week,
     special: [...SHOP.special, eve],
+    version: "read-1",
   });
   await page.click("Choose those that are over");
   await page.click("Remove the chosen day");
   await page.sees("was removed.");
   assert.deepEqual(sent.at(-1)?.special, [SHOP.special[0], eve]);
+  // Each change says which hours it has read: those of the answer before.
+  assert.equal(sent.at(-1)?.version, "saved-2");
   await until("nothing is over", () => !page.has("Choose those that are over"));
   await page.click("Close");
   await page.sees("Christmas Eve: 9:00 am to 12:00 pm.");
@@ -301,6 +307,109 @@ test("without hours, the form for a number says where they are made", async () =
   await page.sees("To send calls somewhere else while you are closed, add opening hours first.");
 });
 
+test("a day that was added is not lost with the next one when the list cannot be read again", async () => {
+  const sent: (HoursPlan & { version: string })[] = [];
+  let reads = 0;
+  const page = open(
+    "/hours",
+    site([], {
+      "GET hours": () => {
+        reads += 1;
+        if (reads > 1) return new Refused(503, "database_held", null, {});
+        return { zone: "Australia/Brisbane", items: [SHOP] };
+      },
+      "PUT hours/5": (body) => {
+        sent.push(body as unknown as HoursPlan & { version: string });
+        return { applied: true, version: `saved-${sent.length}` };
+      },
+    }),
+  );
+  await page.click("Days that differ in the hours Shop");
+  for (const date of ["2120-12-24", "2120-12-26"]) {
+    page.type("Date", date);
+    await page.click("Add day");
+    await until("it is in the list", () => page.field("Date").value === "");
+  }
+  assert.ok(reads > 1, "the list was asked for again");
+  const dates = sent.map(({ special }) => special.map(({ date }) => date));
+  const before = SHOP.special.map(({ date }) => date);
+  assert.deepEqual(dates, [
+    [...before, "2120-12-24"],
+    [...before, "2120-12-24", "2120-12-26"],
+  ]);
+  assert.deepEqual(
+    sent.map(({ version }) => version),
+    ["read-1", "saved-1"],
+  );
+});
+
+test("hours that somebody else has changed meanwhile are not written over", async () => {
+  let items = [SHOP];
+  const versions: string[] = [];
+  const page = open(
+    "/hours",
+    site([], {
+      "GET hours": () => ({ zone: "Australia/Brisbane", items }),
+      "PUT hours/5": (body) => {
+        versions.push((body as { version: string }).version);
+        if (versions.length > 1) return { applied: true, version: "saved-1" };
+        // In another window both days have just gone.
+        items = [{ ...SHOP, special: [], version: "read-2" }];
+        return new Refused(409, "changed_elsewhere", null, {});
+      },
+    }),
+  );
+  await page.click("Days that differ in the hours Shop");
+  page.type("Date", "2120-12-24");
+  await page.click("Add day");
+  await page.sees("Somebody has changed these hours meanwhile, here or in another window.");
+  // The dialog follows the list, and then the same change is one that has read the newest.
+  await until("the days of before are gone", () => !page.has("Choose those that are over"));
+  await page.click("Add day");
+  await page.sees("was added.");
+  assert.deepEqual(versions, ["read-1", "read-2"]);
+});
+
+test("a form that was filled before somebody else's change does not write over it", async () => {
+  let items = [SHOP];
+  const versions: string[] = [];
+  const page = open(
+    "/hours",
+    site([], {
+      "GET hours": () => ({ zone: "Australia/Brisbane", items }),
+      "PUT hours/5": (body) => {
+        versions.push((body as { version: string }).version);
+        return new Refused(409, "changed_elsewhere", null, {});
+      },
+    }),
+  );
+  await page.click("Change the hours Shop");
+  page.type("Friday", "");
+  // In another window they get another name, and this page reads that when the person comes back.
+  items = [{ ...SHOP, name: "Depot", version: "read-2" }];
+  page.leave();
+  page.comeBack();
+  await page.sees("Depot");
+  await page.click("Change hours");
+  await page.sees("Somebody has changed these hours meanwhile, here or in another window.");
+  assert.deepEqual(versions, ["read-1"]);
+});
+
+test("a page that stays open says closed once nobody is there any more", async (t) => {
+  hurry(t);
+  let isOpen = true;
+  const page = open(
+    "/hours",
+    site([], {
+      "GET hours": () => ({ zone: "Australia/Brisbane", items: [{ ...OFFICE, is_open: isOpen }] }),
+    }),
+  );
+  await page.sees("Open now.");
+  isOpen = false;
+  await page.sees("Closed now.");
+  page.close();
+});
+
 test("the pages read what the server really answers about hours", async () => {
   const page = open(
     "/hours",
@@ -322,6 +431,8 @@ test("the pages read what the server really answers about hours", async () => {
     "Something else has this name already. Choose a different one.",
     "One of these times ends before it begins, or is in there twice. Enter it anew.",
     "This day is in there already. Remove it first if it has to change.",
+    "Somebody has changed these hours meanwhile, here or in another window. Nothing was saved. " +
+      "Look at them as they are now, and then make your change again.",
     "This is still needed: calls to 07 5550 1234 go by them. Change that first, then try again.",
   ]);
 

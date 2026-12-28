@@ -69,6 +69,15 @@ struct Bench {
 
 impl Bench {
     fn new(ports: impl IntoIterator<Item = u16>) -> Self {
+        Self::with_chance(ports, 1)
+    }
+
+    /// With other random numbers for each `chance`.
+    fn with_chance(ports: impl IntoIterator<Item = u16>, chance: u64) -> Self {
+        Self::with_random(ports, Box::new(Repeatable::new(chance)))
+    }
+
+    fn with_random(ports: impl IntoIterator<Item = u16>, random: Box<dyn Random>) -> Self {
         let settings = Settings {
             office: ip(OFFICE),
             public: None,
@@ -77,7 +86,7 @@ impl Bench {
             app_port: APP_SOUND_PORT,
         };
         Self {
-            sound: Sound::new(settings, Box::new(Repeatable::new(1))),
+            sound: Sound::new(settings, random),
             now: Duration::from_secs(1),
             out: Out::default(),
             spoken: 1000,
@@ -309,6 +318,15 @@ fn rtp(number: u8, sequence: u16, timestamp: u32, source: u32, sound: &[u8]) -> 
     packet
 }
 
+/// The same byte again and again, where a test has to know what is drawn.
+struct Same(u8);
+
+impl Random for Same {
+    fn fill(&mut self, bytes: &mut [u8]) {
+        bytes.fill(self.0);
+    }
+}
+
 fn line<'a>(text: &'a str, start: &str) -> &'a str {
     let mut lines = text.lines();
     lines.find(|line| line.starts_with(start)).unwrap()
@@ -318,6 +336,32 @@ fn line<'a>(text: &'a str, start: &str) -> &'a str {
 fn version(sdp: &str) -> (String, u32) {
     let words: Vec<&str> = line(sdp, "o=").split(' ').collect();
     (words[1].to_owned(), words[2].parse().unwrap())
+}
+
+/// Whoever misses the first packets of a leg has to know how often the number has gone round, and
+/// takes it that it has not. That is right as long as the first one is in the lower half.
+#[test]
+fn the_first_number_of_a_leg_is_in_the_lower_half() {
+    // The largest and the smallest that can be drawn give the two ends of that half.
+    for (byte, first) in [(0xff, 0x7fff), (0, 0)] {
+        let mut bench = Bench::with_random([10000, 10002], Box::new(Same(byte)));
+        bench.call("0 8 101", "8 101");
+        let to_b = bench.heard(10000, A_AT, &rtp(8, 7, 70, 77, b"from a"));
+        assert_eq!(to_b.sequence, first, "{byte}");
+    }
+    let mut first_numbers = std::collections::HashSet::new();
+    for chance in 0..200 {
+        let mut bench = Bench::with_chance([10000, 10002], chance);
+        bench.call("0 8 101", "8 101");
+        let to_b = bench.heard(10000, A_AT, &rtp(8, 7, 70, 77, b"from a"));
+        let to_a = bench.heard(10002, B_AT, &rtp(8, 40_000, 70, 77, b"from b"));
+        for first in [to_b, to_a] {
+            assert!(first.sequence < 0x8000, "{chance}: {}", first.sequence);
+            first_numbers.insert(first.sequence);
+        }
+    }
+    // And they are not all alike.
+    assert!(first_numbers.len() > 300, "{}", first_numbers.len());
 }
 
 #[test]

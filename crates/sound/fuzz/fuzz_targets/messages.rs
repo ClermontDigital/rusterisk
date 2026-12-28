@@ -91,6 +91,13 @@ fn describe(text: &str, input: &mut Unstructured<'_>) -> Result<()> {
         kinds.collect()
     };
     assert_eq!(kinds(text), kinds(&answer));
+
+    // A later offer of ours has them in the same places as well.
+    let formats = Formats::to_offer(None, false);
+    let ours = Ours { formats, length };
+    let again = sdp::write_again(&origin, &ours, &theirs, None);
+    check_description(&again, &origin, &ours, None);
+    assert_eq!(kinds(text), kinds(&again));
     Ok(())
 }
 
@@ -134,6 +141,16 @@ fn describe_app(text: &str, input: &mut Unstructured<'_>) -> Result<()> {
     check_lines(&answer);
     assert!(answer.contains("a=setup:passive\r\n"));
     assert_eq!(streams(text).count(), streams(&answer).count());
+
+    // A later offer of ours has the same streams, and leaves open who begins the handshake.
+    let formats = Formats::to_offer(None, false);
+    let ours = Ours { formats, length };
+    let again = sdp::write_again(&origin, &ours, &theirs, Some(seal));
+    check_lines(&again);
+    assert!(again.contains("a=setup:actpass\r\n"));
+    assert_eq!(streams(text).count(), streams(&again).count());
+    let open = streams(&again).filter(|(_, port)| *port != "0");
+    assert_eq!(open.count(), 1);
     Ok(())
 }
 

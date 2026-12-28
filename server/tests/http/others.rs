@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::{
+    connections::{finish, let_in},
     lines::{LINES, confirmed, first, office},
     people::{Browser, Person, change, database},
     support::{Response, TestServer},
@@ -327,6 +328,29 @@ async fn it_comes_only_from_its_networks_and_does_only_what_it_may() {
     // Reading calls is no right to see people.
     let refused = from("127.0.0.1", &of_reports).await;
     assert_eq!(refused.refusal(), (403, json!({"code": "no_right"})));
+    // The record says whose secret came from somewhere else, once for each address, and what
+    // strangers try is not among it.
+    let wrong = format!("rsk_{}", "0".repeat(64));
+    assert_eq!(from("198.51.100.200", &wrong).await.status, 401);
+    // They are written after the answer, so they may come a moment later.
+    let mut elsewhere = Vec::new();
+    for _ in 0..2_000 {
+        let record = alice.call(&test, "GET", "/api/v1/audit", Value::Null).await;
+        let record = record.json();
+        let entries = record["entries"].as_array().unwrap().iter();
+        let found = entries.filter(|it| it["action"] == "connection_elsewhere");
+        elsewhere = found.cloned().collect::<Vec<Value>>();
+        if elsewhere.len() >= 3 {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(elsewhere.len(), 3, "{elsewhere:?}");
+    for entry in elsewhere {
+        assert_eq!(entry["refused"], true, "{entry}");
+        let platform = json!({"kind": "connection", "name": "Platform"});
+        assert_eq!(entry["who"], platform, "{entry}");
+    }
 
     for (body, field, code) in [
         (
@@ -483,6 +507,93 @@ async fn an_administrator_hands_an_extension_over_and_takes_it_back() {
     assert_eq!(list.json(), json!([]));
     let gone = alice.call(&test, "DELETE", &path, Value::Null).await;
     assert_eq!(gone.refusal(), (404, json!({"code": "not_found"})));
+}
+
+/// Where the calls of its own extension go next is shown to it only if that is its own as well.
+#[tokio::test]
+async fn where_calls_go_next_names_nothing_that_is_not_its_own() {
+    let (test, mut alice) = office().await;
+    let platform = json!({"name": "Platform", "rights": ["people"]});
+    let (id, secret) = add(&test, &mut alice, platform).await;
+    let to_it = json!({"connection": id});
+    let hand_over = |number: &str| format!("{EXTENSIONS}/{number}/connection");
+    let handed = confirmed(&test, &mut alice, "PUT", &hand_over("101"), &to_it).await;
+    assert_eq!(handed.status, 200);
+    let sales = json!({
+        "name": "Sales",
+        "number": "200",
+        "members": ["102"],
+        "seconds": 20,
+        "next": null,
+    });
+    let added = alice.call(&test, "POST", "/api/v1/groups", sales).await;
+    assert_eq!(added.status, 201, "{added:?}");
+    let group = json!({"kind": "group", "group": added.json()["id"]});
+    let other = json!({"kind": "extension", "extension": "102"});
+
+    let unanswered = format!("{EXTENSIONS}/101/unanswered");
+    // What the administrator and the other system see for 101.
+    let seen = async |alice: &mut Person| {
+        let all = alice
+            .call(&test, "GET", EXTENSIONS, Value::Null)
+            .await
+            .json();
+        let own = test.call("GET", EXTENSIONS, &secret, Value::Null).await;
+        assert_eq!(own.status, 200, "{own:?}");
+        let own = own.json();
+        let of = |list: &Value| {
+            let list = list.as_array().unwrap().iter();
+            let first = list.clone().find(|it| it["number"] == "101").unwrap();
+            (list.count(), first["next"].clone())
+        };
+        (of(&all), of(&own))
+    };
+    for next in [&group, &other] {
+        let body = json!({"seconds": 12, "next": next});
+        let changed = alice.call(&test, "PUT", &unanswered, body).await;
+        assert!(changed.applied(), "{next}");
+        let (all, own) = seen(&mut alice).await;
+        assert_eq!(all, (2, next.clone()));
+        assert_eq!(own, (1, Value::Null), "{next}");
+    }
+    // Once the other one is its own too, it is named.
+    let handed = confirmed(&test, &mut alice, "PUT", &hand_over("102"), &to_it).await;
+    assert_eq!(handed.status, 200);
+    let (all, own) = seen(&mut alice).await;
+    assert_eq!(all, (2, other.clone()));
+    assert_eq!(own, (2, other));
+}
+
+/// Five requests of one system are on their way at once, and nobody else waits for them.
+#[tokio::test]
+async fn so_many_requests_of_one_system_are_on_their_way_at_once() {
+    let (test, mut alice) = office().await;
+    let (_, secret) = add(&test, &mut alice, platform()).await;
+    let reports = json!({"name": "Reports", "rights": ["people"]});
+    let (_, other) = add(&test, &mut alice, reports).await;
+    // Five that are still arriving.
+    let kim = |n: u32| json!({"number": (201 + n).to_string(), "name": "Kim"}).to_string();
+    let route = format!("POST {EXTENSIONS}");
+    let mut arriving = Vec::new();
+    for n in 0..5 {
+        arriving.push(let_in(&test, &route, &secret, &kim(n)).await);
+    }
+    let refused = test.call("GET", EXTENSIONS, &secret, Value::Null).await;
+    let too_many = json!({"code": "too_many_requests"});
+    assert_eq!(refused.refusal(), (429, too_many));
+    assert!(refused.head.contains("retry-after: 1"), "{refused:?}");
+    // Another system and the administrators have their own room.
+    let others = test.call("GET", EXTENSIONS, &other, Value::Null).await;
+    assert_eq!(others.status, 200, "{others:?}");
+    let all = alice.call(&test, "GET", EXTENSIONS, Value::Null).await;
+    assert_eq!(numbers(&all).len(), 2);
+    // Each of the five is answered once it is all there, and then there is room again.
+    for (n, request) in (0..).zip(arriving) {
+        let answer = finish(request, &kim(n)).await;
+        assert!(answer.starts_with("HTTP/1.1 201"), "{answer}");
+    }
+    let own = test.call("GET", EXTENSIONS, &secret, Value::Null).await;
+    assert_eq!(numbers(&own).len(), 5);
 }
 
 #[tokio::test]

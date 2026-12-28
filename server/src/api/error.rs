@@ -26,8 +26,8 @@ use tracing::{error, warn};
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{
     db::{
-        Changed, DbError, Emergency, EndsCalls, HoursError, LineError, NoRoute, OfficeError, Place,
-        Taken, Use, User, Why, WhyNoRoute,
+        Action, Changed, DbError, Emergency, EndsCalls, HoursError, LineError, NoRoute,
+        OfficeError, Place, Taken, Use, User, Why, WhyNoRoute,
     },
     mail::MailTrouble,
     signin::passwords::HashError,
@@ -249,6 +249,12 @@ impl ApiError {
         StatusCode::BAD_REQUEST,
         "day_twice",
         "The request has this day more than once.",
+    );
+    pub const HOURS_CHANGED: Self = Self::new(
+        StatusCode::CONFLICT,
+        "changed_elsewhere",
+        "These hours were changed somewhere else since they were read. Nothing was changed. \
+         Read them again first.",
     );
     pub const INVALID_HOURS: Self = Self::new(
         StatusCode::BAD_REQUEST,
@@ -590,7 +596,7 @@ impl ApiError {
         ..Self::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_requests",
-            "There are too many requests from this address at the same time. Try again in a moment.",
+            "There are too many requests at the same time. Try again in a moment.",
         )
     };
 
@@ -855,6 +861,10 @@ impl Detailed {
             };
             error = error.with("ends_calls", calls);
         }
+        // New numbers are written as people dial them. What is confirmed is what they were read as.
+        if changed.action == Action::AddNumbers {
+            error = error.with("numbers", changed.numbers.clone());
+        }
         error
     }
 
@@ -1007,6 +1017,7 @@ fn refused_hours(error: HoursError) -> Detailed {
         }
         HoursError::DayTwice(place) => Detailed::from(ApiError::DAY_TWICE).at(place),
         HoursError::NotThere(place) => Detailed::from(ApiError::INVALID_HOURS).at(place),
+        HoursError::ChangedElsewhere => Detailed::from(ApiError::HOURS_CHANGED),
     }
 }
 

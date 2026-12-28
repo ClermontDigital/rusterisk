@@ -6,6 +6,7 @@ import {
   type AddedOffice,
   type Applied,
   asked,
+  type ChangedHours,
   type Confirmation,
   type HoursList,
   type HoursPlan,
@@ -78,8 +79,9 @@ export const lineApi = {
   hours: (background: boolean, signal?: AbortSignal) =>
     request<HoursList>("GET", HOURS, { background, signal }),
   addHours: (plan: HoursPlan) => request<NewGroup>("POST", HOURS, { body: plan, shownBy: HOURS }),
-  changeHours: (id: number, plan: HoursPlan) =>
-    request<Applied>("PUT", `${HOURS}/${id}`, { body: plan, shownBy: HOURS }),
+  /** `version` is that of the hours as they were read. The server refuses if they are others now. */
+  changeHours: (id: number, plan: HoursPlan, version: string) =>
+    request<ChangedHours>("PUT", `${HOURS}/${id}`, { body: { ...plan, version }, shownBy: HOURS }),
   removeHours: (id: number) => request<Applied>("DELETE", `${HOURS}/${id}`, { shownBy: HOURS }),
 
   offices: (background: boolean, signal?: AbortSignal) =>

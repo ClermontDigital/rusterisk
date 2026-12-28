@@ -1,7 +1,7 @@
 //! Apps and pages, which come in through a connection. They show who they are before anything of
 //! them comes here, and their network can change in the middle of a call.
 
-use types::{Presence, Refusal};
+use types::{OfficeId, Presence, Refusal, limits};
 
 use super::{
     registering::{PEOPLE, SERVER, to, unregistered},
@@ -376,6 +376,112 @@ fn a_call_goes_with_its_page_to_another_network() {
     world.no_leg_is_left();
 }
 
+/// A page that the person has stopped goes on with the call that it has, and signs in nowhere.
+/// And a page whose network changes can speak about its call before it has signed in again.
+#[test]
+fn a_call_follows_a_page_that_has_not_signed_in_again() {
+    for is_stopped in [true, false] {
+        let (mut world, mut page, _) = page_is_here();
+        let (leg, invite) = page.calls(&mut world);
+        answer(&mut world, leg);
+        let ok = page.is_answered(&mut world, leg, invite.clone());
+        if is_stopped {
+            let leaves = "Contact: *\r\nExpires: 0\r\n";
+            page.says(&mut world, "REGISTER", SERVER, &to(PAGE), leaves);
+            world.got_one(FIRST, "200");
+            world.events(&[unregistered(PAGE)]);
+        }
+        world.closes(9, false);
+        if !is_stopped {
+            world.events(&[unregistered(PAGE)]);
+        }
+        world.no_event();
+        assert!(world.opens(10, PAGE));
+        // The sound has to find a new way, and it asks for one at once.
+        let caller = Caller {
+            phone: Phone::new(PAGE, "", "x7.invalid"),
+            invite,
+            leg,
+        };
+        world.send(SECOND, &caller.within("INVITE", &ok, &with_body(OFFER)));
+        world.got_one(SECOND, "100");
+        let SignalEvent::Offered { id, .. } = world.event() else {
+            panic!("no offer");
+        };
+        let sdp = sdp(ANSWER);
+        world.order(SignalOrder::Accept { leg, id, sdp });
+        let ok = world.got_one(SECOND, "200");
+        world.send(SECOND, &caller.within("ACK", &ok, ""));
+        // And what we say goes there from now on.
+        world.end(leg, Cause::HungUp);
+        world.got_one(SECOND, "BYE");
+        world.no_event();
+    }
+}
+
+/// What names a call can be read on its way, so it proves nothing. Only from where the device of
+/// a call is can anything be said about it.
+#[test]
+fn nobody_else_speaks_about_the_call_of_a_page() {
+    let mut world = World::with(with_an_app());
+    let mut page = Far::page();
+    page.is_here(&mut world);
+    let (leg, invite) = page.calls(&mut world);
+    answer(&mut world, leg);
+    let ok = page.is_answered(&mut world, leg, invite.clone());
+    // The app of the same person, on a connection of its own, with every name of the call.
+    assert!(world.opens(10, APP));
+    let mut app = Far::new(APP, "the app's");
+    app.at = SECOND;
+    signs_in(&mut world, &mut app);
+    let mut other = Far::page();
+    other.at = SECOND;
+    for method in ["INVITE", "BYE"] {
+        other.within(&mut world, (leg, invite.clone()), method, &ok);
+        world.got_one(SECOND, "481");
+        world.no_event();
+    }
+    // Also while the page is away: the app is another device.
+    world.closes(9, false);
+    world.events(&[unregistered(PAGE)]);
+    other.within(&mut world, (leg, invite.clone()), "BYE", &ok);
+    world.got_one(SECOND, "481");
+    world.no_event();
+    // The page itself, back on a new connection, is heard.
+    assert!(world.opens(11, PAGE));
+    page.at = "app/11";
+    page.within(&mut world, (leg, invite), "BYE", &ok);
+    world.got_one("app/11", "200");
+    assert_eq!(world.event(), gone(leg, Gone::HungUp));
+}
+
+/// A page cannot see the pings of its connection, so it asks now and then whether we are here.
+#[test]
+fn a_page_that_asks_whether_we_are_here_hears_yes() {
+    let office = "<sip:rusterisk.invalid>";
+    let (mut world, mut page, _) = page_is_here();
+    for _ in 0..3 {
+        page.says(&mut world, "OPTIONS", SERVER, office, "");
+        world.got_one(FIRST, "200");
+        world.no_event();
+    }
+    // The same during a call, which goes on.
+    let leg = page.talks(&mut world);
+    page.says(&mut world, "OPTIONS", SERVER, office, "");
+    world.got_one(FIRST, "200");
+    world.no_event();
+    world.end(leg, Cause::HungUp);
+    world.got_one(FIRST, "BYE");
+
+    // And before it has said that it wants to be rung, which it then still does not.
+    let mut world = World::with(with_a_page());
+    let mut page = Far::page();
+    assert!(world.opens(9, PAGE));
+    page.says(&mut world, "OPTIONS", SERVER, office, "");
+    world.got_one(FIRST, "200");
+    world.no_event();
+}
+
 /// Another page of the same person knows nothing of the call.
 #[test]
 fn a_call_does_not_go_to_another_page() {
@@ -674,6 +780,74 @@ fn signs_in(world: &mut World, app: &mut Far) {
     let all: Vec<&str> = replies.iter().map(Got::what).collect();
     assert_eq!(all, ["200"]);
     assert!(matches!(world.event(), SignalEvent::Registered { .. }));
+}
+
+/// What signs for an app is in the database and in what the engine keeps on its disk, and of the
+/// key of its connection there is only a hash. So where desk phones sign in, the password of an
+/// app is worth what a wrong one is. A call for help is taken there all the same.
+#[test]
+fn an_app_signs_in_only_through_a_connection() {
+    let mut world = World::with(with_an_app());
+    let at = "192.168.1.12:5060";
+    let mut app = Phone::new(APP, "the app's", at);
+    let to = format!("<sip:{APP}@192.168.1.2>");
+    let here = format!("Contact: <sip:{APP}@{at}>\r\n");
+    for _ in 0..limits::FAILURES {
+        app.nonce.clear();
+        app.signed(&mut world, "REGISTER", SERVER, &to, &here);
+        world.got_one(at, "401");
+        world.no_event();
+    }
+    // As after so many wrong passwords, the next one is not looked at.
+    app.nonce.clear();
+    app.signed(&mut world, "REGISTER", SERVER, &to, &here);
+    world.nothing_went_out();
+    world.no_event();
+    world.act(|sip, now, _| assert_eq!(sip.registrations(now), []));
+
+    app.nonce.clear();
+    app.invite(&mut world, "000");
+    world.got_one(at, "100");
+    let SignalEvent::Called { leg, .. } = world.event() else {
+        panic!("no call");
+    };
+    assert_eq!(leg.lane, Lane::Emergency);
+}
+
+/// What else is new about an app leaves it signed in, as it does a desk phone.
+#[test]
+fn only_a_new_password_or_kind_signs_an_app_out() {
+    for change in 0..3 {
+        let mut world = World::with(with_an_app());
+        assert!(world.opens(9, APP));
+        let mut app = Far::new(APP, "the app's");
+        signs_in(&mut world, &mut app);
+        let leg = app.talks(&mut world);
+
+        let mut new = Site::clone(&with_an_app());
+        new.revision = 2;
+        let device = new.extensions[1].devices.last_mut().unwrap();
+        device.can_wake = true;
+        device.office = Some(OfficeId(2));
+        world.act(|sip, now, out| sip.site(now, Arc::new(new.clone()), out));
+        world.no_event();
+        world.nothing_went_out();
+
+        new.revision = 3;
+        let device = new.extensions[1].devices.last_mut().unwrap();
+        match change {
+            0 => {
+                let password = Secret::parse("a new one").unwrap();
+                device.digest = Some(SipDigest::new(&device.id, &password));
+            }
+            1 => device.kind = DeviceKind::Desk,
+            _ => (device.kind, device.digest) = (DeviceKind::Browser, None),
+        }
+        world.act(|sip, now, out| sip.site(now, Arc::new(new), out));
+        world.events(&[unregistered(APP), gone(leg, Gone::Lost)]);
+        let got = world.got(FIRST);
+        assert!(got.iter().any(|it| it.what() == "BYE"), "{change}");
+    }
 }
 
 /// An app that is in the site again while its call for help is up, such as after a site that was

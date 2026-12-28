@@ -52,15 +52,15 @@ use self::{
 };
 use crate::{
     calls::{self, Answer},
-    db::{Db, DeskPhone, NewDevice, Refusal},
+    db::{Caller, ConnectionId, Db, DeskPhone, NewDevice, Refusal, Who},
     engine::Engine,
     mail::{Caretaker, Mailer},
     push::Pusher,
     shut::Gate,
     signin::{Checks, SignIn, site::SiteUrl},
     types::{
-        AccountName, DeviceId, ExtensionNumber, MessageId, Secret, SipDigest, new_device_id,
-        new_password,
+        AccountName, DeviceId, DisplayName, ExtensionNumber, MessageId, Secret, SipDigest,
+        new_device_id, new_password,
     },
     voicemail::Voicemail,
     wake::Calls,
@@ -88,6 +88,19 @@ pub const MESSAGES_PER_CONNECTION: usize = 300;
 pub const RECORDINGS_PER_CONNECTION: usize = 10;
 pub const NEW_PERSONS_PER_CONNECTION: usize = 20;
 pub const NEW_PERSONS_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
+/// More than an office does in a day, and far fewer than the record keeps. From here on whoever
+/// looks after the site hears that a connection changes this much, or plays and changes so many
+/// messages.
+pub const MUCH_PER_CONNECTION: usize = 2_000;
+pub const MUCH_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
+pub const MUCH_SAID_EVERY: Duration = Duration::from_secs(60 * 60);
+/// The same for a week, so that it is also heard of one that stays just below that number day
+/// after day, before the record has lost what it did first.
+pub const MUCH_IN_A_WEEK_PER_CONNECTION: usize = 5_000;
+pub const A_WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// For so long, a connection whose secret came from outside its networks needs no room in the
+/// record to be warned of: the database says once a day who has been told.
+pub const ELSEWHERE_SAID_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// That a connection was used is written down this often.
 pub const CONNECTION_USED: Duration = Duration::from_secs(60);
 
@@ -149,6 +162,14 @@ pub struct Service {
     pub recordings: AtOnce<u32>,
     /// The new persons that each of them brings in a day.
     pub new_persons: Budget<u32>,
+    /// What each of them has changed in a day, and apart from that the messages that it has
+    /// played or changed, and for which of the two somebody was told within the hour.
+    pub much: Budget<(u32, bool)>,
+    /// The same in a week.
+    pub much_in_a_week: Budget<(u32, bool)>,
+    pub much_said: Recent<(u32, bool)>,
+    /// The connections whose secret has come from outside their networks within the day.
+    pub elsewhere_said: Recent<u32>,
 }
 
 type AppState = Arc<Service>;
@@ -612,6 +633,20 @@ impl Service {
         Json(Outcome { applied })
     }
 
+    /// For a change after which calls that nobody takes at an extension come to its messages.
+    /// Where those would be one step too many, the engine is not told of them, and this change
+    /// is not in use.
+    async fn tell_engine_of_messages(&self, number: &ExtensionNumber) -> Json<Outcome> {
+        // Where an engine has refused the `then`, the messages do not take its place.
+        let rows = [
+            format!("extension {number}"),
+            format!("then of extension {number}"),
+            format!("{}{number}", crate::site::MESSAGES_OF),
+        ];
+        let applied = self.engine.apply_with(&rows).await;
+        Json(Outcome { applied })
+    }
+
     fn checks(&self) -> Result<&Checks, ApiError> {
         self.sign_in.checks.as_ref().ok_or(ApiError::SIGN_IN_OFF)
     }
@@ -641,6 +676,96 @@ impl Service {
             }
             if let (Refusal::SecondFactor, Some(account)) = (refusal, account) {
                 service.warn_of_guesses(&account).await;
+            }
+        });
+    }
+
+    /// One more change of a connection, or one more message that it has played or changed.
+    /// The record keeps only the newest of each, so past a number that no office reaches,
+    /// whoever looks after the site hears of it while the record still has the beginning.
+    fn counts_for_the_day(self: &Arc<Self>, caller: &Caller, about_messages: bool) {
+        self.counts_at(caller, about_messages, Instant::now());
+    }
+
+    /// The same at a time that a test names.
+    fn counts_at(self: &Arc<Self>, caller: &Caller, about_messages: bool, now: Instant) {
+        let Who::Connection(asking) = &caller.who else {
+            return;
+        };
+        let key = (asking.id.0, about_messages);
+        // Both count each one, whatever the other says.
+        let much_today = self.much.take(&key, now).is_err();
+        let much_this_week = self.much_in_a_week.take(&key, now).is_err();
+        if !(much_today || much_this_week) || self.much_said.has(&key, now) {
+            return;
+        }
+        let in_a_week = !much_today;
+        self.much_said.remember(key, now);
+        let (service, connection, name) = (self.clone(), asking.id, asking.name.clone());
+        tokio::spawn(async move {
+            let caretaker = service.caretaker.as_ref();
+            let letter = |to: &Caretaker| to.does_much(&name, about_messages, in_a_week);
+            let mail = caretaker.map(|to| (&to.address, letter(to)));
+            let word = if about_messages {
+                "many_messages"
+            } else {
+                "many_changes"
+            };
+            match service.db.warn_of_connection(word, connection, mail).await {
+                Ok(true) => {
+                    warn!(
+                        connection = %name, about_messages, in_a_week,
+                        "another system does more than an office does"
+                    );
+                    service.mailer.look_soon();
+                }
+                Ok(false) => {}
+                Err(error) => error!(%error, "a warning about another system is missing"),
+            }
+        });
+    }
+
+    /// The right secret of a connection has come from outside its networks. Like every refusal,
+    /// this holds up no answer.
+    fn secret_from_elsewhere(
+        self: &Arc<Self>,
+        connection: ConnectionId,
+        name: DisplayName,
+        address: IpAddr,
+    ) {
+        let refusal = Refusal::ConnectionElsewhere;
+        let now = Instant::now();
+        let is_recorded = self.refusal_limit.is_worth_recording(refusal, address, now);
+        // The room in the record is one for all connections. The first time in a day that it is
+        // this one, somebody is told all the same.
+        if !is_recorded && self.elsewhere_said.has(&connection.0, now) {
+            return;
+        }
+        self.elsewhere_said.remember(connection.0, now);
+        let service = self.clone();
+        tokio::spawn(async move {
+            if is_recorded {
+                let recorded = service.db.record_secret_elsewhere(&name, address);
+                if let Err(error) = recorded.await {
+                    error!(%error, ?refusal, "a refusal is missing from the audit record");
+                }
+            }
+            let caretaker = service.caretaker.as_ref();
+            let mail = caretaker.map(|to| (&to.address, to.secret_elsewhere(&name, address)));
+            match service
+                .db
+                .warn_of_connection("secret_elsewhere", connection, mail)
+                .await
+            {
+                Ok(true) => {
+                    warn!(
+                        connection = %name, %address,
+                        "the secret of another system was used from outside its networks"
+                    );
+                    service.mailer.look_soon();
+                }
+                Ok(false) => {}
+                Err(error) => error!(%error, "a warning about a secret is missing"),
             }
         });
     }
@@ -745,6 +870,16 @@ where
     Option::deserialize(from).map(Some)
 }
 
+/// The number in an address such as `/api/v1/lines/5`, written in the one way that there is: with
+/// digits only, and with no zero in front. Whatever else stands there names nothing, so each
+/// thing has one address.
+fn existing_id(id: &str) -> Result<u32, ApiError> {
+    let is_plain = id.bytes().all(|byte| byte.is_ascii_digit());
+    let is_plain = is_plain && (id == "0" || !id.starts_with('0'));
+    let id = id.parse().ok().filter(|_| is_plain);
+    id.ok_or(ApiError::NOT_FOUND)
+}
+
 /// Runs a change to its end even if the caller hangs up. Otherwise the database could be changed
 /// without anyone telling the engine.
 async fn to_the_end<T: Send + 'static, E: From<ApiError> + Send + 'static>(
@@ -771,7 +906,7 @@ mod tests {
     use crate::{
         api::door::Client,
         config::Config,
-        db::{Caller, NewMobile, Patience},
+        db::{Asking, NewMobile, Patience},
         engine::{EngineSettings, EngineTiming},
         fake_engine::FakeEngine,
         mail::MailTiming,
@@ -784,6 +919,29 @@ mod tests {
         },
         voicemail::{VoicemailRules, office::until},
     };
+
+    /// Or `/lines/5`, `/lines/+5` and `/lines/05` would be the same line.
+    #[test]
+    fn a_number_in_an_address_is_written_in_one_way() {
+        for (written, id) in [("0", 0), ("5", 5), ("4294967295", u32::MAX)] {
+            assert_eq!(existing_id(written).ok(), Some(id), "{written}");
+        }
+        for odd in [
+            "",
+            "+5",
+            "-5",
+            "05",
+            "00",
+            " 5",
+            "5 ",
+            "5.0",
+            "0x5",
+            "4294967296",
+            "x",
+        ] {
+            assert!(existing_id(odd).is_err(), "{odd:?}");
+        }
+    }
 
     /// Who sends the requests of these tests.
     pub const HERE: Client = Client {
@@ -937,6 +1095,10 @@ mod tests {
             message_requests: Budget::new(MESSAGES_PER_CONNECTION),
             recordings: AtOnce::new(RECORDINGS_PER_CONNECTION),
             new_persons: Budget::every(NEW_PERSONS_PER_CONNECTION, NEW_PERSONS_WITHIN),
+            much: Budget::every(MUCH_PER_CONNECTION, MUCH_WITHIN),
+            much_in_a_week: Budget::every(MUCH_IN_A_WEEK_PER_CONNECTION, A_WEEK),
+            much_said: Recent::new(MUCH_SAID_EVERY),
+            elsewhere_said: Recent::new(ELSEWHERE_SAID_EVERY),
         })
     }
 
@@ -982,6 +1144,180 @@ mod tests {
         assert_eq!(mail.address.expose(), "sam@office.example");
         assert_eq!(mail.subject, "Somebody else may know a password");
         assert!(mail.text.contains("the account alice many times"));
+    }
+
+    /// From outside its networks, a right secret is how a stolen one shows. Every address that it
+    /// comes from is in the record, and the mail comes once.
+    #[tokio::test]
+    async fn the_caretaker_hears_once_that_a_secret_came_from_somewhere_else() {
+        let (dir, state) = state().await;
+        let name = DisplayName::parse("Platform").unwrap();
+        for address in [[198, 51, 100, 1], [203, 0, 113, 9], [198, 51, 100, 1]] {
+            state.secret_from_elsewhere(ConnectionId(7), name.clone(), IpAddr::from(address));
+        }
+        let options = SqliteConnectOptions::new().filename(dir.path().join("test.db"));
+        let recorded = "SELECT count(*) FROM audit WHERE kind = 'serious-refusal' \
+                        AND action = 'connection_elsewhere' AND who_kind = 'connection' \
+                        AND who_name = 'Platform'";
+        let mails = "SELECT count(*) FROM mail_notices";
+        let counts = || async {
+            let mut database = options.clone().connect().await.unwrap();
+            let mut count = async |sql| -> i64 {
+                let count = sqlx::query_scalar(sql).fetch_one(&mut database);
+                count.await.unwrap()
+            };
+            (count(recorded).await, count(mails).await)
+        };
+        // The third came from where the first came from, within the hour.
+        let both = until(|| async { Some(counts().await).filter(|both| *both == (2, 1)) });
+        both.await;
+        // Nobody is told again within the day, whoever asks.
+        let connection = ConnectionId(7);
+        let again = state
+            .db
+            .warn_of_connection("secret_elsewhere", connection, None);
+        assert!(!again.await.unwrap());
+        assert_eq!(counts().await, (2, 1));
+        let patience = Patience {
+            tries: 1,
+            timeouts: 1,
+            longest_wait: Duration::from_secs(60),
+        };
+        let due = state.db.due_notices(SystemTime::now(), patience).await;
+        let mail = due.unwrap().pop().unwrap();
+        assert_eq!(mail.address.expose(), "sam@office.example");
+        let subject = "The secret of another system came from somewhere else";
+        assert_eq!(mail.subject, subject);
+        assert!(mail.text.contains("the connection \"Platform\""));
+        let from = mail.text.contains("198.51.100.1") || mail.text.contains("203.0.113.9");
+        assert!(from, "{}", mail.text);
+    }
+
+    /// The record keeps the newest entries of other systems. Before one of them has pushed out
+    /// what it did first, somebody hears of it: once for what it changes, and once for messages.
+    #[tokio::test]
+    async fn the_caretaker_hears_when_another_system_does_much_in_a_day() {
+        let (_dir, state) = state().await;
+        let caller = another_system();
+        let subjects = || async {
+            let notices = notices(&state).await.into_iter();
+            notices.map(|(subject, _)| subject).collect::<Vec<_>>()
+        };
+        let about_messages = "Another system plays unusually many messages";
+        let about_changes = "Another system changes unusually much";
+        // An administrator can do as much as they like.
+        for _ in 0..=MUCH_PER_CONNECTION {
+            state.counts_for_the_day(&Caller::admin(), true);
+            state.counts_for_the_day(&caller, true);
+        }
+        let one = until(|| async { Some(subjects().await).filter(|it| !it.is_empty()) });
+        assert_eq!(one.await, [about_messages]);
+        for _ in 0..MUCH_PER_CONNECTION {
+            state.counts_for_the_day(&caller, true);
+            state.counts_for_the_day(&caller, false);
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(subjects().await, [about_messages]);
+        state.counts_for_the_day(&caller, false);
+        let both = until(|| async { Some(subjects().await).filter(|it| it.len() > 1) });
+        assert_eq!(both.await, [about_changes, about_messages]);
+    }
+
+    /// One that stays just below that number day after day is heard of as well, before the
+    /// record has lost what it did first.
+    #[tokio::test]
+    async fn the_caretaker_hears_of_another_system_that_does_much_day_after_day() {
+        let (_dir, state) = state().await;
+        let caller = another_system();
+        let start = Instant::now();
+        let a_day = MUCH_WITHIN + Duration::from_secs(1);
+        let below = MUCH_PER_CONNECTION - 1;
+        let rest = MUCH_IN_A_WEEK_PER_CONNECTION - 2 * below;
+        assert!(rest < below);
+        for (day, times) in [(0, below), (1, below), (2, rest)] {
+            for _ in 0..times {
+                state.counts_at(&caller, true, start + a_day * day);
+            }
+        }
+        tokio::task::yield_now().await;
+        assert!(notices(&state).await.is_empty());
+        state.counts_at(&caller, true, start + a_day * 2);
+        let one = until(|| async { Some(notices(&state).await).filter(|it| !it.is_empty()) });
+        let one = one.await;
+        let [(subject, text)] = one.as_slice() else {
+            panic!("{one:?}");
+        };
+        assert_eq!(subject, "Another system plays unusually many messages");
+        assert!(text.contains("more than 5,000 voicemail messages within seven days"));
+        // What it changes is counted apart.
+        state.counts_at(&caller, false, start + a_day * 2);
+        assert!(!state.much_said.has(&(7, false), start + a_day * 2));
+        tokio::task::yield_now().await;
+        assert_eq!(notices(&state).await.len(), 1);
+        // What it did on the first day counts for seven days, and no longer.
+        let key = (7, true);
+        let almost = start + A_WEEK - Duration::from_secs(1);
+        assert!(state.much_in_a_week.take(&key, almost).is_err());
+        assert!(state.much_in_a_week.take(&key, start + A_WEEK).is_ok());
+    }
+
+    /// The room in the record for secrets from elsewhere is one for all connections. One of them
+    /// that fills it takes the warning from no other.
+    #[tokio::test]
+    async fn a_secret_from_many_networks_hides_no_warning_about_another() {
+        let (_dir, state) = state().await;
+        let loud = DisplayName::parse("Platform").unwrap();
+        for network in 0..=60 {
+            let address = IpAddr::from([198, 51, network, 1]);
+            state.secret_from_elsewhere(ConnectionId(7), loud.clone(), address);
+        }
+        let quiet = DisplayName::parse("Reception").unwrap();
+        let address = IpAddr::from([203, 0, 113, 9]);
+        assert!(!state.refusal_limit.is_worth_recording(
+            Refusal::ConnectionElsewhere,
+            address,
+            Instant::now()
+        ));
+        state.secret_from_elsewhere(ConnectionId(8), quiet.clone(), address);
+        // A second time it needs room like every other.
+        state.secret_from_elsewhere(ConnectionId(8), quiet, IpAddr::from([203, 0, 113, 10]));
+        let both = until(|| async { Some(notices(&state).await).filter(|it| it.len() == 2) });
+        let both = both.await;
+        let about = |name: &str| {
+            let name = format!("the connection \"{name}\"");
+            both.iter().filter(|(_, text)| text.contains(&name)).count()
+        };
+        assert_eq!((about("Platform"), about("Reception")), (1, 1), "{both:?}");
+    }
+
+    /// A connection of another system that asks.
+    fn another_system() -> Caller {
+        let asking = Asking {
+            id: ConnectionId(7),
+            name: DisplayName::parse("Platform").unwrap(),
+            secret: SecretHash::of("its secret"),
+            hears_messages: true,
+        };
+        Caller {
+            who: Who::Connection(asking),
+            address: IpAddr::from([192, 0, 2, 7]),
+            session: None,
+        }
+    }
+
+    /// The subject and the text of each mail that waits for whoever looks after the site, in
+    /// the order of their subjects.
+    async fn notices(state: &AppState) -> Vec<(String, String)> {
+        let patience = Patience {
+            tries: 1,
+            timeouts: 1,
+            longest_wait: Duration::from_secs(60),
+        };
+        let due = state.db.due_notices(SystemTime::now(), patience).await;
+        let due = due.unwrap().into_iter();
+        let mut notices: Vec<_> = due.map(|it| (it.subject, it.text)).collect();
+        notices.sort();
+        notices
     }
 
     /// When a connection closes, its request is dropped wherever it was. Here that is while the

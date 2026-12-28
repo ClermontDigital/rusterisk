@@ -141,6 +141,11 @@ export interface Phone {
   transferTo(id: string, other: string): Promise<void>;
   devices(): Promise<AudioDevices>;
   use(devices: Partial<ChosenDevices>): Promise<void>;
+  /**
+   * What was chosen with `use()` and still holds. A microphone that `start()` could not open is
+   * no longer in it: the phone has taken the one that the browser gives.
+   */
+  readonly chosen: Partial<ChosenDevices>;
 }
 
 /** What a phone needs of the browser. A test gives it something else. */
@@ -161,6 +166,18 @@ export interface World {
   onLeave(act: () => void): void;
   /** The network is back. */
   onOnline(act: () => void): void;
+  /** The person sees the page again: its tab is in front, or the browser has brought it back. */
+  onShown(act: () => void): void;
+}
+
+/** The phone system has said no to something that we asked of it. */
+class Refused extends Error {
+  readonly code: number;
+
+  constructor(code: number | undefined) {
+    super(`The phone system said ${code}.`);
+    this.code = code ?? 0;
+  }
 }
 
 /** How many calls a page can have at once. One more is busy. */
@@ -174,6 +191,13 @@ const REFUSED_AFTER = 3;
 /** How long a request waits for its reply. A call can ring for minutes. */
 const PATIENCE = 32_000;
 const PATIENCE_CALL = 200_000;
+/** How long the server of the page has for a ticket. One that never answers must not be the end. */
+const TICKET_WITHIN = 15_000;
+/**
+ * When both sides ask for a change of one call at once, both hear 491. Whoever began the call asks
+ * again after 2.1 to 4 seconds, and the other one within 2 (RFC 3261, 14.1).
+ */
+const AGAIN_AFTER = { out: 3_000, in: 1_000 };
 /** A call that is answered and has no sound after this long is over. */
 const NO_SOUND_AFTER = 10_000;
 /** What a page dials to find out whether sound gets through. The engine answers it by itself. */
@@ -187,6 +211,17 @@ const SOUND_WITHIN = NO_SOUND_AFTER;
 const NEW_WAY_AFTER = 3_000;
 /** A connection that has held for this long was a good one, and the next try comes soon again. */
 const STEADY_AFTER = 30_000;
+/**
+ * How often the page asks the engine whether it is still there, and how long the reply may take.
+ * A connection can be dead without the browser saying so, after sleep or on another network.
+ */
+const ASKS_EVERY = 25_000;
+const ASKS_FOR = 5_000;
+/**
+ * For this long the page tries to tell the engine of a call that ended here while there was no
+ * way to say so. Without the page, the engine has ended the call by itself before that.
+ */
+const UNSAID_FOR = 60_000;
 /** Our code for leaving (docs/ARCHITECTURE.md), and the engine's for a newer page. */
 const LEFT = 4000;
 const REPLACED = 4001;
@@ -219,6 +254,8 @@ interface Live extends Call {
   awaitsAnswer: boolean;
   hadSound: boolean;
   isTransferred: boolean;
+  /** The call that goes with this one if the engine joins the two. */
+  joins: Live | null;
   /** The sound check, which the page makes by itself and shows to nobody. */
   isCheck: boolean;
   /** The engine has answered it. */
@@ -254,6 +291,12 @@ export function browser(): World {
     },
     onLeave: (act) => addEventListener("pagehide", act),
     onOnline: (act) => addEventListener("online", act),
+    onShown: (act) => {
+      addEventListener("pageshow", act);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") act();
+      });
+    },
   };
 }
 
@@ -281,6 +324,9 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   let tries = 0;
   let unopened = 0;
   let stopTrying: (() => void) | null = null;
+  /** The next question whether the engine is still there. */
+  let stopLooking: (() => void) | null = null;
+  let isLooking = false;
   let microphone: MediaStream | null = null;
   /** The person is being asked for it. */
   let opening: Promise<MediaStream> | null = null;
@@ -290,6 +336,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   let ringer: HTMLAudioElement | null = null;
   const calls: Live[] = [];
   const waiting = new Map<string, Waiting>();
+  /** Calls that are over here and that the engine has not heard of, each with what forgets it. */
+  const unsaid = new Map<Live, () => void>();
   const listeners = new Set<(state: PhoneState) => void>();
   /** What this page calls itself in `Via` and `Contact`. Nobody can look it up (RFC 7118, 5). */
   const host = `${world.random()}.invalid`;
@@ -318,7 +366,14 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   function changed(): void {
     state = snapshot();
     ring();
-    for (const listener of [...listeners]) listener(state);
+    for (const listener of [...listeners]) {
+      try {
+        listener(state);
+      } catch (error) {
+        // The phone goes on. Otherwise a mistake of the page would keep it from coming back.
+        console.error("A listener of the phone has thrown.", error);
+      }
+    }
   }
 
   function become(next: Status): void {
@@ -339,6 +394,12 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   }
 
   /** Opens a microphone, and hears when it goes: a headset is pulled out, or the person takes it back. */
+  /** Takes this microphone as the one that was chosen, or none. */
+  function choose(microphone: string | undefined): void {
+    const { microphone: _, ...others } = chosen;
+    chosen = microphone === undefined ? others : { ...others, microphone };
+  }
+
   async function openMicrophone(id: string | null): Promise<MediaStream> {
     const stream = await world.microphone(id);
     for (const track of stream.getAudioTracks()) track.onended = () => gone(stream);
@@ -417,17 +478,22 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   // --- The connection ---
 
   /** A phone that is away keeps its connection for as long as it has a call. */
-  const needsConnection = () => isWanted || live().length > 0;
+  const needsConnection = () => isWanted || live().length > 0 || unsaid.size > 0;
 
   async function newTicket(): Promise<Ticket | null> {
     isAsking = true;
+    let stop = () => {};
     try {
-      const fresh: unknown = await options.ticket();
+      const late = new Promise<null>((resolve) => {
+        stop = world.later(() => resolve(null), TICKET_WITHIN);
+      });
+      const fresh: unknown = await Promise.race([options.ticket(), late]);
       return isTicket(fresh) ? fresh : null;
     } catch {
       // The other system does not let this person call, or cannot be reached. Both can change.
       return null;
     } finally {
+      stop();
       isAsking = false;
     }
   }
@@ -454,6 +520,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     opened.onopen = () => {
       if (socket !== opened) return;
       isOpen = true;
+      stopLooking = world.later(() => void look(), ASKS_EVERY);
       void comeIn();
     };
     opened.onmessage = (event) => {
@@ -470,6 +537,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     socket = null;
     isOpen = false;
     isRegistered = false;
+    lookNoMore();
     for (const [key, one] of [...waiting]) {
       waiting.delete(key);
       one.fail(new Error("The connection to the phone system was lost."));
@@ -482,6 +550,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       // A newer page is the phone now. The engine waits with this for the end of our last call.
       isWanted = false;
       for (const call of live()) finish(call, "ended");
+      // The engine has ended what this page had before it let the newer one in.
+      for (const call of [...unsaid.keys()]) forget(call);
       become("elsewhere");
       return;
     }
@@ -497,6 +567,52 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     if (open === null) return;
     closed(1000);
     open.close();
+  }
+
+  /**
+   * Asks the engine whether it is still there, now and then again. The engine asks as well, but a
+   * page cannot see that, and after sleep or on another network a browser can show a connection
+   * as open for minutes that nobody answers on. In that time the person would be rung on no page.
+   */
+  async function look(): Promise<void> {
+    const used = socket;
+    lookNoMore();
+    if (used === null || !isOpen || ticket === null) return;
+    if (!isLooking) {
+      isLooking = true;
+      const who = `<sip:${ticket.device}@${OFFICE}>`;
+      const request: Message = {
+        method: "OPTIONS",
+        uri: `sip:${OFFICE}`,
+        headers: [
+          ["Via", via()],
+          ["Max-Forwards", "70"],
+          ["From", `${who};tag=${world.random()}`],
+          ["To", `<sip:${OFFICE}>`],
+          ["Call-ID", world.random()],
+          ["CSeq", "1 OPTIONS"],
+          ["User-Agent", AGENT],
+        ],
+        body: "",
+      };
+      try {
+        // Any reply will do.
+        await ask(request, undefined, ASKS_FOR);
+      } catch {
+        if (socket === used) giveUp();
+      } finally {
+        isLooking = false;
+      }
+    }
+    if (socket !== used) return;
+    // Whoever asked meanwhile has set the next time as well.
+    lookNoMore();
+    stopLooking = world.later(() => void look(), ASKS_EVERY);
+  }
+
+  function lookNoMore(): void {
+    stopLooking?.();
+    stopLooking = null;
   }
 
   function tryLater(): void {
@@ -597,6 +713,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     if (isHere && isWanted) become("ready");
     // A call that has lived through the change may need a new way for its sound as well.
     for (const call of live()) if (isCut(call)) void refresh(call);
+    // And one that ended here meanwhile is still up for the engine.
+    for (const call of [...unsaid.keys()]) part(call);
   }
 
   const via = () => `SIP/2.0/WSS ${host};branch=${COOKIE}${world.random()}`;
@@ -617,10 +735,13 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   }
 
   /** Sends a request and waits for its last reply. What comes before that goes to `early`. */
-  function ask(request: Message, early?: (reply: Message) => void): Promise<Message> {
+  function ask(
+    request: Message,
+    early?: (reply: Message) => void,
+    patience = request.method === "INVITE" ? PATIENCE_CALL : PATIENCE,
+  ): Promise<Message> {
     return new Promise((resolve, reject) => {
       const key = `${branchOf(request)} ${request.method}`;
-      const patience = request.method === "INVITE" ? PATIENCE_CALL : PATIENCE;
       const stop = world.later(() => {
         settle();
         reject(new Error("The phone system did not answer."));
@@ -712,7 +833,12 @@ export function createPhone(options: Options, world: World = browser()): Phone {
         // How a call fares that we have given away (RFC 3515, 2.4.5). One that did not get there
         // stays ours, or comes back as a new call.
         const fared = /^SIP\/2\.0 ([3-6][0-9]{2})/.exec(request.body);
-        if (request.method === "NOTIFY" && fared && call !== undefined) call.isTransferred = false;
+        if (request.method === "NOTIFY" && fared && call !== undefined) {
+          call.isTransferred = false;
+          // The one that was to go with it ends like any other call from now on.
+          if (call.joins !== null) call.joins.isTransferred = false;
+          call.joins = null;
+        }
         say(replyTo(request, 200, "OK", null, [["Allow", ALLOW]]));
         return;
       }
@@ -762,6 +888,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       awaitsAnswer: false,
       hadSound: false,
       isTransferred: false,
+      joins: null,
       isCheck: false,
       wasAnswered: false,
       told: null,
@@ -799,6 +926,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     socket = null;
     isOpen = false;
     isRegistered = false;
+    lookNoMore();
     open.close(LEFT);
   }
 
@@ -883,6 +1011,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (call.peer !== peer) return;
       if (peer.connectionState === "connected") {
         call.hadSound = true;
+        hasSound = true;
         call.told?.();
       }
       if (peer.connectionState === "failed") noSound(call);
@@ -905,11 +1034,16 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   }
 
   /** Looks for a new way for the sound of a call. */
-  async function refresh(call: Live): Promise<void> {
+  async function refresh(call: Live, isFirst = true): Promise<void> {
     try {
       await weChange(call, {});
-    } catch {
-      // It goes on as it is. If no sound comes back, it ends by itself.
+    } catch (error) {
+      // It goes on as it is. If no sound comes back, it ends by itself. Only when both sides have
+      // asked at once does ours go once more, if the sound is still gone by then.
+      if (!isFirst || !(error instanceof Refused) || error.code !== 491) return;
+      world.later(() => {
+        if (!isOver(call) && isCut(call)) void refresh(call, false);
+      }, AGAIN_AFTER[call.direction]);
     }
   }
 
@@ -948,7 +1082,9 @@ export function createPhone(options: Options, world: World = browser()): Phone {
 
   /** No sound gets through. If it never did, the network blocks it, and other phones should ring. */
   function noSound(call: Live): void {
-    const never = !call.hadSound;
+    // On this network sound has got through: in the check, or in a call that is still here.
+    const works = hasSound || calls.some((other) => other !== call && other.hadSound);
+    const never = !call.hadSound && !works;
     leave(call, "no_sound");
     // Whoever made the sound check says what follows from it.
     if (!never || !isWanted || call.isCheck) return;
@@ -1131,8 +1267,34 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   /** Ends a call that both know. */
   function leave(call: Live, why: End): void {
     if (call.state === "ended") return;
-    ask(inCall(call, "BYE")).catch(() => {});
+    part(call);
     finish(call, why);
+  }
+
+  /**
+   * Tells the engine that a call is over. Without a way to say so, the engine hears it on the
+   * next connection: the call has a connection again then, and would stay up for the other side.
+   */
+  function part(call: Live): void {
+    const owe = (): void => {
+      if (socket !== null && isOpen) forget(call);
+      else if (!unsaid.has(call))
+        unsaid.set(
+          call,
+          world.later(() => forget(call), UNSAID_FOR),
+        );
+    };
+    if (socket === null || !isOpen) {
+      owe();
+      return;
+    }
+    // A reply of any kind settles it, and so does an engine that is there and says nothing.
+    ask(inCall(call, "BYE")).then(() => forget(call), owe);
+  }
+
+  function forget(call: Live): void {
+    unsaid.get(call)?.();
+    if (unsaid.delete(call)) leaveIfDone();
   }
 
   /** Somebody calls this page. */
@@ -1229,6 +1391,13 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       }
       send(ringing(call, invite, 200, "OK", described(peer)));
     } catch {
+      // As it was, or the browser would wait for the end of this change at the next one.
+      const back = { type: "rollback" } as const;
+      if (peer.signalingState === "have-remote-offer") {
+        await peer.setRemoteDescription(back).catch(() => {});
+      } else if (peer.signalingState === "have-local-offer") {
+        await peer.setLocalDescription(back).catch(() => {});
+      }
       say(ringing(call, invite, 488, "Not Acceptable Here"));
     } finally {
       call.isChanging = false;
@@ -1251,7 +1420,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       const offer = await peer.createOffer({ iceRestart: direction === undefined });
       await peer.setLocalDescription(offer);
       const invite = inCall(call, "INVITE", [["Allow", ALLOW], SDP], described(peer));
-      const reply = await ask(invite);
+      // The engine answers this by itself, so it does not wait as long as for a person.
+      const reply = await ask(invite, undefined, PATIENCE);
       const sequence = sequenceOf(invite)?.number ?? call.sequence;
       if (reply.code !== 200) {
         // This `ACK` belongs to the exchange of the request that was refused.
@@ -1269,7 +1439,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
           body: "",
         };
         say(ack);
-        throw new Error(`The phone system said ${reply.code}.`);
+        throw new Refused(reply.code);
       }
       say(inCall(call, "ACK", [], "", sequence));
       await peer.setRemoteDescription({ type: "answer", sdp: reply.body });
@@ -1287,9 +1457,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
 
   async function refer(call: Live, to: string): Promise<void> {
     const reply = await ask(inCall(call, "REFER", [["Refer-To", `<${to}>`]]));
-    if (reply.code !== 202 && reply.code !== 200) {
-      throw new Error(`The phone system said ${reply.code}.`);
-    }
+    if (reply.code !== 202 && reply.code !== 200) throw new Refused(reply.code);
     // The engine ends this call itself as soon as the other one stands.
     call.isTransferred = true;
   }
@@ -1311,6 +1479,12 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     // It may be another network, and that one is not known yet.
     hasSound = false;
     if (isWanted && socket === null) void connect();
+    else void look();
+  });
+  world.onShown(() => {
+    // The machine may have slept, and the connection with it.
+    if (socket !== null) void look();
+    else if (isWanted) void connect();
   });
 
   const phone: Phone = {
@@ -1329,7 +1503,15 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (microphone === null || hasEnded(microphone)) {
         let opened: MediaStream;
         try {
-          opening ??= openMicrophone(chosen.microphone ?? null);
+          opening ??= openMicrophone(chosen.microphone ?? null).catch((error: unknown) => {
+            // The one that was chosen is not there any more, such as a headset that is not plugged
+            // in today. The phone forgets it and takes the one that the browser gives.
+            if (chosen.microphone === undefined) throw error;
+            return openMicrophone(null).then((opened) => {
+              choose(undefined);
+              return opened;
+            });
+          });
           opened = await opening;
         } catch {
           become("no_microphone");
@@ -1436,8 +1618,14 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     keypad(id, digits) {
       const call = need(id);
       if (!/^[0-9*#A-D]+$/.test(digits)) throw new Error("These are not keys of a phone.");
-      const sender = call.peer?.getSenders().find((sender) => sender.dtmf);
-      sender?.dtmf?.insertDTMF(digits, 100, 70);
+      const keys = call.peer?.getSenders().find((sender) => sender.dtmf)?.dtmf;
+      try {
+        if (!keys) throw new Error("It has no sound.");
+        keys.insertDTMF(digits, 100, 70);
+      } catch {
+        // Such as a call that is not answered yet, or one whose sound has gone.
+        throw new Error("This call cannot send keys now.");
+      }
     },
 
     async transfer(id, to) {
@@ -1460,6 +1648,11 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       const to = `${addressFor(second.number)}?Replaces=${encodeURIComponent(names)}`;
       await refer(call, to);
       second.isTransferred = true;
+      call.joins = second;
+    },
+
+    get chosen() {
+      return { ...chosen };
     },
 
     async devices() {
@@ -1472,6 +1665,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     },
 
     async use(devices) {
+      const before = chosen.microphone;
       chosen = { ...chosen, ...devices };
       if (devices.speaker !== undefined) {
         for (const { player } of calls) if (player) await sinkOf(player, devices.speaker);
@@ -1482,7 +1676,11 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (devices.microphone === undefined) return;
       // With no microphone open and no call up, `start()` opens the one that was chosen.
       if (microphone === null && live().length === 0) return;
-      const next = await openMicrophone(devices.microphone);
+      const next = await openMicrophone(devices.microphone).catch((error: unknown) => {
+        // The phone stays with the one that works.
+        if (chosen.microphone === devices.microphone) choose(before);
+        throw error;
+      });
       if (chosen.microphone !== devices.microphone) {
         // Another one was chosen while this one opened. The choice that came last wins.
         for (const track of next.getTracks()) track.stop();

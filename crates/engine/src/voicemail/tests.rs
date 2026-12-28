@@ -18,6 +18,7 @@ struct Bench {
     events: Receiver<Input>,
     rung: Rung<()>,
     files: MadeUp,
+    memory: Memory,
     thread: JoinHandle<()>,
 }
 
@@ -34,15 +35,17 @@ fn bench_on(files: MadeUp) -> Bench {
     let disk = files.clone();
     let random = || Ok(Box::new(Repeatable::new(1)) as Box<dyn Random + Send>);
     let most = 2_000_000_000;
-    let clock = Clock::start();
+    let world = (Clock::start(), Memory::default());
+    let memory = world.1.clone();
     let thread = thread::spawn(move || {
-        opening.run_with(move || disk.clone(), random, most, clock, to_exchange);
+        opening.run_with(move || disk.clone(), random, most, world, to_exchange);
     });
     Bench {
         voicemail: Some(voicemail),
         events,
         rung,
         files,
+        memory,
         thread,
     }
 }
@@ -77,6 +80,15 @@ fn sound(leg: LegId, seconds: u32) -> impl Iterator<Item = Recorded> {
 impl Bench {
     fn voicemail(&self) -> &Voicemail {
         self.voicemail.as_ref().unwrap()
+    }
+
+    /// Waits until the thread has taken everything that was ordered.
+    fn is_taken(&self) {
+        let end = Instant::now() + LONG;
+        while !self.voicemail().shared.state().jobs.is_empty() {
+            assert!(Instant::now() < end, "the thread takes nothing");
+            thread::yield_now();
+        }
     }
 
     fn next(&self) -> MessageEvent {
@@ -133,6 +145,28 @@ impl Bench {
     }
 }
 
+/// What is said waits in memory until it is on the disk, and nobody has counted that. So above
+/// the first level no recording begins. One that runs is kept.
+#[test]
+fn nobody_begins_a_message_while_memory_is_tight() {
+    let bench = bench();
+    let b = leg(Lane::Ordinary, 2);
+    bench.begins(a());
+    for level in [Level::Tight, Level::Short, Level::VeryShort] {
+        bench.memory.is(level);
+        bench.voicemail().order(begins(b));
+        assert_eq!(bench.next(), MessageEvent::No { leg: b });
+    }
+    bench.voicemail().sound(sound(a(), 2));
+    bench.voicemail().order(MessageOrder::End { leg: a() });
+    let (_, _, seconds) = bench.left();
+    assert_eq!(seconds, 2);
+    assert_eq!(bench.count(".wav"), 1);
+    bench.memory.is(Level::Fine);
+    bench.begins(b);
+    bench.end();
+}
+
 #[test]
 fn somebody_leaves_a_message() {
     let bench = bench();
@@ -180,9 +214,7 @@ fn a_call_that_ends_before_its_turn_leaves_nothing() {
         let _hangs = bench.files.hang();
         // This one it has to wait for.
         bench.voicemail().order(MessageOrder::End { leg: a() });
-        while !bench.voicemail().shared.state().jobs.is_empty() {
-            thread::yield_now();
-        }
+        bench.is_taken();
         for _ in 0..1000 {
             bench.voicemail().order(begins(other));
             bench.voicemail().order(MessageOrder::End { leg: other });
@@ -197,6 +229,29 @@ fn a_call_that_ends_before_its_turn_leaves_nothing() {
     bench.end();
 }
 
+/// The server has heard that it failed. Done when the disk answers again, it would take away the
+/// message that was left meanwhile.
+#[test]
+fn a_change_that_was_too_slow_is_not_made_later() {
+    let bench = bench();
+    bench.begins(a());
+    bench.voicemail().sound(sound(a(), 2));
+    {
+        let _hangs = bench.files.hang();
+        // This one it has to wait for, and the message is there only after it.
+        bench.voicemail().order(MessageOrder::End { leg: a() });
+        bench.is_taken();
+        let change = Change::Erase(extension());
+        assert_eq!(bench.change(change), Err(TOO_SLOW.into()));
+    }
+    let (_, message, seconds) = bench.left();
+    assert_eq!(seconds, 2);
+    // This one comes after the one that was too slow.
+    assert_eq!(bench.change(Change::Heard(extension(), message)), Ok(()));
+    assert_eq!((bench.count(".wav"), bench.count(".json")), (1, 1));
+    bench.end();
+}
+
 #[test]
 fn no_more_waits_for_a_slow_disk_than_there_is_room_for() {
     let bench = bench();
@@ -206,9 +261,7 @@ fn no_more_waits_for_a_slow_disk_than_there_is_room_for() {
         let other = leg(Lane::Ordinary, 2);
         bench.voicemail().order(MessageOrder::End { leg: other });
         bench.voicemail().order(begins(other));
-        while !bench.voicemail().shared.state().jobs.is_empty() {
-            thread::yield_now();
-        }
+        bench.is_taken();
         for _ in 0..PACKETS / 100 + 5 {
             bench.voicemail().sound(sound(a(), 2));
         }
@@ -237,9 +290,7 @@ fn only_so_many_changes_wait_for_a_slow_disk() {
     {
         let _hangs = bench.files.hang();
         bench.voicemail().order(MessageOrder::End { leg: a() });
-        while !bench.voicemail().shared.state().jobs.is_empty() {
-            thread::yield_now();
-        }
+        bench.is_taken();
         let runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = { runtime }.enable_time().build().unwrap();
         let answers = runtime.block_on(async {
@@ -254,9 +305,7 @@ fn only_so_many_changes_wait_for_a_slow_disk() {
         assert_eq!((count(TOO_MANY), count(TOO_SLOW)), (1, CHANGES));
     }
     // When it answers again, there is room again.
-    while !bench.voicemail().shared.state().jobs.is_empty() {
-        thread::yield_now();
-    }
+    bench.is_taken();
     assert_eq!(bench.change(change), Ok(()));
     bench.end();
 }
@@ -294,6 +343,28 @@ fn without_a_folder_nobody_leaves_a_message() {
     bench.voicemail().order(MessageOrder::End { leg: a() });
     let change = Change::Erase(extension());
     assert_eq!(bench.change(change), Err(NO_FOLDER.into()));
+    bench.end();
+}
+
+/// A volume that comes late, or whose rights are put right, needs no new start of the engine.
+#[test]
+fn a_folder_that_comes_later_is_found() {
+    let files = MadeUp::default();
+    files.hide_names();
+    let bench = bench_on(files);
+    bench.voicemail().order(begins(a()));
+    assert_eq!(bench.next(), MessageEvent::No { leg: a() });
+    bench.files.show_names();
+    let end = Instant::now() + LONG;
+    while !bench.voicemail().takes_messages() {
+        assert!(Instant::now() < end, "nobody looks for the folder again");
+        thread::sleep(LOOKS_AGAIN);
+    }
+    bench.begins(a());
+    bench.voicemail().sound(sound(a(), 2));
+    bench.voicemail().order(MessageOrder::End { leg: a() });
+    assert_eq!(bench.left().2, 2);
+    assert_eq!(bench.change(Change::Erase(extension())), Ok(()));
     bench.end();
 }
 

@@ -82,6 +82,7 @@ fn link_at(path: PathBuf, user: u32, site: Option<Arc<Site>>) -> Link {
         is_hidden: false,
         local: vec!["192.168.0.0/16".parse().unwrap()],
         calls: without_limits(),
+        last_ends: LAST_ENDS,
     }
 }
 
@@ -94,11 +95,17 @@ fn without_limits() -> calls::Settings {
     }
 }
 
-fn bench_of(
+fn bench_of(folder: TempDir, link: Link, disk: (MadeUp, Kept<MadeUp>), clock: Clock) -> Bench {
+    // Nobody is at its other end.
+    bench_with(folder, link, disk, clock, voicemail::begin().0)
+}
+
+fn bench_with(
     folder: TempDir,
     link: Link,
     (files, kept): (MadeUp, Kept<MadeUp>),
     clock: Clock,
+    voicemail: Voicemail,
 ) -> Bench {
     let path = link.path.clone();
     let (to_exchange, tasks) = queue(&Crowd::default(), || {});
@@ -115,7 +122,7 @@ fn bench_of(
         disk,
         journal: journal.clone(),
         wakes: wakes.clone(),
-        voicemail: voicemail::begin().0,
+        voicemail,
         tickets: tickets.clone(),
     };
     let (end, ended) = oneshot::channel();
@@ -240,6 +247,36 @@ fn the_server_hears_whose_apps_a_push_has_to_wake_while_it_is_there() {
     assert!(time < 5 * LISTEN_EVERY, "{time:?}");
 }
 
+/// An answer can wait for the disk, or for all threads to use a site. A phone that has to be
+/// woken has only seconds, so the server hears of it before the answer.
+#[test]
+fn a_push_does_not_wait_behind_an_answer() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    let mut new = site();
+    new.revision = 8;
+    server.say(&apply(new));
+    let Task::Site(_, ComesFrom::Server, use_it) = bench.task() else {
+        panic!("not a site");
+    };
+    let call = CallId::parse("0b7e5f1c-3f5e-4c3f-9a51-6f0a1d2c3b01").unwrap();
+    let extension = ExtensionId::parse(&"7".repeat(32)).unwrap();
+    let ring = Event::Ring { call, extension };
+    let over = Event::RingOver {
+        call,
+        answered: false,
+    };
+    for event in [ring, over] {
+        bench.wakes.add(event.clone());
+        assert_eq!(server.hear(), Some(event));
+    }
+    use_it.try_send(()).unwrap();
+    server.entries();
+    use_it.try_send(()).unwrap();
+    let (revision, saved) = (8, true);
+    assert_eq!(server.hear(), Some(Event::Applied { revision, saved }));
+}
+
 /// A server that was away for long gets a lot of the journal. Somebody's phone rings now.
 #[test]
 fn a_push_does_not_wait_behind_the_journal() {
@@ -360,24 +397,31 @@ fn the_next_connection_is_open_as_soon_as_the_last_one_has_ended() {
     }
 }
 
-/// It waits for 200 ms at most, and a busy machine can take longer to do anything at all. So one of
-/// a few tries has to go well.
+/// A busy machine can take longer than `LAST_ENDS` to do anything at all. So the door waits far
+/// longer here, and what is held is that it waits, and not how quick this machine is. That it
+/// does not wait for ever is held by `a_second_connection_is_closed_while_the_first_one_lives`.
 #[test]
 fn a_server_that_comes_back_waits_for_the_end_of_its_last_question() {
-    let goes_well = |_| {
-        let bench = bench(own_user(), None);
-        let mut server = bench.server();
-        server.say(&Order::Status);
-        let Task::Look(say) = bench.task() else {
-            panic!("not a question");
-        };
-        drop(server);
-        let mut next = Server::connect(&bench.path);
-        thread::sleep(Duration::from_millis(50));
-        say.send(Seen::default()).unwrap();
-        matches!(next.hear(), Some(Event::Hello { .. }))
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let files = MadeUp::default();
+    let kept = Kept::open_somewhere(files.clone());
+    let link = Link {
+        last_ends: LONG,
+        ..link_at(path, own_user(), None)
     };
-    assert!((0..5).any(goes_well));
+    let bench = bench_of(folder, link, (files, kept), Clock::start());
+    let mut server = bench.server();
+    server.say(&Order::Status);
+    let Task::Look(say) = bench.task() else {
+        panic!("not a question");
+    };
+    drop(server);
+    let mut next = Server::connect(&bench.path);
+    // By then the door has seen the next one, and the question is still open.
+    thread::sleep(Duration::from_millis(50));
+    say.send(Seen::default()).unwrap();
+    assert!(matches!(next.hear(), Some(Event::Hello { .. })));
 }
 
 #[test]
@@ -1530,6 +1574,137 @@ fn a_ticket_for_a_browser_is_refused() {
     let now = bench.clock.now().since_start;
     assert_eq!(bench.tickets.take(now, ticket), Some(page));
     assert!(bench.tasks.next().is_none());
+}
+
+/// The thread for voicemail with a folder of its own, somebody who has left two messages there,
+/// and the link in front of it.
+struct Mailbox {
+    bench: Bench,
+    folder: TempDir,
+    extension: ExtensionId,
+    messages: [types::MessageId; 2],
+}
+
+impl Mailbox {
+    fn new() -> Self {
+        let folder = TempDir::new().unwrap();
+        let (voicemail, opening) = voicemail::begin();
+        let (to_exchange, heard) = queue(&Crowd::default(), || {});
+        let clock = Clock::start();
+        let at = folder.path().to_owned();
+        thread::spawn(move || {
+            let world = (clock, Memory::default());
+            opening.run(&at, 1_000_000_000, world, to_exchange);
+        });
+        let next = || {
+            let start = Instant::now();
+            loop {
+                match heard.next() {
+                    Some(calls::Input::Message(event)) => return event,
+                    Some(other) => panic!("{other:?}"),
+                    None => assert!(start.elapsed() < LONG, "nothing from the mailboxes"),
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        // Nobody of the site, or nothing of it could be erased.
+        let extension = ExtensionId::parse(&"7".repeat(32)).unwrap();
+        let messages = [1, 2].map(|n| {
+            let leg = test_support::leg(Lane::Ordinary, n);
+            voicemail.order(types::MessageOrder::Begin {
+                leg,
+                record: test_support::record(),
+                extension,
+                number: None,
+                device: None,
+            });
+            assert_eq!(next(), types::MessageEvent::Go { leg });
+            let sound = (0..150).map(|packet| ::sound::Recorded {
+                leg,
+                at: packet * 160,
+                sound: vec![0x2a; 160],
+            });
+            voicemail.sound(sound);
+            voicemail.order(types::MessageOrder::End { leg });
+            match next() {
+                types::MessageEvent::Left { message, .. } => message,
+                other => panic!("{other:?}"),
+            }
+        });
+        let socket = TempDir::new().unwrap();
+        let path = socket.path().join("engine.sock");
+        let files = MadeUp::default();
+        let kept = Kept::open_somewhere(files.clone());
+        let link = link_at(path, own_user(), Some(Arc::new(site())));
+        let bench = bench_with(socket, link, (files, kept), clock, voicemail);
+        Self {
+            bench,
+            folder,
+            extension,
+            messages,
+        }
+    }
+
+    /// What is there of this message: the sound, and whether somebody has heard it.
+    fn has(&self, message: types::MessageId) -> Option<bool> {
+        let of = |kind: &str| {
+            let name = format!("{}/{message}.{kind}", self.extension);
+            std::fs::read(self.folder.path().join(name)).ok()
+        };
+        let (sound, sheet) = (of("wav"), of("json"));
+        assert_eq!(sound.is_some(), sheet.is_some(), "half a message");
+        let sheet: serde_json::Value = serde_json::from_slice(&sheet?).unwrap();
+        assert!(sound?.len() > 16_000);
+        sheet["heard"].as_bool()
+    }
+
+    fn asks(&self, server: &mut Server, order: Order) -> Option<Box<str>> {
+        server.say(&order);
+        match server.hear() {
+            Some(Event::Done { failed, .. }) => failed,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// What the server asks is done to the message that it names, and to no other.
+#[test]
+fn the_server_marks_deletes_and_erases_what_callers_have_left() {
+    let mailbox = Mailbox::new();
+    let mut server = mailbox.bench.server();
+    let (extension, [first, second]) = (mailbox.extension, mailbox.messages);
+    assert_eq!([first, second].map(|it| mailbox.has(it)), [Some(false); 2]);
+
+    let request = types::RequestId(1);
+    let heard = Order::MarkHeard {
+        request,
+        extension,
+        message: second,
+    };
+    assert_eq!(mailbox.asks(&mut server, heard), None);
+    let both = [first, second].map(|it| mailbox.has(it));
+    assert_eq!(both, [Some(false), Some(true)]);
+
+    let request = types::RequestId(2);
+    let delete = Order::DeleteMessage {
+        request,
+        extension,
+        message: first,
+    };
+    assert_eq!(mailbox.asks(&mut server, delete), None);
+    let both = [first, second].map(|it| mailbox.has(it));
+    assert_eq!(both, [None, Some(true)]);
+
+    let request = types::RequestId(3);
+    let erase = Order::EraseMessages { request, extension };
+    assert_eq!(mailbox.asks(&mut server, erase), None);
+    assert_eq!(mailbox.has(second), None);
+    let left = std::fs::read_dir(mailbox.folder.path().join(extension.to_string()));
+    let is_empty = match left {
+        Ok(mut left) => left.next().is_none(),
+        Err(_) => true,
+    };
+    assert!(is_empty, "something of the mailbox is left");
 }
 
 /// The server may go by another database, or by an older copy of this one.

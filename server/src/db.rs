@@ -103,6 +103,12 @@ use self::{
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
+/// The migrations that a release has carried, each with the SHA-384 of its file in hex. A database
+/// out there has run exactly these files, so from then on they stay as they are and what changes
+/// goes into a new file. Until the first release the list is empty and the files can still change.
+#[cfg(test)]
+const RELEASED: &[(i64, &str)] = &[];
+
 /// Its name in the data folder.
 pub const FILE: &str = "rusterisk.db";
 
@@ -1336,6 +1342,53 @@ mod tests {
         std::fs::write(dir.path().join("9999_later.sql"), sql).unwrap();
         let migrations = Migrator::new(dir.path()).await.unwrap();
         (dir, migrations)
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// A database that has run a file refuses a server whose file has changed, so a change to a
+    /// file that is out would end every update.
+    #[test]
+    fn what_a_release_has_carried_stays_as_it_was() {
+        let now: Vec<(i64, String)> = MIGRATIONS
+            .iter()
+            .map(|m| (m.version, hex(&m.checksum)))
+            .collect();
+        for (version, checksum) in RELEASED {
+            let found = now.iter().find(|(number, _)| number == version);
+            let found = found.unwrap_or_else(|| panic!("migration {version} is gone"));
+            assert_eq!(
+                &found.1, checksum,
+                "migration {version} has changed since its release"
+            );
+        }
+        // The list is in the order of the files and leaves none out: a file between two that are
+        // out would run on a database that already has the later one.
+        let released: Vec<i64> = RELEASED.iter().map(|(version, _)| *version).collect();
+        let first: Vec<i64> = now
+            .iter()
+            .map(|(version, _)| *version)
+            .take(released.len())
+            .collect();
+        assert_eq!(released, first);
+    }
+
+    /// The test above has to be able to fail.
+    #[test]
+    fn a_changed_file_has_another_checksum() {
+        let first = MIGRATIONS.iter().next().unwrap();
+        let sql = format!("{}\n-- one more line", first.sql);
+        let changed = sqlx::migrate::Migration::new(
+            first.version,
+            first.description.clone(),
+            first.migration_type,
+            sql.into(),
+            first.no_tx,
+        );
+        assert_eq!(hex(&first.checksum).len(), 96);
+        assert_ne!(hex(&first.checksum), hex(&changed.checksum));
     }
 
     /// Otherwise an update alone would give every engine a new site. The hash is what the release

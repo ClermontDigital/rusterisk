@@ -9,6 +9,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     net::IpAddr,
     sync::Arc,
     time::Duration,
@@ -25,7 +26,7 @@ use types::{
     Caller, Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum,
     DisplayName, ExtensionId, ExtensionNumber, Lane, LegId, Maker, Net, Now, OfferId, REALM,
     RecordId, Registration, Rejection, Repeatable, Sdp, Shown, Side, SignalEvent, SignalOrder,
-    SipDigest, Timestamp, Where,
+    SipDigest, Timestamp, Where, limits::CONNECTION_LOOKED_AT_AGAIN,
 };
 
 /// Anna's desk phone, in the office.
@@ -90,6 +91,13 @@ fn ip(path: Path) -> Option<IpAddr> {
 fn names_the_office(text: &str) -> bool {
     let mut after = text.split(OFFICE).skip(1);
     after.any(|rest| !rest.starts_with(|next: char| next.is_ascii_digit()))
+}
+
+/// The devices whose names stand in a message: who asked, who is asked, or about whom it is.
+fn devices_in(text: &str) -> impl Iterator<Item = &'static str> {
+    DEVICES
+        .into_iter()
+        .filter(move |device| text.contains(device))
 }
 
 /// How a message names its call, however it writes that header.
@@ -216,6 +224,8 @@ struct World {
     /// Those of the packet that went out last. A newer one takes the place of an older one.
     headers: BTreeMap<String, String>,
     open: BTreeMap<u64, Open>,
+    /// The open ones of devices that are in the site no more, and since when each has no leg.
+    left: BTreeMap<u64, Option<Duration>>,
     /// Whose each connection was, also once it has ended.
     was: BTreeMap<u64, &'static str>,
     /// The calls that each device has heard of or spoken of on a connection that was open. A call
@@ -232,13 +242,15 @@ struct World {
     is_reply: bool,
     /// Whether Anna's phone replies when it is asked whether it is there.
     phone_says_yes: bool,
-    /// Somebody on a connection has written our address in the office. From then on it can come
-    /// back in what we reply.
-    office_was_named: bool,
-    /// The calls of which we have said something in the office that has our address there. An app
-    /// is at home in the office too, and what a call has said to it there is repeated to it
-    /// as it was said, also when it has gone out and is on a connection again.
-    said_in_office: BTreeSet<String>,
+    /// The connections on which somebody has written our address in the office. To those it can
+    /// come back in what we reply, and to no other. Not by the call: what names a call is not
+    /// always repeated byte for byte.
+    office_was_named: BTreeSet<u64>,
+    /// The calls of which we have said something in the office that has our address there, each
+    /// with the devices that the message named. An app can call for help in the office without
+    /// its connection, and what that call has said to it there is repeated to it as it was said,
+    /// also on a connection. What only another device heard in the office is for no connection.
+    said_in_office: BTreeSet<(&'static str, String)>,
     /// The number of the step, so that nothing comes twice by accident.
     n: u32,
 }
@@ -253,6 +265,7 @@ impl World {
             legs: Vec::new(),
             headers: BTreeMap::new(),
             open: BTreeMap::new(),
+            left: BTreeMap::new(),
             was: BTreeMap::new(),
             calls: BTreeMap::new(),
             next: 1,
@@ -261,7 +274,7 @@ impl World {
             path: at(ANNA_AT),
             is_reply: false,
             phone_says_yes: true,
-            office_was_named: false,
+            office_was_named: BTreeSet::new(),
             said_in_office: BTreeSet::new(),
             n: 0,
         };
@@ -304,9 +317,10 @@ impl World {
                     );
                     continue;
                 };
-                let is_known = self.office_was_named || self.said_in_office.contains(&call);
+                let is_known = self.office_was_named.contains(connection)
+                    || self.said_in_office.contains(&(open.device, call.clone()));
                 let is_told = names_the_office(&text) && !is_known;
-                assert!(!is_told, "{path:?} hears where the office is");
+                assert!(!is_told, "{path:?} hears where the office is: {text}");
                 self.calls.entry(open.device).or_default().insert(call);
                 self.remember(*path, packet);
                 continue;
@@ -320,7 +334,9 @@ impl World {
                 "nobody at {path:?} has said anything"
             );
             if names_the_office(&text) {
-                self.said_in_office.insert(call_of(&text));
+                let call = call_of(&text);
+                let heard = devices_in(&text).map(|device| (device, call.clone()));
+                self.said_in_office.extend(heard);
             }
             if let Some(reply) = yes(packet).filter(|_| self.phone_says_yes) {
                 replies.push((*path, reply));
@@ -350,11 +366,34 @@ impl World {
                 _ => {}
             }
         }
+        self.leave();
         self.look();
         for (path, reply) in replies {
             self.receive(path, reply.as_bytes());
         }
         out
+    }
+
+    /// Whoever is in the site no more has no way in any more either. A connection of such a
+    /// device stays for the legs that it has there, so that a call for help does not lose its
+    /// phone, and until signalling has looked at it once more.
+    fn leave(&mut self) {
+        for (connection, without_leg) in mem::take(&mut self.left) {
+            let Some(it) = self.open.get(&connection) else {
+                continue;
+            };
+            let since = match self.sip.has_leg_at(Path::App { connection }) {
+                true => None,
+                false => Some(without_leg.unwrap_or(self.now)),
+            };
+            let long = since.map(|since| self.now.saturating_sub(since));
+            assert!(
+                long.is_none_or(|long| long <= CONNECTION_LOOKED_AT_AGAIN),
+                "{connection} stays open for {}",
+                it.device
+            );
+            self.left.insert(connection, since);
+        }
     }
 
     /// Whoever is signed in through a connection has one that is open. A call to anybody else would
@@ -488,8 +527,10 @@ impl World {
         };
         if let Some(open) = open {
             let text = String::from_utf8_lossy(bytes);
-            if names_the_office(&text) {
-                self.office_was_named = true;
+            if let Path::App { connection } = path
+                && names_the_office(&text)
+            {
+                self.office_was_named.insert(connection);
             }
             self.calls
                 .entry(open.device)
@@ -505,15 +546,19 @@ impl World {
             return;
         }
         // On a connection, the device that the front has seen there and no other. In the office,
-        // whoever has a password: the phone and the app have one, and a page has none.
-        let may_be = |device: &str| match open {
+        // the phone. The app has a password too, and there it is good for a call for help only.
+        let may_be = |device: &str, for_help: bool| match open {
             Some(open) => device == open.device,
-            None => [ANNA, APP].contains(&device),
+            None => device == ANNA || (device == APP && for_help),
         };
         for event in &out.events {
+            let mut for_help = false;
             let device = match event {
-                SignalEvent::Called { from, .. } => match from {
-                    Caller::Device(device) => device,
+                SignalEvent::Called { leg, from, .. } => match from {
+                    Caller::Device(device) => {
+                        for_help = leg.lane == Lane::Emergency;
+                        device
+                    }
                     // Whoever has a connection has shown who it is.
                     Caller::Stranger(_) if open.is_none() => continue,
                     _ => panic!("{from:?} has called from {path:?}"),
@@ -528,7 +573,10 @@ impl World {
                 SignalEvent::Unregistered { device } => device,
                 _ => continue,
             };
-            assert!(may_be(device.as_str()), "{device:?} from {path:?}");
+            assert!(
+                may_be(device.as_str(), for_help),
+                "{device:?} from {path:?}"
+            );
         }
     }
 
@@ -873,15 +921,24 @@ impl World {
                 let (has_page, has_app) = (input.ratio(3u8, 4u8)?, input.ratio(3u8, 4u8)?);
                 self.site = site(digest, has_page, has_app);
                 let site = self.site.clone();
+                // Only these are looked at after each step, so that a step costs little.
+                let is_gone = |it: &Open| self.kind(it.device).is_none();
+                let gone = self.open.iter().filter(|(_, it)| is_gone(it));
+                let left = gone.map(|(connection, _)| {
+                    let without_leg = self.left.get(connection).copied().flatten();
+                    (*connection, without_leg)
+                });
+                let left: BTreeMap<_, _> = left.collect();
+                self.left = left;
+                let for_help = |sip: &Sip| -> Vec<LegId> {
+                    let open = sip.open().into_iter();
+                    open.filter(|leg| leg.lane == Lane::Emergency).collect()
+                };
+                let before = for_help(&self.sip);
                 self.act(|sip, now, out| sip.site(now, site, out));
-                // Whoever is in the site no more has no way in any more either, unless a call
-                // for help holds the connection until it has ended.
-                let for_help = self.sip.legs(Lane::Emergency);
-                for (connection, it) in &self.open {
-                    let is_there = self.kind(it.device).is_some();
-                    let stays = is_there || for_help > 0;
-                    assert!(stays, "{connection} stays open for {}", it.device);
-                }
+                // No call for help ends because the site is another one. What becomes of the
+                // connections of whoever is in it no more, `leave` holds.
+                assert_eq!(for_help(&self.sip), before, "a call for help has ended");
             }
             4 => {
                 // A restart. All calls and all connections are lost, and the desk phone is not.

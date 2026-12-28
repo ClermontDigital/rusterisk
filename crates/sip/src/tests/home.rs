@@ -315,9 +315,6 @@ fn an_app_is_at_home_everywhere() {
         let mut app = Site::clone(&site(PEOPLE));
         app.extensions[1].devices[0].kind = kind;
         let mut world = World::with(Arc::new(app));
-        if kind == DeviceKind::App {
-            signs_in(&mut world, "192.168.1.12:5060");
-        }
         assert!([HOME, THERE].iter().all(|at| is_ben_at_home(&world, at)));
         assert_eq!(kept(&mut world).0, []);
     }

@@ -486,6 +486,7 @@
             ]
           }
         ],
+        "version": "e4dbc6646ef047aa",
         "week": [
           {
             "day": "monday",
@@ -2548,7 +2549,8 @@
     "applied": true
   },
   "PUT hours/1": {
-    "applied": true
+    "applied": true,
+    "version": "e4dbc6646ef047aa"
   },
   "PUT lines/1/emergency": {
     "applied": true,
@@ -3711,6 +3713,12 @@
         "code": "day_twice",
         "field": "special",
         "message": "The request has this day more than once."
+      }
+    },
+    {
+      "error": {
+        "code": "changed_elsewhere",
+        "message": "These hours were changed somewhere else since they were read. Nothing was changed. Read them again first."
       }
     },
     {

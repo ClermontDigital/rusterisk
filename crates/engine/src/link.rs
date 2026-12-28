@@ -58,7 +58,7 @@ const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// pause of the engine, what the server has said in the meantime is still to be read.
 const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How long the next connection waits for the last one to end.
-const LAST_ENDS: Duration = Duration::from_millis(200);
+pub const LAST_ENDS: Duration = Duration::from_millis(200);
 const READ_BYTES: usize = 16 * 1024;
 /// Whether apps and pages can connect, see `apps.rs`. The pages of the server offer them only to an
 /// engine that says so.
@@ -137,6 +137,8 @@ pub struct Link {
     pub local: Vec<Net>,
     /// Those of the exchange.
     pub calls: calls::Settings,
+    /// `LAST_ENDS`, except in tests.
+    pub last_ends: Duration,
 }
 
 pub struct LinkThread {
@@ -164,10 +166,12 @@ impl LinkThread {
             is_hidden,
             local,
             calls,
+            last_ends,
         } = self.link;
         let door = Door {
             path,
             user,
+            last_ends,
             clock: self.clock,
             desk: Arc::new(Desk {
                 journal: self.journal,
@@ -220,6 +224,7 @@ async fn beat(pulse: &Pulse, memory: &Memory) -> Infallible {
 struct Door {
     path: PathBuf,
     user: u32,
+    last_ends: Duration,
     clock: Clock,
     desk: Arc<Desk>,
 }
@@ -261,7 +266,7 @@ impl Door {
             let why = match stream.peer_cred() {
                 Ok(peer) if peer.uid() != self.user => "this user is not the server",
                 Ok(_) => {
-                    if !goes_on(current).await {
+                    if !goes_on(current, self.last_ends).await {
                         *current = Some(tokio::spawn(Arc::clone(&self.desk).talk(stream)));
                         continue;
                     }
@@ -277,11 +282,11 @@ impl Door {
 }
 
 /// The server may have gone, and the engine is still busy with what it wanted last.
-async fn goes_on(connection: &mut Option<JoinHandle<()>>) -> bool {
+async fn goes_on(connection: &mut Option<JoinHandle<()>>, at_most: Duration) -> bool {
     let Some(last) = connection else {
         return false;
     };
-    let goes_on = time::timeout(LAST_ENDS, last).await.is_err();
+    let goes_on = time::timeout(at_most, last).await.is_err();
     if !goes_on {
         *connection = None;
     }
@@ -456,13 +461,19 @@ impl Desk {
                     }
                     reader.add(bytes.get(..length).unwrap_or_default());
                     while let Some(order) = reader.next()? {
+                        let has_greeted = here.is_some();
                         let mut answer = pin!(self.answer(order, known.journal, &mut here));
-                        // The disk can take its time, and the server must not think that we are
-                        // gone.
+                        // The disk can take its time. The server must not think that we are gone,
+                        // and a call that wakes an app does not wait for an answer to something
+                        // else: the phone has only seconds to ring.
                         let answer = loop {
+                            while has_greeted && let Some(wake) = self.wakes.next() {
+                                say(&mut stream, &wake).await?;
+                            }
                             tokio::select! {
                                 answer = &mut answer => break answer?,
                                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
+                                () = self.wakes.news(), if has_greeted => {}
                             }
                         };
                         if let Some(answer) = answer {

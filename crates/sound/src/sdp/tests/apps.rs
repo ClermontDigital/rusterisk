@@ -89,8 +89,32 @@ fn print() -> Print {
     Print::read(PRINT).unwrap()
 }
 
+/// As Chrome says it with a camera.
+fn with_camera() -> String {
+    let sound = chrome().replace("a=group:BUNDLE 0\r\n", "a=group:BUNDLE 0 1\r\n");
+    format!(
+        "{sound}\
+         m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n\
+         c=IN IP4 0.0.0.0\r\n\
+         a=mid:1\r\n\
+         a=sendrecv\r\n\
+         a=rtcp-mux\r\n\
+         a=rtpmap:96 VP8/90000\r\n"
+    )
+}
+
 /// What we say to one whose offer this is.
 fn write(offer: Option<&Theirs>, also: Option<&str>) -> String {
+    say(offer, also, false)
+}
+
+/// What we offer to one who said this last.
+fn write_again(last: &Theirs) -> String {
+    say(Some(last), None, true)
+}
+
+fn say(theirs: Option<&Theirs>, also: Option<&str>, is_again: bool) -> String {
+    let offer = theirs.filter(|_| !is_again);
     let formats = match offer {
         Some(offer) => Formats::to_answer(&offer.formats, None, None).unwrap(),
         None => Formats::to_offer(None, false),
@@ -110,7 +134,52 @@ fn write(offer: Option<&Theirs>, also: Option<&str>) -> String {
         formats,
         length: 20,
     };
-    super::super::write(&origin, &ours, offer, Some(seal))
+    match theirs.filter(|_| is_again) {
+        Some(last) => super::super::write_again(&origin, &ours, last, Some(seal)),
+        None => super::super::write(&origin, &ours, offer, Some(seal)),
+    }
+}
+
+/// A browser looks for each name of its offer in the answer, and takes none that leaves one out.
+#[test]
+fn a_stream_that_is_refused_keeps_its_name() {
+    let theirs = read(&with_camera()).unwrap();
+    let answer = write(Some(&theirs), None);
+    let end = "a=end-of-candidates\r\nm=video 0 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n";
+    assert!(answer.ends_with(end), "{answer}");
+    // Only ours is on the one way.
+    assert!(answer.contains("a=group:BUNDLE 0\r\nm=audio"), "{answer}");
+    assert_eq!(answer.matches("a=mid:").count(), 2);
+
+    // The same with the camera first and names of another kind.
+    let text = with_camera();
+    let (start, streams) = text.split_at(text.find("m=audio").unwrap());
+    let (sound, film) = streams.split_at(streams.find("m=video").unwrap());
+    let text = format!("{start}{film}{sound}");
+    let text = text.replace("a=mid:1\r\n", "a=mid:film\r\n");
+    let text = text.replace("a=mid:0\r\n", "a=mid:sound\r\n");
+    let text = text.replace("BUNDLE 0 1\r\n", "BUNDLE film sound\r\n");
+    let theirs = read(&text).unwrap();
+    let answer = write(Some(&theirs), None);
+    let begin = "a=group:BUNDLE sound\r\n\
+        m=video 0 UDP/TLS/RTP/SAVPF 96\r\n\
+        a=mid:film\r\n\
+        m=audio 3478 UDP/TLS/RTP/SAVPF 0 8 126\r\n";
+    assert!(answer.contains(begin), "{answer}");
+    assert!(answer.contains("a=ptime:20\r\na=sendrecv\r\na=mid:sound\r\n"));
+
+    // A later offer of ours has the same streams with the same names.
+    let again = write_again(&theirs);
+    let begin = begin.replace("0 8 126", "8 0 101");
+    assert!(again.contains(&begin), "{again}");
+    assert!(again.contains("a=sendrecv\r\na=mid:sound\r\na=rtcp-mux\r\na=setup:actpass\r\n"));
+    assert_eq!(again.matches("a=mid:").count(), 2);
+
+    // After an answer that named nothing, ours has the usual name again.
+    let plain = chrome().replace("a=mid:0\r\n", "");
+    let again = write_again(&read(&plain).unwrap());
+    assert!(again.contains("a=group:BUNDLE 0\r\nm=audio"), "{again}");
+    assert!(again.contains("a=mid:0\r\n"), "{again}");
 }
 
 #[test]

@@ -614,10 +614,49 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
+    use std::time::UNIX_EPOCH;
+
     use super::*;
+    use crate::db::tests::open;
 
     fn number(text: &str) -> ExtensionNumber {
         ExtensionNumber::parse(text).unwrap()
+    }
+
+    /// For whoever comes with it, and for whoever came with it a moment ago and changes something.
+    #[tokio::test]
+    async fn the_secret_of_before_works_until_its_second_and_not_in_it() {
+        let (_dir, db) = open().await;
+        let [new, old, other] = ["new", "old", "other"].map(SecretHash::of);
+        let until: u32 = 1_000_000;
+        let insert = "INSERT INTO connections \
+                      (id, name, rights, secret_hash, old_secret_hash, old_secret_until, created_at) \
+                      VALUES (1, 'Platform', 'people', ?, ?, ?, 0)";
+        let insert = sqlx::query(insert).bind(new.to_hex()).bind(old.to_hex());
+        insert.bind(until).execute(&db.pool).await.unwrap();
+        let at = |seconds: u32| UNIX_EPOCH + Duration::from_secs(seconds.into());
+        for (secret, seconds, works) in [
+            (&old, until - 1, true),
+            (&old, until, false),
+            (&old, until + 1, false),
+            (&new, until + 1, true),
+            (&other, until - 1, false),
+        ] {
+            let asking = Asking {
+                id: ConnectionId(1),
+                name: DisplayName::parse("Platform").unwrap(),
+                secret: secret.clone(),
+                hears_messages: false,
+            };
+            // The pool has one connection, and it goes back before the next question.
+            let still = {
+                let mut connection = db.pool.acquire().await.unwrap();
+                still_works(&mut connection, &asking, at(seconds)).await
+            };
+            assert_eq!(still.unwrap(), works, "at {seconds}");
+            let let_in = db.connection_with_secret(secret, at(seconds)).await;
+            assert_eq!(let_in.unwrap().is_some(), works, "at {seconds}");
+        }
     }
 
     #[test]

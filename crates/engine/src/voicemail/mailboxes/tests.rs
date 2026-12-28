@@ -472,6 +472,34 @@ fn nobody_leaves_one_in_a_call_for_help() {
     assert_eq!(mailboxes.speakers(), [leg(LANE, 1)]);
 }
 
+/// Or a mailbox with one such file would count a part of what it holds, and take more than it
+/// may.
+#[test]
+fn a_message_that_cannot_be_read_hides_no_other() {
+    let files = MadeUp::default();
+    let mut mailboxes = open(&files, 1);
+    for n in 1..=3 {
+        leave(&mut mailboxes, n, 2).unwrap();
+    }
+    let all = mailboxes.boxes.bytes();
+    let sheets = files
+        .all()
+        .into_iter()
+        .filter(|path| path.ends_with(".json"));
+    let sheets: Vec<String> = sheets.collect();
+    assert_eq!(sheets.len(), 3);
+    for sheet in &sheets {
+        let whole = files.read(sheet, LARGEST_SHEET).unwrap().unwrap();
+        // Longer than a sheet may be, which nobody reads.
+        files.damage(sheet, |bytes| bytes.resize(LARGEST_SHEET + 1, b' '));
+        let counted = open(&files, 2).boxes.bytes();
+        assert!(all / 2 < counted && counted < all, "{counted} of {all}");
+        files.damage(sheet, |bytes| *bytes = whole);
+    }
+    assert_eq!(open(&files, 2).boxes.bytes(), all);
+    assert_eq!(messages(&files), 3);
+}
+
 #[test]
 fn a_disk_that_takes_nothing_takes_no_message() {
     let files = MadeUp::default();

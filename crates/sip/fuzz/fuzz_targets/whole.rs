@@ -329,7 +329,15 @@ impl World {
                 // call that one of its machines has begun, to that machine.
                 let is_reply = packet.starts_with(b"SIP/2.0 ");
                 let servers = [on_the_line(SERVER), on_the_other_line(SERVER)];
-                let is_right = is_reply || servers.contains(path) || self.callers.contains(path);
+                // A machine says in its messages on which of its ports it wants to hear.
+                let has_called = |caller: &Path| match (*caller, *path) {
+                    (Path::Udp { socket: a, .. }, Path::Udp { socket: b, .. }) => {
+                        a == b && is_same_machine(*caller, *path)
+                    }
+                    _ => false,
+                };
+                let is_right =
+                    is_reply || servers.contains(path) || self.callers.iter().any(has_called);
                 assert!(is_right, "a request for {path:?}");
                 assert!(!names_the_call, "a provider hears how we name a call");
                 self.remember(*path, packet);

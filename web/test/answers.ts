@@ -9,6 +9,7 @@ import type {
   Applied,
   AuditEntry,
   AuditPage,
+  ChangedHours,
   Enrolment,
   Extension,
   Group,
@@ -164,7 +165,7 @@ interface Answers {
   "audit entries of numbers": Written<AuditEntry[]>;
   "GET hours": Written<HoursList>;
   "POST hours": NewGroup;
-  "PUT hours/1": Applied;
+  "PUT hours/1": ChangedHours;
   "DELETE hours/1": Applied;
   "GET numbers, one with hours": Written<OurNumber[]>;
   "audit entries of hours": Written<AuditEntry[]>;

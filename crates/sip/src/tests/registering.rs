@@ -833,7 +833,9 @@ fn a_device_of_another_kind_has_to_sign_in_again() {
         }
         Arc::new(site)
     };
-    for (before, after) in [(Desk, App), (App, Desk), (Desk, Browser), (App, Browser)] {
+    // An app cannot be here: it signs in through a connection, and has a test of its own there.
+    for after in [App, Browser] {
+        let before = Desk;
         let mut world = World::with(with(before));
         let (leg, _) = talk_to_ben(&mut world, 1);
         world.act(|sip, now, out| sip.site(now, with(before), out));
@@ -892,33 +894,30 @@ fn nothing_can_be_signed_in_the_name_of_a_page() {
 
 #[test]
 fn only_a_new_password_or_kind_signs_a_phone_out() {
-    for kind in [DeviceKind::Desk, DeviceKind::App] {
-        let mut old = Site::clone(&site(PEOPLE));
-        old.extensions[1].devices[0].kind = kind;
-        let mut world = World::with(Arc::new(old.clone()));
-        let (leg, _) = talk_to_ben(&mut world, 1);
+    let old = Site::clone(&site(PEOPLE));
+    let mut world = World::with(Arc::new(old.clone()));
+    let (leg, _) = talk_to_ben(&mut world, 1);
 
-        let mut new = old.clone();
-        new.revision = 2;
-        let extension = &mut new.extensions[1];
-        extension.number = ExtensionNumber::parse("109").unwrap();
-        extension.name = DisplayName::parse("Benjamin").unwrap();
-        let device = &mut extension.devices[0];
-        device.connection_key = Some(KeyHash::of("another key"));
-        device.can_wake = true;
-        device.office = Some(OfficeId(2));
-        world.act(|sip, now, out| sip.site(now, Arc::new(new), out));
-        world.no_event();
-        world.nothing_went_out();
+    let mut new = old.clone();
+    new.revision = 2;
+    let extension = &mut new.extensions[1];
+    extension.number = ExtensionNumber::parse("109").unwrap();
+    extension.name = DisplayName::parse("Benjamin").unwrap();
+    let device = &mut extension.devices[0];
+    device.connection_key = Some(KeyHash::of("another key"));
+    device.can_wake = true;
+    device.office = Some(OfficeId(2));
+    world.act(|sip, now, out| sip.site(now, Arc::new(new), out));
+    world.no_event();
+    world.nothing_went_out();
 
-        let mut new = old;
-        let device = &mut new.extensions[1].devices[0];
-        let password = Secret::parse("a new one").unwrap();
-        device.digest = Some(SipDigest::new(&device.id, &password));
-        world.act(|sip, now, out| sip.site(now, Arc::new(new), out));
-        world.events(&[unregistered(BEN), gone(leg, Gone::Lost)]);
-        world.got_one(BEN_AT, "BYE");
-    }
+    let mut new = old;
+    let device = &mut new.extensions[1].devices[0];
+    let password = Secret::parse("a new one").unwrap();
+    device.digest = Some(SipDigest::new(&device.id, &password));
+    world.act(|sip, now, out| sip.site(now, Arc::new(new), out));
+    world.events(&[unregistered(BEN), gone(leg, Gone::Lost)]);
+    world.got_one(BEN_AT, "BYE");
 }
 
 /// Its connection does not survive a restart.

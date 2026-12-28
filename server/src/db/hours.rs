@@ -9,6 +9,7 @@ use ::types::{
 use jiff::{civil::Date, tz::TimeZone};
 use link::{Broken, Day, Hours as Opening, Open, Schedule, SpecialDay, TimeOfDay};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use super::{
@@ -83,6 +84,8 @@ pub enum HoursError {
     DayTwice(Place),
     /// There are no such hours.
     NotThere(Place),
+    /// Somebody has changed them since they were read.
+    ChangedElsewhere,
 }
 
 impl From<HoursError> for DbError {
@@ -96,6 +99,32 @@ const WEEK: &str = "week";
 const SPECIAL: &str = "special";
 
 impl HoursPlan {
+    /// A name for what they are like now. Whoever changes them says which ones they have read,
+    /// because a change takes the place of everything, and would put back unseen what somebody
+    /// else has changed meanwhile.
+    pub fn version(&self) -> String {
+        let mut hash = Sha256::new();
+        let zone = self.zone.as_deref();
+        let texts = [
+            Some(self.name.as_str().to_owned()),
+            zone.map(str::to_owned),
+            serde_json::to_string(&self.week).ok(),
+            serde_json::to_string(&self.special).ok(),
+        ];
+        for text in texts {
+            // Nothing is not the same as an empty text, and no text runs into the next.
+            hash.update([u8::from(text.is_some())]);
+            let text = text.unwrap_or_default();
+            hash.update(u64::try_from(text.len()).unwrap_or(u64::MAX).to_be_bytes());
+            hash.update(text.as_bytes());
+        }
+        let hash = hash.finalize();
+        hash.iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     /// The rules of the engine, and that no two openings of a day overlap: that would be a slip of
     /// whoever has typed them.
     fn check(&self) -> Result<(), HoursError> {
@@ -210,18 +239,27 @@ impl Db {
         Ok(id)
     }
 
-    /// Everything about them at once, because a week is only right as a whole.
+    /// Everything about them at once, because a week is only right as a whole. `read` is the
+    /// version that whoever asks has seen. If they are others by now, nothing changes.
     pub async fn change_hours(
         &self,
         by: &Caller,
         id: ScheduleId,
-        to: &HoursPlan,
+        (to, read): (&HoursPlan, &str),
     ) -> Result<(), DbError> {
         to.check()?;
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
         // As it was until now, because that is what people know.
         let name = name_of(tx, id).await?;
+        let row = sqlx::query("SELECT * FROM hours WHERE id = ?")
+            .bind(id.0)
+            .fetch_one(&mut **tx)
+            .await?;
+        // Hours that are not valid are in no list, so nobody can have read them.
+        if plan_from(&row)?.is_some_and(|now| now.version() != read) {
+            return Err(HoursError::ChangedElsewhere.into());
+        }
         is_free(tx, &to.name, Some(id)).await?;
         sqlx::query("UPDATE hours SET name = ?, zone = ?, week = ?, special = ? WHERE id = ?")
             .bind(to.name.as_str())

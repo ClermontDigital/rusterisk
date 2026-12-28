@@ -116,13 +116,17 @@ impl<F: Files> Mailboxes<F> {
             .filter_map(|name| ExtensionId::parse(name).ok())
         {
             if let Err(error) = mailboxes.look(extension, now) {
-                // Its messages do not count then, and the server says what is wrong with it.
-                warn!(%extension, %error, "a mailbox cannot be read");
+                // What cannot be read of it does not count, and the server says what is wrong
+                // with it.
+                warn!(%extension, %error, "a mailbox cannot be read, or not all of it");
             }
         }
         Ok(mailboxes)
     }
 
+    /// Counts the messages of a mailbox. One that cannot be read does not keep the others from
+    /// being counted, or the mailbox would take more than it may: what comes back is the first
+    /// thing that went wrong, after all of them were looked at.
     fn look(&mut self, extension: ExtensionId, now: Now) -> io::Result<()> {
         let names = self.files.names(&extension.to_string())?;
         let names: BTreeSet<String> = names.into_iter().collect();
@@ -130,6 +134,7 @@ impl<F: Files> Mailboxes<F> {
             let name = format!("{message}.{kind}");
             names.contains(&name)
         };
+        let mut first = Ok(());
         for name in &names {
             let Some((id, kind)) = name.split_once('.') else {
                 continue;
@@ -144,13 +149,18 @@ impl<F: Files> Mailboxes<F> {
                 JSON => !has(message, WAV),
                 _ => false,
             };
-            if is_rest {
-                self.files.remove(&path(extension, message, kind))?;
+            let looked = if is_rest {
+                self.files.remove(&path(extension, message, kind))
             } else if kind == JSON {
-                self.found(extension, message, now)?;
+                self.found(extension, message, now)
+            } else {
+                Ok(())
+            };
+            if first.is_ok() {
+                first = looked;
             }
         }
-        Ok(())
+        first
     }
 
     fn found(&mut self, extension: ExtensionId, message: MessageId, now: Now) -> io::Result<()> {

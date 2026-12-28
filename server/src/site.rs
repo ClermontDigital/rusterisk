@@ -234,7 +234,7 @@ impl Described {
     }
 
     /// Without rows that the engine did not take although they follow our rules, because it is
-    /// older or newer than this server.
+    /// older or newer than this server. Nothing is put in their place.
     pub fn leave_out(&mut self, refused: &[Broken]) {
         for row in refused {
             self.leave_out_row(row.clone());
@@ -250,8 +250,11 @@ impl Described {
 
     /// A call that nobody has taken comes to the messages of the extension that it has come to, if
     /// that one takes them and sends such calls nowhere else. That goes for one whose `then` had to
-    /// be left out as well: a message is better than a call that ends. The engine does this only
-    /// where the site says so, as for every other step.
+    /// be left out by `check` as well: a message is better than a call that ends. The engine does
+    /// this only where the site says so, as for every other step.
+    ///
+    /// It does not go for a `then` that an engine has refused. The step to the messages is a row
+    /// of the same name, so that engine would refuse it again, and each time with a site less.
     ///
     /// Where the messages would be one step too many on a way that somebody has asked for, that way
     /// stays as it is, and the pages say whose callers leave no message.

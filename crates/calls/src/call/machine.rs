@@ -151,7 +151,10 @@ impl Call {
             return self.reaches(office);
         }
         match mem::replace(&mut self.reply, Reply::Asked) {
-            Reply::Offer(sdp) => return self.takes(sdp, office),
+            Reply::Offer(sdp) => {
+                self.reply = Reply::NotAsked;
+                return self.takes(sdp, office);
+            }
             // Sound makes one after the other, and only the last one counts.
             Reply::Asked => self.is_at(Stage::Waits, ROUND_TIME, office),
             Reply::NotAsked | Reply::Early(_) => {

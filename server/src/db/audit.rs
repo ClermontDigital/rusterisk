@@ -14,12 +14,16 @@ use serde_json::Value;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use super::{
-    Db, DbError, changes::Changed, connections::Asking, from_unix_seconds, mail::insert_notice,
+    Db, DbError,
+    changes::Changed,
+    connections::{Asking, ConnectionId},
+    from_unix_seconds,
+    mail::insert_notice,
     unix_seconds,
 };
 use crate::{
     mail::Letter,
-    types::{AccountName, DeviceId, MailAddress, SecretHash},
+    types::{AccountName, DeviceId, DisplayName, MailAddress, SecretHash},
 };
 
 /// In a day. Nobody mistypes a code that often, and whoever stays below needs about a hundred years
@@ -307,6 +311,9 @@ pub enum Refusal {
     MailLink,
     /// With the secret of a connection of another system.
     ConnectionSignIn,
+    /// The same, with the right secret from outside the networks of its connection. Someone else
+    /// may have it.
+    ConnectionElsewhere,
 }
 
 impl Refusal {
@@ -321,13 +328,17 @@ impl Refusal {
             Self::Confirm => "confirm",
             Self::MailLink => "voicemail_link",
             Self::ConnectionSignIn => "connection_sign_in",
+            Self::ConnectionElsewhere => "connection_elsewhere",
         }
     }
 
     /// Whether it takes a password or a session to get this far. A flood of what anyone can cause
     /// must not hide these.
     pub fn is_serious(self) -> bool {
-        matches!(self, Self::SecondFactor | Self::Confirm)
+        matches!(
+            self,
+            Self::SecondFactor | Self::Confirm | Self::ConnectionElsewhere
+        )
     }
 
     fn kind(self) -> &'static str {
@@ -728,6 +739,58 @@ impl Db {
         self.write(&mut tx, &entry).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// The right secret of this connection has come from outside its networks. Its name is in the
+    /// entry, because it has been proved.
+    pub async fn record_secret_elsewhere(
+        &self,
+        name: &DisplayName,
+        address: IpAddr,
+    ) -> Result<(), DbError> {
+        let refusal = Refusal::ConnectionElsewhere;
+        let entry = Entry {
+            kind: refusal.kind(),
+            action: refusal.as_str(),
+            who: (CONNECTION, Some(name.as_str())),
+            address: Some(address),
+            ..Entry::default()
+        };
+        let mut tx = self.begin().await?;
+        self.write(&mut tx, &entry).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether nobody was told this about this connection for a day. If so, this mail is in line
+    /// afterwards. `word` says what it is about.
+    pub async fn warn_of_connection(
+        &self,
+        word: &str,
+        connection: ConnectionId,
+        mail: Option<(&MailAddress, Letter)>,
+    ) -> Result<bool, DbError> {
+        let now = unix_seconds(SystemTime::now());
+        let mut tx = self.begin().await?;
+        let is_due = sqlx::query(
+            "INSERT INTO warned (word, about, at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (word) DO UPDATE SET at = ?3 WHERE at NOT BETWEEN ?3 - ?4 AND ?3",
+        )
+        .bind(format!("{word}_{}", connection.0))
+        .bind(connection.0)
+        .bind(now)
+        .bind(DAY_SECONDS)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if is_due {
+            if let Some((to, letter)) = mail {
+                insert_notice(&mut tx, to, &letter).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(is_due)
     }
 
     /// Whether somebody has had the right password for this account and a wrong second factor many

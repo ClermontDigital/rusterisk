@@ -475,10 +475,16 @@ impl<'a> Stream<'a> {
         })
     }
 
-    /// The line that refuses this stream.
-    fn refused(&self) -> String {
+    /// The line that refuses this stream. For an app it keeps the name of the stream, because a
+    /// browser looks for every name of its offer in the answer.
+    fn refused(&self, by: By) -> String {
         let number = self.numbers.clone().next().unwrap_or("0");
-        format!("m={} 0 {} {number}\r\n", self.kind, self.protocol)
+        let mut line = format!("m={} 0 {} {number}\r\n", self.kind, self.protocol);
+        if let Some(name) = self.attributes.name.filter(|_| by == By::App) {
+            // Writing to text cannot fail.
+            let _ = write!(line, "a=mid:{name}\r\n");
+        }
+        line
     }
 }
 
@@ -542,10 +548,10 @@ struct Streams {
 impl Streams {
     fn add<'a>(&mut self, stream: &Stream<'a>, session: Attributes<'a>, by: By) {
         match &mut self.ours {
-            Some(ours) => ours.after.push_str(&stream.refused()),
+            Some(ours) => ours.after.push_str(&stream.refused(by)),
             None => match stream.usable(session, by) {
                 Some(theirs) => self.ours = Some(theirs),
-                None => self.before.push_str(&stream.refused()),
+                None => self.before.push_str(&stream.refused(by)),
             },
         }
     }
@@ -564,6 +570,22 @@ pub fn write(
     offer: Option<&Theirs>,
     seal: Option<Seal<'_>>,
 ) -> String {
+    write_after(origin, ours, (offer, offer.is_some()), seal)
+}
+
+/// Writes an offer of ours to somebody who has said something before, of which `last` is the
+/// newest. A later offer has every stream of the earlier ones in its place (RFC 3264, 8), so those
+/// that were refused are refused here again, and ours keeps its name and its protocol.
+pub fn write_again(origin: &Origin, ours: &Ours, last: &Theirs, seal: Option<Seal<'_>>) -> String {
+    write_after(origin, ours, (Some(last), false), seal)
+}
+
+fn write_after(
+    origin: &Origin,
+    ours: &Ours,
+    (theirs, is_answer): (Option<&Theirs>, bool),
+    seal: Option<Seal<'_>>,
+) -> String {
     let family = if origin.address.is_ipv4() { 4 } else { 6 };
     let Origin {
         address,
@@ -571,21 +593,22 @@ pub fn write(
         session,
         version,
     } = origin;
-    let (before, protocol, after, direction) = match offer {
-        Some(offer) => (
-            offer.before.as_str(),
-            offer.protocol,
-            offer.after.as_str(),
-            offer.direction.mirrored(),
+    let (before, protocol, after) = match theirs {
+        Some(theirs) => (
+            theirs.before.as_str(),
+            theirs.protocol,
+            theirs.after.as_str(),
         ),
         None => {
             let by = if seal.is_some() { By::App } else { By::Phone };
-            ("", by.protocol(), "", Direction::BOTH)
+            ("", by.protocol(), "")
         }
     };
+    let offer = theirs.filter(|_| is_answer);
+    let direction = offer.map_or(Direction::BOTH, |offer| offer.direction.mirrored());
     let (group, sealing) = seal.map_or_else(Default::default, |seal| {
-        let theirs = offer.and_then(|offer| offer.sealed.as_ref());
-        seal.write(origin, offer.is_some(), theirs)
+        let theirs = theirs.and_then(|theirs| theirs.sealed.as_ref());
+        seal.write(origin, is_answer, theirs)
     });
     let mut numbers = String::new();
     let mut meanings = String::new();
@@ -620,9 +643,11 @@ pub fn write(
 impl Seal<'_> {
     /// What stands in front of all streams, and what belongs to ours.
     fn write(&self, origin: &Origin, is_answer: bool, theirs: Option<&Sealed>) -> (String, String) {
-        let usual = Some("0").filter(|_| !is_answer);
-        let name = theirs.map_or(usual, |theirs| theirs.name.as_deref());
-        let is_bundled = theirs.map_or(!is_answer, |theirs| theirs.is_bundled);
+        // An answer has the name of the offer or none. An offer of ours has the name that the
+        // stream had before, and it always asks for one way.
+        let name = theirs.and_then(|theirs| theirs.name.as_deref());
+        let name = name.or(Some("0").filter(|_| !is_answer));
+        let is_bundled = !is_answer || theirs.is_some_and(|theirs| theirs.is_bundled);
         // Our side is the short one: it answers, and does not look for ways.
         let mut group = String::from("a=ice-lite\r\n");
         let mut text = String::new();

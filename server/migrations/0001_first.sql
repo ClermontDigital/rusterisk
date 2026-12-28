@@ -1,5 +1,6 @@
 -- Migrations run with foreign keys off and are checked afterwards, so a later one can rebuild a
--- table without deleting what refers to it.
+-- table without deleting what refers to it. Until the first release this file can still change.
+-- After it, what changes goes into a new file.
 
 -- What the call engine needs to know which site it has.
 CREATE TABLE site (

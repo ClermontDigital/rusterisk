@@ -65,16 +65,24 @@ async fn hours_are_kept_as_somebody_has_entered_them() {
     other.week.truncate(1);
     other.special.clear();
     let by = Caller::admin();
-    db.change_hours(&by, office, &other).await.unwrap();
+    let read = plan("Office").version();
+    db.change_hours(&by, office, (&other, &read)).await.unwrap();
+    // Whoever read them before that change puts nothing back, and changes nothing.
+    let old = plan("Office");
+    let late = db.change_hours(&by, office, (&old, &read)).await;
+    let late = late.map(|()| office);
+    assert_eq!(wrong(late), HoursError::ChangedElsewhere);
+    assert_eq!(stored(&db).await.hours[1], is(office, other.clone()));
     // They keep their name now, which nobody else has.
-    db.change_hours(&by, office, &other).await.unwrap();
+    let read = other.version();
+    db.change_hours(&by, office, (&other, &read)).await.unwrap();
     assert_eq!(stored(&db).await.hours[1], is(office, other));
 
     db.delete_hours(&by, sales).await.unwrap();
     assert_eq!(stored(&db).await.hours.len(), 1);
     for gone in [
         db.delete_hours(&by, sales).await,
-        db.change_hours(&by, sales, &plan("Sales")).await,
+        db.change_hours(&by, sales, (&plan("Sales"), "")).await,
     ] {
         assert!(matches!(gone, Err(DbError::NotFound)), "{gone:?}");
     }
@@ -439,6 +447,35 @@ async fn hours_that_are_not_valid_are_left_out() {
     assert_eq!(&*rows[0].row, format!("hours {sales}"));
     // It can still be repaired, or removed.
     let by = Caller::admin();
-    db.change_hours(&by, sales, &plan("Sales")).await.unwrap();
+    db.change_hours(&by, sales, (&plan("Sales"), ""))
+        .await
+        .unwrap();
     assert_eq!(stored(&db).await.problems, []);
+}
+
+/// Otherwise two that differ could count as read when only one was.
+#[test]
+fn each_plan_has_a_version_of_its_own() {
+    let office = plan("Office");
+    assert_eq!(office.version(), plan("Office").version());
+    assert_eq!(office.version().len(), 16);
+    let mut others = vec![plan("Shop")];
+    let mut other = plan("Office");
+    other.zone = Some("Australia/Sydney".into());
+    others.push(other);
+    let mut other = plan("Office");
+    other.zone = Some("".into());
+    others.push(other);
+    let mut other = plan("Office");
+    other.week.truncate(1);
+    others.push(other);
+    let mut other = plan("Office");
+    other.special.clear();
+    others.push(other);
+    let mut versions: Vec<String> = others.iter().map(HoursPlan::version).collect();
+    versions.push(office.version());
+    let all = versions.len();
+    versions.sort();
+    versions.dedup();
+    assert_eq!(versions.len(), all);
 }

@@ -13,8 +13,9 @@ use crate::{queue::Crowd, world::Clock};
 
 const MB: usize = 1024 * 1024;
 /// A level begins above the first and is over below the second. The distance keeps it from
-/// beginning and ending in turns.
-const TIGHT: (usize, usize) = (300 * MB, 250 * MB);
+/// beginning and ending in turns. The first level is over above what everything with a limit
+/// holds together, or it would last for as long as the engine is full.
+const TIGHT: (usize, usize) = (300 * MB, 260 * MB);
 const SHORT: (usize, usize) = (380 * MB, 330 * MB);
 /// Above this, there is only room for calls for help.
 const VERY_SHORT: (usize, usize) = (400 * MB, 370 * MB);
@@ -92,6 +93,12 @@ impl Memory {
 
     pub fn level(&self) -> Level {
         self.state().level
+    }
+
+    /// As if so much had been found.
+    #[cfg(test)]
+    pub fn is(&self, level: Level) {
+        self.state().level = level;
     }
 
     /// Gives the level before and the one from now on.
@@ -184,7 +191,9 @@ mod tests {
         let keyless = limits::KEYLESS_CONNECTIONS * 32 * 1024;
         let journal = crate::journal::most_bytes();
         assert!(journal > 30 * MB, "{} MB", journal / MB);
-        let sum = legs + apps + keyless + journal + 60 * MB;
+        let voicemail = crate::voicemail::most_bytes();
+        assert!(voicemail > MB, "{} KB", voicemail / 1024);
+        let sum = legs + apps + keyless + journal + voicemail + 60 * MB;
         assert!(sum < TIGHT.1, "{} MB", sum / MB);
         assert!(SHORT.0 + 100 * MB < limits::MEMORY_BYTES);
         // Each of these can ring as many phones as there can be, and somebody else needs help.
@@ -201,9 +210,9 @@ mod tests {
             (0, Fine),
             (300 * MB, Fine),
             (300 * MB + 1, Tight),
-            (250 * MB, Tight),
+            (260 * MB, Tight),
             (380 * MB, Tight),
-            (250 * MB - 1, Fine),
+            (260 * MB - 1, Fine),
             (299 * MB, Fine),
             (380 * MB + 1, Short),
             (400 * MB, Short),
@@ -214,7 +223,7 @@ mod tests {
             (330 * MB - 1, Tight),
             (380 * MB, Tight),
             (381 * MB, Short),
-            (249 * MB, Fine),
+            (259 * MB, Fine),
         ] {
             level = level.next(used);
             assert_eq!(level, expected, "{used}");

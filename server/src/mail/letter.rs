@@ -649,6 +649,73 @@ impl Caretaker {
         }
     }
 
+    /// A connection of another system has done more in a day than an office does, or more in a
+    /// week: changes, or messages that it has played, marked or deleted.
+    pub fn does_much(
+        &self,
+        connection: &DisplayName,
+        about_messages: bool,
+        in_a_week: bool,
+    ) -> Letter {
+        let (many, within) = match in_a_week {
+            true => ("5,000", "seven days"),
+            false => ("2,000", "24 hours"),
+        };
+        let (subject, what, kept) = match about_messages {
+            true => (
+                "Another system plays unusually many messages",
+                format!("played, marked or deleted more than {many} voicemail messages"),
+                "entries about messages",
+            ),
+            false => (
+                "Another system changes unusually much",
+                format!("made more than {many} changes"),
+                "changes",
+            ),
+        };
+        let mut text = format!(
+            "The connection \"{connection}\" has {what} within {within}. The page \"Activity\" \
+             keeps the newest 10,000 {kept} of other systems, so if this goes on, the oldest ones \
+             are no longer there.\n\n\
+             Ask whoever runs that system whether that is right. If it is not, somebody else may \
+             have its secret. Then make a new one on the page \"Other systems\" and say there \
+             that the old one was stolen, so that it ends at once.\n\n\
+             This mail comes at most once a day for each connection.\n"
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// The right secret of a connection of another system has come from outside its networks.
+    pub fn secret_elsewhere(&self, connection: &DisplayName, address: IpAddr) -> Letter {
+        let now = local_minute(SystemTime::now(), &self.zone);
+        let mut text = format!(
+            "The secret of the connection \"{connection}\" was used on {now} from the address \
+             {address}, which is in none of the networks of this connection. It was the right \
+             secret, and it was refused like a wrong one.\n\n\
+             Ask whoever runs that system whether its server has moved. If it has, give the \
+             connection its new network. If it has not, somebody else has the secret. Then make a \
+             new one on the page \"Other systems\" and say there that the old one was stolen, so \
+             that it ends at once, and put the new one into that system.\n\n\
+             The page \"Activity\" has every hour in which this happened. This mail comes at most \
+             once a day for each connection.\n"
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: "The secret of another system came from somewhere else".into(),
+            text,
+            recording: None,
+        }
+    }
+
     /// Somebody has confirmed this with their password and a code.
     pub fn changed(&self, by: &AccountName, address: IpAddr, changed: &Changed) -> Letter {
         let (subject, what) = what_changed(changed);

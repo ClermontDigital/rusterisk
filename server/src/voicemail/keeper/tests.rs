@@ -219,6 +219,9 @@ async fn a_mailbox_that_cannot_be_erased_is_tried_until_it_is() {
     assert_eq!(office.names(old), files(1));
 
     office.hands.keeps_mailboxes.store(false, Ordering::Relaxed);
+    // After five tries it is asked for again when the next look is due, or when somebody wants
+    // something. Here somebody does, however many tries there were until now.
+    office.voicemail.look_soon();
     office.until_nothing_is_wanted().await;
     assert!(!office.folder(old).exists());
     assert!(lock(&office.hands.done).contains(&Task::Erase(old)));
@@ -314,6 +317,43 @@ async fn what_does_not_get_done_is_left_for_later() {
     sleep(Duration::from_millis(100)).await;
     assert_eq!(engine.asked(), LOOKS_AT_ONCE);
     running.abort();
+}
+
+/// Such as something in the folder that the engine cannot erase, and never will.
+#[tokio::test]
+async fn what_fails_again_and_again_is_asked_for_less_often() {
+    let office = Office::new().await;
+    office.with_wishes(1).await;
+    let engine = Idle::says(Err(NotDone::Failed("something is in the way".into())));
+    let keeper = office.keeper(engine.clone(), office::FAST);
+    let mut memory = Memory::default();
+    for _ in 1..GIVES_UP_AFTER {
+        assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Later);
+    }
+    assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Sometime);
+    assert_eq!(engine.asked(), GIVES_UP_AFTER as usize);
+    // A look that finds the engine away says nothing about what cannot be done.
+    let away = office.keeper(Idle::says(Err(NotDone::Unreachable)), office::FAST);
+    assert_eq!(away.look(&mut memory).await.unwrap(), Again::Later);
+    assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Sometime);
+    // Once something gets done, it counts from the beginning.
+    let keeper = office.keeper(Idle::says(Ok(())), office::FAST);
+    assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Soon);
+    let keeper = office.keeper(engine, office::FAST);
+    assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Later);
+}
+
+/// What could not be done can also go away by itself. Then nothing is left to count.
+#[tokio::test]
+async fn a_look_with_nothing_to_do_forgets_what_failed() {
+    let office = Office::new().await;
+    let keeper = office.keeper(Idle::says(Ok(())), office::FAST);
+    let mut memory = Memory {
+        failed: GIVES_UP_AFTER,
+        ..Memory::default()
+    };
+    keeper.look(&mut memory).await.unwrap();
+    assert_eq!(memory.failed, 0);
 }
 
 /// Until it has looked, it does not say that all is well.

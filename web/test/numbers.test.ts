@@ -108,6 +108,36 @@ test("a block is added with everything that the form says, after a confirmation"
   await page.sees("4 numbers were added. This version of Rusterisk does not use phone lines yet.");
 });
 
+test("the question before numbers are added shows them as the server has read them", async () => {
+  const sent: unknown[] = [];
+  // The line belongs to an office in Sydney, and the server knows that.
+  const read = { numbers: ["+61255501240", "+61255501241"] };
+  const add = (body: Record<string, unknown>) => {
+    sent.push(body);
+    return "confirm" in body ? DONE : new Refused(403, "confirm_needed", null, read);
+  };
+  const page = open("/numbers", site([], [MAIN], { "POST numbers": add }));
+  await page.click("Add numbers");
+  page.type("Numbers", "5550 1240 to 41");
+  page.choose("Where calls to them go", "The office is closed");
+  await page.click("Add numbers");
+  await page.sees("Add 2 numbers?");
+  assert.ok(page.says("02 5550 1240, 02 5550 1241"));
+  await confirm(page, "Add numbers", sent);
+  await page.sees("2 numbers were added.");
+
+  // One alone stands in the question itself.
+  read.numbers = ["+61255501240"];
+  sent.length = 0;
+  await page.click("Add numbers");
+  page.type("Numbers", "5550 1240");
+  page.choose("Where calls to them go", "The office is closed");
+  await page.click("Add numbers");
+  await page.sees("Add 02 5550 1240?");
+  await confirm(page, "Add numbers", sent);
+  await page.sees("02 5550 1240 was added.");
+});
+
 test("what is wrong with a number stands at the field, and says which one it is", async () => {
   let why: unknown;
   const page = open("/numbers", site([], [MAIN], { "POST numbers": () => why }));

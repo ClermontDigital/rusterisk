@@ -1,4 +1,4 @@
--- Calls in the browser.
+-- Calls in the browser. Until the first release this file can still change.
 
 -- The page with which the person of an extension calls. There is one for each extension at most. It
 -- has no password: each of its connections to the engine is opened with a ticket, which the server

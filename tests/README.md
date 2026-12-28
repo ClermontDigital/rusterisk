@@ -136,7 +136,12 @@ use is never marked, because everyone can read this. It is repaired first, and
 its test comes with the repair.
 
 Three things take too long for every change. They run once a week, and whenever
-someone starts them on GitHub:
+someone starts them on GitHub. So a green check on a change says nothing about
+them: a change that leaks a little with each call, or that breaks one storm in
+some hundred, shows on the next Saturday at the earliest, and only once it is on
+`main`, because GitHub starts nothing by the clock from any other branch. Of the
+three, a change gets only the five minutes of fuzzing. Before a release, start
+all three by hand on what is to be released.
 
 - `fuzz.yml` throws bytes at each parser for an hour. On every change it is five
   minutes. What it finds is encrypted, because it can be a hole that is still

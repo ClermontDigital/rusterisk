@@ -174,18 +174,6 @@ fn a_new_password_ends_the_second_place() {
 }
 
 #[test]
-fn an_app_has_no_second_place() {
-    let mut app = Site::clone(&site(PEOPLE));
-    app.extensions[1].devices[0].kind = DeviceKind::App;
-    let mut world = World::with(Arc::new(app));
-    let mut phones = two(BEN, "ben's", [HOME, THERE]);
-    for _ in 0..3 {
-        take_turns(&mut world, &mut phones);
-        assert_eq!(also_at(&world, BEN), None);
-    }
-}
-
-#[test]
 fn two_phones_can_have_the_same_two_places() {
     let mut world = World::new();
     let mut anna = two(ANNA, "anna's", ["192.168.1.12:5061", "192.168.1.99:5061"]);

@@ -61,7 +61,7 @@ use crate::{
     hours::Hours,
     journal::{Book, Journal},
     kept::Machine,
-    link::{DISK_IS_SLOW, Link, LinkThread, about_minutes, no_site, no_way_in},
+    link::{DISK_IS_SLOW, LAST_ENDS, Link, LinkThread, about_minutes, no_site, no_way_in},
     log::{Lines, Log},
     lookups::{Lookups, Ours, named_in},
     memory::{Memory, Meter, Used},
@@ -572,6 +572,7 @@ impl Engine<Exchange, Sip, Sound> {
                 is_hidden: settings.is_hidden(office.ip()),
                 local: settings.local.clone(),
                 calls: settings.calls.clone(),
+                last_ends: LAST_ENDS,
             },
             apps: Entrance {
                 path: settings.apps_socket.clone(),
@@ -615,10 +616,11 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             let _ = waker.wake();
         });
         let (voicemail, opening) = voicemail::begin();
+        let for_voicemail = memory.clone();
         let (folder, most) = self.voicemail;
         let clock = self.clock;
         threads.start_unwatched("voicemail", move || {
-            opening.run(&folder, most, clock, voicemail_to_exchange);
+            opening.run(&folder, most, (clock, for_voicemail), voicemail_to_exchange);
             Ok(())
         })?;
         let (stop, stopped) = oneshot::channel();

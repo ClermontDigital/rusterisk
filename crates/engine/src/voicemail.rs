@@ -24,6 +24,7 @@ use self::mailboxes::{Left, Mailboxes, Speaker, Why};
 use crate::{
     complaints::Complaints,
     files::{Files, Folder},
+    memory::{Level, Memory},
     queue::Sender,
     world::{Clock, SystemRandom},
 };
@@ -43,6 +44,9 @@ const CHANGES: usize = 64;
 const PATIENCE: Duration = Duration::from_secs(2);
 /// After a panic. Something is wrong with this program then, and it must not go round in circles.
 const REST: Duration = Duration::from_secs(1);
+/// While there is no folder that it can use, it looks for one this often: a volume can come late,
+/// and its rights can be put right while the engine runs.
+const LOOKS_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 60_000 });
 
 type Say = oneshot::Sender<Result<(), Box<str>>>;
 
@@ -134,7 +138,8 @@ impl Voicemail {
         }
     }
 
-    /// For the server. Goes well only when it is on the disk.
+    /// For the server. Goes well only when it is on the disk, and one that does not go well is
+    /// not done later either.
     pub async fn change(&self, change: Change) -> Result<(), Box<str>> {
         let (say, answer) = oneshot::channel();
         {
@@ -163,6 +168,17 @@ const TOO_MANY: &str = "there is too much to do at once";
 const TOO_SLOW: &str = "the disk for voicemail does not answer";
 const NO_FOLDER: &str = "the folder for voicemail cannot be used";
 
+/// How much memory it holds at most: the sound that waits for the thread, and for each leg that
+/// there can be a second of sound that waits for the disk, in both forms that it has on its way.
+#[cfg(test)]
+pub fn most_bytes() -> usize {
+    use types::limits::LEGS;
+
+    let (packet, second) = (160, 8000);
+    let waiting = PACKETS * (packet + size_of::<Job>() + 2 * size_of::<usize>());
+    waiting + LEGS * 2 * second
+}
+
 /// The other end of it, before it runs.
 pub struct Opening(Arc<Shared>);
 
@@ -177,10 +193,10 @@ pub fn begin() -> (Voicemail, Opening) {
 
 impl Opening {
     /// The whole life of the thread.
-    pub fn run(self, folder: &Path, most: u64, clock: Clock, to_exchange: Sender<Input>) {
+    pub fn run(self, folder: &Path, most: u64, world: (Clock, Memory), to_exchange: Sender<Input>) {
         let open = || Folder::open_for_group(folder);
         let random = || SystemRandom::new().map(|it| Box::new(it) as Box<dyn Random + Send>);
-        self.run_with(open, random, most, clock, to_exchange);
+        self.run_with(open, random, most, world, to_exchange);
     }
 
     fn run_with<F: Files>(
@@ -188,15 +204,17 @@ impl Opening {
         open: impl Fn() -> F,
         random: impl Fn() -> io::Result<Box<dyn Random + Send>>,
         most: u64,
-        clock: Clock,
+        (clock, memory): (Clock, Memory),
         to_exchange: Sender<Input>,
     ) {
         let thread = VoicemailThread {
             open: || Mailboxes::open(open(), most, random()?, clock.now()),
             mailboxes: None,
             written: Instant::now(),
+            looked: Instant::now(),
             refused: Complaints::default(),
             clock,
+            memory,
             to_exchange,
             shared: self.0,
         };
@@ -210,8 +228,12 @@ struct VoicemailThread<F, O> {
     mailboxes: Option<Mailboxes<F>>,
     /// When what was said was last written down.
     written: Instant,
+    /// When it last looked for the folder.
+    looked: Instant,
     refused: Complaints,
     clock: Clock,
+    /// How much of it the engine uses, as the main thread finds it.
+    memory: Memory,
     to_exchange: Sender<Input>,
     shared: Arc<Shared>,
 }
@@ -219,8 +241,11 @@ struct VoicemailThread<F, O> {
 impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
     /// Ends when nobody can want anything any more. What was said until then is kept.
     fn run(mut self) {
-        self.look();
+        self.look(true);
         while let Some(jobs) = self.next() {
+            if self.mailboxes.is_none() && self.looked.elapsed() >= LOOKS_AGAIN {
+                self.look(false);
+            }
             for job in jobs {
                 self.safely(|it| it.work(job));
             }
@@ -243,21 +268,26 @@ impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
         if catch_unwind(AssertUnwindSafe(|| work(self))).is_err() {
             thread::sleep(REST);
             speakers.into_iter().for_each(|leg| self.no(leg));
-            self.look();
+            self.look(true);
         }
     }
 
-    fn look(&mut self) {
+    /// Looks for the folder and counts what is in it. `says`: whether the log hears that there is
+    /// none, which it has heard already when this only looks once more.
+    fn look(&mut self, says: bool) {
         self.mailboxes = None;
+        self.looked = Instant::now();
         let mailboxes = catch_unwind(AssertUnwindSafe(|| (self.open)()));
         match mailboxes {
             Ok(Ok(mailboxes)) => {
                 info!("taking messages");
                 self.mailboxes = Some(mailboxes);
             }
-            Ok(Err(error)) => error!(%error, "{NO_FOLDER}, so nobody can leave a message"),
+            Ok(Err(error)) if says => {
+                error!(%error, "{NO_FOLDER}, so nobody can leave a message");
+            }
             // In the log already.
-            Err(_) => {}
+            Ok(Err(_)) | Err(_) => {}
         }
         self.shared.state().takes_messages = self.mailboxes.is_some();
     }
@@ -266,14 +296,21 @@ impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
     fn next(&self) -> Option<VecDeque<Job>> {
         let is_idle = |state: &mut State| state.jobs.is_empty() && !state.is_over;
         let (state, changed) = (self.shared.state(), &self.shared.changed);
-        let is_quiet = self.mailboxes.as_ref().is_none_or(Mailboxes::is_idle);
-        let mut state = if is_quiet {
-            let waited = changed.wait_while(state, is_idle);
-            waited.unwrap_or_else(PoisonError::into_inner)
-        } else {
-            let most = WRITE_EVERY.saturating_sub(self.written.elapsed());
-            let waited = changed.wait_timeout_while(state, most, is_idle);
-            waited.unwrap_or_else(PoisonError::into_inner).0
+        // With somebody who speaks it wakes up to write, and without a folder to look for one.
+        let most = match &self.mailboxes {
+            Some(mailboxes) if mailboxes.is_idle() => None,
+            Some(_) => Some(WRITE_EVERY.saturating_sub(self.written.elapsed())),
+            None => Some(LOOKS_AGAIN.saturating_sub(self.looked.elapsed())),
+        };
+        let mut state = match most {
+            None => {
+                let waited = changed.wait_while(state, is_idle);
+                waited.unwrap_or_else(PoisonError::into_inner)
+            }
+            Some(most) => {
+                let waited = changed.wait_timeout_while(state, most, is_idle);
+                waited.unwrap_or_else(PoisonError::into_inner).0
+            }
         };
         if state.jobs.is_empty() && state.is_over {
             return None;
@@ -299,6 +336,18 @@ impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
     }
 
     fn work(&mut self, job: Job) {
+        // What somebody says is held in memory until it is written, and that is in nobody's
+        // budget. So from here on no recording begins, and those that run go on.
+        if let Job::Order(MessageOrder::Begin { leg, extension, .. }) = &job
+            && self.memory.level() >= Level::Tight
+        {
+            if let Some(unsaid) = self.refused.add(self.clock.now().since_start) {
+                let why = "the engine uses more memory than it should";
+                warn!(unsaid, %extension, why, "nobody can leave a message there now");
+            }
+            self.no(*leg);
+            return;
+        }
         let Some(mailboxes) = &mut self.mailboxes else {
             match job {
                 Job::Order(MessageOrder::Begin { leg, .. }) => self.no(leg),
@@ -335,6 +384,12 @@ impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
             Job::Order(MessageOrder::End { leg }) => self.end(leg),
             Job::Sound(Recorded { leg, at, sound }) => mailboxes.says(leg, at, &sound),
             Job::Change(change, say) => {
+                // Whoever asked has heard that it failed, and asks again. Done this late, it
+                // could take away what has come since.
+                if say.is_closed() {
+                    warn!("a change to voicemail waited too long for the disk, and is left undone");
+                    return;
+                }
                 let (done, speakers) = mailboxes.change(change);
                 speakers.into_iter().for_each(|leg| self.no(leg));
                 // If nobody waits any more, the server asks again.

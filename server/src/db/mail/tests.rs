@@ -1,14 +1,20 @@
+use std::net::{IpAddr, Ipv4Addr};
+
+use jiff::tz::TimeZone;
+
 use super::{
     super::{
-        Caller, VoicemailChange, Wanted,
+        Caller, Changed, VoicemailChange, Wanted,
+        test_lines::make,
         tests::{add, open},
         voicemail::tests::{
-            DAY, PATIENCE, SAM, address, ago, change, confirm, entry, id_of, look, mail_to,
-            message, message_id, new_link, number, record, want,
+            DAY, PATIENCE, SAM, address, ago, change, confirm, connection, entry, hand, id_of,
+            look, mail_to, message, message_id, new_link, number, record, want,
         },
     },
     *,
 };
+use crate::{mail::Caretaker, types::AccountName};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -247,6 +253,62 @@ async fn whoever_loses_the_mail_is_told_even_after_a_restart() {
     db.notice_sent(notice.id).await.unwrap();
     assert!(!is_due(later).await);
     assert!(!db.claim_notice(notice.id, later).await.unwrap());
+}
+
+/// The address and the subject of every notice that waits.
+async fn waiting(db: &Db) -> Vec<(String, String)> {
+    let notices = db.due_notices(SystemTime::now(), PATIENCE).await.unwrap();
+    let one = |notice: DueNotice| (notice.address.expose().to_owned(), notice.subject);
+    notices.into_iter().map(one).collect()
+}
+
+/// This mail is how the person finds out, and the letter is how whoever looks after the phones
+/// reads it once more.
+#[tokio::test]
+async fn whoever_has_the_mail_hears_that_another_system_can_fetch_the_messages() {
+    let (_dir, db) = open().await;
+    for extension in ["101", "102"] {
+        add(&db, extension).await.unwrap();
+    }
+    confirm(&db, "101", SAM).await;
+    // Nobody has said that this address is theirs.
+    change(&db, "102", mail_to(Some("alex@office.example"))).await;
+    let hears = connection(&db, "Platform", &["people", "messages"]).await;
+    let calls = connection(&db, "Roster", &["people"]).await;
+    let caretaker = Caretaker {
+        address: address("pat@office.example"),
+        url: None,
+        zone: TimeZone::UTC,
+    };
+    let letter = |changed: &Changed| {
+        let by = AccountName::parse("alice").unwrap();
+        caretaker.changed(&by, IpAddr::V4(Ipv4Addr::LOCALHOST), changed)
+    };
+
+    // What is only tried is told to nobody.
+    let (by, to_it) = (Caller::admin(), hand("101", Some(hears)));
+    let tried = db.try_out(&by, &to_it).await;
+    assert!(tried.unwrap().needs_confirmation);
+    assert!(waiting(&db).await.is_empty());
+    for (extension, to) in [("101", Some(calls)), ("101", None), ("102", Some(hears))] {
+        let changed = make(&db, &hand(extension, to)).await.unwrap();
+        assert!(waiting(&db).await.is_empty(), "{extension} to {to:?}");
+        let text = letter(&changed).text;
+        let says = text.contains("where its messages can be heard");
+        assert_eq!(says, to == Some(hears), "{extension} to {to:?}: {text}");
+    }
+
+    let changed = make(&db, &hand("101", Some(hears))).await.unwrap();
+    let subject = "Voicemail for Reception (101) can now be heard in Platform";
+    assert_eq!(waiting(&db).await, [(SAM.to_owned(), subject.to_owned())]);
+    let text = letter(&changed).text;
+    let said = "over to the connection Platform, where its messages can be heard";
+    assert!(text.contains(said), "{text}");
+    // The same once more changes nothing, and so does taking it back, which nobody has to hear.
+    for to in [Some(hears), None] {
+        make(&db, &hand("101", to)).await.unwrap();
+        assert_eq!(waiting(&db).await.len(), 1, "{to:?}");
+    }
 }
 
 #[tokio::test]

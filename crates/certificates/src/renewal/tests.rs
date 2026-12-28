@@ -260,6 +260,38 @@ fn the_try_is_on_the_disk_before_the_order_is_made() {
     );
 }
 
+/// On a disk that is full at that moment. Whoever reads the state would otherwise take the order
+/// for one that has failed ever since, for most of the life of the certificate.
+#[test]
+fn an_order_that_worked_and_was_not_written_down_is_written_down_later() {
+    let site = Site::with_certificate();
+    let written = site.text("state/state.json").unwrap();
+    // As the disk has it when nothing could be saved after the order.
+    let at_order = site.authority.seen().at_orders[0].clone().unwrap();
+    fs::write(site.path("state/state.json"), at_order).unwrap();
+    assert_eq!(site.state()["web"]["tries"], 1);
+    assert!(!site.state()["web"]["trying_since"].is_null());
+
+    site.pass(DAY);
+    assert!(site.look() > 20 * DAY);
+    assert_eq!(site.orders(), 1);
+    let state = site.state();
+    assert_eq!(state["web"]["tries"], 0);
+    assert!(state["web"]["trying_since"].is_null(), "{state}");
+    assert_eq!(state["web"]["name"], NAME);
+    assert!(
+        site.last().starts_with("has written down"),
+        "{}",
+        site.last()
+    );
+    // One that says what is so is left as it is.
+    fs::write(site.path("state/state.json"), &written).unwrap();
+    let said = site.said.borrow().len();
+    site.look();
+    assert_eq!(site.text("state/state.json").unwrap(), written);
+    assert_eq!(site.said.borrow().len(), said);
+}
+
 #[test]
 fn without_a_place_for_the_try_there_is_no_order() {
     let site = Site::new();

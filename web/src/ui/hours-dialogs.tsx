@@ -1,7 +1,7 @@
 // Adding, changing and removing the hours at which somebody is there.
 
 import { useState } from "react";
-import type { Applied, Hours, HoursPlan } from "../api.ts";
+import { ApiError, type Applied, type Hours, type HoursPlan } from "../api.ts";
 import { serverNow } from "../clock.ts";
 import { apart } from "../extensions.ts";
 import {
@@ -56,8 +56,16 @@ function readBack(texts: WeekTexts): string | null {
   }
 }
 
-export function EditHours({ hours, zone, onChanged, onClose }: Props & { hours: Hours | null }) {
+export function EditHours({
+  hours: now,
+  zone,
+  onChanged,
+  onClose,
+}: Props & { hours: Hours | null }) {
   const site = useSite();
+  // As they were when the form was filled from them. The list behind it is read again from time
+  // to time, and a form of before must not go with the mark of a newer reading.
+  const [hours] = useState(now);
   const [name, setName] = useState(hours?.name ?? "");
   const [texts, setTexts] = useState(() => weekTexts(hours?.week ?? NEW));
   const [own, setOwn] = useState(hours?.zone ?? "");
@@ -69,7 +77,13 @@ export function EditHours({ hours, zone, onChanged, onClose }: Props & { hours: 
       special: hours?.special ?? [],
     };
     const answer =
-      hours === null ? await lineApi.addHours(plan) : await lineApi.changeHours(hours.id, plan);
+      hours === null
+        ? await lineApi.addHours(plan)
+        : await lineApi.changeHours(hours.id, plan, hours.version).catch((error: unknown) => {
+            // The list behind this shows what somebody else has made of them.
+            if (error instanceof ApiError && error.code === "changed_elsewhere") onChanged();
+            throw error;
+          });
     site.refreshStatus();
     onChanged();
     onClose();
@@ -155,29 +169,47 @@ export function SpecialDays({ hours, zone, onChanged, onClose }: Props & { hours
   const [name, setName] = useState("");
   const [text, setText] = useState("");
   const [done, setDone] = useState<string | null>(null);
+  // What this dialog saved last. Each save sends all days, and the list behind the dialog is
+  // loaded anew only after it, which can take long or fail. Going by that list, the next day
+  // would be sent without the one before.
+  const [kept, setKept] = useState({ special: hours.special, version: hours.version });
+  const [seen, setSeen] = useState(hours);
+  if (seen !== hours) {
+    // The list has been read again, and may have what somebody else has changed.
+    setSeen(hours);
+    setKept({ special: hours.special, version: hours.version });
+  }
   const plan = planOf(hours);
-  const days = daysInOrder(hours.special);
+  const days = daysInOrder(kept.special);
   const now = serverNow();
   const over = days.filter((day) => isOver(day, hours.zone ?? zone, now));
   const isFull = days.length >= MOST_DAYS;
 
   const save = async (special: Hours["special"], words: string) => {
     setDone(null);
-    const answer = await lineApi.changeHours(hours.id, { ...plan, special });
+    let answer: Awaited<ReturnType<typeof lineApi.changeHours>>;
+    try {
+      answer = await lineApi.changeHours(hours.id, { ...plan, special }, kept.version);
+    } catch (error) {
+      // The list behind this shows what somebody else has made of them, and this follows it.
+      if (error instanceof ApiError && error.code === "changed_elsewhere") onChanged();
+      throw error;
+    }
+    setKept({ special, version: answer.version });
     site.refreshStatus();
     onChanged();
     setDone(said(words, answer)[0]);
   };
   const add = useAction(async () => {
     const day = { date, name: name.trim() || null, open: openingsIn(text, "open") };
-    await save([...hours.special, day], `${calendarDay(date)} was added.`);
+    await save([...kept.special, day], `${calendarDay(date)} was added.`);
     setDate("");
     setName("");
     setText("");
   });
   const [gone, setGone] = useState<string[]>([]);
   const remove = useAction(async () => {
-    const left = hours.special.filter((day) => !gone.includes(day.date));
+    const left = kept.special.filter((day) => !gone.includes(day.date));
     const [first = ""] = gone;
     const words = gone.length === 1 ? `${calendarDay(first)} was` : `${gone.length} days were`;
     await save(left, `${words} removed.`);

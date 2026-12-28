@@ -204,10 +204,21 @@ impl Asking {
         let servers = u32::try_from(self.servers.len()).unwrap_or(u32::MAX);
         let each = self.patience / servers.max(1).saturating_mul(ROUNDS);
         let mut why = NotFound::Silent;
-        for server in tries {
-            why = match timeout(each, ask_one(*server, kind, name)).await {
+        // One that has said nothing at all may drop a question that tells how much room there
+        // is. From the second time on, such a one is asked the plain way.
+        let mut silent = vec![true; self.servers.len()];
+        for (n, server) in tries.enumerate() {
+            let place = n.checked_rem(self.servers.len()).unwrap_or_default();
+            let was_silent = silent.get(place).copied().unwrap_or_default();
+            let plainly = n >= self.servers.len() && was_silent;
+            why = match timeout(each, ask_one(*server, kind, name, plainly)).await {
                 Ok(Ok(answer)) => return Ok(answer),
-                Ok(Err(error)) => error,
+                Ok(Err(error)) => {
+                    if let Some(silent) = silent.get_mut(place) {
+                        *silent = false;
+                    }
+                    error
+                }
                 Err(_) => NotFound::Silent,
             };
         }
@@ -217,10 +228,19 @@ impl Asking {
 
 /// With a socket and a number of its own, so that nobody who does not see the question can guess what
 /// an answer has to look like. The system lets in only what comes from this server.
-async fn ask_one(server: SocketAddr, kind: Kind, name: &WholeName) -> Result<Answer, NotFound> {
+async fn ask_one(
+    server: SocketAddr,
+    kind: Kind,
+    name: &WholeName,
+    plainly: bool,
+) -> Result<Answer, NotFound> {
     let mut number = [0; 2];
     SystemRandom::new()?.fill(&mut number);
     let question = Question::new(kind, name, number);
+    let question = match question.without_room(number).filter(|_| plainly) {
+        Some(plain) => plain,
+        None => question,
+    };
     let here: IpAddr = match server {
         SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
@@ -229,6 +249,26 @@ async fn ask_one(server: SocketAddr, kind: Kind, name: &WholeName) -> Result<Ans
     socket.set_nonblocking(true)?;
     SockRef::from(&socket).connect(&server.into())?;
     let socket = UdpSocket::from_std(socket)?;
+    match ask_with(&socket, &question).await {
+        Err(NotFound::Said(why)) => {
+            SystemRandom::new()?.fill(&mut number);
+            let again = if plainly && why == NoAnswer::CutOff {
+                // It was only late, and its answer is a long one: that needs the room.
+                Some(Question::new(kind, name, number))
+            } else {
+                // A name server from before there was a word for how much room there is.
+                question.plain(&why, number)
+            };
+            match again {
+                Some(again) => ask_with(&socket, &again).await,
+                None => Err(NotFound::Said(why)),
+            }
+        }
+        other => other,
+    }
+}
+
+async fn ask_with(socket: &UdpSocket, question: &Question) -> Result<Answer, NotFound> {
     socket.send(question.bytes()).await?;
     // Room for one more, or a longer answer would look as if it was whole.
     let mut packet = [0; LONGEST + 1];

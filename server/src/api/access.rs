@@ -245,6 +245,11 @@ async fn admit(
     let (own, room) = match caller.and_then(|caller| caller.who.connection()) {
         Some(connection) => {
             let counted = count(state, connection, access).await?;
+            // What reads leaves no entry, and a ticket and a new person have limits of their own.
+            let changes = [Method::PUT, Method::PATCH, Method::DELETE];
+            if let Some(caller) = caller.filter(|_| changes.contains(request.method())) {
+                state.counts_for_the_day(caller, access == Access::Messages);
+            }
             (Some(counted), Some(&state.others))
         }
         None => (None, room),
@@ -321,17 +326,22 @@ async fn connection(
     let found = state
         .db
         .connection_with_secret(presented, SystemTime::now());
-    // One that comes from somewhere else hears no more than one that is wrong.
-    let found = found.await?.filter(|connection| {
-        let networks = &connection.networks;
-        // Messages are never to be had with the secret alone, whatever the data says.
-        let from_anywhere = networks.is_empty() && access != Access::Messages;
-        from_anywhere || networks.iter().any(|network| network.contains(address))
-    });
-    let Some(found) = found else {
+    let Some(found) = found.await? else {
         state.record_refusal(Refusal::ConnectionSignIn, address);
         return Err(ApiError::UNAUTHORIZED);
     };
+    let networks = &found.networks;
+    // Messages are never to be had with the secret alone, whatever the data says.
+    let from_anywhere = networks.is_empty() && access != Access::Messages;
+    if !from_anywhere && !networks.iter().any(|network| network.contains(address)) {
+        // One that comes from somewhere else hears no more than one that is wrong. The record
+        // says whose secret it was: that is how one shows that somebody else has.
+        match networks.is_empty() {
+            true => state.record_refusal(Refusal::ConnectionSignIn, address),
+            false => state.secret_from_elsewhere(found.id, found.name, address),
+        }
+        return Err(ApiError::UNAUTHORIZED);
+    }
     let rights = found.rights;
     if !rights.people || (access == Access::Messages && !rights.messages) {
         return Err(ApiError::NO_RIGHT);
@@ -588,8 +598,26 @@ mod tests {
             LINES_FOR_STRANGERS, router, routes,
             tests::{HERE, state},
         },
+        db::{Change, ConnectionSecret, NewConnection, Rights, test_lines::make},
         test_log::capture,
+        types::DisplayName,
     };
+
+    /// Another system that may do everything that one can be allowed, from anywhere. Returns
+    /// its secret.
+    async fn platform(state: &AppState) -> String {
+        let secret = ConnectionSecret::generate();
+        let new = NewConnection {
+            name: DisplayName::parse("Platform").unwrap(),
+            rights: Rights::named(["calls", "people", "messages"]).unwrap(),
+            range: None,
+            networks: Vec::new(),
+            secret: secret.hash(),
+        };
+        let added = make(&state.db, &Change::AddConnection(Box::new(new))).await;
+        added.unwrap();
+        secret.expose().to_owned()
+    }
 
     async fn status(router: &Router, method: Method, path: &str, token: &str) -> (u16, String) {
         let request = Request::builder()
@@ -706,14 +734,17 @@ mod tests {
         assert_eq!(lines("/api/v1/extensions"), LINES_FOR_STRANGERS);
     }
 
-    /// Every closed route, asked with no token, a wrong one, and the other kind.
+    /// Every closed route, asked with no token, a wrong one, and the other kind. What is not for
+    /// other systems is asked with the secret of one as well, which is right and opens nothing.
     #[tokio::test]
     async fn closed_routes_are_closed() {
         let (_dir, state) = state().await;
+        let secret = platform(&state).await;
         let rules = routes().rules;
         let router = routes().build(state);
+        let (mut for_others, mut not_for_others) = (0, 0);
         for ((method, path), access) in rules {
-            let wrong = match access {
+            let (wrong, is_for_others) = match access {
                 // These have no token to be wrong. For links, see `voicemail`.
                 Access::Anyone
                 | Access::Own
@@ -724,14 +755,19 @@ mod tests {
                 Access::Admin
                 | Access::AdminIfAllowed
                 | Access::Confirmed
-                | Access::ConfirmedIfOutside => ["", "wrong", "device", "rsk_wrong"],
+                | Access::ConfirmedIfOutside => (["", "wrong", "device", "rsk_wrong"], false),
                 Access::AdminOrPeople | Access::ConfirmedIfOutsideOrPeople => {
-                    ["", "wrong", "device", "rsk_wrong"]
+                    (["", "wrong", "device", "rsk_wrong"], true)
                 }
-                Access::Device | Access::People | Access::Messages => {
-                    ["", "wrong", "admin", "rsk_wrong"]
-                }
+                Access::Device => (["", "wrong", "admin", "rsk_wrong"], false),
+                Access::People | Access::Messages => (["", "wrong", "admin", "rsk_wrong"], true),
             };
+            match is_for_others {
+                true => for_others += 1,
+                false => not_for_others += 1,
+            }
+            let wrong = wrong.into_iter();
+            let wrong = wrong.chain((!is_for_others).then_some(secret.as_str()));
             let path = path
                 .replace("{number}", "101")
                 .replace("{username}", "d0011223344556677")
@@ -742,6 +778,13 @@ mod tests {
                 assert_eq!(code, 401, "{method} {path} with {token:?}");
             }
         }
+        // The secret is one that works.
+        let (code, _) = status(&router, Method::GET, "/api/v1/extensions", &secret).await;
+        assert_eq!(code, 200);
+        assert!(
+            for_others > 5 && not_for_others > 40,
+            "{for_others} {not_for_others}"
+        );
     }
 
     #[test]

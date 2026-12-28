@@ -6,7 +6,9 @@
 //! well. Calls to the outside go on, also those to emergency services.
 //!
 //! Whatever cannot be known leads to a sign-in, because then no call would come in. Only a disk that
-//! had lines and does not say for which machine it is right counts as a copy.
+//! had lines and does not say for which machine it is right counts as a copy. A disk that was used
+//! while nobody knew which machine this is says so, and is right for the first machine that is
+//! known: otherwise the repair that the warning asks for would take the incoming calls away.
 
 use std::io;
 
@@ -16,6 +18,8 @@ const FILE: &str = "machine";
 const LONGEST: usize = 128;
 /// What a machine says that has no ID in its firmware.
 const NONE: &str = "none";
+/// What the disk says while nobody knows which machine it is on.
+const UNKNOWN: &str = "unknown";
 
 /// The ID that a machine has in its firmware.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +35,10 @@ impl Id {
 
     fn says_nothing(&self) -> bool {
         &*self.0 == NONE
+    }
+
+    fn is_unknown(&self) -> bool {
+        &*self.0 == UNKNOWN
     }
 }
 
@@ -65,6 +73,10 @@ impl Whose {
     pub fn decide(&mut self, files: &impl Files, machine: &Machine, past: Past) -> bool {
         let Some(here) = &machine.here else {
             self.warning = Some(NOBODY_KNOWS);
+            // A disk that names a machine goes on naming it.
+            if matches!(read(files), Ok(None)) {
+                self.unsaved = Some(Id(UNKNOWN.into()));
+            }
             return true;
         };
         self.warning = here.says_nothing().then_some(HAS_NO_ID);
@@ -73,6 +85,7 @@ impl Whose {
             return true;
         }
         let is_new = matches!(own, Ok(None)) && past == Past::HadNoLine;
+        let is_new = is_new || matches!(&own, Ok(Some(own)) if own.is_unknown());
         if machine.confirmed.as_ref() == Some(here) || is_new {
             self.unsaved = Some(here.clone());
             return true;
@@ -208,6 +221,22 @@ mod tests {
         for own in ["", "a b", "\u{e4}", &"x".repeat(LONGEST + 1)] {
             assert_eq!(decide(&with(own), &on(ONE), past), expected);
         }
+    }
+
+    /// The unit that names the machine did not work when the office got its lines. Somebody
+    /// repairs it, as the warning says, and the lines go on.
+    #[test]
+    fn a_disk_of_a_machine_that_nobody_knew_is_right_for_the_first_one_that_is_known() {
+        let past = Past::MayHaveLines;
+        let (files, nowhere) = (MadeUp::default(), Machine::default());
+        let unknown = (true, Some(NOBODY_KNOWS), id(UNKNOWN));
+        assert_eq!(decide(&files, &nowhere, past), unknown);
+        assert_eq!(decide(&files, &nowhere, past), unknown);
+        assert_eq!(decide(&files, &on(ONE), past), (true, None, id(ONE)));
+        // From then on it is like every other disk.
+        let copy = (false, Some(IS_A_COPY), id(ONE));
+        assert_eq!(decide(&files, &on(OTHER), past), copy);
+        assert_eq!(decide(&files, &nowhere, past).2, id(ONE));
     }
 
     #[test]

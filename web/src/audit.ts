@@ -320,6 +320,12 @@ function refusal(entry: AuditEntry): string {
       return "A mobile phone tried to sign in but is not known, or was removed";
     case "connection_sign_in":
       return "Another system tried a secret that does not work, or not from there";
+    case "connection_elsewhere":
+      return (
+        `The right secret of ${entry.who.name ?? "another system"} came from an address that is ` +
+        "in none of its networks. If its server has not moved, someone else has the secret, and " +
+        "it needs a new one"
+      );
     default:
       return `Something was refused: ${entry.action.replaceAll("_", " ")}`;
   }

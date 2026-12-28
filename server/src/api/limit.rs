@@ -229,8 +229,9 @@ impl<K: Eq + Hash> Drop for Counted<K> {
 #[derive(Debug)]
 pub struct RefusalLimit {
     recorded: Mutex<HashMap<(Refusal, IpAddr), Instant>>,
-    /// One for the serious ones, and one for the others.
-    together: Budget<bool>,
+    /// One for the serious ones, one for the others, and one for the secret of another system
+    /// that came from outside its networks, which is serious and takes no room from the rest.
+    together: Budget<(bool, bool)>,
 }
 
 impl RefusalLimit {
@@ -248,7 +249,10 @@ impl RefusalLimit {
             let quiet = match refusal {
                 // People do not type tokens. A script or a removed phone tries again and again,
                 // and would fill the record within a day.
-                Refusal::AdminSignIn | Refusal::DeviceSignIn | Refusal::ConnectionSignIn => HOUR,
+                Refusal::AdminSignIn
+                | Refusal::DeviceSignIn
+                | Refusal::ConnectionSignIn
+                | Refusal::ConnectionElsewhere => HOUR,
                 // Each one counts for the warning that somebody else may know a password. The wait
                 // for each name keeps them few.
                 Refusal::SecondFactor => Duration::ZERO,
@@ -268,7 +272,11 @@ impl RefusalLimit {
                 return false;
             }
         }
-        let yes = self.together.take(&refusal.is_serious(), now).is_ok();
+        let apart = (
+            refusal.is_serious(),
+            refusal == Refusal::ConnectionElsewhere,
+        );
+        let yes = self.together.take(&apart, now).is_ok();
         if yes {
             recorded.insert(key, now);
         }
@@ -479,6 +487,23 @@ mod tests {
         assert!((0..60).all(|_| record(Refusal::SecondFactor)));
         assert!(record(Refusal::SignIn));
         assert!(!record(Refusal::SignIn));
+    }
+
+    /// Whoever has the secret of another system and many addresses takes no room from a wrong
+    /// second factor or a wrong confirmation, and those take none from it.
+    #[test]
+    fn a_secret_from_elsewhere_hides_no_other_serious_refusal() {
+        let limit = RefusalLimit::new(3);
+        let now = Instant::now();
+        let record = |refusal, n: u8| {
+            let address = IpAddr::from([192, 0, 2, n]);
+            limit.is_worth_recording(refusal, address, now)
+        };
+        assert!((0..3).all(|n| record(Refusal::ConnectionElsewhere, n)));
+        assert!(!record(Refusal::ConnectionElsewhere, 3), "it has a limit");
+        assert!((0..3).all(|n| record(Refusal::SecondFactor, n)));
+        assert!(!record(Refusal::Confirm, 4));
+        assert!(record(Refusal::SignIn, 0));
     }
 
     /// Otherwise one forgotten script would push out everything else in 17 hours.

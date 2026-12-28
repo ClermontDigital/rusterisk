@@ -352,7 +352,7 @@ async fn a_mail_that_was_cancelled_is_not_sent() {
         .await
         .unwrap();
     let outcome = site.mailer.send(job).await;
-    assert_eq!(outcome, Outcome::NotTried);
+    assert_eq!(outcome, Outcome::Gone);
     assert_eq!(site.server.connections(), 0);
     // It is no mail of this hour.
     assert_eq!(left(), PER_EXTENSION);
@@ -404,6 +404,7 @@ async fn only_one_mail_tries_a_server_that_takes_none() {
         busy: HashMap::new(),
         backoff: Backoff::new(wait, wait),
         paused: None,
+        gone: 0,
     };
     for _ in 0..AT_ONCE {
         assert!(line.has_room());
@@ -421,6 +422,16 @@ async fn only_one_mail_tries_a_server_that_takes_none() {
     assert!(!line.has_room());
     let ended = line.sending.join_next_with_id().await.unwrap();
     line.end(ended, wait);
+    // A mail that somebody else was quicker with holds up no other, unless there is nothing
+    // but such mails.
+    for n in 1..=GONE_IN_A_ROW {
+        assert!(line.paused.is_none(), "{n}");
+        line.sending.spawn(async { Outcome::Gone });
+        let ended = line.sending.join_next_with_id().await.unwrap();
+        line.end(ended, wait);
+    }
+    assert!(line.paused.is_some());
+    line.paused = None;
     line.sending.spawn(std::future::pending());
     assert!(line.has_room(), "mails get through again");
 }
@@ -756,6 +767,7 @@ async fn a_notice_that_has_failed_waits_for_the_messages() {
         busy: HashMap::new(),
         backoff: Backoff::new(QUICK.try_again, QUICK.try_again),
         paused: None,
+        gone: 0,
     };
     let Some(Job::Notice(notice)) = site.mailer.next(&line).await.unwrap() else {
         panic!("the notice goes first");
