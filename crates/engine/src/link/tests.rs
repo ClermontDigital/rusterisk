@@ -240,6 +240,36 @@ fn the_server_hears_whose_apps_a_push_has_to_wake_while_it_is_there() {
     assert!(time < 5 * LISTEN_EVERY, "{time:?}");
 }
 
+/// An answer can wait for the disk, or for all threads to use a site. A phone that has to be
+/// woken has only seconds, so the server hears of it before the answer.
+#[test]
+fn a_push_does_not_wait_behind_an_answer() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    let mut new = site();
+    new.revision = 8;
+    server.say(&apply(new));
+    let Task::Site(_, ComesFrom::Server, use_it) = bench.task() else {
+        panic!("not a site");
+    };
+    let call = CallId::parse("0b7e5f1c-3f5e-4c3f-9a51-6f0a1d2c3b01").unwrap();
+    let extension = ExtensionId::parse(&"7".repeat(32)).unwrap();
+    let ring = Event::Ring { call, extension };
+    let over = Event::RingOver {
+        call,
+        answered: false,
+    };
+    for event in [ring, over] {
+        bench.wakes.add(event.clone());
+        assert_eq!(server.hear(), Some(event));
+    }
+    use_it.try_send(()).unwrap();
+    server.entries();
+    use_it.try_send(()).unwrap();
+    let (revision, saved) = (8, true);
+    assert_eq!(server.hear(), Some(Event::Applied { revision, saved }));
+}
+
 /// A server that was away for long gets a lot of the journal. Somebody's phone rings now.
 #[test]
 fn a_push_does_not_wait_behind_the_journal() {

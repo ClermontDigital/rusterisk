@@ -456,13 +456,19 @@ impl Desk {
                     }
                     reader.add(bytes.get(..length).unwrap_or_default());
                     while let Some(order) = reader.next()? {
+                        let has_greeted = here.is_some();
                         let mut answer = pin!(self.answer(order, known.journal, &mut here));
-                        // The disk can take its time, and the server must not think that we are
-                        // gone.
+                        // The disk can take its time. The server must not think that we are gone,
+                        // and a call that wakes an app does not wait for an answer to something
+                        // else: the phone has only seconds to ring.
                         let answer = loop {
+                            while has_greeted && let Some(wake) = self.wakes.next() {
+                                say(&mut stream, &wake).await?;
+                            }
                             tokio::select! {
                                 answer = &mut answer => break answer?,
                                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
+                                () = self.wakes.news(), if has_greeted => {}
                             }
                         };
                         if let Some(answer) = answer {
