@@ -250,11 +250,17 @@ async fn ask_one(
     SockRef::from(&socket).connect(&server.into())?;
     let socket = UdpSocket::from_std(socket)?;
     match ask_with(&socket, &question).await {
-        // A name server from before there was a word for how much room there is.
         Err(NotFound::Said(why)) => {
             SystemRandom::new()?.fill(&mut number);
-            match question.plain(&why, number) {
-                Some(plain) => ask_with(&socket, &plain).await,
+            let again = if plainly && why == NoAnswer::CutOff {
+                // It was only late, and its answer is a long one: that needs the room.
+                Some(Question::new(kind, name, number))
+            } else {
+                // A name server from before there was a word for how much room there is.
+                question.plain(&why, number)
+            };
+            match again {
+                Some(again) => ask_with(&socket, &again).await,
                 None => Err(NotFound::Said(why)),
             }
         }

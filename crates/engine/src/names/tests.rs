@@ -402,6 +402,10 @@ async fn a_name_server_that_knows_no_room_is_asked_plainly() {
     assert_ne!(first, second);
 }
 
+/// Patience for one name server that gets a second for each of its two turns: one to say nothing
+/// in, and one in which a busy machine still gets its answer.
+const TWO_TURNS: Duration = Duration::from_secs(2);
+
 /// A name server, or something in front of it, that drops what it cannot read says nothing at
 /// all. The second time it is asked without the word for room.
 #[tokio::test]
@@ -418,8 +422,52 @@ async fn a_name_server_that_says_nothing_is_asked_plainly_the_second_time() {
         socket.send_to(&good, from).await.unwrap();
     });
     let name = WholeName::parse(NAME).unwrap();
-    let patience = Duration::from_millis(600);
-    let found = asking(&[address], patience).addresses(&name, 5060).await;
+    let found = asking(&[address], TWO_TURNS).addresses(&name, 5060).await;
+    assert_eq!(found.unwrap(), [SocketAddr::from((FIRST, 5060))]);
+    server.await.unwrap();
+}
+
+/// One that was only late has a long answer as well, and a plain question has no room for it.
+#[tokio::test]
+async fn a_long_answer_to_a_plain_question_is_asked_for_with_room() {
+    let socket = here().await;
+    let address = socket.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (_, _, has_room) = receive_whole(&socket).await;
+        assert!(has_room);
+        let (plain, from, has_room) = receive_whole(&socket).await;
+        assert!(!has_room);
+        let mut cut_off = packet(&plain, &Reply::Addresses(Vec::new())).unwrap();
+        cut_off[2] |= 0b10;
+        socket.send_to(&cut_off, from).await.unwrap();
+        let (question, from, has_room) = receive_whole(&socket).await;
+        assert!(has_room);
+        let good = packet(&question, &Reply::Addresses(vec![FIRST])).unwrap();
+        socket.send_to(&good, from).await.unwrap();
+    });
+    let name = WholeName::parse(NAME).unwrap();
+    let found = asking(&[address], TWO_TURNS).addresses(&name, 5060).await;
+    assert_eq!(found.unwrap(), [SocketAddr::from((FIRST, 5060))]);
+    server.await.unwrap();
+}
+
+/// One that has said something reads questions with room, whatever it said.
+#[tokio::test]
+async fn a_name_server_that_has_failed_is_asked_with_room_again() {
+    let socket = here().await;
+    let address = socket.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (question, from, has_room) = receive_whole(&socket).await;
+        assert!(has_room);
+        let fails = packet(&question, &Reply::Code(2)).unwrap();
+        socket.send_to(&fails, from).await.unwrap();
+        let (question, from, has_room) = receive_whole(&socket).await;
+        assert!(has_room);
+        let good = packet(&question, &Reply::Addresses(vec![FIRST])).unwrap();
+        socket.send_to(&good, from).await.unwrap();
+    });
+    let name = WholeName::parse(NAME).unwrap();
+    let found = asking(&[address], TWO_TURNS).addresses(&name, 5060).await;
     assert_eq!(found.unwrap(), [SocketAddr::from((FIRST, 5060))]);
     server.await.unwrap();
 }
