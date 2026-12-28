@@ -462,11 +462,14 @@ impl Bench {
             timers,
             uses,
             minutes,
+            waking,
             ..
         } = &self.exchange;
         let has_calls = !calls.is_empty() || !help.is_empty() || !pairs.is_empty();
         let has_uses = !uses.is_empty() || minutes.next_due().is_some();
-        !has_calls && !has_uses && legs.is_empty() && timers.is_empty()
+        // No call, so no app that one of them still wakes.
+        let is_quiet = legs.is_empty() && timers.is_empty() && waking.is_empty();
+        !has_calls && !has_uses && is_quiet
     }
 }
 
