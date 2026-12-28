@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::{
+    connections::{finish, let_in},
     lines::{LINES, confirmed, first, office},
     people::{Browser, Person, change, database},
     support::{Response, TestServer},
@@ -555,6 +556,38 @@ async fn where_calls_go_next_names_nothing_that_is_not_its_own() {
     let (all, own) = seen(&mut alice).await;
     assert_eq!(all, (2, other.clone()));
     assert_eq!(own, (2, other));
+}
+
+/// Five requests of one system are on their way at once, and nobody else waits for them.
+#[tokio::test]
+async fn so_many_requests_of_one_system_are_on_their_way_at_once() {
+    let (test, mut alice) = office().await;
+    let (_, secret) = add(&test, &mut alice, platform()).await;
+    let reports = json!({"name": "Reports", "rights": ["people"]});
+    let (_, other) = add(&test, &mut alice, reports).await;
+    // Five that are still arriving.
+    let kim = |n: u32| json!({"number": (201 + n).to_string(), "name": "Kim"}).to_string();
+    let route = format!("POST {EXTENSIONS}");
+    let mut arriving = Vec::new();
+    for n in 0..5 {
+        arriving.push(let_in(&test, &route, &secret, &kim(n)).await);
+    }
+    let refused = test.call("GET", EXTENSIONS, &secret, Value::Null).await;
+    let too_many = json!({"code": "too_many_requests"});
+    assert_eq!(refused.refusal(), (429, too_many));
+    assert!(refused.head.contains("retry-after: 1"), "{refused:?}");
+    // Another system and the administrators have their own room.
+    let others = test.call("GET", EXTENSIONS, &other, Value::Null).await;
+    assert_eq!(others.status, 200, "{others:?}");
+    let all = alice.call(&test, "GET", EXTENSIONS, Value::Null).await;
+    assert_eq!(numbers(&all).len(), 2);
+    // Each of the five is answered once it is all there, and then there is room again.
+    for (n, request) in (0..).zip(arriving) {
+        let answer = finish(request, &kim(n)).await;
+        assert!(answer.starts_with("HTTP/1.1 201"), "{answer}");
+    }
+    let own = test.call("GET", EXTENSIONS, &secret, Value::Null).await;
+    assert_eq!(numbers(&own).len(), 5);
 }
 
 #[tokio::test]
