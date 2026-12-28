@@ -1081,7 +1081,7 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | Apps and pages connected | 200, of which pages in browsers have 150 together, so that an app that a call wakes gets in whatever another system does with its pages. At most 3 for each. A new connection closes the older ones once it has signed in |
 | Tickets of browsers | 5 open ones for a device, where a new one pushes out the oldest, and 500 in all. Each is good for a minute |
 | Desk phones over TLS | **Planned.** 3 connections for each phone that have signed and 3 that have not, 300 in all. 100 more that have named no phone yet. If all places are taken, a stranger never gets that of a phone that has signed. A connection has 5 seconds to name a phone, and then 30 to sign. Without a correct signature it is closed after 20 requests. Neither ends it during a call to 000. A message has 8 KB before the first correct signature, and 32 KB after it, and one header has 64 values at most |
-| Connections without a valid key | 10 for an address, 100 in all, 10 seconds, 8 KB of headers |
+| Connections without a valid key | 100 in all, 10 seconds, 8 KB of headers. **Planned:** 10 for an address |
 | Number sent to a trunk | 20 digits and a `+` |
 | Voicemail | See "Voicemail" |
 

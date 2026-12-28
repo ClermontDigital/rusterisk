@@ -5,6 +5,9 @@
 //! right, and that nobody has looked yet. Such a number is a guess and proves nothing. "Estimated,
 //! not measured" means the same for what we decide ourselves: the finished recording, or what the
 //! engine then needs, will show whether it is right.
+//!
+//! "Not read" means that no code goes by this number. Either the rule is planned and does not hold
+//! yet, or other code holds it with a number of its own, and the two can come apart.
 
 use std::{ops::RangeInclusive, time::Duration};
 
@@ -41,8 +44,10 @@ pub const APP_CONNECTIONS: usize = 200;
 pub const PAGE_CONNECTIONS: usize = 150;
 pub const APP_CONNECTIONS_PER_KEY: usize = 3;
 pub const KEYLESS_CONNECTIONS: usize = 100;
+/// Not read.
 pub const KEYLESS_CONNECTIONS_PER_ADDRESS: usize = 10;
 pub const KEYLESS_TIME: Duration = Duration::from_secs(10);
+/// Not read: the front goes by `LONGEST` in the crate `webs`, which is as much.
 pub const KEYLESS_HEADER_BYTES: usize = 8 * KB;
 
 // Pages in a browser. Each connection takes a ticket.
@@ -62,6 +67,7 @@ pub const CUT_OFF_FOR: Duration = Duration::from_secs(30);
 
 // Signing in.
 
+/// Not read.
 pub const PASSWORD_CHARACTERS: usize = 32;
 pub const CHALLENGE_TIME: Duration = Duration::from_secs(5 * 60);
 /// How many challenges are remembered for each device, and for each stranger who calls for help,
@@ -215,9 +221,11 @@ pub const NEXT_LINE_WHILE_RINGING: Duration = Duration::from_secs(30);
 pub const GIVE_UP_WITHOUT_RINGING: Duration = Duration::from_secs(40);
 /// These replies count as ringing, because the service can begin with a recording. Not measured, a
 /// provider decides.
+/// Not read.
 pub const RINGING_CODES: RangeInclusive<u16> = 101..=199;
 /// As long as nothing has come back, the call is sent again at least this often. So a line gets it
 /// soon after it is back. Not measured, a provider decides whether it minds.
+/// Not read.
 pub const EMERGENCY_REPEATED_EVERY: Duration = Duration::from_secs(4);
 
 // Room for such a call on a line that is full: the newest ordinary call there ends.
@@ -307,6 +315,7 @@ pub const RECORD_A_DAY: usize = 200;
 pub const RECORD_DAY: Duration = DAY;
 pub const RECORD_SELDOM: Duration = Duration::from_secs(10 * 60);
 /// By then an entry is on the disk.
+/// Not read.
 pub const EMERGENCY_SAVED_WITHIN: Duration = Duration::from_secs(1);
 
 // Whoever dials again.
@@ -323,6 +332,7 @@ pub const HUNG_UP_WITHIN: Duration = MINUTE;
 pub const HUNG_UP_WAIT: Duration = Duration::from_secs(2);
 /// If a line has rung for `NEXT_LINE_WHILE_RINGING` without an answer and the same phone dials
 /// again within this time, another line comes first.
+/// Not read.
 pub const OTHER_LINE_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// For this long after an attempt that a line has got, the service may be calling back.
 pub const CALL_BACK_WITHIN: Duration = DAY;
@@ -337,6 +347,7 @@ pub const CALL_BACK_RINGS: Duration = Duration::from_secs(2 * 60);
 /// What is kept of the attempts of strangers for that, on local networks and over TLS each: the
 /// newest one on each line. A line that leaves the site gives its place back. Estimated, not
 /// measured.
+/// Not read.
 pub const STRANGER_LINES_KEPT: usize = TRUNKS;
 /// The same of devices that are signed in, for each line: the last ones that dialled there, each
 /// of them once. A line or a device that leaves the site gives its place back. Estimated, not
@@ -415,8 +426,10 @@ pub const LINE_REPLIES_PER_SECOND: usize = 100;
 /// provider sends a call again that gets no reply.
 pub const LINE_CALLS_PER_SECOND: usize = 10;
 /// The longest ordinary call to the outside in a build for trials, which can call one number.
+/// Not read.
 pub const TRIAL_CALL: Duration = Duration::from_secs(10 * 60);
 /// Of a number that is sent to a trunk. A `+` in front is not counted.
+/// Not read.
 pub const SENT_DIGITS: usize = 20;
 
 // Sound.
@@ -530,9 +543,12 @@ pub const ALIVE_EVERY: Duration = Duration::from_secs(2);
 pub const SILENT_AFTER: Duration = Duration::from_secs(5);
 /// If the part of the engine that speaks with the server fails, it begins again: after the first of
 /// these times, and after a longer one each time that it fails again, up to the last.
+/// Not read.
 pub const LINK_AGAIN_AFTER: RangeInclusive<Duration> = Duration::from_secs(1)..=MINUTE;
 /// If it fails this often within `LINK_FAILURES_WITHIN` with a new site, that site is set aside.
+/// Not read.
 pub const LINK_FAILURES: usize = 3;
+/// Not read.
 pub const LINK_FAILURES_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// How many broken rows the engine names when it refuses a site.
 pub const BROKEN_ROWS_TOLD: usize = 100;
