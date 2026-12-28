@@ -836,10 +836,9 @@ impl Sip {
         self.legs.iter().filter(|leg| leg.id.lane == lane).count()
     }
 
-    /// Whether a leg of this lane that has not ended has its other end there.
-    pub fn has_open(&self, lane: Lane, path: Path) -> bool {
-        let is_there = |leg: &Leg| leg.is_open() && leg.id.lane == lane && leg.path == path;
-        self.legs.iter().any(is_there)
+    /// Whether a leg has its other end there, also one that only finishes its last messages.
+    pub fn has_leg_at(&self, path: Path) -> bool {
+        self.legs.iter().any(|leg| leg.path == path)
     }
 
     /// The legs that have not ended, those of emergency calls first.

@@ -25,7 +25,7 @@ use types::{
     Caller, Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum,
     DisplayName, ExtensionId, ExtensionNumber, Lane, LegId, Maker, Net, Now, OfferId, REALM,
     RecordId, Registration, Rejection, Repeatable, Sdp, Shown, Side, SignalEvent, SignalOrder,
-    SipDigest, Timestamp, Where,
+    SipDigest, Timestamp, Where, limits::CONNECTION_LOOKED_AT_AGAIN,
 };
 
 /// Anna's desk phone, in the office.
@@ -223,6 +223,8 @@ struct World {
     /// Those of the packet that went out last. A newer one takes the place of an older one.
     headers: BTreeMap<String, String>,
     open: BTreeMap<u64, Open>,
+    /// The open ones of devices that are in the site no more, which have no leg, and since when.
+    without_leg: BTreeMap<u64, Duration>,
     /// Whose each connection was, also once it has ended.
     was: BTreeMap<u64, &'static str>,
     /// The calls that each device has heard of or spoken of on a connection that was open. A call
@@ -262,6 +264,7 @@ impl World {
             legs: Vec::new(),
             headers: BTreeMap::new(),
             open: BTreeMap::new(),
+            without_leg: BTreeMap::new(),
             was: BTreeMap::new(),
             calls: BTreeMap::new(),
             next: 1,
@@ -362,11 +365,36 @@ impl World {
                 _ => {}
             }
         }
+        self.leave();
         self.look();
         for (path, reply) in replies {
             self.receive(path, reply.as_bytes());
         }
         out
+    }
+
+    /// Whoever is in the site no more has no way in any more either. A connection of such a
+    /// device stays for the legs that it has there, so that a call for help does not lose its
+    /// phone, and until signalling has looked at it once more.
+    fn leave(&mut self) {
+        let mut without_leg = BTreeMap::new();
+        for (connection, it) in &self.open {
+            let path = Path::App {
+                connection: *connection,
+            };
+            if self.kind(it.device).is_some() || self.sip.has_leg_at(path) {
+                continue;
+            }
+            let since = self.without_leg.get(connection).copied();
+            let since = since.unwrap_or(self.now);
+            assert!(
+                self.now.saturating_sub(since) <= CONNECTION_LOOKED_AT_AGAIN,
+                "{connection} stays open for {}",
+                it.device
+            );
+            without_leg.insert(*connection, since);
+        }
+        self.without_leg = without_leg;
     }
 
     /// Whoever is signed in through a connection has one that is open. A call to anybody else would
@@ -900,18 +928,9 @@ impl World {
                 };
                 let before = for_help(&self.sip);
                 self.act(|sip, now, out| sip.site(now, site, out));
-                // Whoever is in the site no more has no way in any more either, unless a call
-                // for help of its own holds the connection until it has ended. And no call for
-                // help ends because the site is another one.
+                // No call for help ends because the site is another one. What becomes of the
+                // connections of whoever is in it no more, `leave` holds.
                 assert_eq!(for_help(&self.sip), before, "a call for help has ended");
-                for (connection, it) in &self.open {
-                    let is_there = self.kind(it.device).is_some();
-                    let path = Path::App {
-                        connection: *connection,
-                    };
-                    let stays = is_there || self.sip.has_open(Lane::Emergency, path);
-                    assert!(stays, "{connection} stays open for {}", it.device);
-                }
             }
             4 => {
                 // A restart. All calls and all connections are lost, and the desk phone is not.
