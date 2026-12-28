@@ -528,7 +528,10 @@ mod tests {
             routes,
             tests::{HERE, engine, service},
         },
-        db::{NewDevice, NewMobile},
+        db::{
+            Change, ConnectionSecret, Made, NewConnection, NewDevice, NewMobile, Newcomer, Rights,
+            test_lines::make,
+        },
         fake_engine::FakeEngine,
         mail::{
             MailTiming, Mailer, Receivers,
@@ -681,6 +684,36 @@ mod tests {
                 connection_key: ConnectionKey::generate().hash(),
             };
             db.pair(&by, &code, phone).await.unwrap();
+        }
+
+        /// The extension 101 belongs to another system that may hear its messages, and its
+        /// person has a page in a browser. Returns the secret of that system.
+        async fn hand_over(&self) -> String {
+            let db = &self.office.db;
+            let secret = ConnectionSecret::generate();
+            let new = NewConnection {
+                name: DisplayName::parse("Platform").unwrap(),
+                rights: Rights::named(["people", "messages"]).unwrap(),
+                range: None,
+                networks: vec!["127.0.0.1/32".parse().unwrap()],
+                secret: secret.hash(),
+            };
+            let added = make(db, &Change::AddConnection(Box::new(new))).await;
+            let Some(Made::Connection(to)) = added.unwrap().made else {
+                panic!("no connection was made");
+            };
+            let page = Newcomer::Browser {
+                number: number("101"),
+                username: new_device_id(),
+            };
+            let hand_over = Change::HandOver {
+                extension: number("101"),
+                to: Some(to),
+            };
+            for change in [Change::Newcomer(page), hand_over] {
+                make(db, &change).await.unwrap();
+            }
+            secret.expose().to_owned()
         }
 
         /// Changes the database behind the back of the service.
@@ -1158,19 +1191,23 @@ mod tests {
         })
         .await;
         site.pair("101").await;
+        let secret = site.hand_over().await;
         let id = site.leave(1).await;
         site.sql("ALTER TABLE audit RENAME TO away").await;
         let own = format!("/api/v1/device/voicemail/{id}/audio");
         assert_eq!(site.get(&own, "101").await.body, recording(2));
         let any = format!("/api/v1/voicemail/{id}/audio");
-        assert_eq!(
-            site.get(&any, "admin").await.refusal(),
-            (500, "internal".into())
-        );
+        let elsewhere = format!("{EXTENSION}/voicemail/messages/{id}/audio");
+        for (path, token) in [(&any, "admin"), (&elsewhere, &*secret)] {
+            let answer = site.get(path, token).await;
+            assert_eq!(answer.refusal(), (500, "internal".into()), "{path}");
+        }
         // What was not recorded is recorded the next time.
         site.sql("ALTER TABLE away RENAME TO audit").await;
         assert_eq!(site.get(&own, "101").await.status, 200);
         assert_eq!(site.plays_recorded().await, 1);
+        assert_eq!(site.get(&elsewhere, &secret).await.body, recording(2));
+        assert_eq!(site.plays_recorded().await, 2);
     }
 
     #[tokio::test]

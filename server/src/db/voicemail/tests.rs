@@ -5,11 +5,14 @@ use std::{
 
 use super::{
     super::{
-        Claim, Followed, Found, FoundMessage, Patience, Task,
+        Change, Claim, Followed, Found, FoundMessage, Made, NewConnection, Newcomer, Patience,
+        Rights, Task,
+        test_lines::make,
         tests::{add, new_code, open, pair},
     },
     *,
 };
+use crate::types::new_device_id;
 
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 pub const KEEP: Duration = Duration::from_secs(90 * 24 * 60 * 60);
@@ -121,6 +124,39 @@ async fn mail_link(db: &Db, message: MessageId, link: &NewLink) {
         next_try: SystemTime::now(),
     };
     assert_eq!(db.claim_mail(claim).await.unwrap(), [message]);
+}
+
+/// Another system that may do this with its extensions.
+pub async fn connection(db: &Db, name: &str, rights: &[&str]) -> ConnectionId {
+    let new = NewConnection {
+        name: DisplayName::parse(name).unwrap(),
+        rights: Rights::named(rights.iter().copied()).unwrap(),
+        range: None,
+        networks: Vec::new(),
+        secret: SecretHash::of(name),
+    };
+    let added = make(db, &Change::AddConnection(Box::new(new))).await;
+    match added.unwrap().made {
+        Some(Made::Connection(id)) => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The extension belongs to this connection from now on, or to none.
+pub fn hand(extension: &str, to: Option<ConnectionId>) -> Change {
+    Change::HandOver {
+        extension: number(extension),
+        to,
+    }
+}
+
+/// The person of this extension has a page in a browser.
+async fn allow_page(db: &Db, extension: &str) {
+    let page = Newcomer::Browser {
+        number: number(extension),
+        username: new_device_id(),
+    };
+    make(db, &Change::Newcomer(page)).await.unwrap();
 }
 
 /// The newest actions in the record, newest first, with who did them.
@@ -236,6 +272,106 @@ async fn everyone_has_only_their_own_messages() {
     assert!(matches!(place.await, Err(DbError::NotFound)));
     let (to, new) = (address(SAM), new_link("new"));
     assert!(!db.replace_link(&link.key, &to, &new).await.unwrap());
+}
+
+/// Which of these messages another system gets, asked for under this number.
+async fn heard_by(db: &Db, system: ConnectionId, extension: &str, ids: &[MessageId]) -> Vec<usize> {
+    let number = number(extension);
+    let owner = Owner::Connection {
+        id: system,
+        number: &number,
+    };
+    let by = Caller::admin();
+    let mut heard = Vec::new();
+    for (n, id) in ids.iter().enumerate() {
+        let place = db.message_place(&by, owner, id, false).await;
+        match place {
+            Ok(place) => {
+                assert_eq!(place.number, number);
+                heard.push(n + 1);
+            }
+            Err(DbError::NotFound) => {
+                let changed = db.want(&by, owner, id, Wanted::Heard).await;
+                assert!(matches!(changed, Err(DbError::NotFound)), "{changed:?}");
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    let listed = db.voicemail_of(owner).await.unwrap();
+    let listed: Vec<_> = listed.iter().map(|message| message.id).collect();
+    let expected: Vec<_> = heard.iter().map(|n| ids[n - 1]).collect();
+    assert_eq!(listed, expected, "the list and each message say the same");
+    heard
+}
+
+/// Another system gets the messages of an extension that is its own, under the number of that
+/// extension, and only while its person may have a page in a browser.
+#[tokio::test]
+async fn another_system_has_only_the_messages_of_its_own_people() {
+    let (_dir, db) = open().await;
+    for extension in ["101", "102"] {
+        add(&db, extension).await.unwrap();
+    }
+    let (id_101, id_102) = (id_of(&db, "101").await, id_of(&db, "102").await);
+    let since = ago(DAY);
+    let disk = Found {
+        mailboxes: HashMap::from([
+            (id_101, vec![message(1, false, since)]),
+            (id_102, vec![message(2, false, since)]),
+        ]),
+        ..Found::default()
+    };
+    follow(&db, &disk).await;
+    let ids = [message_id(1), message_id(2)];
+    let rights = ["people", "messages"];
+    let first = connection(&db, "Platform", &rights).await;
+    let second = connection(&db, "Roster", &rights).await;
+    let nothing: [usize; 0] = [];
+
+    make(&db, &hand("101", Some(first))).await.unwrap();
+    // Whoever may get no ticket hears nothing.
+    assert_eq!(heard_by(&db, first, "101", &ids).await, nothing);
+    allow_page(&db, "101").await;
+    allow_page(&db, "102").await;
+    assert_eq!(heard_by(&db, first, "101", &ids).await, [1]);
+    for (system, extension) in [(second, "101"), (first, "102"), (second, "102")] {
+        let heard = heard_by(&db, system, extension, &ids).await;
+        assert_eq!(heard, nothing, "{system:?} for {extension}");
+    }
+
+    // From one system to another: its page goes with the first, and so does what that hears.
+    make(&db, &hand("101", Some(second))).await.unwrap();
+    for system in [first, second] {
+        assert_eq!(heard_by(&db, system, "101", &ids).await, nothing);
+    }
+    allow_page(&db, "101").await;
+    assert_eq!(heard_by(&db, first, "101", &ids).await, nothing);
+    assert_eq!(heard_by(&db, second, "101", &ids).await, [1]);
+
+    // Somebody new under the same number has nothing for it to hear.
+    let name = DisplayName::parse("Alex").unwrap();
+    let by = Caller::admin();
+    db.new_person(&by, &number("101"), &name).await.unwrap();
+    allow_page(&db, "101").await;
+    let new_id = id_of(&db, "101").await;
+    let disk = Found {
+        mailboxes: HashMap::from([(id_101, vec![message(1, false, since)])]),
+        ..Found::default()
+    };
+    follow(&db, &disk).await;
+    assert_eq!(heard_by(&db, second, "101", &ids).await, nothing);
+    let disk = Found {
+        mailboxes: HashMap::from([(new_id, vec![message(3, false, since)])]),
+        ..Found::default()
+    };
+    follow(&db, &disk).await;
+    let ids = [message_id(3)];
+    assert_eq!(heard_by(&db, second, "101", &ids).await, [1]);
+    // And taken back, it is the office's alone.
+    make(&db, &hand("101", None)).await.unwrap();
+    assert_eq!(heard_by(&db, second, "101", &ids).await, nothing);
+    let everyone = db.message_place(&by, Owner::Everyone, &ids[0], false);
+    assert!(everyone.await.is_ok());
 }
 
 /// What somebody has deleted is not expected on the disk any more.
