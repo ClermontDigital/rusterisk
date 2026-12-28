@@ -117,6 +117,9 @@ impl Call {
         (self.has_rung_phones, self.goes_out) = (false, false);
         (self.then_of, self.ring_for) = (None, None);
         self.caller.hears(Some(Clip::Hold), office);
+        // What whoever is left has asked for while the other one led a round gets its answer now,
+        // and not only when a phone rings.
+        self.agree(office)?;
         self.go_on(office)
     }
 
