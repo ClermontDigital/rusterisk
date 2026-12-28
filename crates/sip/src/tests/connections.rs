@@ -455,6 +455,33 @@ fn nobody_else_speaks_about_the_call_of_a_page() {
     assert_eq!(world.event(), gone(leg, Gone::HungUp));
 }
 
+/// A page cannot see the pings of its connection, so it asks now and then whether we are here.
+#[test]
+fn a_page_that_asks_whether_we_are_here_hears_yes() {
+    let office = "<sip:rusterisk.invalid>";
+    let (mut world, mut page, _) = page_is_here();
+    for _ in 0..3 {
+        page.says(&mut world, "OPTIONS", SERVER, office, "");
+        world.got_one(FIRST, "200");
+        world.no_event();
+    }
+    // The same during a call, which goes on.
+    let leg = page.talks(&mut world);
+    page.says(&mut world, "OPTIONS", SERVER, office, "");
+    world.got_one(FIRST, "200");
+    world.no_event();
+    world.end(leg, Cause::HungUp);
+    world.got_one(FIRST, "BYE");
+
+    // And before it has said that it wants to be rung, which it then still does not.
+    let mut world = World::with(with_a_page());
+    let mut page = Far::page();
+    assert!(world.opens(9, PAGE));
+    page.says(&mut world, "OPTIONS", SERVER, office, "");
+    world.got_one(FIRST, "200");
+    world.no_event();
+}
+
 /// Another page of the same person knows nothing of the call.
 #[test]
 fn a_call_does_not_go_to_another_page() {
