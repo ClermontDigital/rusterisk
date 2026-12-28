@@ -94,11 +94,17 @@ fn without_limits() -> calls::Settings {
     }
 }
 
-fn bench_of(
+fn bench_of(folder: TempDir, link: Link, disk: (MadeUp, Kept<MadeUp>), clock: Clock) -> Bench {
+    // Nobody is at its other end.
+    bench_with(folder, link, disk, clock, voicemail::begin().0)
+}
+
+fn bench_with(
     folder: TempDir,
     link: Link,
     (files, kept): (MadeUp, Kept<MadeUp>),
     clock: Clock,
+    voicemail: Voicemail,
 ) -> Bench {
     let path = link.path.clone();
     let (to_exchange, tasks) = queue(&Crowd::default(), || {});
@@ -115,7 +121,7 @@ fn bench_of(
         disk,
         journal: journal.clone(),
         wakes: wakes.clone(),
-        voicemail: voicemail::begin().0,
+        voicemail,
         tickets: tickets.clone(),
     };
     let (end, ended) = oneshot::channel();
@@ -1560,6 +1566,137 @@ fn a_ticket_for_a_browser_is_refused() {
     let now = bench.clock.now().since_start;
     assert_eq!(bench.tickets.take(now, ticket), Some(page));
     assert!(bench.tasks.next().is_none());
+}
+
+/// The thread for voicemail with a folder of its own, somebody who has left two messages there,
+/// and the link in front of it.
+struct Mailbox {
+    bench: Bench,
+    folder: TempDir,
+    extension: ExtensionId,
+    messages: [types::MessageId; 2],
+}
+
+impl Mailbox {
+    fn new() -> Self {
+        let folder = TempDir::new().unwrap();
+        let (voicemail, opening) = voicemail::begin();
+        let (to_exchange, heard) = queue(&Crowd::default(), || {});
+        let clock = Clock::start();
+        let at = folder.path().to_owned();
+        thread::spawn(move || {
+            let world = (clock, Memory::default());
+            opening.run(&at, 1_000_000_000, world, to_exchange);
+        });
+        let next = || {
+            let start = Instant::now();
+            loop {
+                match heard.next() {
+                    Some(calls::Input::Message(event)) => return event,
+                    Some(other) => panic!("{other:?}"),
+                    None => assert!(start.elapsed() < LONG, "nothing from the mailboxes"),
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        // Nobody of the site, or nothing of it could be erased.
+        let extension = ExtensionId::parse(&"7".repeat(32)).unwrap();
+        let messages = [1, 2].map(|n| {
+            let leg = test_support::leg(Lane::Ordinary, n);
+            voicemail.order(types::MessageOrder::Begin {
+                leg,
+                record: test_support::record(),
+                extension,
+                number: None,
+                device: None,
+            });
+            assert_eq!(next(), types::MessageEvent::Go { leg });
+            let sound = (0..150).map(|packet| ::sound::Recorded {
+                leg,
+                at: packet * 160,
+                sound: vec![0x2a; 160],
+            });
+            voicemail.sound(sound);
+            voicemail.order(types::MessageOrder::End { leg });
+            match next() {
+                types::MessageEvent::Left { message, .. } => message,
+                other => panic!("{other:?}"),
+            }
+        });
+        let socket = TempDir::new().unwrap();
+        let path = socket.path().join("engine.sock");
+        let files = MadeUp::default();
+        let kept = Kept::open_somewhere(files.clone());
+        let link = link_at(path, own_user(), Some(Arc::new(site())));
+        let bench = bench_with(socket, link, (files, kept), clock, voicemail);
+        Self {
+            bench,
+            folder,
+            extension,
+            messages,
+        }
+    }
+
+    /// What is there of this message: the sound, and whether somebody has heard it.
+    fn has(&self, message: types::MessageId) -> Option<bool> {
+        let of = |kind: &str| {
+            let name = format!("{}/{message}.{kind}", self.extension);
+            std::fs::read(self.folder.path().join(name)).ok()
+        };
+        let (sound, sheet) = (of("wav"), of("json"));
+        assert_eq!(sound.is_some(), sheet.is_some(), "half a message");
+        let sheet: serde_json::Value = serde_json::from_slice(&sheet?).unwrap();
+        assert!(sound?.len() > 16_000);
+        sheet["heard"].as_bool()
+    }
+
+    fn asks(&self, server: &mut Server, order: Order) -> Option<Box<str>> {
+        server.say(&order);
+        match server.hear() {
+            Some(Event::Done { failed, .. }) => failed,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// What the server asks is done to the message that it names, and to no other.
+#[test]
+fn the_server_marks_deletes_and_erases_what_callers_have_left() {
+    let mailbox = Mailbox::new();
+    let mut server = mailbox.bench.server();
+    let (extension, [first, second]) = (mailbox.extension, mailbox.messages);
+    assert_eq!([first, second].map(|it| mailbox.has(it)), [Some(false); 2]);
+
+    let request = types::RequestId(1);
+    let heard = Order::MarkHeard {
+        request,
+        extension,
+        message: second,
+    };
+    assert_eq!(mailbox.asks(&mut server, heard), None);
+    let both = [first, second].map(|it| mailbox.has(it));
+    assert_eq!(both, [Some(false), Some(true)]);
+
+    let request = types::RequestId(2);
+    let delete = Order::DeleteMessage {
+        request,
+        extension,
+        message: first,
+    };
+    assert_eq!(mailbox.asks(&mut server, delete), None);
+    let both = [first, second].map(|it| mailbox.has(it));
+    assert_eq!(both, [None, Some(true)]);
+
+    let request = types::RequestId(3);
+    let erase = Order::EraseMessages { request, extension };
+    assert_eq!(mailbox.asks(&mut server, erase), None);
+    assert_eq!(mailbox.has(second), None);
+    let left = std::fs::read_dir(mailbox.folder.path().join(extension.to_string()));
+    let is_empty = match left {
+        Ok(mut left) => left.next().is_none(),
+        Err(_) => true,
+    };
+    assert!(is_empty, "something of the mailbox is left");
 }
 
 /// The server may go by another database, or by an older copy of this one.
