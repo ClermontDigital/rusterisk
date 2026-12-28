@@ -316,6 +316,26 @@ async fn what_does_not_get_done_is_left_for_later() {
     running.abort();
 }
 
+/// Such as something in the folder that the engine cannot erase, and never will.
+#[tokio::test]
+async fn what_fails_again_and_again_is_asked_for_less_often() {
+    let office = Office::new().await;
+    office.with_wishes(1).await;
+    let engine = Idle::says(Err(NotDone::Failed("something is in the way".into())));
+    let keeper = office.keeper(engine.clone(), office::FAST);
+    let mut memory = Memory::default();
+    for _ in 1..GIVES_UP_AFTER {
+        assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Later);
+    }
+    assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Sometime);
+    assert_eq!(engine.asked(), GIVES_UP_AFTER as usize);
+    // Once something gets done, it counts from the beginning.
+    let keeper = office.keeper(Idle::says(Ok(())), office::FAST);
+    assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Soon);
+    let keeper = office.keeper(engine, office::FAST);
+    assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Later);
+}
+
 /// Until it has looked, it does not say that all is well.
 #[tokio::test]
 async fn nothing_is_known_before_the_first_look() {

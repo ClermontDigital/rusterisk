@@ -42,6 +42,11 @@ impl Default for VoicemailTiming {
 /// How many things to have done before looking at the files again.
 const TASKS_AT_ONCE: usize = 50;
 
+/// What the engine has failed at in so many looks, one after the other, it will not do a minute
+/// later either. From then on it is asked as seldom as when nothing is to be done, and at once
+/// when somebody wants something new.
+const GIVES_UP_AFTER: u32 = 5;
+
 /// How often to look again at once after something was done. If there is still something then, it
 /// can wait.
 const LOOKS_AT_ONCE: usize = 5;
@@ -184,6 +189,8 @@ struct Memory {
     /// What the log has been told already.
     problems: Vec<String>,
     complaints: Complaints,
+    /// In how many looks, one after the other, the engine has failed and got nothing done.
+    failed: u32,
 }
 
 /// When to look again.
@@ -309,7 +316,7 @@ impl Keeper {
         if tasks.is_empty() {
             return Ok(None);
         }
-        let mut done = 0;
+        let (mut done, mut has_failed) = (0, false);
         for task in tasks {
             match self.engine.carry_out(task).await {
                 Ok(()) => {
@@ -323,6 +330,7 @@ impl Keeper {
                     }
                 }
                 Err(error @ NotDone::Failed(_)) => {
+                    has_failed = true;
                     let problem = format!("messages were not changed or deleted: {error}");
                     memory.complaints.add(&problem);
                 }
@@ -331,7 +339,18 @@ impl Keeper {
                 Err(NotDone::Unreachable | NotDone::Impossible) => break,
             }
         }
-        Ok(Some(if done > 0 { Again::Soon } else { Again::Later }))
+        if done > 0 {
+            memory.failed = 0;
+            return Ok(Some(Again::Soon));
+        }
+        if has_failed {
+            memory.failed = memory.failed.saturating_add(1);
+        }
+        let again = match memory.failed >= GIVES_UP_AFTER {
+            true => Again::Sometime,
+            false => Again::Later,
+        };
+        Ok(Some(again))
     }
 }
 
