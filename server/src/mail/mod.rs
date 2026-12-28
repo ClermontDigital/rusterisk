@@ -36,7 +36,7 @@ use self::{
     sender::{MailError, Sender},
 };
 pub use self::{
-    letter::{Caretaker, Letter, Person, moved},
+    letter::{Caretaker, Letter, Person, heard_elsewhere, moved},
     settings::{
         Encryption, MAIL_FROM, MailServer, MailSettings, SMTP_CA_FILE, SMTP_PASSWORD_FILE,
         SMTP_SERVER, SMTP_TLS, SMTP_USER, WARNING_MAIL,

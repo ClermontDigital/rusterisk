@@ -874,10 +874,13 @@ impl World {
                 self.site = site(digest, has_page, has_app);
                 let site = self.site.clone();
                 self.act(|sip, now, out| sip.site(now, site, out));
-                // Whoever is in the site no more has no way in any more either.
+                // Whoever is in the site no more has no way in any more either, unless a call
+                // for help holds the connection until it has ended.
+                let for_help = self.sip.legs(Lane::Emergency);
                 for (connection, it) in &self.open {
                     let is_there = self.kind(it.device).is_some();
-                    assert!(is_there, "{connection} stays open for {}", it.device);
+                    let stays = is_there || for_help > 0;
+                    assert!(stays, "{connection} stays open for {}", it.device);
                 }
             }
             4 => {

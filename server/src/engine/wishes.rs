@@ -97,6 +97,11 @@ impl CarryOut for Engine {
                 Some(false) => return Err(NotDone::Impossible),
                 None => return Err(NotDone::Unreachable),
             }
+            // A whole mailbox goes only where the engine goes by what this database says now. With
+            // another database, or an older copy of this one, it may be somebody's there.
+            if matches!(task, Task::Erase(_)) && !self.has_site() {
+                return Err(NotDone::Waits);
+            }
             self.wish(Want::Messages(task)).await
         })
     }

@@ -391,6 +391,10 @@ pub struct ExtensionView {
     name: String,
     devices: Vec<DeviceView>,
     nearly_full: bool,
+    /// How many messages nobody has heard. Only for the connection of another system that may
+    /// hear them, so that it need not ask for each of its people.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_messages: Option<u32>,
     /// How long the phones ring.
     seconds: u8,
     /// Where a call goes that nobody has taken by then. Null: it ends.
@@ -417,12 +421,16 @@ struct DeviceView {
 }
 
 impl ExtensionView {
-    fn of(extension: Extension, numbers: &Numbers) -> Self {
+    fn of(extension: Extension, numbers: &Numbers, hears_messages: bool) -> Self {
+        // Whoever may get a ticket may listen. Without a page there is no list behind the count.
+        let is_page = |device: &Device| device.kind == ::types::DeviceKind::Browser;
+        let hears_messages = hears_messages && extension.devices.iter().any(is_page);
         Self {
             number: extension.number.to_string(),
             name: extension.name.to_string(),
             devices: extension.devices.iter().map(DeviceView::from).collect(),
             nearly_full: extension.nearly_full,
+            new_messages: hears_messages.then_some(extension.new_messages),
             seconds: extension.seconds.get(),
             next: extension.then.and_then(|then| numbers.target(then)),
             shows: extension.shows.as_ref().map(FullNumber::to_string),
@@ -455,7 +463,8 @@ pub async fn list(
     let own = caller.who.connection();
     let extensions = stored.extensions.into_iter();
     let extensions = extensions.filter(|extension| own.is_none() || extension.owner == own);
-    let extensions = extensions.map(|extension| ExtensionView::of(extension, &numbers));
+    let hears = caller.who.hears_messages();
+    let extensions = extensions.map(|extension| ExtensionView::of(extension, &numbers, hears));
     Ok(Json(extensions.collect()))
 }
 

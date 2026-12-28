@@ -78,7 +78,7 @@ impl Who {
             Self::Device(username) => ("device", Some(username.as_str())),
             Self::PairingCode => ("pairing-code", None),
             Self::MailLink => ("mail-link", None),
-            Self::Connection(asking) => ("connection", Some(asking.name.as_str())),
+            Self::Connection(asking) => (CONNECTION, Some(asking.name.as_str())),
             Self::Unknown => ("unknown", None),
         }
     }
@@ -428,6 +428,9 @@ const SIGN_IN: &str = "sign-in";
 const VOICEMAIL: &str = "voicemail";
 /// Confirmed changes to lines, and to all that they need.
 const LINE: &str = "line";
+
+/// The kind of who it was, if it was another system.
+const CONNECTION: &str = "connection";
 
 /// Everything but who and what is only there when it applies.
 #[derive(Default)]
@@ -925,14 +928,17 @@ impl Db {
             LINE => self.keep.lines,
             _ => self.keep.changes,
         };
-        // Finds nothing until there are more than `keep`. Of calls to emergency services, the
-        // first and the last one stay as well: of each phone, of all phones together that were not
-        // in the database, of all that have not signed in, and of those that nobody could read.
+        // Finds nothing until there are more than `keep`. What other systems do is counted apart
+        // from what everybody else does, so that neither pushes out the other. Of calls to
+        // emergency services, the first and the last one stay as well: of each phone, of all
+        // phones together that were not in the database, of all that have not signed in, and of
+        // those that nobody could read.
         sqlx::query(
             "WITH callers AS (SELECT min(id) AS first, max(id) AS last FROM audit WHERE kind = ?3 \
              GROUP BY iif(device IS NULL OR extension IS NOT NULL, device, ''), action = ?4) \
-             DELETE FROM audit WHERE kind = ?1 AND id <= \
-             (SELECT id FROM audit WHERE kind = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2) \
+             DELETE FROM audit WHERE kind = ?1 AND (who_kind = 'connection') = ?5 AND id <= \
+             (SELECT id FROM audit WHERE kind = ?1 AND (who_kind = 'connection') = ?5 \
+             ORDER BY id DESC LIMIT 1 OFFSET ?2) \
              AND (kind <> ?3 OR id NOT IN \
              (SELECT first FROM callers UNION ALL SELECT last FROM callers))",
         )
@@ -940,6 +946,7 @@ impl Db {
         .bind(keep)
         .bind(EMERGENCY)
         .bind(Outcome::Unknown.as_str())
+        .bind(entry.who.0 == CONNECTION)
         .execute(&mut *connection)
         .await?;
         Ok(())
@@ -985,7 +992,10 @@ mod tests {
     use sqlx::Row;
 
     use super::{
-        super::tests::{add, new_code, open, pair},
+        super::{
+            connections::ConnectionId,
+            tests::{add, new_code, open, pair},
+        },
         *,
     };
     use crate::{
@@ -1076,6 +1086,59 @@ mod tests {
         assert_eq!(entries(&db, CHANGE).await.len(), 3);
         // The two newest ones, and the first one.
         assert_eq!(entries(&db, EMERGENCY).await.len(), 3);
+    }
+
+    /// Who did each thing about messages, oldest first.
+    async fn listeners(db: &Db) -> Vec<String> {
+        sqlx::query("SELECT who_kind FROM audit WHERE kind = ? ORDER BY id")
+            .bind(VOICEMAIL)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("who_kind"))
+            .collect()
+    }
+
+    /// Somebody hears a message of 101 so many times.
+    async fn hears(db: &Db, by: &Caller, times: usize) {
+        for _ in 0..times {
+            let mut tx = db.begin().await.unwrap();
+            db.record(&mut tx, by, Action::PlayVoicemail, "101", None)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn what_another_system_does_pushes_out_nothing_that_somebody_else_has_done() {
+        let (_dir, mut db) = open().await;
+        db.keep = Keep {
+            voicemail: 2,
+            ..Keep::default()
+        };
+        add(&db, "101").await.unwrap();
+        let system = Caller {
+            who: Who::Connection(Asking {
+                id: ConnectionId(1),
+                name: DisplayName::parse("Another system").unwrap(),
+                secret: SecretHash::of("a secret"),
+                hears_messages: true,
+            }),
+            ..Caller::admin()
+        };
+        hears(&db, &Caller::admin(), 2).await;
+        hears(&db, &system, 5).await;
+        let admin = "admin-token";
+        let heard = listeners(&db).await;
+        assert_eq!(heard, [admin, admin, CONNECTION, CONNECTION]);
+        // And the other way around.
+        hears(&db, &Caller::admin(), 5).await;
+        let heard = listeners(&db).await;
+        assert_eq!(heard, [CONNECTION, CONNECTION, admin, admin]);
+        // Nothing else was counted with them.
+        assert_eq!(entries(&db, CHANGE).await.len(), 1);
     }
 
     #[tokio::test]

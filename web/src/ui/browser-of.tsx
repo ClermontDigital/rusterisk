@@ -7,7 +7,7 @@ import type { Extension } from "../api.ts";
 import { apart } from "../extensions.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { type Connection, systemApi } from "../system-api.ts";
-import { connectionName, connectionsInOrder } from "../systems.ts";
+import { connectionName, connectionsInOrder, MESSAGES } from "../systems.ts";
 import { ConfirmStep, useTwoSteps } from "./confirm.tsx";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, FormError, LoadState, Select, Submit } from "./form.tsx";
@@ -106,6 +106,7 @@ function HandOver({
   const [choice, setChoice] = useState(connections.length === 1 ? String(connections[0]?.id) : "");
   const chosen = connections.find(({ id }) => String(id) === choice);
   const name = apart(chosen?.name ?? "");
+  const hears = chosen?.rights.includes(MESSAGES) ?? false;
   const steps = useTwoSteps(async (confirm) => {
     const { applied } = await systemApi.handOver(number, Number(choice), confirm);
     site.refreshStatus();
@@ -131,6 +132,9 @@ function HandOver({
             ))}
           </Select>
           <p>The extension stays as it is, with its name, its phones and its voicemail.</p>
+          {hears && (
+            <p>That system can then fetch the voicemail of {number}, so say so to its person.</p>
+          )}
           <FormError error={steps.first.error} />
           <div className="buttons">
             <Submit action={steps.first} busy="Looking at it">
@@ -151,6 +155,12 @@ function HandOver({
           {number} in a browser. People outside can be called from {number} as before, and that can
           cost money.
         </p>
+        {hears && (
+          <p>
+            They can also fetch the voicemail of {number}: the messages that are there now, and
+            every later one.
+          </p>
+        )}
       </ConfirmStep>
     </>
   );

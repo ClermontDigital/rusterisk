@@ -640,8 +640,8 @@ impl Leg {
         self.requests.clear();
     }
 
-    /// A caller who is still cut off after that time does not wait any more. Whoever talks may
-    /// still be heard: that is for the exchange to say, and it asks.
+    /// A caller who is still cut off after that time does not wait any more, unless the call is
+    /// one for help. Whoever talks may still be heard: that is for the exchange to say, and it asks.
     fn is_cut_off_for_long(&mut self, cx: &mut Context<'_>) {
         let Some(cut_off) = self.cut_off.as_mut().filter(|it| it.until <= cx.now) else {
             return;
@@ -649,7 +649,8 @@ impl Leg {
         if std::mem::replace(&mut cut_off.is_over, true) {
             return;
         }
-        if self.state == State::Ringing {
+        // One who calls for help may be unable to come back, and is not given up for that.
+        if self.state == State::Ringing && self.id.lane == Lane::Ordinary {
             self.give_up_waiting(cx);
         }
         // A question that was on its way when the connection ended has its answer now.

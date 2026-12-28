@@ -342,7 +342,10 @@ mod tests {
             "offices",
             Without(&[], &["id", "name", "area_code", "networks"]),
         ),
-        ("old_mailboxes", Without(&[], &["extension_id", "state"])),
+        (
+            "old_mailboxes",
+            Without(&[], &["extension_id", "state", "seen"]),
+        ),
         // An address alone lets nobody in: a page needs a ticket as well.
         ("origins", Without(&[], &["origin", "created_at"])),
         ("pairing_codes", Nothing),

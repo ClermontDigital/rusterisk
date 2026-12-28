@@ -573,8 +573,15 @@ impl Desk {
                 Some(self.change_voicemail(request, change).await)
             }
             Ok(Order::EraseMessages { request, extension }) => {
-                let change = voicemail::Change::Erase(extension);
-                Some(self.change_voicemail(request, change).await)
+                // The server may go by another database, or by an older copy of this one.
+                let is_here = |site: Arc<Site>| site.extensions.iter().any(|it| it.id == extension);
+                if self.site().is_some_and(is_here) {
+                    let failed = Some(STILL_HERE.into());
+                    Some(Event::Done { request, failed })
+                } else {
+                    let change = voicemail::Change::Erase(extension);
+                    Some(self.change_voicemail(request, change).await)
+                }
             }
             Ok(Order::Ticket {
                 request,
@@ -1066,6 +1073,8 @@ const LEAVES_SOME: &str = "On the disk of the engine, there may be entries of th
      server does not have and will not get. They are in the folders journal, emergency and lines.";
 
 const NO_SUCH_PAGE: &str = "The engine has no site with this browser in it.";
+
+const STILL_HERE: &str = "The engine has a site with this extension in it.";
 
 /// What goes to the server next, with its length in front. A push must not wait behind all that
 /// the journal has for a server that was away. And for the exchange a server is only there once

@@ -125,13 +125,27 @@ impl AddConnection {
             };
             return Err(Detailed::field("networks", invalid));
         }
+        // Neither the rights nor the networks can be changed later, and with `messages` the secret
+        // alone would be enough to hear what people were told.
+        let need_networks = Invalid {
+            code: "messages_need_networks",
+            message: "A connection that may hear messages names the networks that its requests \
+                      come from, and none that everybody is in.",
+        };
+        if rights.messages && self.networks.is_empty() {
+            return Err(Detailed::field("networks", need_networks));
+        }
         let networks = self.networks.iter().map(|network| network.parse::<Net>());
         let networks: Result<Vec<_>, _> = networks.collect();
+        let networks = networks.map_err(|invalid| Detailed::field("networks", invalid))?;
+        if rights.messages && networks.iter().any(|network| network.bits == 0) {
+            return Err(Detailed::field("networks", need_networks));
+        }
         Ok(NewConnection {
             name,
             rights,
             range,
-            networks: networks.map_err(|invalid| Detailed::field("networks", invalid))?,
+            networks,
             secret: secret.hash(),
         })
     }
@@ -225,7 +239,9 @@ pub async fn remove(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandOver {
-    /// The ID of the connection that the extension belongs to from now on. Null: to none.
+    /// The ID of the connection that the extension belongs to from now on. Null: to none. It has
+    /// to be said: a request that says nothing takes no extension back.
+    #[serde(deserialize_with = "Option::deserialize")]
     connection: Option<u32>,
 }
 
@@ -283,7 +299,7 @@ pub async fn ticket(
         .ticket(page.clone(), KeyHash::of(&ticket))
         .await;
     asked.map_err(|not_done| match not_done {
-        NotDone::Unreachable => ApiError::ENGINE_UNREACHABLE,
+        NotDone::Unreachable | NotDone::Waits => ApiError::ENGINE_UNREACHABLE,
         NotDone::Impossible | NotDone::Failed(_) => ApiError::TICKET_REFUSED,
     })?;
     Ok(Json(Ticket {

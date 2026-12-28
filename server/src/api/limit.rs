@@ -94,39 +94,47 @@ fn make_room(seen: &mut HashMap<IpAddr, Window>, now: Instant) {
     }
 }
 
-/// Allows each key something at most so many times in any minute.
+/// Allows each key something at most so many times in any minute, or in another time.
 #[derive(Debug)]
 pub struct Budget<K> {
-    per_minute: usize,
+    at_most: usize,
+    within: Duration,
     taken: Mutex<HashMap<K, VecDeque<Instant>>>,
 }
 
 impl<K: Clone + Eq + Hash> Budget<K> {
     pub fn new(per_minute: usize) -> Self {
+        Self::every(per_minute, WINDOW)
+    }
+
+    /// So many in any time of this length. It starts anew with the program.
+    pub fn every(at_most: usize, within: Duration) -> Self {
         Self {
-            per_minute,
+            at_most,
+            within,
             taken: Mutex::default(),
         }
     }
 
     /// An error says how long to wait.
     pub fn take(&self, key: &K, now: Instant) -> Result<(), Duration> {
-        let is_old = |then: &Instant| now.duration_since(*then) >= WINDOW;
+        let within = self.within;
+        let is_old = |then: &Instant| now.duration_since(*then) >= within;
         let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
         if !taken.contains_key(key) {
             // Someone new is the occasion to forget the others.
             taken.retain(|_, times| times.back().is_some_and(|last| !is_old(last)));
             if taken.len() >= MAX_ADDRESSES {
-                return Err(WINDOW);
+                return Err(within);
             }
         }
         let times = taken.entry(key.clone()).or_default();
         while times.front().is_some_and(is_old) {
             times.pop_front();
         }
-        if times.len() >= self.per_minute {
+        if times.len() >= self.at_most {
             let first = times.front().map(|first| now.duration_since(*first));
-            return Err(WINDOW - first.unwrap_or_default());
+            return Err(within.saturating_sub(first.unwrap_or_default()));
         }
         times.push_back(now);
         Ok(())

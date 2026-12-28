@@ -23,12 +23,12 @@ use super::{
 };
 use crate::{
     db::{
-        Caller, DbError, LinkedMessage, Message, NEARLY_FULL, Newcomer, Owner, Refusal,
-        VoicemailChange, Wanted,
+        Caller, ConnectionId, DbError, LinkedMessage, Message, NEARLY_FULL, Newcomer, Owner,
+        Refusal, VoicemailChange, Wanted,
     },
     mail::MailTrouble,
     time::{local_day, rfc3339},
-    types::{DisplayName, MailAddress, MessageId, SecretHash},
+    types::{DisplayName, ExtensionNumber, MailAddress, MessageId, SecretHash},
     voicemail::{StoreError, VoicemailRules},
 };
 
@@ -145,13 +145,20 @@ pub struct NewPerson {
     name: String,
 }
 
+/// For an administrator, or for the connection of another system on one of its own extensions:
+/// that is how a number goes from one of its people to the next. It gets only so many in a day.
 pub async fn new_person(
     State(state): State<AppState>,
+    caller: Caller,
     Path(number): Path<String>,
     asked: AskedIfNeeded<NewPerson>,
 ) -> Result<Json<Outcome>, Detailed> {
     let number = existing_number(&number)?;
     let name = DisplayName::parse(&asked.fields.name).map_err(ApiError::from)?;
+    if let Some(connection) = caller.who.connection() {
+        let taken = state.new_persons.take(&connection.0, Instant::now());
+        taken.map_err(ApiError::too_many_requests)?;
+    }
     to_the_end(async move {
         let new = Newcomer::Person {
             number: number.clone(),
@@ -198,7 +205,18 @@ async fn play(
     id: &MessageId,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let playing = (format!("{:?}", caller.who), *id);
+    // What a recording that is being sent takes up. Before anything is written down, so that one
+    // that is refused leaves no entry.
+    let held = match owner {
+        Owner::Connection { id, .. } => {
+            let held = state.recordings.one_more(id.0);
+            Some(held.ok_or(ApiError::TOO_MANY_AT_ONCE)?)
+        }
+        Owner::Everyone | Owner::Device(_) | Owner::Link(_) => None,
+    };
+    // With the address, because many people can be behind one name, and somebody else with the
+    // same secret is not the same listener.
+    let playing = (format!("{:?}", caller.who), caller.address, *id);
     let is_new = !state.playing.has(&playing, Instant::now());
     let place = state.db.message_place(caller, owner, id, is_new).await;
     let place = match (place, owner) {
@@ -208,8 +226,8 @@ async fn play(
             }
             place
         }
-        // Administrators play what is not theirs, so there is always an entry.
-        (Err(error), Owner::Everyone) => return Err(missing(error)),
+        // Administrators and other systems play what is not theirs, so there is always an entry.
+        (Err(error), Owner::Everyone | Owner::Connection { .. }) => return Err(missing(error)),
         // For others, a full disk is no reason not to hear a message of their own.
         (Err(error @ DbError::Sql(_)), _) if is_new => {
             error!(%error, "that someone plays a message is missing from the audit record");
@@ -227,7 +245,7 @@ async fn play(
         error!(%error, "a recording cannot be played");
         ApiError::RECORDING_UNAVAILABLE
     })?;
-    Ok(audio::play(recording, headers))
+    Ok(audio::play(recording, headers, held))
 }
 
 /// The engine is asked later. For everyone who asks, it is done now.
@@ -315,6 +333,79 @@ pub async fn delete_own(
 ) -> Result<StatusCode, ApiError> {
     let id = existing_message(&id)?;
     want(&state, &caller, Owner::Device(&device), &id, Wanted::Delete).await
+}
+
+/// The connection that asks, and the one of its own extensions that this is about. For it, an
+/// extension of somebody else is not there, and one whose person has no page in a browser has no
+/// messages to hear: whoever may get a ticket may listen, and nobody else.
+async fn of_another_system(
+    state: &AppState,
+    caller: &Caller,
+    number: &str,
+) -> Result<(ConnectionId, ExtensionNumber), ApiError> {
+    let number = existing_number(number)?;
+    // Only if the route was given another rule.
+    let connection = caller.who.connection().ok_or(ApiError::INTERNAL)?;
+    state.db.page_of(caller, &number).await?;
+    Ok((connection, number))
+}
+
+pub async fn list_elsewhere(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(number): Path<String>,
+) -> Result<Json<MessagesView>, ApiError> {
+    let (id, number) = of_another_system(&state, &caller, &number).await?;
+    let owner = Owner::Connection {
+        id,
+        number: &number,
+    };
+    let messages = state.db.voicemail_of(owner).await?;
+    let messages = MessageView::all(&messages, state.voicemail.rules());
+    Ok(Json(MessagesView { messages }))
+}
+
+pub async fn play_elsewhere(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((number, message)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let (id, number) = of_another_system(&state, &caller, &number).await?;
+    let message = existing_message(&message)?;
+    let owner = Owner::Connection {
+        id,
+        number: &number,
+    };
+    play(&state, &caller, owner, &message, &headers).await
+}
+
+pub async fn mark_elsewhere(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((number, message)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let (id, number) = of_another_system(&state, &caller, &number).await?;
+    let message = existing_message(&message)?;
+    let owner = Owner::Connection {
+        id,
+        number: &number,
+    };
+    want(&state, &caller, owner, &message, Wanted::Heard).await
+}
+
+pub async fn delete_elsewhere(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((number, message)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let (id, number) = of_another_system(&state, &caller, &number).await?;
+    let message = existing_message(&message)?;
+    let owner = Owner::Connection {
+        id,
+        number: &number,
+    };
+    want(&state, &caller, owner, &message, Wanted::Delete).await
 }
 
 #[derive(Serialize)]

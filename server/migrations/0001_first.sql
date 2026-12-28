@@ -61,8 +61,13 @@ CREATE TABLE journal_seen (
 -- come back with a volume from a backup.
 CREATE TABLE old_mailboxes (
     extension_id TEXT NOT NULL PRIMARY KEY,
-    -- 'erase' until the engine says that the files are gone.
-    state        TEXT NOT NULL CHECK (state IN ('erase', 'gone'))
+    -- 'erase' until the engine says that the files are gone. 'unknown': files that were found and
+    -- that belong to nobody here, because this data is older than they are or they came from
+    -- somewhere else. They become 'erase' once messages are kept no longer than that.
+    state        TEXT NOT NULL CHECK (state IN ('erase', 'gone', 'unknown')),
+    -- What the steady clock said when unknown ones were first found.
+    seen         INTEGER,
+    CHECK ((state = 'unknown') = (seen IS NOT NULL))
 ) STRICT;
 
 CREATE TABLE extensions (
@@ -308,4 +313,6 @@ CREATE TABLE audit (
 ) STRICT;
 
 CREATE INDEX audit_by_kind ON audit (kind, id);
+-- What other systems do is counted apart from what everybody else does.
+CREATE INDEX audit_by_asker ON audit (kind, (who_kind = 'connection'), id);
 CREATE INDEX audit_by_device ON audit (device, id);

@@ -70,9 +70,11 @@ impl Browser {
         self.seals.is_some()
     }
 
+    /// A browser makes them up, so no two browsers ask with the same one.
     fn id(&self) -> Id {
         let mut id = [7; 12];
-        for (byte, value) in id.iter_mut().zip(self.asked.to_be_bytes()) {
+        let own = self.asked.to_be_bytes().into_iter();
+        for (byte, value) in id.iter_mut().zip(own.chain(self.words.name.bytes())) {
             *byte = value;
         }
         id
