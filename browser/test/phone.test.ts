@@ -1315,10 +1315,13 @@ test("a microphone that is not there is not asked for again and again", async ()
   const next = new Page();
   next.missing = "m9";
   await next.phone.use({ microphone: "m9" });
+  assert.deepEqual(next.phone.chosen, { microphone: "m9" });
   const coming = next.phone.start();
   await next.connects();
   await coming;
   assert.deepEqual([next.status, next.microphones.at(-1)?.id], ["ready", null]);
+  // The page can see that it is not the one that the person chose.
+  assert.deepEqual(next.phone.chosen, {});
 });
 
 test("a call that rings when the microphone goes is left to whoever can take it", async () => {

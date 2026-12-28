@@ -319,6 +319,7 @@ country is closed, and `elsewhere` that another phone of the same person took th
 | `transfer(id, "102")` | Gives the call away without asking there first. If nobody takes it, it comes back as a new call |
 | `transferTo(id, other)` | Joins two calls of this page, and leaves both |
 | `devices()`, `use({ microphone, speaker, ringer })` | A headset for talking, and another speaker for ringing, where the browser can do that |
+| `chosen` | What was chosen with `use()` and still holds |
 | `stop()` | Away. `start()` brings it back |
 
 There can be four calls at once. A fifth caller hears that it is busy.
@@ -366,6 +367,9 @@ and `transferTo(id, other)` joins the one that waits with the one in which the p
   throws when the call cannot send keys now, such as one that still rings. `use()` rejects when
   the browser does not open the microphone that was chosen, and the phone stays with the one that
   it has. Tell the person, and leave the page as it is.
+- **`start()` takes another microphone when the one that was chosen cannot be opened,** such as a
+  headset that is not plugged in today, and forgets that choice. `chosen` has no microphone then.
+  Look at it when the status becomes `ready`, and tell the person which microphone they talk into.
 - **Your route for tickets has 15 seconds.** After that the phone takes it as no ticket, and asks
   again later.
 - **`number` and `name` of a call come from outside.** Write them as text, never as HTML.

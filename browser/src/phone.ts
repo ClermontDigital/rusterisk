@@ -141,6 +141,11 @@ export interface Phone {
   transferTo(id: string, other: string): Promise<void>;
   devices(): Promise<AudioDevices>;
   use(devices: Partial<ChosenDevices>): Promise<void>;
+  /**
+   * What was chosen with `use()` and still holds. A microphone that `start()` could not open is
+   * no longer in it: the phone has taken the one that the browser gives.
+   */
+  readonly chosen: Partial<ChosenDevices>;
 }
 
 /** What a phone needs of the browser. A test gives it something else. */
@@ -1644,6 +1649,10 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       await refer(call, to);
       second.isTransferred = true;
       call.joins = second;
+    },
+
+    get chosen() {
+      return { ...chosen };
     },
 
     async devices() {
