@@ -22,7 +22,9 @@ use super::{
     to_the_end,
 };
 use crate::{
-    db::{Caller, Db, DbError, Device, Extension, Line, Newcomer, NobodyRings, Office, Removed},
+    db::{
+        Caller, Db, DbError, Device, Extension, Line, Newcomer, NobodyRings, Office, Removed, Then,
+    },
     time::rfc3339,
     types::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -458,11 +460,19 @@ pub async fn list(
     State(state): State<AppState>,
     caller: Caller,
 ) -> Result<Json<Vec<ExtensionView>>, ApiError> {
-    let stored = state.db.stored().await?;
-    let numbers = Numbers::of(&stored.extensions);
+    let mut extensions = state.db.stored().await?.extensions;
     let own = caller.who.connection();
-    let extensions = stored.extensions.into_iter();
-    let extensions = extensions.filter(|extension| own.is_none() || extension.owner == own);
+    if own.is_some() {
+        // Nothing else is there for it, also not as the place where the calls of its own go next:
+        // no group, and no extension of somebody else, because `Numbers` then knows none.
+        extensions.retain(|extension| extension.owner == own);
+        let thens = extensions.iter_mut().map(|extension| &mut extension.then);
+        for then in thens.filter(|then| matches!(then, Some(Then::Group(_)))) {
+            *then = None;
+        }
+    }
+    let numbers = Numbers::of(&extensions);
+    let extensions = extensions.into_iter();
     let hears = caller.who.hears_messages();
     let extensions = extensions.map(|extension| ExtensionView::of(extension, &numbers, hears));
     Ok(Json(extensions.collect()))

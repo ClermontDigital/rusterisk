@@ -508,6 +508,55 @@ async fn an_administrator_hands_an_extension_over_and_takes_it_back() {
     assert_eq!(gone.refusal(), (404, json!({"code": "not_found"})));
 }
 
+/// Where the calls of its own extension go next is shown to it only if that is its own as well.
+#[tokio::test]
+async fn where_calls_go_next_names_nothing_that_is_not_its_own() {
+    let (test, mut alice) = office().await;
+    let platform = json!({"name": "Platform", "rights": ["people"]});
+    let (id, secret) = add(&test, &mut alice, platform).await;
+    let to_it = json!({"connection": id});
+    let hand_over = |number: &str| format!("{EXTENSIONS}/{number}/connection");
+    let handed = confirmed(&test, &mut alice, "PUT", &hand_over("101"), &to_it).await;
+    assert_eq!(handed.status, 200);
+    let sales = json!({"name": "Sales", "number": "200", "members": ["102"], "seconds": 20});
+    let added = alice.call(&test, "POST", "/api/v1/groups", sales).await;
+    assert_eq!(added.status, 201, "{added:?}");
+    let group = json!({"kind": "group", "group": added.json()["id"]});
+    let other = json!({"kind": "extension", "extension": "102"});
+
+    let unanswered = format!("{EXTENSIONS}/101/unanswered");
+    // What the administrator and the other system see for 101.
+    let seen = async |alice: &mut Person| {
+        let all = alice
+            .call(&test, "GET", EXTENSIONS, Value::Null)
+            .await
+            .json();
+        let own = test.call("GET", EXTENSIONS, &secret, Value::Null).await;
+        assert_eq!(own.status, 200, "{own:?}");
+        let own = own.json();
+        let of = |list: &Value| {
+            let list = list.as_array().unwrap().iter();
+            let first = list.clone().find(|it| it["number"] == "101").unwrap();
+            (list.count(), first["next"].clone())
+        };
+        (of(&all), of(&own))
+    };
+    for next in [&group, &other] {
+        let body = json!({"seconds": 12, "next": next});
+        let changed = alice.call(&test, "PUT", &unanswered, body).await;
+        assert!(changed.applied(), "{next}");
+        let (all, own) = seen(&mut alice).await;
+        assert_eq!(all, (2, next.clone()));
+        assert_eq!(own, (1, Value::Null), "{next}");
+    }
+    // Once the other one is its own too, it is named.
+    let handed = confirmed(&test, &mut alice, "PUT", &hand_over("102"), &to_it).await;
+    assert_eq!(handed.status, 200);
+    let (all, own) = seen(&mut alice).await;
+    assert_eq!(all, (2, other.clone()));
+    assert_eq!(own, (2, other));
+}
+
 #[tokio::test]
 async fn the_secret_before_works_for_a_day_and_no_longer() {
     let (test, mut alice) = office().await;
