@@ -41,7 +41,7 @@ async fn rest_of(mut stream: UnixStream) -> Vec<u8> {
 }
 
 /// Sends the head of a request such as `POST /path`, and returns once the server asks for the body.
-async fn let_in(test: &TestServer, route: &str, token: &str, body: &str) -> UnixStream {
+pub async fn let_in(test: &TestServer, route: &str, token: &str, body: &str) -> UnixStream {
     let_in_for(test, HERE, route, token, body).await
 }
 
@@ -69,7 +69,7 @@ async fn let_in_for(
     stream
 }
 
-async fn finish(mut stream: UnixStream, body: &str) -> String {
+pub async fn finish(mut stream: UnixStream, body: &str) -> String {
     stream.write_all(body.as_bytes()).await.unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();

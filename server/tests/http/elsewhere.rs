@@ -10,6 +10,7 @@ use tokio::{
 };
 
 use crate::{
+    connections::{finish, let_in},
     lines::{confirmed, office},
     others::{CONNECTIONS, EXTENSIONS, add, browser_path, ticket_path},
     people::{Browser, Person},
@@ -436,6 +437,14 @@ async fn the_right_is_given_with_the_connection_or_never() {
             .get("new_messages")
             .is_none()
     );
+    // One that reads calls has no people, and so nobody to hear.
+    let reads = json!({"name": "Reports", "rights": ["calls"], "networks": ["127.0.0.0/8"]});
+    let (_, of_reports) = add(&test, &mut alice, reads).await;
+    for (method, path) in all_four("401", &message) {
+        let refused = test.call(method, &path, &of_reports, Value::Null).await;
+        let expected = (403, json!({"code": "no_right"}));
+        assert_eq!(refused.refusal(), expected, "{method} {path}");
+    }
 
     // With this right, a secret that is used from anywhere would be enough to hear what people
     // were told, and neither can be changed later.
@@ -648,10 +657,60 @@ async fn only_so_many_recordings_are_on_their_way_at_once() {
     let ticket = test.call("POST", &tickets, &secret, Value::Null).await;
     assert_eq!(ticket.status, 200);
     // When they stop listening, there is room again.
+    let mut held = listeners.pop().unwrap();
     drop(listeners);
     until(async || {
         let part = format!("{}Range: bytes=0-1\r\n", bearer(&secret));
         with_headers(&test, "GET", &audio, &part, HERE).await.status == 206
     })
     .await;
+
+    // One that is being sent goes to its end, also when the message is deleted and the extension
+    // is taken back meanwhile.
+    let path = message_path("201", &message);
+    let deleted = test.call("DELETE", &path, &secret, Value::Null).await;
+    assert_eq!(deleted.status, 204);
+    let to_nobody = json!({"connection": null});
+    let whose = format!("{EXTENSIONS}/201/connection");
+    let back = alice.call(&test, "PUT", &whose, to_nobody).await;
+    assert_eq!(back.status, 200, "{back:?}");
+    let gone = test.call("GET", &audio, &secret, Value::Null).await;
+    assert_eq!(gone.status, 404);
+    let mut rest = Vec::new();
+    held.read_to_end(&mut rest).await.unwrap();
+    let head = rest.windows(4).position(|it| it == b"\r\n\r\n").unwrap();
+    assert_eq!(rest.len() - head - 4, 8 * 1024 * 1024);
+}
+
+/// What it asks about messages has a room of its own, beside what it asks about its people.
+#[tokio::test]
+async fn only_so_much_is_asked_about_messages_at_once() {
+    let (test, mut alice) = office().await;
+    let (_, secret) = add(&test, &mut alice, platform()).await;
+    person(&test, &secret, "201").await;
+    let message = Message::new(1, 5);
+    leave(&test, &secret, "201", &message).await;
+    // Five that are still arriving.
+    let heard = format!("PUT {}", heard_path("201", &message));
+    let mut arriving = Vec::new();
+    for _ in 0..5 {
+        arriving.push(let_in(&test, &heard, &secret, "{}").await);
+    }
+    let list = list_path("201");
+    let refused = test.call("GET", &list, &secret, Value::Null).await;
+    assert_eq!(refused.error(), "too_many_requests");
+    assert_eq!(refused.status, 429);
+    assert!(refused.head.contains("retry-after: 1"), "{refused:?}");
+    // The pages of its people still become phones, and it still sees its people.
+    let tickets = ticket_path("201");
+    let ticket = test.call("POST", &tickets, &secret, Value::Null).await;
+    assert_eq!(ticket.status, 200);
+    let people = test.call("GET", EXTENSIONS, &secret, Value::Null).await;
+    assert_eq!(people.status, 200);
+    // Each of the five is answered once it is all there, and then there is room again.
+    for request in arriving {
+        let answer = finish(request, "{}").await;
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    }
+    assert_eq!(shown(&test, &secret, "201").await[0]["heard"], true);
 }
