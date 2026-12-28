@@ -81,12 +81,19 @@ fn a1_an_app_that_is_woken_rings_once_it_has_signed_in_and_takes_the_call() {
             is_good = both_talk(&office, APP, ANNA) && office.is_ready(APP);
         }
         if is_good {
+            // In a storm the desk phone can ring for longer than a call lives whose `ACK` never
+            // arrives, so there the sound is counted first.
+            if office.is_storm() {
+                check_sound(&mut office, ANNA, APP, weather);
+            }
             let is_quiet = office.wait("the desk phone to be quiet", patience, |o| {
                 has_ended(o, DESK)
             });
             assert!(is_quiet || office.is_storm());
             assert_eq!(told(&office), (1, vec![true]));
-            check_sound(&mut office, ANNA, APP, weather);
+            if !office.is_storm() {
+                check_sound(&mut office, ANNA, APP, weather);
+            }
         }
         close(office);
         is_good

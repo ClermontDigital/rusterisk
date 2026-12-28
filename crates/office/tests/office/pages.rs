@@ -71,11 +71,18 @@ fn p2_a_page_rings_beside_its_desk_phone_and_takes_the_call() {
         });
         let is_good = pick_up(&mut office, ANNA, PAGE) && is_sealed(&mut office, ANNA);
         if is_good {
+            // In a storm the desk phone can ring for longer than a call lives whose `ACK` never
+            // arrives, so there the sound is counted first.
+            if office.is_storm() {
+                check_sound(&mut office, ANNA, PAGE, weather);
+            }
             let is_quiet = office.wait("the desk phone to be quiet", patience, |o| {
                 has_ended(o, DESK)
             });
             assert!(is_quiet || office.is_storm());
-            check_sound(&mut office, ANNA, PAGE, weather);
+            if !office.is_storm() {
+                check_sound(&mut office, ANNA, PAGE, weather);
+            }
             let shown = &office.call(PAGE).unwrap().shown;
             assert!(shown.contains("sip:101@"), "{shown}");
         }
