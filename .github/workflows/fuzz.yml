@@ -38,6 +38,8 @@ jobs:
             target: messages
           - part: names
             target: answer
+          - part: sealed
+            target: door
           - part: preface
             target: line
           - part: preface
