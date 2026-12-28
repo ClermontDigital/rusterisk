@@ -15,7 +15,7 @@ import { describe } from "../src/audit.ts";
 import { explain } from "../src/errors.ts";
 import { REAL } from "./answers.ts";
 import { LINE, list } from "./line.ts";
-import { open, RECEPTION, Refused, type Server, server, until, words } from "./page.ts";
+import { hurry, open, RECEPTION, Refused, type Server, server, until, words } from "./page.ts";
 
 const KITCHEN = { ...RECEPTION, number: "102", name: "Kitchen", devices: [] };
 const WORK: DayName[] = ["monday", "tuesday", "wednesday", "thursday", "friday"];
@@ -393,6 +393,21 @@ test("a form that was filled before somebody else's change does not write over i
   await page.click("Change hours");
   await page.sees("Somebody has changed these hours meanwhile, here or in another window.");
   assert.deepEqual(versions, ["read-1"]);
+});
+
+test("a page that stays open says closed once nobody is there any more", async (t) => {
+  hurry(t);
+  let isOpen = true;
+  const page = open(
+    "/hours",
+    site([], {
+      "GET hours": () => ({ zone: "Australia/Brisbane", items: [{ ...OFFICE, is_open: isOpen }] }),
+    }),
+  );
+  await page.sees("Open now.");
+  isOpen = false;
+  await page.sees("Closed now.");
+  page.close();
 });
 
 test("the pages read what the server really answers about hours", async () => {

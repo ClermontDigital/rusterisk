@@ -26,9 +26,11 @@ type Open = { dialog: "add" } | { dialog: "change" | "days" | "remove"; hours: H
 const NEXT_DAYS = 3;
 /** With more of them, a sentence helps nobody. */
 const SOME_NUMBERS = 5;
+/** Whether somebody is there changes with the clock, so a page that stays open asks again. */
+const ASKS_EVERY = 60_000;
 
 export function HoursPage() {
-  const loaded = useLoad(lineApi.hours);
+  const loaded = useLoad(lineApi.hours, true, ASKS_EVERY);
   const numbers = useLoad(lineApi.numbers);
   const [open, setOpen] = useState<Open | null>(null);
   const { data } = loaded;

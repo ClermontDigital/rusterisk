@@ -46,12 +46,14 @@ export interface Loaded<T> {
 /**
  * Loads something when the page opens, and tries again by itself while the server does not answer
  * or is busy. Others change things too, so it also loads when the person comes back to this tab,
- * and when a change failed. `isLive` turns that off. `load` must stay the same function between
- * renders.
+ * and when a change failed. `isLive` turns that off. With `every`, it loads again after so many
+ * milliseconds as well, for what changes with the clock. `load` must stay the same function
+ * between renders.
  */
 export function useLoad<T>(
   load: (background: boolean, signal: AbortSignal) => Promise<T>,
   isLive = true,
+  every: number | null = null,
 ): Loaded<T> {
   const [state, setState] = useState<{ data: T | null; error: unknown }>({
     data: null,
@@ -74,10 +76,10 @@ export function useLoad<T>(
         setState((before) => ({ data: before.data, error }));
         return loadAgainAfter(error);
       }
-      return null;
+      return every;
     });
     return looking.stop;
-  }, [load, round]);
+  }, [load, round, every]);
 
   const reload = useCallback(() => {
     setState((before) => ({ data: before.data, error: null }));
