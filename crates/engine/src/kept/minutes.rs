@@ -6,7 +6,10 @@ use std::{io, time::Duration};
 use calls::UsedUp;
 use link::Budget;
 use serde::{Deserialize, Serialize};
-use types::{Now, Timestamp};
+use types::{
+    Now, Timestamp,
+    limits::{MINUTES_COUNT_FOR, MINUTES_TOGETHER},
+};
 
 use crate::files::{self, Files};
 
@@ -14,6 +17,10 @@ pub const FILE: &str = "minutes.json";
 /// It has room for a day in which everybody calls somebody outside all the time, and each number is
 /// passed on.
 const FILE_BYTES: usize = 8 * 1024 * 1024;
+/// No part counts for longer than this, whatever the file says: the longest that the rules keep
+/// one, and the second that is added when it is written.
+const LONGEST: Duration =
+    Duration::from_secs(MINUTES_COUNT_FOR.as_secs() + MINUTES_TOGETHER.as_secs() + 1);
 
 /// A newer engine can say more in it.
 #[derive(Debug, Serialize, Deserialize)]
@@ -45,7 +52,7 @@ pub fn read(files: &impl Files, now: Timestamp) -> io::Result<Vec<UsedUp>> {
         return Ok(Vec::new());
     };
     let parts = parts.into_iter().map(|part| UsedUp {
-        left: Duration::from_secs(part.seconds_left),
+        left: Duration::from_secs(part.seconds_left).min(LONGEST),
         minutes: part.minutes,
     });
     let mut parts = parts.collect();
@@ -86,7 +93,7 @@ impl Minutes {
 mod tests {
     use types::{
         ExtensionId, FullNumber, Repeatable, TrunkId,
-        limits::{EXTENSIONS, MINUTES_COUNT_FOR, MINUTES_TOGETHER, NUMBERS, TRUNKS},
+        limits::{EXTENSIONS, NUMBERS, TRUNKS},
     };
 
     use super::*;
@@ -133,6 +140,24 @@ mod tests {
         }
         assert_eq!(read(&files, Timestamp::MIN).unwrap().len(), 2);
         assert_eq!(read(&files, Timestamp::MAX).unwrap(), []);
+    }
+
+    /// Whatever wrote the file, a minute that was used does not count for ever.
+    #[test]
+    fn no_part_counts_for_longer_than_the_rules_keep_one() {
+        let files = MadeUp::default();
+        let content = Content {
+            written_at: at(0).wall,
+            parts: vec![Part {
+                seconds_left: u64::MAX,
+                minutes: part(0, 5).minutes,
+            }],
+        };
+        files::replace_json(&files, FILE, &content).unwrap();
+        let read_at = |wall| read(&files, at(wall).wall).unwrap();
+        assert_eq!(read_at(0), [part(LONGEST.as_secs(), 5)]);
+        assert_eq!(read_at(LONGEST.as_secs() - 1), [part(1, 5)]);
+        assert_eq!(read_at(LONGEST.as_secs()), []);
     }
 
     #[test]
