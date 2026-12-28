@@ -278,7 +278,10 @@ impl Leg {
             outgoing: Outgoing::new(
                 now,
                 u32::from_be_bytes(some(random)),
-                u16::from_be_bytes(some(random)),
+                // The first packet has the number after this one, and that is in the lower half
+                // (RFC 3711, 3.3.1). Whoever misses our first packets can then still tell that the
+                // number has not gone round yet.
+                (u16::from_be_bytes(some(random)) >> 1).wrapping_sub(1),
                 u32::from_be_bytes(some(random)),
             ),
             name: u64::from_be_bytes(some(random)),
