@@ -135,7 +135,8 @@ impl Voicemail {
         }
     }
 
-    /// For the server. Goes well only when it is on the disk.
+    /// For the server. Goes well only when it is on the disk, and one that does not go well is
+    /// not done later either.
     pub async fn change(&self, change: Change) -> Result<(), Box<str>> {
         let (say, answer) = oneshot::channel();
         {
@@ -362,6 +363,12 @@ impl<F: Files, O: Fn() -> io::Result<Mailboxes<F>>> VoicemailThread<F, O> {
             Job::Order(MessageOrder::End { leg }) => self.end(leg),
             Job::Sound(Recorded { leg, at, sound }) => mailboxes.says(leg, at, &sound),
             Job::Change(change, say) => {
+                // Whoever asked has heard that it failed, and asks again. Done this late, it
+                // could take away what has come since.
+                if say.is_closed() {
+                    warn!("a change to voicemail waited too long for the disk, and is left undone");
+                    return;
+                }
                 let (done, speakers) = mailboxes.change(change);
                 speakers.into_iter().for_each(|leg| self.no(leg));
                 // If nobody waits any more, the server asks again.

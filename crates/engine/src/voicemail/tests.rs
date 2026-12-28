@@ -229,6 +229,29 @@ fn a_call_that_ends_before_its_turn_leaves_nothing() {
     bench.end();
 }
 
+/// The server has heard that it failed. Done when the disk answers again, it would take away the
+/// message that was left meanwhile.
+#[test]
+fn a_change_that_was_too_slow_is_not_made_later() {
+    let bench = bench();
+    bench.begins(a());
+    bench.voicemail().sound(sound(a(), 2));
+    {
+        let _hangs = bench.files.hang();
+        // This one it has to wait for, and the message is there only after it.
+        bench.voicemail().order(MessageOrder::End { leg: a() });
+        bench.is_taken();
+        let change = Change::Erase(extension());
+        assert_eq!(bench.change(change), Err(TOO_SLOW.into()));
+    }
+    let (_, message, seconds) = bench.left();
+    assert_eq!(seconds, 2);
+    // This one comes after the one that was too slow.
+    assert_eq!(bench.change(Change::Heard(extension(), message)), Ok(()));
+    assert_eq!((bench.count(".wav"), bench.count(".json")), (1, 1));
+    bench.end();
+}
+
 #[test]
 fn no_more_waits_for_a_slow_disk_than_there_is_room_for() {
     let bench = bench();
