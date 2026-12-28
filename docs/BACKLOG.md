@@ -32,6 +32,7 @@ Rusterisk is not ready for production. An office also needs these:
 - Rebuild the images on a schedule, and watch for security advisories of what is in them.
 - Sign the list of image digests of each release, and check it before an update.
 - Put a file with the licences of everything in the images into them before the first release. Generate the part for the crates from `Cargo.lock` in the build. Several licences ask for their text to go with the program, and CDLA-Permissive-2.0 asks for its text to go with Mozilla's list of certificates.
+- With the first release, write the checksum of every migration into `RELEASED` in `server/src/db.rs`, and take the sentence that a file can still change out of the files. From then on a test refuses a change to a file that is out.
 - Say in the guide what to do after a break-in at the front for desk phones: its certificate needs a new key, and each of these phones a new name as well as a new password.
 
 ## Waking mobile phones
