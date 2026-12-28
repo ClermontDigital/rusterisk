@@ -1,7 +1,7 @@
 //! Apps and pages, which come in through a connection. They show who they are before anything of
 //! them comes here, and their network can change in the middle of a call.
 
-use types::{Presence, Refusal};
+use types::{OfficeId, Presence, Refusal, limits};
 
 use super::{
     registering::{PEOPLE, SERVER, to, unregistered},
@@ -674,6 +674,74 @@ fn signs_in(world: &mut World, app: &mut Far) {
     let all: Vec<&str> = replies.iter().map(Got::what).collect();
     assert_eq!(all, ["200"]);
     assert!(matches!(world.event(), SignalEvent::Registered { .. }));
+}
+
+/// What signs for an app is in the database and in what the engine keeps on its disk, and of the
+/// key of its connection there is only a hash. So where desk phones sign in, the password of an
+/// app is worth what a wrong one is. A call for help is taken there all the same.
+#[test]
+fn an_app_signs_in_only_through_a_connection() {
+    let mut world = World::with(with_an_app());
+    let at = "192.168.1.12:5060";
+    let mut app = Phone::new(APP, "the app's", at);
+    let to = format!("<sip:{APP}@192.168.1.2>");
+    let here = format!("Contact: <sip:{APP}@{at}>\r\n");
+    for _ in 0..limits::FAILURES {
+        app.nonce.clear();
+        app.signed(&mut world, "REGISTER", SERVER, &to, &here);
+        world.got_one(at, "401");
+        world.no_event();
+    }
+    // As after so many wrong passwords, the next one is not looked at.
+    app.nonce.clear();
+    app.signed(&mut world, "REGISTER", SERVER, &to, &here);
+    world.nothing_went_out();
+    world.no_event();
+    world.act(|sip, now, _| assert_eq!(sip.registrations(now), []));
+
+    app.nonce.clear();
+    app.invite(&mut world, "000");
+    world.got_one(at, "100");
+    let SignalEvent::Called { leg, .. } = world.event() else {
+        panic!("no call");
+    };
+    assert_eq!(leg.lane, Lane::Emergency);
+}
+
+/// What else is new about an app leaves it signed in, as it does a desk phone.
+#[test]
+fn only_a_new_password_or_kind_signs_an_app_out() {
+    for change in 0..3 {
+        let mut world = World::with(with_an_app());
+        assert!(world.opens(9, APP));
+        let mut app = Far::new(APP, "the app's");
+        signs_in(&mut world, &mut app);
+        let leg = app.talks(&mut world);
+
+        let mut new = Site::clone(&with_an_app());
+        new.revision = 2;
+        let device = new.extensions[1].devices.last_mut().unwrap();
+        device.can_wake = true;
+        device.office = Some(OfficeId(2));
+        world.act(|sip, now, out| sip.site(now, Arc::new(new.clone()), out));
+        world.no_event();
+        world.nothing_went_out();
+
+        new.revision = 3;
+        let device = new.extensions[1].devices.last_mut().unwrap();
+        match change {
+            0 => {
+                let password = Secret::parse("a new one").unwrap();
+                device.digest = Some(SipDigest::new(&device.id, &password));
+            }
+            1 => device.kind = DeviceKind::Desk,
+            _ => (device.kind, device.digest) = (DeviceKind::Browser, None),
+        }
+        world.act(|sip, now, out| sip.site(now, Arc::new(new), out));
+        world.events(&[unregistered(APP), gone(leg, Gone::Lost)]);
+        let got = world.got(FIRST);
+        assert!(got.iter().any(|it| it.what() == "BYE"), "{change}");
+    }
 }
 
 /// An app that is in the site again while its call for help is up, such as after a site that was

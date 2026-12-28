@@ -505,15 +505,19 @@ impl World {
             return;
         }
         // On a connection, the device that the front has seen there and no other. In the office,
-        // whoever has a password: the phone and the app have one, and a page has none.
-        let may_be = |device: &str| match open {
+        // the phone. The app has a password too, and there it is good for a call for help only.
+        let may_be = |device: &str, for_help: bool| match open {
             Some(open) => device == open.device,
-            None => [ANNA, APP].contains(&device),
+            None => device == ANNA || (device == APP && for_help),
         };
         for event in &out.events {
+            let mut for_help = false;
             let device = match event {
-                SignalEvent::Called { from, .. } => match from {
-                    Caller::Device(device) => device,
+                SignalEvent::Called { leg, from, .. } => match from {
+                    Caller::Device(device) => {
+                        for_help = leg.lane == Lane::Emergency;
+                        device
+                    }
                     // Whoever has a connection has shown who it is.
                     Caller::Stranger(_) if open.is_none() => continue,
                     _ => panic!("{from:?} has called from {path:?}"),
@@ -528,7 +532,10 @@ impl World {
                 SignalEvent::Unregistered { device } => device,
                 _ => continue,
             };
-            assert!(may_be(device.as_str()), "{device:?} from {path:?}");
+            assert!(
+                may_be(device.as_str(), for_help),
+                "{device:?} from {path:?}"
+            );
         }
     }
 

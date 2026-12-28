@@ -836,6 +836,12 @@ impl Sip {
         self.legs.iter().filter(|leg| leg.id.lane == lane).count()
     }
 
+    /// Whether a leg of this lane that has not ended has its other end there.
+    pub fn has_open(&self, lane: Lane, path: Path) -> bool {
+        let is_there = |leg: &Leg| leg.is_open() && leg.id.lane == lane && leg.path == path;
+        self.legs.iter().any(is_there)
+    }
+
     /// The legs that have not ended, those of emergency calls first.
     pub fn open(&self) -> Vec<LegId> {
         let open = self.legs.iter().filter(|leg| leg.is_open());
@@ -1423,7 +1429,8 @@ impl Sip {
             }
             return Some((Sender::Device(page.device.clone()), address));
         }
-        let why = match self.auth.check(now, address.ip(), request, is_emergency) {
+        let (how, wish) = (connected.is_some(), is_emergency);
+        let why = match self.auth.check(now, address.ip(), request, (how, wish)) {
             // With the password of another one, the key of this app would let that one in.
             Ok(device) if connected.is_some_and(|it| it.device != device) => {
                 self.unreadable(now, path, "an app signs with the name of another one");

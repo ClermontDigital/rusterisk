@@ -55,6 +55,7 @@ pub struct Auth {
     wrong_names: Complaints,
     unusable: Complaints,
     for_others: Complaints,
+    elsewhere: Complaints,
 }
 
 #[derive(Debug)]
@@ -112,6 +113,7 @@ impl Auth {
             wrong_names: Complaints::default(),
             unusable: Complaints::default(),
             for_others: Complaints::default(),
+            elsewhere: Complaints::default(),
         };
         auth.set_site(site);
         auth
@@ -206,12 +208,15 @@ impl Auth {
     ///
     /// A phone shows only that it cannot sign in, and what it hears back must not say more than
     /// that. So the log says why.
+    ///
+    /// `on_a_connection`: the front has seen the key of an app there. Without that, the password
+    /// of an app is worth what a wrong one is, because whoever can read the database has it.
     pub fn check(
         &mut self,
         now: Duration,
         address: IpAddr,
         request: &Request,
-        is_emergency: bool,
+        (on_a_connection, is_emergency): (bool, bool),
     ) -> Result<DeviceId, NotSignedIn> {
         use NotSignedIn::{NoList, Stale, TooOften, Unproven, Wrong};
         let signed = match signature(request) {
@@ -261,6 +266,19 @@ impl Auth {
                     "a phone cannot sign in: the uri that it signed is not the one of its request"
                 );
             }
+            return Err(Wrong(answer));
+        }
+        let is_app = self.kind(&pair.0) == Some(DeviceKind::App);
+        if is_app && !on_a_connection && !is_emergency {
+            if let Some(unsaid) = self.elsewhere.add(now) {
+                let device = short(pair.0.as_str());
+                info!(
+                    unsaid, %address, %device,
+                    "a phone cannot sign in: it is an app, and comes without a connection of its own"
+                );
+            }
+            // As a wrong one, or whoever tries passwords would see which one is never held up.
+            self.brake.failed(now, pair);
             return Err(Wrong(answer));
         }
         let device = self.devices.get_mut(&pair.0).ok_or(Wrong(answer))?;
