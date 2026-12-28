@@ -345,9 +345,32 @@ and `transferTo(id, other)` joins the one that waits with the one in which the p
 - A call that is answered and gets no sound for ten seconds ends with `no_sound`. If the sound never
   came, the status becomes `network_blocked` and the phone stops ringing, so that callers reach
   another phone.
+- A later call without sound ends alone, with `no_sound`, as long as sound has got through on this
+  network before or another call still has its sound.
+- Every 25 seconds, and when the person looks at the page again or the browser says that the
+  network is back, it asks the phone system whether it is still there. Without a reply in five
+  seconds it opens a new connection. So a laptop that has slept is rung again soon after it wakes.
+- A call that the person ends while there is no connection is ended at the phone system on the
+  next connection, for up to a minute, also when the phone is `away`.
 - When the page is closed or loaded again, it says goodbye, and its calls end.
 - The newest page of a person is the phone. An older one becomes `elsewhere` as soon as it has no
   call any more.
+
+### What your page has to do
+
+- **A listener of `onChange` should not throw.** If it does, the phone goes on, the listeners
+  after it are still told, and the error is written to the console.
+- **Catch what the phone refuses.** `call()` throws at once when the number cannot be dialled, the
+  phone is not connected or there are four calls already. `hold()`, `transfer()` and
+  `transferTo()` reject when the phone system refuses, and the call stays as it was. `use()`
+  rejects when the browser does not open the microphone that was chosen. Tell the person, and
+  leave the page as it is.
+- **`number` and `name` of a call come from outside.** Write them as text, never as HTML.
+- **Do not call `start()` by yourself when the status becomes `elsewhere`.** Two tabs that both do
+  that take the phone from each other without end. Show a button, and let the person choose.
+- **Speakers.** Firefox names speakers only after a prompt of its own, which this phone does not
+  open, so `devices()` can come back without any there. The sound then plays where the browser
+  plays everything else.
 
 ## Where to put it
 

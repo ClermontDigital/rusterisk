@@ -161,6 +161,8 @@ export interface World {
   onLeave(act: () => void): void;
   /** The network is back. */
   onOnline(act: () => void): void;
+  /** The person sees the page again: its tab is in front, or the browser has brought it back. */
+  onShown(act: () => void): void;
 }
 
 /** How many calls a page can have at once. One more is busy. */
@@ -187,6 +189,17 @@ const SOUND_WITHIN = NO_SOUND_AFTER;
 const NEW_WAY_AFTER = 3_000;
 /** A connection that has held for this long was a good one, and the next try comes soon again. */
 const STEADY_AFTER = 30_000;
+/**
+ * How often the page asks the engine whether it is still there, and how long the reply may take.
+ * A connection can be dead without the browser saying so, after sleep or on another network.
+ */
+const ASKS_EVERY = 25_000;
+const ASKS_FOR = 5_000;
+/**
+ * For this long the page tries to tell the engine of a call that ended here while there was no
+ * way to say so. Without the page, the engine has ended the call by itself before that.
+ */
+const UNSAID_FOR = 60_000;
 /** Our code for leaving (docs/ARCHITECTURE.md), and the engine's for a newer page. */
 const LEFT = 4000;
 const REPLACED = 4001;
@@ -254,6 +267,12 @@ export function browser(): World {
     },
     onLeave: (act) => addEventListener("pagehide", act),
     onOnline: (act) => addEventListener("online", act),
+    onShown: (act) => {
+      addEventListener("pageshow", act);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") act();
+      });
+    },
   };
 }
 
@@ -281,6 +300,9 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   let tries = 0;
   let unopened = 0;
   let stopTrying: (() => void) | null = null;
+  /** The next question whether the engine is still there. */
+  let stopLooking: (() => void) | null = null;
+  let isLooking = false;
   let microphone: MediaStream | null = null;
   /** The person is being asked for it. */
   let opening: Promise<MediaStream> | null = null;
@@ -290,6 +312,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   let ringer: HTMLAudioElement | null = null;
   const calls: Live[] = [];
   const waiting = new Map<string, Waiting>();
+  /** Calls that are over here and that the engine has not heard of, each with what forgets it. */
+  const unsaid = new Map<Live, () => void>();
   const listeners = new Set<(state: PhoneState) => void>();
   /** What this page calls itself in `Via` and `Contact`. Nobody can look it up (RFC 7118, 5). */
   const host = `${world.random()}.invalid`;
@@ -318,7 +342,14 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   function changed(): void {
     state = snapshot();
     ring();
-    for (const listener of [...listeners]) listener(state);
+    for (const listener of [...listeners]) {
+      try {
+        listener(state);
+      } catch (error) {
+        // The phone goes on. Otherwise a mistake of the page would keep it from coming back.
+        console.error("A listener of the phone has thrown.", error);
+      }
+    }
   }
 
   function become(next: Status): void {
@@ -417,7 +448,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   // --- The connection ---
 
   /** A phone that is away keeps its connection for as long as it has a call. */
-  const needsConnection = () => isWanted || live().length > 0;
+  const needsConnection = () => isWanted || live().length > 0 || unsaid.size > 0;
 
   async function newTicket(): Promise<Ticket | null> {
     isAsking = true;
@@ -454,6 +485,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     opened.onopen = () => {
       if (socket !== opened) return;
       isOpen = true;
+      stopLooking = world.later(() => void look(), ASKS_EVERY);
       void comeIn();
     };
     opened.onmessage = (event) => {
@@ -470,6 +502,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     socket = null;
     isOpen = false;
     isRegistered = false;
+    lookNoMore();
     for (const [key, one] of [...waiting]) {
       waiting.delete(key);
       one.fail(new Error("The connection to the phone system was lost."));
@@ -482,6 +515,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       // A newer page is the phone now. The engine waits with this for the end of our last call.
       isWanted = false;
       for (const call of live()) finish(call, "ended");
+      // The engine has ended what this page had before it let the newer one in.
+      for (const call of [...unsaid.keys()]) forget(call);
       become("elsewhere");
       return;
     }
@@ -497,6 +532,52 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     if (open === null) return;
     closed(1000);
     open.close();
+  }
+
+  /**
+   * Asks the engine whether it is still there, now and then again. The engine asks as well, but a
+   * page cannot see that, and after sleep or on another network a browser can show a connection
+   * as open for minutes that nobody answers on. In that time the person would be rung on no page.
+   */
+  async function look(): Promise<void> {
+    const used = socket;
+    lookNoMore();
+    if (used === null || !isOpen || ticket === null) return;
+    if (!isLooking) {
+      isLooking = true;
+      const who = `<sip:${ticket.device}@${OFFICE}>`;
+      const request: Message = {
+        method: "OPTIONS",
+        uri: `sip:${OFFICE}`,
+        headers: [
+          ["Via", via()],
+          ["Max-Forwards", "70"],
+          ["From", `${who};tag=${world.random()}`],
+          ["To", `<sip:${OFFICE}>`],
+          ["Call-ID", world.random()],
+          ["CSeq", "1 OPTIONS"],
+          ["User-Agent", AGENT],
+        ],
+        body: "",
+      };
+      try {
+        // Any reply will do.
+        await ask(request, undefined, ASKS_FOR);
+      } catch {
+        if (socket === used) giveUp();
+      } finally {
+        isLooking = false;
+      }
+    }
+    if (socket !== used) return;
+    // Whoever asked meanwhile has set the next time as well.
+    lookNoMore();
+    stopLooking = world.later(() => void look(), ASKS_EVERY);
+  }
+
+  function lookNoMore(): void {
+    stopLooking?.();
+    stopLooking = null;
   }
 
   function tryLater(): void {
@@ -597,6 +678,8 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     if (isHere && isWanted) become("ready");
     // A call that has lived through the change may need a new way for its sound as well.
     for (const call of live()) if (isCut(call)) void refresh(call);
+    // And one that ended here meanwhile is still up for the engine.
+    for (const call of [...unsaid.keys()]) part(call);
   }
 
   const via = () => `SIP/2.0/WSS ${host};branch=${COOKIE}${world.random()}`;
@@ -617,10 +700,13 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   }
 
   /** Sends a request and waits for its last reply. What comes before that goes to `early`. */
-  function ask(request: Message, early?: (reply: Message) => void): Promise<Message> {
+  function ask(
+    request: Message,
+    early?: (reply: Message) => void,
+    patience = request.method === "INVITE" ? PATIENCE_CALL : PATIENCE,
+  ): Promise<Message> {
     return new Promise((resolve, reject) => {
       const key = `${branchOf(request)} ${request.method}`;
-      const patience = request.method === "INVITE" ? PATIENCE_CALL : PATIENCE;
       const stop = world.later(() => {
         settle();
         reject(new Error("The phone system did not answer."));
@@ -799,6 +885,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     socket = null;
     isOpen = false;
     isRegistered = false;
+    lookNoMore();
     open.close(LEFT);
   }
 
@@ -883,6 +970,7 @@ export function createPhone(options: Options, world: World = browser()): Phone {
       if (call.peer !== peer) return;
       if (peer.connectionState === "connected") {
         call.hadSound = true;
+        hasSound = true;
         call.told?.();
       }
       if (peer.connectionState === "failed") noSound(call);
@@ -948,7 +1036,9 @@ export function createPhone(options: Options, world: World = browser()): Phone {
 
   /** No sound gets through. If it never did, the network blocks it, and other phones should ring. */
   function noSound(call: Live): void {
-    const never = !call.hadSound;
+    // On this network sound has got through: in the check, or in a call that is still here.
+    const works = hasSound || calls.some((other) => other !== call && other.hadSound);
+    const never = !call.hadSound && !works;
     leave(call, "no_sound");
     // Whoever made the sound check says what follows from it.
     if (!never || !isWanted || call.isCheck) return;
@@ -1131,8 +1221,34 @@ export function createPhone(options: Options, world: World = browser()): Phone {
   /** Ends a call that both know. */
   function leave(call: Live, why: End): void {
     if (call.state === "ended") return;
-    ask(inCall(call, "BYE")).catch(() => {});
+    part(call);
     finish(call, why);
+  }
+
+  /**
+   * Tells the engine that a call is over. Without a way to say so, the engine hears it on the
+   * next connection: the call has a connection again then, and would stay up for the other side.
+   */
+  function part(call: Live): void {
+    const owe = (): void => {
+      if (socket !== null && isOpen) forget(call);
+      else if (!unsaid.has(call))
+        unsaid.set(
+          call,
+          world.later(() => forget(call), UNSAID_FOR),
+        );
+    };
+    if (socket === null || !isOpen) {
+      owe();
+      return;
+    }
+    // A reply of any kind settles it, and so does an engine that is there and says nothing.
+    ask(inCall(call, "BYE")).then(() => forget(call), owe);
+  }
+
+  function forget(call: Live): void {
+    unsaid.get(call)?.();
+    if (unsaid.delete(call)) leaveIfDone();
   }
 
   /** Somebody calls this page. */
@@ -1311,6 +1427,12 @@ export function createPhone(options: Options, world: World = browser()): Phone {
     // It may be another network, and that one is not known yet.
     hasSound = false;
     if (isWanted && socket === null) void connect();
+    else void look();
+  });
+  world.onShown(() => {
+    // The machine may have slept, and the connection with it.
+    if (socket !== null) void look();
+    else if (isWanted) void connect();
   });
 
   const phone: Phone = {

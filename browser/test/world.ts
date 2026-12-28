@@ -23,6 +23,10 @@ export class Socket {
   url: string;
   protocols: string[];
   sent: Message[] = [];
+  /** What the page has asked to find out whether the engine is still there. */
+  looks: Message[] = [];
+  /** Nobody is at the other end any more, and the browser has not noticed. */
+  isDead = false;
   /** Null while it is open. */
   closedWith: number | null = null;
   onopen: (() => void) | null = null;
@@ -37,7 +41,14 @@ export class Socket {
   send(text: string): void {
     const message = parse(text);
     assert.ok(message, `the page sent something that is no SIP: ${text}`);
-    this.sent.push(message);
+    if (message.method !== "OPTIONS") {
+      this.sent.push(message);
+      return;
+    }
+    // An engine answers that by itself, so no test has to.
+    this.looks.push(message);
+    if (this.isDead) return;
+    queueMicrotask(() => this.says(replyTo(message, 200, "OK", null)));
   }
 
   close(code = 1000): void {
@@ -283,6 +294,7 @@ export class Page {
   private count = 0;
   private onLeave: (() => void)[] = [];
   private onOnline: (() => void)[] = [];
+  private onShown: (() => void)[] = [];
 
   constructor(options: Partial<Options> = {}) {
     const world: World = {
@@ -326,6 +338,9 @@ export class Page {
       },
       onOnline: (act) => {
         this.onOnline.push(act);
+      },
+      onShown: (act) => {
+        this.onShown.push(act);
       },
     };
     this.phone = createPhone({ ticket: () => this.asked(), ...options }, world);
@@ -394,6 +409,11 @@ export class Page {
   /** The network is back. */
   isOnline(): void {
     for (const act of this.onOnline) act();
+  }
+
+  /** The person looks at the page again, after another tab or after the machine has slept. */
+  isShown(): void {
+    for (const act of this.onShown) act();
   }
 
   /** The newest request of that kind that the page has sent on its newest connection. */

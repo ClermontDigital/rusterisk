@@ -195,6 +195,89 @@ test("a call that is up goes on when the phone is stopped, and the page leaves a
   assert.equal(page.socket.closedWith, 4000);
 });
 
+test("a listener that throws keeps nothing from happening", async () => {
+  const page = await Page.ready();
+  const id = await page.isCalled();
+  const complaints: unknown[] = [];
+  const usual = console.error;
+  console.error = (...said: unknown[]) => complaints.push(said);
+  const heard: string[] = [];
+  page.phone.onChange(() => {
+    throw new Error("The page cannot draw this.");
+  });
+  page.phone.onChange(({ status }) => heard.push(status));
+  try {
+    page.socket.drops();
+    // The call that rang is over, and the phone looks for its engine again.
+    assert.deepEqual(stateOf(page, id), ["ended", "failed"]);
+    assert.equal(page.status, "connecting");
+    await page.passes(1_000);
+    await page.connects();
+    assert.equal(page.status, "ready");
+    // The call leaves the list when its time is up.
+    await page.passes(4_000);
+    assert.deepEqual(page.phone.state.calls, []);
+  } finally {
+    console.error = usual;
+  }
+  // Whoever listens after it has heard everything, and somebody can read what went wrong.
+  assert.deepEqual([...new Set(heard)], ["ready", "connecting"]);
+  assert.equal(heard.at(-1), "ready");
+  assert.ok(complaints.length >= 3);
+});
+
+test("a connection on which nobody answers any more is replaced", async () => {
+  const page = await Page.ready();
+  // It asks now and then. An engine that answers changes nothing.
+  await page.passes(24_999);
+  assert.equal(page.socket.looks.length, 0);
+  await page.passes(1);
+  const [look] = page.socket.looks;
+  assert.ok(look);
+  assert.deepEqual([look.uri, header(look, "CSeq")], ["sip:rusterisk.invalid", "1 OPTIONS"]);
+  assert.equal(tagOf(header(look, "To") ?? ""), undefined);
+  await page.passes(50_000);
+  assert.deepEqual([page.socket.looks.length, page.status, page.sockets.length], [3, "ready", 1]);
+
+  // The machine sleeps and the engine closes its end. The browser still shows the connection
+  // as open. When the person looks at the page again, it asks at once.
+  page.socket.isDead = true;
+  page.isShown();
+  page.isShown();
+  await page.passes(4_999);
+  assert.deepEqual(
+    [page.socket.looks.length, page.status, page.socket.closedWith],
+    [4, "ready", null],
+  );
+  await page.passes(1);
+  const dead = page.socket;
+  assert.deepEqual([page.status, dead.closedWith], ["connecting", 1000]);
+  await page.passes(1_000);
+  await page.connects();
+  assert.deepEqual([page.status, page.sockets.length, page.tickets], ["ready", 2, 2]);
+  // Only the new connection is asked from then on, and one question at a time.
+  await page.passes(25_000);
+  assert.deepEqual([dead.looks.length, page.socket.looks.length], [4, 1]);
+
+  // The browser says that the network is back while the connection is there: it asks as well.
+  page.isOnline();
+  await settled();
+  assert.equal(page.socket.looks.length, 2);
+  // Without a connection, a look at the page is a reason to try at once.
+  page.socket.drops();
+  page.isShown();
+  await settled();
+  assert.equal(page.tickets, 3);
+  await page.connects();
+
+  // A page that has left asks nobody.
+  page.phone.stop();
+  await page.answers("REGISTER", 200);
+  const asked = page.socket.looks.length;
+  await page.passes(120_000);
+  assert.deepEqual([page.socket.looks.length, page.socket.closedWith], [asked, 4000]);
+});
+
 test("a page that is closed says goodbye", async () => {
   const page = await Page.ready();
   page.isClosed();
@@ -735,7 +818,13 @@ test("two calls are joined, and the one whose number is known is the one who sta
 // --- Sound ---
 
 test("a call that never gets any sound is ended, and the phone stops ringing for the network's sake", async () => {
-  const page = await Page.ready();
+  // The engine did not answer the sound check, so the first call is the one that shows it.
+  const page = new Page();
+  const starting = page.phone.start();
+  await page.opens();
+  await page.answers("INVITE", 404);
+  await page.answers("REGISTER", 200);
+  await starting;
   const id = await page.talksTo("102");
   await page.passes(9_999);
   assert.equal(page.shows(id).state, "talking");
@@ -865,6 +954,85 @@ test("a page that is away does not check its sound", async () => {
   await page.opens();
   assert.equal(page.howMany("INVITE"), 0);
   assert.equal(header(page.sent("REGISTER"), "Expires"), "0");
+});
+
+test("where sound has got through, a call without sound ends alone", async () => {
+  // The sound check has passed.
+  const page = await Page.ready();
+  const id = await page.talksTo("102");
+  await page.passes(10_000);
+  assert.deepEqual(stateOf(page, id), ["ended", "no_sound"]);
+  assert.deepEqual([page.status, page.howMany("REGISTER")], ["ready", 1]);
+
+  // The same when the browser has said that the network is back, and a call that has its sound
+  // is still up: that call is the proof.
+  const first = await page.isCalled("c1");
+  page.phone.answer(first);
+  await settled();
+  page.peer.becomes("connected");
+  page.isOnline();
+  const second = await page.isCalled("c2");
+  page.phone.answer(second);
+  await settled();
+  await page.passes(10_000);
+  assert.deepEqual(stateOf(page, second), ["ended", "no_sound"]);
+  assert.deepEqual([page.shows(first).state, page.status], ["held", "ready"]);
+  assert.equal(page.howMany("REGISTER"), 1);
+});
+
+test("a hang-up that could not be said is said on the next connection", async () => {
+  const page = await Page.ready();
+  const id = await page.talksTo("102");
+  page.peer.becomes("connected");
+  const call = header(page.sent("INVITE"), "Call-ID");
+  page.socket.drops();
+  page.phone.hangUp(id);
+  assert.deepEqual(stateOf(page, id), ["ended", "hung_up"]);
+  await page.passes(1_000);
+  await page.opens();
+  assert.equal(page.howMany("BYE"), 0);
+  await page.answers("REGISTER", 200);
+  const bye = page.sent("BYE");
+  assert.equal(header(bye, "Call-ID"), call);
+  assert.equal(tagOf(header(bye, "To") ?? ""), "engine");
+  // If the engine has ended the call by itself meanwhile, that is as good.
+  await page.answers("BYE", 481);
+  assert.equal(page.status, "ready");
+  // It is said once.
+  page.socket.drops();
+  await page.passes(2_000);
+  await page.connects();
+  assert.equal(page.howMany("BYE"), 0);
+});
+
+test("a page that is away comes back once to say that its call is over", async () => {
+  const away = async () => {
+    const page = await Page.ready();
+    const id = await page.talksTo("102");
+    page.phone.stop();
+    await page.answers("REGISTER", 200);
+    page.socket.drops();
+    page.phone.hangUp(id);
+    return page;
+  };
+  const page = await away();
+  await page.passes(1_000);
+  await page.opens();
+  assert.equal(header(page.sent("REGISTER"), "Expires"), "0");
+  await page.answers("REGISTER", 200);
+  await page.answers("BYE", 200);
+  assert.deepEqual([page.socket.closedWith, page.status], [4000, "away"]);
+  await page.passes(120_000);
+  assert.deepEqual([page.sockets.length, page.tickets], [2, 2]);
+
+  // Without a way for a minute, the engine has ended the call by itself, and the page stops
+  // trying.
+  const other = await away();
+  other.server = async () => Promise.reject(new Error("The other system is away."));
+  await other.passes(59_999);
+  assert.equal(other.tickets, 6);
+  await other.passes(180_000);
+  assert.deepEqual([other.tickets, other.sockets.length, other.status], [6, 1, "away"]);
 });
 
 test("a call that loses its sound for good is ended, and the phone stays", async () => {
