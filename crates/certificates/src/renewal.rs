@@ -56,7 +56,8 @@ impl Renewal<'_> {
             Ok(life) => {
                 let left = is_due_at(life).saturating_sub(seconds(now));
                 if left > 0 {
-                    return Duration::from_secs(left);
+                    let left = Duration::from_secs(left);
+                    return self.write_down(now).map_or(left, |soon| soon.min(left));
                 }
                 "a third of the life of the present one is over".to_owned()
             }
@@ -99,6 +100,29 @@ impl Renewal<'_> {
             }
         }
         orders.web.wait(&self.name, after)
+    }
+
+    /// The certificate is good and no new one is due, so no order is failing. If the state says
+    /// otherwise, the last order has worked and could not be written down then, such as on a full
+    /// disk, and whoever reads the state would take it for one that has failed ever since. Gives
+    /// when to look again if it cannot be written down now either.
+    fn write_down(&self, now: Timestamp) -> Option<Duration> {
+        // What nobody can read is put right by the next order.
+        let mut orders = self.read_orders().ok()?;
+        if !orders.web.is_trying(&self.name) {
+            return None;
+        }
+        orders.web.has_worked(now);
+        match self.save(&orders) {
+            Ok(()) => {
+                (self.say)(&"has written down that the last order has worked");
+                None
+            }
+            Err(failed) => {
+                (self.say)(&failed);
+                Some(limits::LOOK)
+            }
+        }
     }
 
     fn current(&self, now: Timestamp) -> Result<Life, Refused> {
@@ -156,19 +180,23 @@ impl Renewal<'_> {
 
     /// How the orders went until now. If nobody can tell, they begin anew.
     fn orders(&self) -> CertificateOrders {
-        let why = match read(&self.state.join(STATE)) {
-            Ok(file) if file.len() > CERTIFICATE_STATE_BYTES => "is too large".to_owned(),
-            Ok(file) => match serde_json::from_slice(&file) {
-                Ok(orders) => return orders,
-                Err(_) => "is not in the form that this release knows".to_owned(),
-            },
-            Err(Refused::Missing) => return CertificateOrders::default(),
-            Err(refused) => refused.to_string(),
-        };
-        (self.say)(&format_args!(
-            "forgets how the orders went, because {STATE} {why}"
-        ));
-        CertificateOrders::default()
+        self.read_orders().unwrap_or_else(|why| {
+            (self.say)(&format_args!(
+                "forgets how the orders went, because {STATE} {why}"
+            ));
+            CertificateOrders::default()
+        })
+    }
+
+    /// How the orders went, as the disk has it. `Err`: why nobody can tell.
+    fn read_orders(&self) -> Result<CertificateOrders, String> {
+        match read(&self.state.join(STATE)) {
+            Ok(file) if file.len() > CERTIFICATE_STATE_BYTES => Err("is too large".to_owned()),
+            Ok(file) => serde_json::from_slice(&file)
+                .map_err(|_| "is not in the form that this release knows".to_owned()),
+            Err(Refused::Missing) => Ok(CertificateOrders::default()),
+            Err(refused) => Err(refused.to_string()),
+        }
     }
 
     fn save(&self, orders: &CertificateOrders) -> Result<(), Failed> {

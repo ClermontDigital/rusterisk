@@ -157,6 +157,11 @@ impl CertificateOrder {
         }
     }
 
+    /// Whether this says that an order is on its way or that the last ones have brought nothing.
+    pub fn is_trying(&self, name: &str) -> bool {
+        self.is_for(name) && self.tries > 0
+    }
+
     /// For how long no order has brought a certificate.
     pub fn failing_for(&self, name: &str, now: Timestamp) -> Duration {
         let since = self.trying_since.filter(|_| self.is_for(name));
