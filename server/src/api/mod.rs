@@ -52,7 +52,7 @@ use self::{
 };
 use crate::{
     calls::{self, Answer},
-    db::{ConnectionId, Db, DeskPhone, NewDevice, Refusal},
+    db::{Caller, ConnectionId, Db, DeskPhone, NewDevice, Refusal, Who},
     engine::Engine,
     mail::{Caretaker, Mailer},
     push::Pusher,
@@ -88,6 +88,12 @@ pub const MESSAGES_PER_CONNECTION: usize = 300;
 pub const RECORDINGS_PER_CONNECTION: usize = 10;
 pub const NEW_PERSONS_PER_CONNECTION: usize = 20;
 pub const NEW_PERSONS_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
+/// More than an office does in a day, and far fewer than the record keeps. From here on whoever
+/// looks after the site hears that a connection changes this much, or plays and changes so many
+/// messages.
+pub const MUCH_PER_CONNECTION: usize = 2_000;
+pub const MUCH_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
+pub const MUCH_SAID_EVERY: Duration = Duration::from_secs(60 * 60);
 /// That a connection was used is written down this often.
 pub const CONNECTION_USED: Duration = Duration::from_secs(60);
 
@@ -149,6 +155,10 @@ pub struct Service {
     pub recordings: AtOnce<u32>,
     /// The new persons that each of them brings in a day.
     pub new_persons: Budget<u32>,
+    /// What each of them has changed in a day, and apart from that the messages that it has
+    /// played or changed, and for which of the two somebody was told within the hour.
+    pub much: Budget<(u32, bool)>,
+    pub much_said: Recent<(u32, bool)>,
 }
 
 type AppState = Arc<Service>;
@@ -645,6 +655,41 @@ impl Service {
         });
     }
 
+    /// One more change of a connection, or one more message that it has played or changed.
+    /// The record keeps only the newest of each, so past a number that no office reaches,
+    /// whoever looks after the site hears of it while the record still has the beginning.
+    fn counts_for_the_day(self: &Arc<Self>, caller: &Caller, about_messages: bool) {
+        let Who::Connection(asking) = &caller.who else {
+            return;
+        };
+        let (key, now) = ((asking.id.0, about_messages), Instant::now());
+        if self.much.take(&key, now).is_ok() || self.much_said.has(&key, now) {
+            return;
+        }
+        self.much_said.remember(key, now);
+        let (service, connection, name) = (self.clone(), asking.id, asking.name.clone());
+        tokio::spawn(async move {
+            let caretaker = service.caretaker.as_ref();
+            let mail = caretaker.map(|to| (&to.address, to.does_much(&name, about_messages)));
+            let word = if about_messages {
+                "many_messages"
+            } else {
+                "many_changes"
+            };
+            match service.db.warn_of_connection(word, connection, mail).await {
+                Ok(true) => {
+                    warn!(
+                        connection = %name, about_messages,
+                        "another system does more in a day than an office does"
+                    );
+                    service.mailer.look_soon();
+                }
+                Ok(false) => {}
+                Err(error) => error!(%error, "a warning about another system is missing"),
+            }
+        });
+    }
+
     /// The right secret of a connection has come from outside its networks. Like every refusal,
     /// this holds up no answer.
     fn secret_from_elsewhere(
@@ -666,7 +711,11 @@ impl Service {
             }
             let caretaker = service.caretaker.as_ref();
             let mail = caretaker.map(|to| (&to.address, to.secret_elsewhere(&name, address)));
-            match service.db.warn_of_elsewhere(connection, mail).await {
+            match service
+                .db
+                .warn_of_connection("secret_elsewhere", connection, mail)
+                .await
+            {
                 Ok(true) => {
                     warn!(
                         connection = %name, %address,
@@ -806,7 +855,7 @@ mod tests {
     use crate::{
         api::door::Client,
         config::Config,
-        db::{Caller, NewMobile, Patience},
+        db::{Asking, NewMobile, Patience},
         engine::{EngineSettings, EngineTiming},
         fake_engine::FakeEngine,
         mail::MailTiming,
@@ -972,6 +1021,8 @@ mod tests {
             message_requests: Budget::new(MESSAGES_PER_CONNECTION),
             recordings: AtOnce::new(RECORDINGS_PER_CONNECTION),
             new_persons: Budget::every(NEW_PERSONS_PER_CONNECTION, NEW_PERSONS_WITHIN),
+            much: Budget::every(MUCH_PER_CONNECTION, MUCH_WITHIN),
+            much_said: Recent::new(MUCH_SAID_EVERY),
         })
     }
 
@@ -1019,13 +1070,13 @@ mod tests {
         assert!(mail.text.contains("the account alice many times"));
     }
 
-    /// From outside its networks, a right secret is how a stolen one shows. Every network that it
+    /// From outside its networks, a right secret is how a stolen one shows. Every address that it
     /// comes from is in the record, and the mail comes once.
     #[tokio::test]
     async fn the_caretaker_hears_once_that_a_secret_came_from_somewhere_else() {
         let (dir, state) = state().await;
         let name = DisplayName::parse("Platform").unwrap();
-        for address in [[198, 51, 100, 1], [203, 0, 113, 9], [198, 51, 100, 2]] {
+        for address in [[198, 51, 100, 1], [203, 0, 113, 9], [198, 51, 100, 1]] {
             state.secret_from_elsewhere(ConnectionId(7), name.clone(), IpAddr::from(address));
         }
         let options = SqliteConnectOptions::new().filename(dir.path().join("test.db"));
@@ -1033,17 +1084,24 @@ mod tests {
                         AND action = 'connection_elsewhere' AND who_kind = 'connection' \
                         AND who_name = 'Platform'";
         let mails = "SELECT count(*) FROM mail_notices";
-        let both = until(|| async {
+        let counts = || async {
             let mut database = options.clone().connect().await.unwrap();
             let mut count = async |sql| -> i64 {
                 let count = sqlx::query_scalar(sql).fetch_one(&mut database);
                 count.await.unwrap()
             };
-            let both = (count(recorded).await, count(mails).await);
-            (both.0 == 2).then_some(both)
-        });
-        // The third came from the network of the first, within the hour.
-        assert_eq!(both.await, (2, 1));
+            (count(recorded).await, count(mails).await)
+        };
+        // The third came from where the first came from, within the hour.
+        let both = until(|| async { Some(counts().await).filter(|both| *both == (2, 1)) });
+        both.await;
+        // Nobody is told again within the day, whoever asks.
+        let connection = ConnectionId(7);
+        let again = state
+            .db
+            .warn_of_connection("secret_elsewhere", connection, None);
+        assert!(!again.await.unwrap());
+        assert_eq!(counts().await, (2, 1));
         let patience = Patience {
             tries: 1,
             timeouts: 1,
@@ -1057,6 +1115,53 @@ mod tests {
         assert!(mail.text.contains("the connection \"Platform\""));
         let from = mail.text.contains("198.51.100.1") || mail.text.contains("203.0.113.9");
         assert!(from, "{}", mail.text);
+    }
+
+    /// The record keeps the newest entries of other systems. Before one of them has pushed out
+    /// what it did first, somebody hears of it: once for what it changes, and once for messages.
+    #[tokio::test]
+    async fn the_caretaker_hears_when_another_system_does_much_in_a_day() {
+        let (_dir, state) = state().await;
+        let asking = Asking {
+            id: ConnectionId(7),
+            name: DisplayName::parse("Platform").unwrap(),
+            secret: SecretHash::of("its secret"),
+            hears_messages: true,
+        };
+        let caller = Caller {
+            who: Who::Connection(asking),
+            address: IpAddr::from([192, 0, 2, 7]),
+            session: None,
+        };
+        let subjects = || async {
+            let patience = Patience {
+                tries: 1,
+                timeouts: 1,
+                longest_wait: Duration::from_secs(60),
+            };
+            let due = state.db.due_notices(SystemTime::now(), patience).await;
+            let mut subjects: Vec<_> = due.unwrap().into_iter().map(|it| it.subject).collect();
+            subjects.sort();
+            subjects
+        };
+        let about_messages = "Another system plays unusually many messages";
+        let about_changes = "Another system changes unusually much";
+        // An administrator can do as much as they like.
+        for _ in 0..=MUCH_PER_CONNECTION {
+            state.counts_for_the_day(&Caller::admin(), true);
+            state.counts_for_the_day(&caller, true);
+        }
+        let one = until(|| async { Some(subjects().await).filter(|it| !it.is_empty()) });
+        assert_eq!(one.await, [about_messages]);
+        for _ in 0..MUCH_PER_CONNECTION {
+            state.counts_for_the_day(&caller, true);
+            state.counts_for_the_day(&caller, false);
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(subjects().await, [about_messages]);
+        state.counts_for_the_day(&caller, false);
+        let both = until(|| async { Some(subjects().await).filter(|it| it.len() > 1) });
+        assert_eq!(both.await, [about_changes, about_messages]);
     }
 
     /// When a connection closes, its request is dropped wherever it was. Here that is while the

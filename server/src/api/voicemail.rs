@@ -223,6 +223,7 @@ async fn play(
         (Ok(place), _) => {
             if is_new {
                 state.playing.remember(playing, Instant::now());
+                state.counts_for_the_day(caller, true);
             }
             place
         }

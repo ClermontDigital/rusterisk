@@ -762,10 +762,11 @@ impl Db {
         Ok(())
     }
 
-    /// Whether nobody was told for a day that the secret of this connection has come from outside
-    /// its networks. If so, this mail is in line afterwards.
-    pub async fn warn_of_elsewhere(
+    /// Whether nobody was told this about this connection for a day. If so, this mail is in line
+    /// afterwards. `word` says what it is about.
+    pub async fn warn_of_connection(
         &self,
+        word: &str,
         connection: ConnectionId,
         mail: Option<(&MailAddress, Letter)>,
     ) -> Result<bool, DbError> {
@@ -775,7 +776,7 @@ impl Db {
             "INSERT INTO warned (word, about, at) VALUES (?1, ?2, ?3) \
              ON CONFLICT (word) DO UPDATE SET at = ?3 WHERE at NOT BETWEEN ?3 - ?4 AND ?3",
         )
-        .bind(format!("secret_elsewhere_{}", connection.0))
+        .bind(format!("{word}_{}", connection.0))
         .bind(connection.0)
         .bind(now)
         .bind(DAY_SECONDS)

@@ -245,6 +245,11 @@ async fn admit(
     let (own, room) = match caller.and_then(|caller| caller.who.connection()) {
         Some(connection) => {
             let counted = count(state, connection, access).await?;
+            // What reads leaves no entry, and a ticket and a new person have limits of their own.
+            let changes = [Method::PUT, Method::PATCH, Method::DELETE];
+            if let Some(caller) = caller.filter(|_| changes.contains(request.method())) {
+                state.counts_for_the_day(caller, access == Access::Messages);
+            }
             (Some(counted), Some(&state.others))
         }
         None => (None, room),
