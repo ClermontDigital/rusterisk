@@ -807,9 +807,12 @@ impl Leg {
         let length = like.and_then(Self::wants);
         let length = length.map_or(sdp::USUAL_LENGTH, |theirs| theirs.length);
         let ours = Ours { formats, length };
-        let round = self.round.as_mut().ok_or(Problem::OutOfOrder)?;
+        let round = self.round.as_ref().ok_or(Problem::OutOfOrder)?;
         let is_answer = round.offer_by == Side::Them;
         let offer = round.theirs.as_ref().filter(|_| is_answer);
+        // What the phone said last, when the offer is ours.
+        let before = self.before.as_ref().and_then(|round| round.theirs.as_ref());
+        let last = round.theirs.as_ref().or(before).filter(|_| !is_answer);
         let mut origin = Origin {
             address: self.ours,
             port: self.port,
@@ -824,15 +827,21 @@ impl Leg {
             }),
             _ => None,
         };
-        let mut text = sdp::write(&origin, &ours, offer, seal);
+        let write = |origin: &Origin| match last {
+            Some(last) => sdp::write_again(origin, &ours, last, seal),
+            None => sdp::write(origin, &ours, offer, seal),
+        };
+        let mut text = write(&origin);
         if self.said.as_ref().is_some_and(|said| said.as_str() != text) {
             self.version = self.version.wrapping_add(1);
             origin.version = self.version;
-            text = sdp::write(&origin, &ours, offer, seal);
+            text = write(&origin);
         }
         // An offer that is full of other streams can give an answer that is too long.
         let sdp = Sdp::new(text).ok_or(Problem::Unusable(Unusable::Malformed))?;
-        round.ours = Some(ours);
+        if let Some(round) = &mut self.round {
+            round.ours = Some(ours);
+        }
         self.said = Some(sdp.clone());
         Ok(sdp)
     }

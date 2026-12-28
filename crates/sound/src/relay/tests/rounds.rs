@@ -46,6 +46,50 @@ fn a_new_round_counts_when_both_have_agreed() {
     assert_eq!(numbers(&mut bench, a_at, b_at), end);
 }
 
+/// RFC 3264, section 8: an offer has every stream that an earlier one had, in its place.
+#[test]
+fn an_offer_of_ours_keeps_the_streams_that_were_refused() {
+    let with_more = |formats: &str, [film, pages]: [u16; 2]| {
+        let sound = sdp(A_IP, 5004, formats);
+        let (start, sound) = sound.split_at(sound.find("m=").unwrap());
+        format!(
+            "{start}m=video {film} RTP/AVP 99\r\na=rtpmap:99 H264/90000\r\n\
+             {sound}m=image {pages} udptl t38\r\n"
+        )
+    };
+    let streams = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with("m="));
+        lines.map(str::to_owned).collect()
+    };
+    let mut bench = Bench::new([10000, 10002]);
+    bench.open(A, A_IP);
+    bench.take_offer(A, &with_more("8 0", [5010, 5030]));
+    bench.open(B, B_IP);
+    bench.make_offer(B, A);
+    bench.take_answer(B, &sdp(B_IP, 6000, "8"));
+    let answer = bench.make_answer(A, B);
+    let refused = ["m=video 0 RTP/AVP 99", "m=image 0 udptl t38"];
+    let expected = [refused[0], "m=audio 10000 RTP/AVP 8", refused[1]];
+    assert_eq!(streams(&answer), expected);
+    bench.join(A, B);
+    bench.hear_each_other(5004, 6000);
+
+    // Later we ask A for something. A answers in the same places, and all goes on.
+    let expected = [refused[0], "m=audio 10000 RTP/AVP 8 0 101", refused[1]];
+    let offer = bench.ours(A, our(1), None);
+    assert_eq!(streams(&offer), expected);
+    let answer = with_more("8", [0, 0]);
+    assert_eq!(bench.order(take_answer(A, our(1), &answer)), []);
+    bench.hear_each_other(5004, 6000);
+    // The same after an answer of theirs.
+    let offer = bench.ours(A, our(2), None);
+    assert_eq!(streams(&offer), expected);
+
+    // B never had another stream.
+    let offer = bench.ours(B, our(1), None);
+    assert_eq!(streams(&offer), ["m=audio 10002 RTP/AVP 8 0 101"]);
+}
+
 #[test]
 fn a_round_that_fails_leaves_what_was_agreed() {
     let malformed = |leg, id| unusable(leg, id, Unusable::Malformed);

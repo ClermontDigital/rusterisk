@@ -265,6 +265,53 @@ fn an_answer_refuses_all_other_streams_in_their_places() {
     assert!(answer.contains(ours), "{answer}");
 }
 
+/// RFC 3264, section 8: a later offer has every stream of the earlier ones, in the same order.
+#[test]
+fn a_later_offer_of_ours_refuses_the_same_streams_again() {
+    let offer = "v=0\r\n\
+        o=phone 1 1 IN IP4 192.168.1.20\r\n\
+        s=A call\r\n\
+        c=IN IP4 192.168.1.20\r\n\
+        t=0 0\r\n\
+        m=video 5010 RTP/AVP 99 34\r\n\
+        a=rtpmap:99 H264/90000\r\n\
+        a=mid:film\r\n\
+        m=audio 5004 RTP/AVPF 8 0\r\n\
+        a=sendonly\r\n\
+        m=image 5030 udptl t38\r\n";
+    let theirs = read(offer).unwrap();
+    let formats = Formats::to_offer(None, false);
+    let ours = Ours {
+        formats,
+        length: 20,
+    };
+    let again = super::write_again(&origin(), &ours, &theirs, None);
+    let expected = [
+        "m=video 0 RTP/AVP 99",
+        "m=audio 10000 RTP/AVPF 8 0 101",
+        "m=image 0 udptl t38",
+    ];
+    assert_eq!(streams(&again), expected);
+    // It is an offer, so it asks for both ways, whatever the phone wanted last. And a desk phone
+    // is told no names.
+    assert!(again.contains("a=sendrecv\r\n"), "{again}");
+    assert!(
+        !again.contains("a=mid") && !again.contains("sendonly"),
+        "{again}"
+    );
+
+    // The phone answers in the same places, and the offer after that has them as well.
+    let answer = again.replace("m=audio 10000", "m=audio 5004");
+    let theirs = read(&answer).unwrap();
+    let again = super::write_again(&origin(), &ours, &theirs, None);
+    assert_eq!(streams(&again), expected);
+
+    // The first offer of ours has one stream, and so has every later one to such a phone.
+    let theirs = read(&sound("5004 RTP/AVP 8")).unwrap();
+    let again = super::write_again(&origin(), &ours, &theirs, None);
+    assert_eq!(again, write(&origin(), &ours, None));
+}
+
 #[test]
 fn what_we_cannot_use() {
     for (rest, why) in [
