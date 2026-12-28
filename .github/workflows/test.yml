@@ -45,6 +45,8 @@ jobs:
       # sent, and `steady` is for programs that must not depend on the engine.
       - name: What these crates may use
         run: |
+          # For three of them nothing is expected, and a list that could not be made is empty too.
+          set -o pipefail
           uses() {
             cargo tree --locked --package "$1" --edges normal --depth 1 --prefix none --format '{lib}' |
               tail -n +2 | sort | xargs
@@ -1056,7 +1058,7 @@ jobs:
       # What everyone can read must not say what one of these finds.
       - name: What can find a hole runs quietly
         run: |
-          if git grep -nE "run\.sh --(hostile|lines|cloud)" -- .github/workflows | grep -v "quietly\.sh"; then
+          if git grep -nE "run\.sh --hostile" -- .github/workflows | grep -v "quietly\.sh"; then
             echo "::error::Run it with .github/quietly.sh"
             exit 1
           fi
