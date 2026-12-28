@@ -26,8 +26,8 @@ use tracing::{error, warn};
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{
     db::{
-        Changed, DbError, Emergency, EndsCalls, HoursError, LineError, NoRoute, OfficeError, Place,
-        Taken, Use, User, Why, WhyNoRoute,
+        Action, Changed, DbError, Emergency, EndsCalls, HoursError, LineError, NoRoute,
+        OfficeError, Place, Taken, Use, User, Why, WhyNoRoute,
     },
     mail::MailTrouble,
     signin::passwords::HashError,
@@ -860,6 +860,10 @@ impl Detailed {
                 EndsCalls::NotKnown => None,
             };
             error = error.with("ends_calls", calls);
+        }
+        // New numbers are written as people dial them. What is confirmed is what they were read as.
+        if changed.action == Action::AddNumbers {
+            error = error.with("numbers", changed.numbers.clone());
         }
         error
     }

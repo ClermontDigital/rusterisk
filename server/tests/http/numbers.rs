@@ -57,9 +57,12 @@ async fn numbers_are_added_changed_and_removed() {
             new("07 5550 1235", json!({"kind": "closed"})),
         ],
     });
-    // Without a confirmation nothing has happened.
+    // Without a confirmation nothing has happened. The question says how they were read: the first
+    // one with the area code of the office of its line.
     let asked = alice.call(&test, "POST", NUMBERS, body.clone()).await;
-    assert_eq!(asked.refusal(), (403, json!({"code": "confirm_needed"})));
+    let read = json!(["+61755501236", "+61755501235"]);
+    let needed = json!({"code": "confirm_needed", "numbers": read});
+    assert_eq!(asked.refusal(), (403, needed));
     assert_eq!(list(&test, &mut alice).await, json!([main]));
     let done = confirmed(&test, &mut alice, "POST", NUMBERS, &body).await;
     assert_eq!((done.status, done.json()), (201, changed()));

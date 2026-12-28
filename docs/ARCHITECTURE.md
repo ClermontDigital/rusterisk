@@ -580,7 +580,7 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 
 **Numbers.** Each number belongs to a line, and says where a call to it goes. The main number of a line is one of them. It comes with the line and has `is_main`. A site has at most 500.
 
-- **To add them,** each is written as people dial it from the office of the line, and comes back as `+61755501235`. A number that begins with 13, 1300 or 1800 is fine here, because nobody has to show it. `target` is the same as in a line, and `name` is null or up to 40 letters. New ones need the three settings that a new line needs. To change or to remove some never does.
+- **To add them,** each is written as people dial it from the office of the line, and comes back as `+61755501235`. `confirm_needed` has `numbers`: all of them as they were read, in the order in which they were sent, so that the page can ask about what will be kept. A number that begins with 13, 1300 or 1800 is fine here, because nobody has to show it. `target` is the same as in a line, and `name` is null or up to 40 letters. New ones need the three settings that a new line needs. To change or to remove some never does.
 - **`when_closed`** is null, or `{"hours":id,"target":target}`: while these hours are closed, calls go to this `target`, and otherwise to the one of the number. Null: always the same way. It is the same for all numbers of one request, also for a main number, and a change of it is one of the number. So it needs the confirmation, and stands in the mail and the record.
 - **To change or to remove them,** they are written as the list has them. Each is there once.
 - **All of them or none.** If one of them is wrong, nothing is changed.

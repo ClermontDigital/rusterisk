@@ -15,6 +15,7 @@ import {
   goesTo,
   lineName,
   numbersIn,
+  numbersRead,
   targetOf,
   theNumbers,
   withCountry,
@@ -57,12 +58,12 @@ export function AddNumbers({
   const [text, setText] = useState("");
   const [choice, setChoice] = useState("");
   const [closed, setClosed] = useState<ClosedChoice>(ALWAYS);
-  const [numbers, setNumbers] = useState<string[]>([]);
+  const [typed, setTyped] = useState<string[]>([]);
   const target = targetOf(choice);
   const steps = useTwoSteps(async (confirm) => {
     if (target === null) return;
     const all = numbersIn(text);
-    setNumbers(all.map(withCountry));
+    setTyped(all.map(withCountry));
     const when_closed = whenClosedOf(closed);
     const added = {
       line: Number(line),
@@ -73,8 +74,11 @@ export function AddNumbers({
     onChanged();
     closeAndFocusTitle(onClose);
     const were = all.length === 1 ? "was" : "were";
-    site.say(...saidOf(`${theNumbers(all.map(withCountry))} ${were} added.`, answer));
+    site.say(...saidOf(`${theNumbers(numbers)} ${were} added.`, answer));
   });
+  // The server reads each one with the area code of the office of its line, and knows forms that
+  // this page does not. What it has read is what is kept, so that is what the question shows.
+  const numbers = numbersRead(steps.needed) ?? typed;
   const { error, busy } = steps.first;
   const wrong = errorAt(error, "numbers") ?? errorAt(error, "numbers.number");
   const shown = ["numbers", "numbers.number", "line", ...TARGET, ...CLOSED];

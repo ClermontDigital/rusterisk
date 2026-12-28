@@ -85,6 +85,16 @@ export function withCountry(number: string): string {
   );
 }
 
+/**
+ * The new numbers as the server has read them, from its answer that it only lacks the confirmation.
+ * Null if it does not say, as a server from before does not.
+ */
+export function numbersRead(needed: ApiError | null): string[] | null {
+  const read = needed?.details.numbers;
+  const isList = Array.isArray(read) && read.length > 0;
+  return isList && read.every((one) => typeof one === "string") ? read : null;
+}
+
 const wrong = (code: string, value?: string) =>
   new ApiError(code, "This page cannot read it.", 0, null, { field: "numbers", value });
 
