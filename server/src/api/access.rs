@@ -70,6 +70,8 @@ pub enum Access {
     ConfirmedIfOutsideOrPeople,
     /// Only such a connection.
     People,
+    /// Only such a connection that also has the right `messages`.
+    Messages,
 }
 
 impl Access {
@@ -83,14 +85,6 @@ impl Access {
                 | Self::ConfirmedIfOutside
                 | Self::AdminOrPeople
                 | Self::ConfirmedIfOutsideOrPeople
-        )
-    }
-
-    /// Whether the connection of another system gets in.
-    fn is_for_connections(self) -> bool {
-        matches!(
-            self,
-            Self::AdminOrPeople | Self::ConfirmedIfOutsideOrPeople | Self::People
         )
     }
 }
@@ -238,7 +232,7 @@ async fn admit(
         | Access::ConfirmedIfOutside
         | Access::AdminOrPeople
         | Access::ConfirmedIfOutsideOrPeople => Some(&state.requests),
-        Access::People => Some(&state.others),
+        Access::People | Access::Messages => Some(&state.others),
         Access::Device => Some(&state.phones),
         Access::MailLink => Some(&state.links),
     };
@@ -249,7 +243,10 @@ async fn admit(
     // and each can ask only so often.
     let caller = request.extensions().get::<Caller>();
     let (own, room) = match caller.and_then(|caller| caller.who.connection()) {
-        Some(connection) => (Some(count(state, connection).await?), Some(&state.others)),
+        Some(connection) => {
+            let counted = count(state, connection, access).await?;
+            (Some(counted), Some(&state.others))
+        }
         None => (None, room),
     };
     // A slow sender takes no room.
@@ -271,12 +268,35 @@ struct Presented {
 }
 
 /// Counts a request of the connection of another system, and writes down once a minute that it
-/// was used.
-async fn count(state: &AppState, connection: ConnectionId) -> Result<Counted<u32>, ApiError> {
+/// was used. What it asks about messages is counted apart, so that people who listen cannot keep
+/// the pages of others from getting a ticket.
+async fn count(
+    state: &AppState,
+    connection: ConnectionId,
+    access: Access,
+) -> Result<Counted<u32>, ApiError> {
     let now = Instant::now();
-    let at_once = state.connections_at_once.one_more(connection.0);
+    // Each rule is named, so that a new one for connections is not counted here unseen.
+    let (at_once, requests) = match access {
+        Access::Messages => (&state.messages_at_once, &state.message_requests),
+        Access::People
+        | Access::AdminOrPeople
+        | Access::ConfirmedIfOutsideOrPeople
+        | Access::Anyone
+        | Access::Own
+        | Access::PairingCode
+        | Access::SetupCode
+        | Access::SignIn
+        | Access::MailLink
+        | Access::Admin
+        | Access::AdminIfAllowed
+        | Access::Confirmed
+        | Access::ConfirmedIfOutside
+        | Access::Device => (&state.connections_at_once, &state.connection_requests),
+    };
+    let at_once = at_once.one_more(connection.0);
     let at_once = at_once.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
-    let taken = state.connection_requests.take(&connection.0, now);
+    let taken = requests.take(&connection.0, now);
     taken.map_err(ApiError::too_many_requests)?;
     if !state.connections_used.has(&connection.0, now) {
         state.connections_used.remember(connection.0, now);
@@ -294,6 +314,7 @@ async fn connection(
     state: &AppState,
     presented: Option<&SecretHash>,
     address: IpAddr,
+    access: Access,
 ) -> Result<Who, ApiError> {
     let presented = presented.ok_or(ApiError::UNAUTHORIZED)?;
     // The database compares hashes, so timing says nothing useful about a secret.
@@ -303,19 +324,23 @@ async fn connection(
     // One that comes from somewhere else hears no more than one that is wrong.
     let found = found.await?.filter(|connection| {
         let networks = &connection.networks;
-        networks.is_empty() || networks.iter().any(|network| network.contains(address))
+        // Messages are never to be had with the secret alone, whatever the data says.
+        let from_anywhere = networks.is_empty() && access != Access::Messages;
+        from_anywhere || networks.iter().any(|network| network.contains(address))
     });
     let Some(found) = found else {
         state.record_refusal(Refusal::ConnectionSignIn, address);
         return Err(ApiError::UNAUTHORIZED);
     };
-    if !found.rights.people {
+    let rights = found.rights;
+    if !rights.people || (access == Access::Messages && !rights.messages) {
         return Err(ApiError::NO_RIGHT);
     }
     Ok(Who::Connection(Asking {
         id: found.id,
         name: found.name,
         secret: presented.clone(),
+        hears_messages: rights.messages,
     }))
 }
 
@@ -330,9 +355,23 @@ async fn identify(
     request: &mut Request,
 ) -> Result<(), ApiError> {
     let mut signed_in: Option<Session> = None;
+    // Each rule is named, so that a new one cannot get in here unseen.
     let of_connection = match access {
-        Access::People => true,
-        _ => access.is_for_connections() && token.is_some_and(|token| token.of_connection),
+        Access::People | Access::Messages => true,
+        Access::AdminOrPeople | Access::ConfirmedIfOutsideOrPeople => {
+            token.is_some_and(|token| token.of_connection)
+        }
+        Access::Anyone
+        | Access::Own
+        | Access::PairingCode
+        | Access::SetupCode
+        | Access::SignIn
+        | Access::Admin
+        | Access::AdminIfAllowed
+        | Access::Confirmed
+        | Access::ConfirmedIfOutside
+        | Access::Device
+        | Access::MailLink => false,
     };
     let token = token.map(|token| &token.hash);
     let who = match (access, token) {
@@ -343,7 +382,7 @@ async fn identify(
             if presented.is_some() && has_cookie {
                 return Err(ApiError::SECRET_AND_COOKIE);
             }
-            connection(state, presented, address).await?
+            connection(state, presented, address, access).await?
         }
         (Access::PairingCode, _) => {
             let checked = state.pair_limit.check(address, Instant::now());
@@ -373,7 +412,8 @@ async fn identify(
             | Access::ConfirmedIfOutside
             | Access::AdminOrPeople
             | Access::ConfirmedIfOutsideOrPeople
-            | Access::People,
+            | Access::People
+            | Access::Messages,
             _,
         ) => {
             let id = cookie::read(request.headers(), cookie::SESSION);
@@ -632,6 +672,7 @@ mod tests {
                          `people`"
                     }
                     Access::People => "a connection with `people`",
+                    Access::Messages => "a connection with `people` and `messages`",
                 };
                 (format!("{method} {path}"), who.into())
             })
@@ -687,7 +728,9 @@ mod tests {
                 Access::AdminOrPeople | Access::ConfirmedIfOutsideOrPeople => {
                     ["", "wrong", "device", "rsk_wrong"]
                 }
-                Access::Device | Access::People => ["", "wrong", "admin", "rsk_wrong"],
+                Access::Device | Access::People | Access::Messages => {
+                    ["", "wrong", "admin", "rsk_wrong"]
+                }
             };
             let path = path
                 .replace("{number}", "101")

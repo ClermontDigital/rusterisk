@@ -8,8 +8,8 @@ use std::time::SystemTime;
 use sqlx::{Row, SqliteConnection, SqliteExecutor, sqlite::SqliteRow};
 
 use super::{
-    Action, Caller, Db, DbError, extension_id_from, from_unix_seconds, mail::add_notice, text,
-    unix_seconds,
+    Action, Caller, ConnectionId, Db, DbError, extension_id_from, from_unix_seconds,
+    mail::add_notice, text, unix_seconds,
 };
 use crate::types::{
     CallerNumber, DeviceId, DisplayName, ExtensionId, ExtensionNumber, MailAddress, MessageId,
@@ -64,6 +64,12 @@ pub enum Owner<'a> {
     Device(&'a DeviceId),
     /// Only the one message that this key was made for.
     Link(&'a SecretHash),
+    /// The connection of another system, for this one of its own extensions, and only while the
+    /// person of that extension can call with a page: whoever may get a ticket may listen.
+    Connection {
+        id: ConnectionId,
+        number: &'a ExtensionNumber,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,19 +130,24 @@ pub(super) const PLACE: &str = "v.id, v.extension_id, e.number";
 
 pub(super) const JOINED: &str = "voicemail v JOIN extensions e ON e.id = v.extension_id";
 
-/// Whose messages there are. `?1` is the kind of owner, `?2` who that is, and `?3` the time.
+/// Whose messages there are. `?1` is the kind of owner, `?2` who that is, `?3` the time, and `?4`
+/// the connection of another system, whose `?2` is the number of the extension.
 const OWNED: &str = "v.wanted IS NOT 'delete' AND CASE ?1 \
     WHEN 'everyone' THEN 1 \
     WHEN 'device' THEN v.extension_id = (SELECT extension_id FROM devices WHERE username = ?2) \
     WHEN 'link' THEN v.link_hash = ?2 AND v.link_expires_at > ?3 \
+    WHEN 'connection' THEN e.connection = ?4 AND e.number = ?2 \
+        AND EXISTS (SELECT 1 FROM browsers b WHERE b.extension_id = e.id) \
     ELSE 0 END";
 
 impl Owner<'_> {
-    fn kind_and_name(self) -> (&'static str, String) {
+    /// What `OWNED` is given as `?1`, `?2` and `?4`.
+    fn kind_and_name(self) -> (&'static str, String, Option<u32>) {
         match self {
-            Self::Everyone => ("everyone", String::new()),
-            Self::Device(username) => ("device", username.to_string()),
-            Self::Link(key) => ("link", key.to_hex()),
+            Self::Everyone => ("everyone", String::new(), None),
+            Self::Device(username) => ("device", username.to_string(), None),
+            Self::Link(key) => ("link", key.to_hex(), None),
+            Self::Connection { id, number } => ("connection", number.to_string(), Some(id.0)),
         }
     }
 }
@@ -176,13 +187,19 @@ impl Db {
 
     /// The messages of the extension that this device belongs to, newest first.
     pub async fn voicemail_of_device(&self, device: &DeviceId) -> Result<Vec<Message>, DbError> {
+        self.voicemail_of(Owner::Device(device)).await
+    }
+
+    /// The messages that this owner may have, newest first.
+    pub async fn voicemail_of(&self, owner: Owner<'_>) -> Result<Vec<Message>, DbError> {
         let sql =
             format!("SELECT {MESSAGE} FROM {JOINED} WHERE {OWNED} ORDER BY v.left_at DESC, v.id");
-        let (kind, name) = Owner::Device(device).kind_and_name();
+        let (kind, name, system) = owner.kind_and_name();
         let rows = sqlx::query(&sql)
             .bind(kind)
             .bind(name)
             .bind(unix_seconds(SystemTime::now()))
+            .bind(system)
             .fetch_all(&self.pool)
             .await?;
         messages_from(&rows)
@@ -460,7 +477,7 @@ pub(super) async fn erase_mailbox_of(
     sqlx::query(
         "INSERT INTO old_mailboxes (extension_id, state) \
          SELECT id, 'erase' FROM extensions WHERE number = ? \
-         ON CONFLICT (extension_id) DO UPDATE SET state = 'erase'",
+         ON CONFLICT (extension_id) DO UPDATE SET state = 'erase', seen = NULL",
     )
     .bind(number.as_str())
     .execute(connection)
@@ -474,12 +491,13 @@ async fn place_of(
     owner: Owner<'_>,
     id: &MessageId,
 ) -> Result<MessagePlace, DbError> {
-    let sql = format!("SELECT {PLACE} FROM {JOINED} WHERE {OWNED} AND v.id = ?4");
-    let (kind, name) = owner.kind_and_name();
+    let sql = format!("SELECT {PLACE} FROM {JOINED} WHERE {OWNED} AND v.id = ?5");
+    let (kind, name, system) = owner.kind_and_name();
     let row = sqlx::query(&sql)
         .bind(kind)
         .bind(name)
         .bind(unix_seconds(SystemTime::now()))
+        .bind(system)
         .bind(id.to_string())
         .fetch_optional(connection)
         .await?

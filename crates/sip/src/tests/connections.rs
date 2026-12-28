@@ -615,6 +615,111 @@ fn a_page_hears_why_it_cannot_call() {
     }
 }
 
+/// A removed phone keeps its call for help, so what came through a connection keeps that
+/// connection for as long, and can do nothing else with it.
+#[test]
+fn whoever_is_removed_keeps_the_connection_for_a_call_for_help() {
+    let mut world = World::with(with_a_page());
+    assert!(world.opens(9, PAGE));
+    let mut page = Far::page();
+    let invite = page.invites(&mut world, "000");
+    world.got_one(FIRST, "100");
+    let SignalEvent::Called { leg, .. } = world.event() else {
+        panic!("no call");
+    };
+    assert_eq!(leg.lane, Lane::Emergency);
+
+    // It still rings when somebody removes the page.
+    world.act(|sip, now, out| sip.site(now, site(PEOPLE), out));
+    world.wait(60.0);
+    world.has_closed(&[]);
+    world.no_event();
+    world.packets.clear();
+    // It hears the answer.
+    answer(&mut world, leg);
+    let ok = page.is_answered(&mut world, leg, invite.clone());
+    // And begins nothing new there.
+    page.invites(&mut world, "101");
+    world.got_one(FIRST, "403");
+    page.registers(&mut world);
+    world.got_one(FIRST, "403");
+    // Whatever its `To` says.
+    let contact = "Contact: <sip:x@x7.invalid;transport=ws>\r\n";
+    let tagged = to(page.phone.id) + ";tag=made-up";
+    page.says(&mut world, "REGISTER", SERVER, &tagged, contact);
+    world.got_one(FIRST, "403");
+    // A second call for help is told to try another way.
+    page.invites(&mut world, "000");
+    world.got_one(FIRST, "503");
+    world.no_event();
+    world.has_closed(&[]);
+    // Once it has hung up, the connection goes.
+    page.within(&mut world, (leg, invite), "BYE", &ok);
+    world.got_one(FIRST, "200");
+    assert_eq!(world.event(), gone(leg, Gone::HungUp));
+    world.wait(2.0);
+    world.has_closed(&[(9, Closing::Over)]);
+    world.no_event();
+}
+
+/// Signs in through the connection that it has now, with a new challenge if it is given one.
+fn signs_in(world: &mut World, app: &mut Far) {
+    app.registers(world);
+    let mut replies = world.got(app.at);
+    if replies.first().is_some_and(|reply| reply.what() == "401") {
+        app.phone.take_challenge(&replies.remove(0));
+        app.registers(world);
+        replies = world.got(app.at);
+    }
+    let all: Vec<&str> = replies.iter().map(Got::what).collect();
+    assert_eq!(all, ["200"]);
+    assert!(matches!(world.event(), SignalEvent::Registered { .. }));
+}
+
+/// An app that is in the site again while its call for help is up, such as after a site that was
+/// set aside, signs in through a new connection. The one of the call is left alone.
+#[test]
+fn an_app_that_signs_in_again_keeps_the_connection_of_its_call_for_help() {
+    let mut world = World::with(with_an_app());
+    assert!(world.opens(9, APP));
+    let mut app = Far::new(APP, "the app's");
+    signs_in(&mut world, &mut app);
+    app.invites(&mut world, "000");
+    world.got_one(FIRST, "100");
+    let SignalEvent::Called { leg, .. } = world.event() else {
+        panic!("no call");
+    };
+    assert_eq!(leg.lane, Lane::Emergency);
+
+    world.act(|sip, now, out| sip.site(now, site(PEOPLE), out));
+    world.events(&[unregistered(APP)]);
+    world.act(|sip, now, out| sip.site(now, with_an_app(), out));
+    world.no_event();
+    world.has_closed(&[]);
+    assert!(world.opens(10, APP));
+    app.at = SECOND;
+    signs_in(&mut world, &mut app);
+    world.has_closed(&[]);
+    world.no_event();
+    // The call is answered where it came from.
+    answer(&mut world, leg);
+    world.got_one(FIRST, "200");
+}
+
+/// Half a minute is for those who can call again.
+#[test]
+fn whoever_calls_for_help_and_is_cut_off_is_not_given_up() {
+    let mut world = World::with(with_a_page());
+    assert!(world.opens(9, PAGE));
+    let mut page = Far::page();
+    page.invites(&mut world, "000");
+    world.got_one(FIRST, "100");
+    assert!(matches!(world.event(), SignalEvent::Called { .. }));
+    world.closes(9, false);
+    world.wait(120.0);
+    world.no_event();
+}
+
 #[test]
 fn a_page_that_is_removed_loses_its_connection_and_its_call() {
     let (mut world, _, contact) = page_is_here();

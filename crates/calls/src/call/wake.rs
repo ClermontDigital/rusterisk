@@ -14,11 +14,14 @@
 
 use std::collections::BTreeMap;
 
-use link::Device;
-use types::{CallId, Cause, ContactId, Destination, DeviceId, ExtensionId, limits};
+use link::{Device, Extension};
+use types::{CallId, Cause, ContactId, Destination, DeviceId, ExtensionId, Shown, limits};
 
 use super::{Call, Called, Outcome};
-use crate::{leg::Office, plan::owner};
+use crate::{
+    leg::{Office, Place},
+    plan::owner,
+};
 
 /// The apps of one person that a push is to wake.
 #[derive(Debug)]
@@ -27,6 +30,9 @@ pub(super) struct Waking {
     /// What the push says, and the name of the call where it rings.
     call: CallId,
     apps: BTreeMap<DeviceId, App>,
+    /// What these phones are shown, if that is not what every other phone is. So it is for a call
+    /// that comes back.
+    shown: Option<Shown>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +45,9 @@ enum App {
     /// It was busy, or somebody has declined there. That is final.
     Refused,
 }
+
+/// The name under which an app knows a call, and what it is shown if that is its own.
+type Named = (CallId, Option<Shown>);
 
 /// Whether a push can wake this phone now.
 pub(super) fn can_wake(device: &Device, office: &Office) -> bool {
@@ -54,7 +63,14 @@ impl Waking {
             extension,
             call,
             apps,
+            shown: None,
         })
+    }
+
+    /// Their phones are shown this.
+    pub fn shows(mut self, shown: Shown) -> Self {
+        self.shown = Some(shown);
+        self
     }
 
     /// One more app of the same person.
@@ -109,19 +125,33 @@ impl Call {
         waking.find_map(|it| it.apps.get_mut(device))
     }
 
-    /// Whether this app still may ring, and for whom and under which name of the call.
-    fn may_ring(&self, device: &DeviceId) -> Option<(CallId, ExtensionId)> {
+    /// Whether this app still may ring, and for whom, under which name of the call, and with what
+    /// on its screen.
+    fn may_ring(&self, device: &DeviceId) -> Option<(ExtensionId, Named)> {
         let mut waking = self.waking.iter();
-        let (app, call, extension) =
-            waking.find_map(|it| Some((it.apps.get(device)?, it.call, it.extension)))?;
-        (*app != App::Refused).then_some((call, extension))
+        let (app, waking) = waking.find_map(|it| Some((it.apps.get(device)?, it)))?;
+        (*app != App::Refused).then(|| (waking.extension, (waking.call, waking.shown.clone())))
+    }
+
+    /// Rings an app that is woken.
+    fn ring_app(
+        &mut self,
+        phone: (&Extension, &Device),
+        place: Place,
+        (call, shown): Named,
+        office: &mut Office,
+    ) {
+        self.ring_phone(phone, place, call, office);
+        if let (Some(shown), Some(phone)) = (shown, self.ringing.last_mut()) {
+            phone.shown = shown;
+        }
     }
 
     /// A phone has signed in. If it is an app that this call wakes, it is awake now, and rings
     /// where it is. An app has one connection at a time. So where it rang before, nobody is any
     /// more, and the app takes the new call for the old one, by its name.
     pub fn has_signed_in(&mut self, device: &DeviceId, office: &mut Office) -> Outcome {
-        let Some((call, extension)) = self.may_ring(device) else {
+        let Some((extension, named)) = self.may_ring(device) else {
             return Ok(());
         };
         let place = office.places.get(device).copied();
@@ -143,7 +173,7 @@ impl Call {
         }
         // Without room it has not rung, and still can.
         if office.room > 0 {
-            self.ring_phone(phone, place, call, office);
+            self.ring_app(phone, place, named, office);
         }
         Ok(())
     }
@@ -158,10 +188,11 @@ impl Call {
         }
         let waiting = self.waking.iter().flat_map(|it| {
             let apps = it.apps.iter().filter(|(_, app)| **app == App::Waits);
-            apps.map(move |(device, _)| (device.clone(), it.call, it.extension))
+            let named = (it.call, it.shown.clone());
+            apps.map(move |(device, _)| (device.clone(), it.extension, named.clone()))
         });
         let waiting: Vec<_> = waiting.collect();
-        for (device, call, extension) in waiting {
+        for (device, extension, named) in waiting {
             let place = office.places.get(&device).copied();
             let phone = owner(office.site, &device).filter(|(whose, _)| whose.id == extension);
             let (Some(place), Some(phone)) = (place, phone) else {
@@ -172,7 +203,7 @@ impl Call {
             if office.room == 0 || self.ringing.iter().any(|it| it.is_at(&device)) {
                 continue;
             }
-            self.ring_phone(phone, place, call, office);
+            self.ring_app(phone, place, named, office);
         }
     }
 

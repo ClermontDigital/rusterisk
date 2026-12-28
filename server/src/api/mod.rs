@@ -81,6 +81,13 @@ pub const OTHERS_AT_ONCE: usize = 16;
 pub const AT_ONCE_PER_CONNECTION: usize = 5;
 pub const REQUESTS_PER_CONNECTION: usize = 600;
 pub const TICKETS_PER_CONNECTION: usize = 100;
+/// What each of them can ask about messages at once and in a minute, which costs no ticket, how many
+/// recordings each is sent at once, and how often each brings a new person in a day.
+pub const MESSAGES_AT_ONCE_PER_CONNECTION: usize = 5;
+pub const MESSAGES_PER_CONNECTION: usize = 300;
+pub const RECORDINGS_PER_CONNECTION: usize = 10;
+pub const NEW_PERSONS_PER_CONNECTION: usize = 20;
+pub const NEW_PERSONS_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
 /// That a connection was used is written down this often.
 pub const CONNECTION_USED: Duration = Duration::from_secs(60);
 
@@ -123,7 +130,7 @@ pub struct Service {
     pub trials: AtOnce<String>,
     pub push_changes: Budget<DeviceId>,
     /// Who plays which message, once it is in the audit record.
-    pub playing: Recent<(String, MessageId)>,
+    pub playing: Recent<(String, IpAddr, MessageId)>,
     /// Room for the requests of other systems, so that none of them keeps the admin out.
     pub others: Semaphore,
     /// The requests of each connection of another system, by its ID: at the same time, and in a
@@ -134,6 +141,14 @@ pub struct Service {
     pub tickets: Budget<u32>,
     /// Which of them was used in the last minute, so that this is written down once.
     pub connections_used: Recent<u32>,
+    /// What each of them asks about messages, apart from the rest, so that this never costs a
+    /// ticket.
+    pub messages_at_once: AtOnce<u32>,
+    pub message_requests: Budget<u32>,
+    /// The recordings that each of them is being sent.
+    pub recordings: AtOnce<u32>,
+    /// The new persons that each of them brings in a day.
+    pub new_persons: Budget<u32>,
 }
 
 type AppState = Arc<Service>;
@@ -159,7 +174,8 @@ pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
 fn routes() -> Routes {
     use Access::{
         Admin, AdminIfAllowed, AdminOrPeople, Anyone, Confirmed, ConfirmedIfOutside,
-        ConfirmedIfOutsideOrPeople, Device, MailLink, Own, PairingCode, People, SetupCode,
+        ConfirmedIfOutsideOrPeople, Device, MailLink, Messages, Own, PairingCode, People,
+        SetupCode,
     };
     Routes::default()
         .add(Anyone, Method::GET, "/healthz", healthz)
@@ -220,10 +236,34 @@ fn routes() -> Routes {
             admin::revoke_device,
         )
         .add(
-            ConfirmedIfOutside,
+            ConfirmedIfOutsideOrPeople,
             Method::POST,
             "/api/v1/extensions/{number}/new-person",
             voicemail::new_person,
+        )
+        .add(
+            Messages,
+            Method::GET,
+            "/api/v1/extensions/{number}/voicemail/messages",
+            voicemail::list_elsewhere,
+        )
+        .add(
+            Messages,
+            Method::GET,
+            "/api/v1/extensions/{number}/voicemail/messages/{id}/audio",
+            voicemail::play_elsewhere,
+        )
+        .add(
+            Messages,
+            Method::PUT,
+            "/api/v1/extensions/{number}/voicemail/messages/{id}/heard",
+            voicemail::mark_elsewhere,
+        )
+        .add(
+            Messages,
+            Method::DELETE,
+            "/api/v1/extensions/{number}/voicemail/messages/{id}",
+            voicemail::delete_elsewhere,
         )
         .add(
             Admin,
@@ -893,6 +933,10 @@ mod tests {
             connection_requests: Budget::new(REQUESTS_PER_CONNECTION),
             tickets: Budget::new(TICKETS_PER_CONNECTION),
             connections_used: Recent::new(CONNECTION_USED),
+            messages_at_once: AtOnce::new(MESSAGES_AT_ONCE_PER_CONNECTION),
+            message_requests: Budget::new(MESSAGES_PER_CONNECTION),
+            recordings: AtOnce::new(RECORDINGS_PER_CONNECTION),
+            new_persons: Budget::every(NEW_PERSONS_PER_CONNECTION, NEW_PERSONS_WITHIN),
         })
     }
 

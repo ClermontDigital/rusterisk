@@ -597,6 +597,12 @@ impl Engine {
         }
     }
 
+    /// Whether the engine is there and goes by the newest site of this database.
+    pub fn has_site(&self) -> bool {
+        let progress = self.progress.borrow();
+        progress.link.is_up && progress.applied == progress.wanted
+    }
+
     pub fn link_trouble(&self) -> Option<LinkTrouble> {
         self.progress.borrow().link_trouble.clone()
     }

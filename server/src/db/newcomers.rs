@@ -166,6 +166,8 @@ impl Newcomer {
                 about(connection, changed, number, &id, name).await
             }
             Self::Person { number, name } => {
+                // For the connection of another system, there are only its own.
+                Known::read(connection, given, number).await?;
                 let id = new_person(connection, number, name).await?;
                 let changed = Changed::of(Action::NewPerson);
                 about(connection, changed, number, &id, name.to_string()).await
@@ -219,10 +221,13 @@ async fn add_extension(
         (None, _) => None,
     };
     no_group_has(connection, number, None).await?;
+    // Without minutes of its own it would have what everybody has. That is right for one that
+    // the office has made before its first line, and never for one of another system.
     let added = sqlx::query(
         "INSERT INTO extensions (id, number, name, voicemail, created_at, connection, \
          minutes_a_day) \
-         VALUES (?, ?, ?, 1, ?, ?, CASE WHEN EXISTS (SELECT 1 FROM limits) THEN 0 END)",
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, \
+                 CASE WHEN ?5 IS NOT NULL OR EXISTS (SELECT 1 FROM limits) THEN 0 END)",
     )
     .bind(&id)
     .bind(number.as_str())

@@ -30,6 +30,21 @@ So each new connection asks your system again whether this person may still call
 leaves, stop giving them tickets, and send `DELETE /api/v1/extensions/{number}/browser`: that closes
 the page's connection and ends its calls.
 
+**When somebody signs out of your system,** end the phone as well. A ticket is asked for only when
+a connection is opened, and a connection that is open stays for up to 12 hours, and for as long as
+a call is up. So the page calls `phone.stop()` and closes the window of the phone when the person
+signs out (a `BroadcastChannel` tells it from your other windows), and when your server ends a
+session itself, it sends `DELETE /api/v1/extensions/{number}/browser` and then `PUT` again. A
+sign-out that does neither leaves a phone that rings and dials as that person, on a computer that
+somebody else may sit at next.
+
+**When a number goes to another of your people,** send
+`POST /api/v1/extensions/{number}/new-person` with `{"name":"…"}` first, and then step 3 again for
+the new person. That takes away what was the person's before: the page, the messages and where
+mail about them went. Never give a number to somebody else in your own records alone, or the new
+person hears what was said to the one before. A connection can do this 20 times in 24 hours. A
+request that is refused counts as well, so do not try again in a loop.
+
 ## Your server: the route for tickets
 
 Your server sends the secret as `Authorization: Bearer`, with no body, and passes the answer on to
@@ -66,6 +81,12 @@ What this route has to take care of:
 - **It refuses requests from other pages:** a `POST` with your protection against forged requests,
   and only with `Sec-Fetch-Site: same-origin`.
 - **It is never cached,** and a ticket is never written to a log.
+- **It gives one person a few tickets a minute, and no more.** All your people share the 100 of
+  your connection, so one page that asks again and again would keep everybody else from
+  connecting.
+
+Have the administrator name the networks of your server when the connection is made (step 1).
+The secret then works from nowhere else.
 
 | Answer of Rusterisk | Means |
 |---|---|
@@ -76,6 +97,144 @@ What this route has to take care of:
 | `401` | The secret is not valid, or the request comes from a network that the connection does not name |
 
 The phone tries again by itself, more and more slowly, whenever it gets no ticket.
+
+## Your server: voicemail for your people
+
+If the administrator ticked "Its people hear their voicemail there" when the connection was made,
+your server can fetch the messages of your people, and your own page plays them from your own
+server. That choice cannot be added to a connection later, and such a connection works only from
+the networks that it names. Your pages never talk to Rusterisk for this, and never see its address
+or the secret.
+
+| Your server asks | For |
+|---|---|
+| `GET /api/v1/extensions/{number}/voicemail/messages` | The messages of this person, newest first |
+| `GET /api/v1/extensions/{number}/voicemail/messages/{id}/audio` | The recording. Pass `Range` on |
+| `PUT /api/v1/extensions/{number}/voicemail/messages/{id}/heard` | Once the person has started to play it |
+| `DELETE /api/v1/extensions/{number}/voicemail/messages/{id}` | When the person has asked for it |
+
+```json
+{"messages":[{"id":"5f0c6d1e2b3a49788796a5b4c3d2e1f0","left_at":"2027-01-31T09:30:00Z",
+  "seconds":42,"from":{"number":"0412345678","name":null},"heard":false,
+  "delete_on":"2027-05-01"}]}
+```
+
+- `id` is 32 digits and small letters from `a` to `f`. `left_at` is UTC. `delete_on` is the day at
+  the site of the phone system on which the message goes at the latest.
+- `from.number` is what the caller's network sent: it can be missing, and anybody can fake it.
+  `from.name` is there only for a phone of the same phone system. Show both as text, never as HTML.
+- A recording is WAV with 16 bits, 8 kHz and one channel, 2.9 MB at the most.
+- `GET /api/v1/extensions` has `new_messages` for each of your extensions whose person calls with
+  a page. Use that one request for the numbers beside your people's names: ask it once for all of
+  them, keep the answer on your server for half a minute or longer, and never ask it for each page
+  view. It is counted together with the tickets (600 requests in a minute), so asking it too often
+  can keep a colleague's phone from connecting. Ask for a list when somebody opens their messages,
+  and never for each person on a timer.
+- The list is the whole mailbox in one answer, 100 messages at the most. `seconds` is how long the
+  recording is. `heard` goes one way: nothing marks a message as not heard again.
+
+In Rails, for example:
+
+```ruby
+class VoicemailController < ApplicationController
+  ID = /\A[0-9a-f]{32}\z/
+  PASSED_ON = %w[200 204 206 404 416 429].freeze
+
+  # GET /phone/voicemail
+  def index
+    pass_on rusterisk(Net::HTTP::Get, "")
+  end
+
+  # GET /phone/voicemail/:id/audio
+  def audio
+    answer = rusterisk(Net::HTTP::Get, "/#{id}/audio", request.headers["Range"])
+    return pass_on(answer) unless %w[200 206].include?(answer.code)
+    %w[Content-Range Accept-Ranges].each { |name| response.headers[name] = answer[name] if answer[name] }
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    send_data answer.body, type: "audio/wav", disposition: "inline", status: answer.code.to_i
+  end
+
+  # PUT /phone/voicemail/:id/heard
+  def heard
+    pass_on rusterisk(Net::HTTP::Put, "/#{id}/heard")
+  end
+
+  # DELETE /phone/voicemail/:id
+  def destroy
+    pass_on rusterisk(Net::HTTP::Delete, "/#{id}")
+  end
+
+  private
+
+  # Only what looks like an ID ever becomes part of an address.
+  def id
+    params[:id].to_s[ID] or raise ActionController::RoutingError, "Not Found"
+  end
+
+  def rusterisk(verb, rest, range = nil)
+    number = current_user.extension_number or raise ActionController::RoutingError, "Not Found"
+    uri = URI("#{ENV.fetch('RUSTERISK_URL')}/api/v1/extensions/#{number}/voicemail/messages#{rest}")
+    request = verb.new(uri, "Authorization" => "Bearer #{ENV.fetch('RUSTERISK_SECRET')}")
+    request["Range"] = range if range
+    Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 20) do |http|
+      http.request(request)
+    end
+  end
+
+  # Every other answer is about your system and not about your user, so the page learns nothing
+  # of it.
+  def pass_on(answer)
+    response.headers["Cache-Control"] = "private, no-store"
+    unless PASSED_ON.include?(answer.code)
+      Rails.logger.warn("Rusterisk answered #{answer.code}")
+      return render json: { error: "phone_system" }, status: :bad_gateway
+    end
+    response.headers["Retry-After"] = answer["Retry-After"] if answer["Retry-After"]
+    render json: answer.body.presence || "{}", status: answer.code.to_i
+  end
+end
+```
+
+What these routes have to take care of:
+
+- **They need the person's own session,** and decide the extension themselves, at every request.
+  The field that says which extension a user has is not one that users can change.
+- **Only an ID becomes part of the address.** A page can send anything as `:id`. Text such as
+  `../../102/voicemail/messages/…` in an address would lead to a colleague's messages wherever a
+  client or a proxy tidies paths. Rusterisk answers `404` to a message that is not under the
+  number in the address, so with the check above a page cannot reach anybody else's.
+- **They refuse requests from other pages:** changes only with your protection against forged
+  requests, and marking or deleting never with `GET`.
+- **Nothing is kept:** no cache, no copy on a disk, a CDN or an object store, no body in a log, and
+  never the `Authorization` header in a log. Check the certificate of Rusterisk, and follow no
+  redirect.
+- **Pass back only what the example passes back.** The other headers of Rusterisk are meant for
+  itself, and so is every answer that the example turns into a `502`: it is about your system,
+  such as its secret, and your users have no use for it. Pass `Range` on, but never `If-Range`.
+- **Limit each of your users.** The 300 requests in a minute and the ten recordings are for your
+  whole connection. Without a limit of your own for each user, such as 30 requests in a minute and
+  two recordings at once, one page can keep all colleagues from their messages.
+- **Play them on the page of the phone,** or on one that is as strict: any script on that page can
+  hear what the person hears.
+- **Write down who listened.** The record of Rusterisk names your connection and the extension, and
+  not your user. That also goes for your own staff when they act as a user.
+- **Ask before deleting.** A message that is deleted is gone everywhere, also in the app and for a link in a mail.
+
+| Answer of Rusterisk | Means |
+|---|---|
+| `404 message_not_found` | The message is gone, or is not one of this number. Show the list again. For `DELETE` it is done |
+| `404 not_found` | The extension is not one of your connection |
+| `409 no_browser` | Nobody has said that this person calls with a page, or the number has gone to a new person. Do not answer this with `PUT …/browser` by itself: see "When a number goes to another of your people" |
+| `403 no_right` | The connection was made without voicemail. An administrator makes a new one |
+| `416` | The player asked for a part behind the end. Pass it on |
+| `429` | More than 5 requests about messages at once or 300 in a minute, or more than 10 recordings on their way. Wait as `Retry-After` says and try once more: a player does not try again by itself. A recording that is being sent is not one of the 5 |
+| `503 recording_unavailable` | The recording cannot be read now. Try again after `Retry-After` |
+| `401` | The secret is not valid, or the request comes from a network that the connection does not name |
+
+What people ask about the four routes above is counted apart from tickets, so nobody who listens
+keeps a colleague's phone from connecting.
 
 ## The page
 
@@ -107,12 +266,19 @@ button.onclick = () => phone.start();
 | `ready` | It can call, and it rings |
 | `away` | It does not ring. `stop()` was called. A call that is up goes on |
 | `elsewhere` | Another page of theirs is the phone now. A button with `start()` brings it back here |
-| `no_microphone` | The browser gives it no microphone. Say how to allow it, then `start()` again |
+| `no_microphone` | The browser gives it no microphone, or the microphone has gone, such as a headset that was pulled out. It does not ring, and a call that rang in that moment ends as `missed`, so that another phone of the person or the mailbox takes it. A call that is up is heard again once `use({ microphone })` or `start()` has opened a microphone. Say how to allow it, then `start()` again |
 | `network_blocked` | This network lets no sound through. Their other phones ring. `start()` tries again |
 | `refused` | It gets no ticket, or the phone system does not take it. It keeps trying |
 
 `needs_click` is true while the browser will not play sound until the person has clicked something.
 Show a button then, and call `start()` in its click.
+
+The browser shows its sign for the microphone for as long as the phone can ring or a call is up,
+also while nobody talks. With `away`, `elsewhere` and `network_blocked` the phone gives the
+microphone back as soon as its last call is over, and `start()` opens it again. With `refused`, and
+while it connects again after a lost connection, the phone cannot ring and keeps the microphone all
+the same: it may ring again at any moment, and the browser may ask the person before it opens a
+microphone anew. `stop()` gives it back. Tell your people, so that the sign means something to them.
 
 ### Calls
 
@@ -156,6 +322,16 @@ country is closed, and `elsewhere` that another phone of the same person took th
 | `stop()` | Away. `start()` brings it back |
 
 There can be four calls at once. A fifth caller hears that it is busy.
+
+**One microphone, one conversation.** The person talks in one call at a time. `answer()` and
+`call()` make every other call wait from that moment: it becomes `held`, nothing of the room goes to
+it, and it is not heard. The phone system plays its music to it. If the phone system refuses that,
+the call waits all the same, and only the music is missing. `hold(id, false)` does the same once the
+phone system has agreed to take the call back: until then that call still waits and the other one
+still talks, and if the phone system refuses, nothing changes and `hold` rejects. Before somebody has
+answered, a call that the page makes carries nothing of the room either. A call that is answered
+while the person talks in another one again begins as `held`. `hold(id, false)` takes a call back,
+and `transferTo(id, other)` joins the one that waits with the one in which the person has asked.
 
 ### What it does by itself
 
@@ -224,8 +400,8 @@ page that stands for an app is no mobile phone: nothing wakes it, and its networ
 
 ## What is not there yet
 
-- **A check of the sound before signing in.** Until the engine has it, a network that lets no sound
-  through shows itself with the first call, as described above.
 - **A try in Firefox and Safari, with a real headset, and over a network with a router in it.**
 - **Events and the history of calls for your server.** They are planned, see "Other systems" in the
-  contract.
+  contract. So nothing tells your server that a message was left: it asks.
+- **Hearing voicemail in Firefox and Safari.** The recordings are plain WAV files, which browsers
+  play, but only the answers of the server have been tried, and no player in a real browser.

@@ -60,6 +60,7 @@ fn extension(n: u32, devices: Vec<Device>) -> Extension {
         takes_messages: true,
         shows: None,
         minutes_a_day: None,
+        new_messages: 0,
         nearly_full: false,
         seconds: RingSeconds::default(),
         then: None,

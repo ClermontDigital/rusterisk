@@ -11,7 +11,7 @@ use types::{
     CallId, Cause, Clip, DeviceId, ExtensionId, LegId, OfferId, Shown, SignalOrder, limits,
 };
 
-use super::{Call, Called, OURS, Outcome, Reply, join};
+use super::{Call, Called, OURS, Outcome, Reply, Waking, join, wake};
 use crate::{
     leg::Office,
     plan::{OurNumber, Step, owner, shown_of},
@@ -252,7 +252,9 @@ impl Call {
     }
 
     /// Nobody takes the call, so the phone rings that has transferred it. Its owner may be `away`
-    /// for everybody else. `false`: nobody has transferred it, or that was tried already, or the
+    /// for everybody else. An app that a push can wake is woken, and with it every other app of
+    /// that person, because the push goes to all of them. Each rings when it has signed in after
+    /// that, see `wake`. `false`: nobody has transferred it, or that was tried already, or the
     /// phone is not there.
     pub(super) fn comes_back(&mut self, office: &mut Office) -> bool {
         let is_alone = self.is_alone();
@@ -263,18 +265,32 @@ impl Call {
         left.can_come_back = false;
         self.ours = None;
         let (site, places) = (office.site, office.places);
-        let (Some(phone), Some(place)) = (owner(site, &left.device), places.get(&left.device))
-        else {
+        let Some(phone) = owner(site, &left.device) else {
             return false;
         };
-        if office.room == 0 {
-            return false;
+        let place = places.get(&left.device).copied();
+        let shown = comes_back_from(&self.shown);
+        if wake::can_wake(phone.1, office) {
+            // To wait for it takes no leg, and it need not have a place now.
+            let call = CallId::generate(office.random);
+            let apps = phone.0.devices.iter();
+            let apps: Vec<_> = apps.filter(|it| wake::can_wake(it, office)).collect();
+            let waking = Waking::new(phone.0.id, call, &apps);
+            let waking = waking.map(|waking| waking.shows(shown));
+            office.journal(self.record.rings(vec![phone.0.id]));
+            self.ring_for = Some(limits::COMES_BACK_RINGS);
+            self.ring_until = office.now.saturating_add(limits::RINGS_WITHIN);
+            self.wake(waking.into_iter().collect(), office);
+            return true;
         }
+        let Some(place) = place.filter(|_| office.room > 0) else {
+            return false;
+        };
         office.journal(self.record.rings(vec![phone.0.id]));
         let call = CallId::generate(office.random);
-        self.ring_phone(phone, *place, call, office);
+        self.ring_phone(phone, place, call, office);
         if let Some(phone) = self.ringing.last_mut() {
-            phone.shown = comes_back_from(&self.shown);
+            phone.shown = shown;
         }
         self.ring_for = Some(limits::COMES_BACK_RINGS);
         self.ring_until = office.now.saturating_add(limits::RINGS_WITHIN);

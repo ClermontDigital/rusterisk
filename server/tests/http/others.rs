@@ -1,23 +1,23 @@
 //! Other systems: their connections, the extensions that are their own, and the tickets with which
 //! their pages become phones.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::types::{DeviceKind, KeyHash};
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::{
-    lines::{confirmed, office},
-    people::{Browser, Person},
+    lines::{LINES, confirmed, first, office},
+    people::{Browser, Person, change, database},
     support::{Response, TestServer},
 };
 
-const CONNECTIONS: &str = "/api/v1/connections";
-const EXTENSIONS: &str = "/api/v1/extensions";
+pub const CONNECTIONS: &str = "/api/v1/connections";
+pub const EXTENSIONS: &str = "/api/v1/extensions";
 
 /// Adds a connection, and gives its ID and its secret.
-async fn add(test: &TestServer, alice: &mut Person, connection: Value) -> (u64, String) {
+pub async fn add(test: &TestServer, alice: &mut Person, connection: Value) -> (u64, String) {
     let added = confirmed(test, alice, "POST", CONNECTIONS, &connection).await;
     assert_eq!(added.status, 201, "{added:?}");
     let added = added.json();
@@ -69,11 +69,11 @@ async fn until_engine(test: &TestServer, alice: &mut Person, engine: &str) {
     panic!("the engine never was {engine}");
 }
 
-fn ticket_path(number: &str) -> String {
+pub fn ticket_path(number: &str) -> String {
     format!("{EXTENSIONS}/{number}/browser/tickets")
 }
 
-fn browser_path(number: &str) -> String {
+pub fn browser_path(number: &str) -> String {
     format!("{EXTENSIONS}/{number}/browser")
 }
 
@@ -223,6 +223,35 @@ async fn another_system_makes_its_people_and_gets_tickets_for_their_pages() {
     assert!(list[0]["last_used_at"].is_string(), "{list}");
 }
 
+/// What another system makes calls nobody outside until an administrator gives it minutes. That
+/// holds as well for one that was there before the office had its first line.
+#[tokio::test]
+async fn its_extensions_have_no_minutes_when_the_first_line_comes_later() {
+    let (test, mut alice) = office().await;
+    let (_, secret) = add(&test, &mut alice, platform()).await;
+    let kim = json!({"number": "201", "name": "Kim"});
+    let made = test.call("POST", EXTENSIONS, &secret, kim).await;
+    assert_eq!(made.status, 201, "{made:?}");
+    // Whoever adds the line is told of the two of the office, and of nobody else.
+    let asked = alice.call(&test, "POST", LINES, first()).await;
+    let (status, error) = asked.refusal();
+    assert_eq!((status, &error["code"]), (403, &json!("confirm_needed")));
+    assert_eq!(error["can_call_outside"]["extensions"], 2, "{error}");
+    let added = confirmed(&test, &mut alice, "POST", LINES, &first()).await;
+    assert_eq!(added.status, 201, "{added:?}");
+    // The engine of this test uses no line, so the server is asked and not what it was sent.
+    let list = alice.call(&test, "GET", EXTENSIONS, Value::Null).await;
+    let list = list.json();
+    let minutes = |number: &str| {
+        let all = list.as_array().unwrap().iter();
+        let theirs = all.filter(|it| it["number"] == number);
+        let theirs = theirs.map(|it| it["minutes_a_day"].clone());
+        theirs.collect::<Vec<_>>()
+    };
+    assert_eq!(minutes("201"), [json!(0)]);
+    assert_eq!(minutes("101"), [Value::Null]);
+}
+
 #[tokio::test]
 async fn nothing_else_is_open_to_another_system() {
     let (test, mut alice) = office().await;
@@ -241,7 +270,6 @@ async fn nothing_else_is_open_to_another_system() {
         ("DELETE", "/api/v1/extensions/101"),
         ("PATCH", "/api/v1/extensions/101"),
         ("POST", "/api/v1/extensions/101/pairing"),
-        ("POST", "/api/v1/extensions/101/new-person"),
         ("POST", "/api/v1/extensions/101/devices"),
     ] {
         let refused = test.call(method, path, &secret, json!({})).await;
@@ -408,6 +436,14 @@ async fn an_administrator_hands_an_extension_over_and_takes_it_back() {
         );
     }
 
+    // A request that does not say to whom takes nothing back.
+    for nothing in [Value::Null, json!({})] {
+        let unsaid = alice.call(&test, "PUT", hand_over, nothing).await;
+        assert_eq!(unsaid.status, 400);
+        assert!(page(&test, "101").is_some());
+    }
+    assert_eq!(numbers(&ask("GET", EXTENSIONS).await), [json!(["101", id])]);
+
     // Taking it back makes nobody able to do more, and the page goes with it.
     let to_nobody = json!({"connection": null});
     let back = alice.call(&test, "PUT", hand_over, to_nobody).await;
@@ -447,6 +483,41 @@ async fn an_administrator_hands_an_extension_over_and_takes_it_back() {
     assert_eq!(list.json(), json!([]));
     let gone = alice.call(&test, "DELETE", &path, Value::Null).await;
     assert_eq!(gone.refusal(), (404, json!({"code": "not_found"})));
+}
+
+#[tokio::test]
+async fn the_secret_before_works_for_a_day_and_no_longer() {
+    let (test, mut alice) = office().await;
+    let (id, first) = add(&test, &mut alice, platform()).await;
+    let works = async |secret: &str| {
+        let asked = test.call("GET", EXTENSIONS, secret, Value::Null).await;
+        asked.status == 200
+    };
+    let path = format!("{CONNECTIONS}/{id}/secret");
+    let renewed = confirmed(&test, &mut alice, "POST", &path, &json!({})).await;
+    assert_eq!(renewed.status, 200, "{renewed:?}");
+    let second = renewed.json()["secret"].as_str().unwrap().to_owned();
+    assert!(works(&first).await && works(&second).await);
+
+    // It is written down until when: a day from the moment at which the new one was made.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_secs()).unwrap();
+    let day = 24 * 60 * 60;
+    let mut db = database(&test).await;
+    let until = "SELECT old_secret_until FROM connections";
+    let until: i64 = sqlx::query_scalar(until).fetch_one(&mut db).await.unwrap();
+    assert!((now + day - 60..=now + day).contains(&until), "{until}");
+
+    // A second before that it still works, and from that second on it does not.
+    let set = async |to: i64| {
+        let sql = format!("UPDATE connections SET old_secret_until = {to}");
+        change(&test, &sql).await;
+    };
+    set(now + 30).await;
+    assert!(works(&first).await);
+    set(now - 1).await;
+    assert!(!works(&first).await);
+    assert!(works(&second).await);
 }
 
 #[tokio::test]

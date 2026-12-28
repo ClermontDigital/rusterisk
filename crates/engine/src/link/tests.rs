@@ -1532,6 +1532,24 @@ fn a_ticket_for_a_browser_is_refused() {
     assert!(bench.tasks.next().is_none());
 }
 
+/// The server may go by another database, or by an older copy of this one.
+#[test]
+fn the_mailbox_of_an_extension_that_is_here_is_not_erased() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    let mut site = site();
+    site.revision += 1;
+    let extension = site.extensions[0].id;
+    server.say(&apply(site));
+    bench.use_site(ComesFrom::Server);
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+    let request = types::RequestId(4);
+    server.say(&Order::EraseMessages { request, extension });
+    let failed = Some("The engine has a site with this extension in it.".into());
+    assert_eq!(server.hear(), Some(Event::Done { request, failed }));
+    assert!(bench.tasks.next().is_none());
+}
+
 /// Not even the exchange hears of a server that this engine cannot understand.
 #[test]
 fn no_order_counts_before_a_greeting_in_our_version() {

@@ -6,20 +6,30 @@ use axum::{
     body::{Body, Bytes},
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, IF_RANGE, RANGE},
+        header::{
+            ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, IF_RANGE,
+            RANGE,
+        },
     },
     response::{IntoResponse, Response},
 };
 use http_body_util::channel::Channel;
 use tracing::warn;
 
-use super::error::ApiError;
+use super::{error::ApiError, limit::Counted};
 use crate::voicemail::Recording;
 
 const PART: u64 = 64 * 1024;
 
-/// The whole of it or, for a player that jumps to a place in it, what is asked for.
-pub fn play(recording: Recording, headers: &HeaderMap) -> Response {
+/// Nobody keeps a copy of what somebody said: no browser, and nothing between it and us.
+fn keep_no_copy(response: &mut Response) {
+    let headers = response.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
+/// The whole of it or, for a player that jumps to a place in it, what is asked for. `held` is what
+/// the sending takes up, and is given back when the last part has gone or nobody listens any more.
+pub fn play(recording: Recording, headers: &HeaderMap, held: Option<Counted<u32>>) -> Response {
     let len = recording.len();
     // We give no name to a version, so nobody can ask for a range of the same version.
     let range = headers
@@ -35,10 +45,12 @@ pub fn play(recording: Recording, headers: &HeaderMap) -> Response {
             if let Ok(all) = all {
                 response.headers_mut().insert(CONTENT_RANGE, all);
             }
+            keep_no_copy(&mut response);
             return response;
         }
     };
-    let mut response = (status, stream(recording, from, to)).into_response();
+    let mut response = (status, stream(recording, from, to, held)).into_response();
+    keep_no_copy(&mut response);
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -86,9 +98,11 @@ fn asked(range: &str, len: u64) -> Asked {
     }
 }
 
-fn stream(recording: Recording, from: u64, to: u64) -> Body {
+fn stream(recording: Recording, from: u64, to: u64, held: Option<Counted<u32>>) -> Body {
     let (mut sender, body) = Channel::<Bytes, io::Error>::new(1);
     tokio::spawn(async move {
+        // Until this ends, whichever way.
+        let _held = held;
         let mut at = from;
         while at < to {
             let part = PART.min(to - at);
@@ -187,13 +201,14 @@ mod tests {
                 headers.insert(RANGE, HeaderValue::from_static(range));
             }
             let recording = office.voicemail.open(&place).await.unwrap();
-            let response = play(recording, &headers);
+            let response = play(recording, &headers, None);
             assert_eq!(response.status(), status);
             let header = |name| {
                 let value = response.headers().get(name);
                 value.map(|value| value.to_str().unwrap().to_owned())
             };
             assert_eq!(header(CONTENT_TYPE).as_deref(), Some("audio/wav"));
+            assert_eq!(header(CACHE_CONTROL).as_deref(), Some("no-store"));
             assert_eq!(header(ACCEPT_RANGES).as_deref(), Some("bytes"));
             assert_eq!(header(CONTENT_LENGTH), Some(expected.len().to_string()));
             assert_eq!(header(CONTENT_RANGE).as_deref(), content_range);
@@ -206,7 +221,7 @@ mod tests {
         headers.insert(RANGE, HeaderValue::from_static("bytes=10-99"));
         headers.insert(IF_RANGE, HeaderValue::from_static("\"a version\""));
         let recording = office.voicemail.open(&place).await.unwrap();
-        let response = play(recording, &headers);
+        let response = play(recording, &headers, None);
         assert_eq!(response.status(), 200);
         assert!(!response.headers().contains_key(CONTENT_RANGE));
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -215,10 +230,11 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(RANGE, HeaderValue::from_static("bytes=32044-"));
         let recording = office.voicemail.open(&place).await.unwrap();
-        let response = play(recording, &headers);
+        let response = play(recording, &headers, None);
         assert_eq!(response.status(), 416);
         assert_eq!(response.headers()[CONTENT_RANGE], "bytes */32044");
         assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
     }
 
     #[tokio::test]
@@ -238,7 +254,7 @@ mod tests {
         let file = std::fs::OpenOptions::new().write(true).open(file).unwrap();
         file.set_len(100).unwrap();
 
-        let response = play(recording, &HeaderMap::new());
+        let response = play(recording, &HeaderMap::new(), None);
         assert_eq!(response.status(), 200);
         assert_eq!(response.headers()[CONTENT_LENGTH], "32044");
         let body = to_bytes(response.into_body(), usize::MAX).await;

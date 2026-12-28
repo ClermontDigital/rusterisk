@@ -204,6 +204,26 @@ fn if_no_phone_replies_the_mobile_is_called_as_well() {
     let out = bench.ours(A, T0);
     assert!(out.contains(&end(C, Cause::AnsweredElsewhere)), "{out:?}");
     assert_eq!(bench.used(&Budget::Site), 0);
+    // With that the way to the mobile is over. They give the call to somebody else, and whoever
+    // rings from now on is busy, also their own phone when it comes back: no line is tried.
+    bench.signal(SignalEvent::Confirmed { leg: A });
+    let (leg, to) = (B, Dialled::parse("103").unwrap());
+    let joining = None;
+    let out = bench.signal(SignalEvent::Transfer { leg, to, joining });
+    let result = Ok(());
+    let agreed = Output::Signal(SignalOrder::TransferResult { leg, result });
+    assert!(out.contains(&agreed), "{out:?}");
+    for _ in 0..8 {
+        let called = bench.goes_to();
+        assert!(called.iter().all(|who| who.len() == 3), "{called:?}");
+        let known = bench.exchange.legs.values().map(|known| known.leg.id);
+        let ringing: Vec<_> = known.filter(|leg| leg.maker == Maker::Exchange).collect();
+        for leg in ringing {
+            bench.refuse(leg, Refusal::Busy);
+        }
+    }
+    assert!(bench.exchange.calls.is_empty());
+    assert_eq!(bench.used(&Budget::Site), 0);
 
     // Nobody can be reached there. Another line is tried, and the phone still has its time.
     let mut bench = begun();

@@ -474,6 +474,11 @@ impl Sip {
             return;
         }
         for older in self.connections.older(device, connection) {
+            // One that stays only for its call for help goes by itself when that has ended.
+            let stays = Path::App { connection: older };
+            if self.connections.only_goes_on(stays) {
+                continue;
+            }
             out.close.push((older, Closing::Over));
             self.connection_ended(now, older, false, out);
         }
@@ -744,7 +749,7 @@ impl Sip {
 
     /// Phones that are not in the new site any more, that have a new password, or that are of another
     /// kind now, are signed out and lose their calls, except those for help. If they came through a
-    /// connection, it is closed.
+    /// connection, it is closed, at once or when its call for help has ended.
     ///
     /// The exchange also ends those calls, but only the ones that it has heard of by then.
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
@@ -775,8 +780,16 @@ impl Sip {
         for leg in lost {
             self.step_or(None, now.since_start, leg, out, |leg, cx| leg.sign_out(cx));
         }
-        // Also of those that have not signed in yet.
+        // Also of those that have not signed in yet. One that carries a call for help stays
+        // until that has ended, or the call would lose its phone, and can do nothing else.
         for connection in self.connections.of(&devices) {
+            let path = Path::App { connection };
+            let is_for_help =
+                |leg: &Leg| leg.is_open() && leg.id.lane == Lane::Emergency && leg.path == path;
+            if self.legs.iter().any(is_for_help) {
+                self.connections.stays_for_help(now.since_start, connection);
+                continue;
+            }
             out.close.push((connection, Closing::Over));
             self.connection_ended(now.since_start, connection, false, out);
         }
@@ -1388,9 +1401,14 @@ impl Sip {
             return None;
         }
         let connected = self.connections.get(path).cloned();
-        if connected.as_ref().is_some_and(|it| it.is_replaced) && request.to_tag.is_none() {
-            // It only goes on with its call. Or it would take the place back.
-            self.reply(403, path, request, out);
+        let begins = request.to_tag.is_none() || request.method == Method::Register;
+        if self.connections.only_goes_on(path) && begins {
+            // It only goes on with its call. Or a page that was replaced would take the place
+            // back, and one whose device is gone would begin something new. A sign-in is
+            // something new whatever its `To` says. A call for help hears that it has to go
+            // another way, as everywhere else.
+            let status = if is_emergency { 503 } else { 403 };
+            self.reply(status, path, request, out);
             return None;
         }
         if let Some(page) = connected
@@ -1876,6 +1894,12 @@ impl Sip {
                 return;
             }
         };
+        // Nothing with a signature leaves the networks of the line. A call for help may go to an
+        // address outside of them, and goes without one: if somebody there wants it signed, that
+        // counts as a no, and the next line has its turn.
+        let remote = path.remote();
+        let is_listed =
+            remote.is_some_and(|at| line.networks.iter().any(|net| net.contains(at.ip())));
         let reach = lines::reach(line);
         let us = self.settings.us(reach, path);
         let host = us.host();
@@ -1896,7 +1920,7 @@ impl Sip {
             to: words.to,
             more: words.more,
             sdp,
-            signer: self.upkeep.signer(trunk),
+            signer: self.upkeep.signer(trunk).filter(|_| is_listed),
         };
         if call.bytes(us) > limits::OWN_REQUEST_BYTES - limits::SIGNATURE_BYTES {
             call.from = words.nameless;

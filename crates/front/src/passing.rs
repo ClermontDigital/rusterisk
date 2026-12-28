@@ -246,11 +246,12 @@ impl Passing<'_> {
         }
     }
 
-    /// A piece waits for a client that has not taken it. Behind desk phones the engine decides
-    /// who stays. So the front asks whether the engine still holds the connection, each time
-    /// that it comes here and within a second in any case, and the piece has a time of its own.
+    /// A piece waits for a client that has not taken it. Behind desk phones, and for a phone
+    /// among the pages that the engine has let in, the engine decides who stays. So the front
+    /// asks whether the engine still holds the connection, each time that it comes here and
+    /// within a second in any case, and the piece has a time of its own.
     fn piece_waits(&mut self, cx: &mut Context<'_>) -> Option<End> {
-        if self.front.role != Role::Phones {
+        if self.front.role != Role::Phones && !self.mark.is_kept() {
             return None;
         }
         if self.waits.is_none() {
@@ -278,9 +279,11 @@ impl Passing<'_> {
 
     /// The engine or the server has said all that it had to say, and all of it has gone on.
     fn backend_ended(&mut self, cx: &mut Context<'_>) -> Option<End> {
-        if self.front.role == Role::Phones {
+        if self.front.role == Role::Phones || self.mark.is_kept() {
             // The engine has ended it, and the front does not wait for the client. The phone
             // is told the end, and has a moment to take that and what the engine said last.
+            // Among the pages that holds for a phone that the engine has let in: nobody takes
+            // its place here, so it must not have it for longer than the engine says.
             self.tell(cx);
             return Some(End::Closed);
         }
@@ -616,6 +619,81 @@ pub mod tests {
             assert!(told.is_some());
             assert_eq!(engine.join().unwrap(), question);
             assert_eq!(phone.join().unwrap(), answer);
+        });
+    }
+
+    /// A phone that the engine has let in among the pages gives way to nobody. So it has its
+    /// place for as long as the engine has it, and not until its client closes.
+    #[test]
+    fn a_phone_among_the_pages_ends_when_the_engine_does() {
+        let front = a_front(Role::Web);
+        let answer = b"what the engine says last";
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            let (over, is_over) = std::sync::mpsc::channel::<()>();
+            let (client, phone) = greeted(&front, None, move |tls| {
+                let mut came = vec![0; answer.len()];
+                tls.read_exact(&mut came).unwrap();
+                // It does not close by itself.
+                let _ = is_over.recv_timeout(LONG);
+                came
+            })
+            .await;
+            let (backend, mut behind) = Behind::pair().unwrap();
+            backend.set_nonblocking(true).unwrap();
+            let backend = UnixStream::from_std(backend).unwrap();
+            let began = std::time::Instant::now();
+            let (id, mark) = front.places.enter(Ipv4Addr::LOCALHOST, began).unwrap();
+            assert!(front.places.finish(id, 1).is_ok());
+            front.places.keep(id);
+            behind.write_all(answer).unwrap();
+            drop(behind);
+            let (end, told) = pass(&front, &mark, client, backend, true).await;
+            assert_eq!(end, End::Closed);
+            assert!(told.is_some());
+            // Nobody has waited for the app to close.
+            assert!(began.elapsed() < limits::ENDING / 2);
+            over.send(()).unwrap();
+            assert_eq!(phone.join().unwrap(), answer);
+        });
+    }
+
+    /// Nor does it keep its place by not taking what the engine has sent it. Only Linux is
+    /// asked whether the engine has ended while a piece waits, see `has_ended`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_phone_among_the_pages_that_takes_nothing_ends_when_the_engine_does() {
+        let front = a_front(Role::Web);
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            let (over, is_over) = std::sync::mpsc::channel::<()>();
+            // The kernel keeps little on the way to it, so that a piece soon waits.
+            let (client, phone) = greeted(&front, Some(4096), move |tls| {
+                tls.flush().unwrap();
+                // It reads nothing, and does not close by itself.
+                let _ = is_over.recv_timeout(LONG);
+            })
+            .await;
+            let (backend, mut behind) = Behind::pair().unwrap();
+            backend.set_nonblocking(true).unwrap();
+            let backend = UnixStream::from_std(backend).unwrap();
+            let began = std::time::Instant::now();
+            let (id, mark) = front.places.enter(Ipv4Addr::LOCALHOST, began).unwrap();
+            assert!(front.places.finish(id, 1).is_ok());
+            front.places.keep(id);
+            // The engine sends more than anybody takes, and gives up after a second.
+            let engine = thread::spawn(move || {
+                let second = Some(Duration::from_secs(1));
+                behind.set_write_timeout(second).unwrap();
+                let all = behind.write_all(&vec![7; 4 * 1024 * 1024]);
+                assert!(all.is_err(), "the phone has taken everything");
+            });
+            let (end, _) = pass(&front, &mark, client, backend, true).await;
+            assert_eq!(end, End::Closed);
+            assert!(began.elapsed() < limits::TAKING / 2);
+            engine.join().unwrap();
+            over.send(()).unwrap();
+            phone.join().unwrap();
         });
     }
 

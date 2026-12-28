@@ -420,11 +420,11 @@ pub const SENT_DIGITS: usize = 20;
 
 pub const SOUND_PACKET_BYTES: usize = 1500;
 pub const SOUND_PACKETS_PER_SECOND: usize = 150;
-/// To an address of an app that has not answered our check yet.
-pub const UNPROVEN_PACKETS: usize = 10;
-/// How often our check goes again to such an address, for each question that has come from there,
-/// as long as nothing answers it.
+/// How often our check goes again to an address of an app that has not answered it yet.
 pub const CHECKS_AGAIN: u8 = 6;
+/// Our checks in one second to all addresses of one call that have not answered yet, however many
+/// of them ask.
+pub const UNPROVEN_CHECKS_PER_SECOND: u8 = 5;
 pub const APP_ADDRESSES_PER_LEG: usize = 20;
 /// An address of an app that has been silent for so long gets nothing any more, or our sound could
 /// go on to somebody who has the address by then (RFC 7675).
@@ -450,12 +450,17 @@ pub const SHORTEST_MESSAGE: Duration = Duration::from_secs(2);
 pub const MESSAGES_REPLY_WITHIN: Duration = Duration::from_secs(2);
 pub const NEW_MESSAGES: usize = 50;
 pub const HEARD_MESSAGES: usize = 50;
-/// All callers without a number count as one.
+/// All callers without a number count as one caller of each mailbox.
 pub const MESSAGES_PER_CALLER: usize = 10;
 pub const MESSAGES_PER_CALLER_WITHIN: Duration = HOUR;
 /// One caller can fill one part in this many of a mailbox.
 pub const MAILBOX_SHARE_OF_CALLER: usize = 2;
-pub const VOICEMAIL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The space for all messages is set as so many of this, for the engine and for the server. A
+/// setting that is not among those allowed counts as not made, for both.
+pub const VOICEMAIL_UNIT: u64 = 1_000_000;
+pub const VOICEMAIL_UNITS: RangeInclusive<u32> = 10..=1_000_000_000;
+/// Without a setting.
+pub const VOICEMAIL_BYTES: u64 = 2000 * VOICEMAIL_UNIT;
 /// A mailbox below this takes messages even when `VOICEMAIL_BYTES` are used up.
 pub const SMALL_MAILBOX_BYTES: u64 = 20 * 1024 * 1024;
 pub const DISK_FREE_BYTES: u64 = 1024 * 1024 * 1024;

@@ -23,6 +23,10 @@ pub struct Connection {
     ends: Option<Duration>,
     /// Another page of the same person is the phone now.
     pub is_replaced: bool,
+    /// Its device may not come in any more: it is gone, has a new password or is of another kind.
+    /// The connection stays for the call for help that is on it, can do nothing else, and goes
+    /// when that call has ended.
+    pub is_leaving: bool,
 }
 
 /// Why a connection is closed from here.
@@ -75,6 +79,7 @@ impl Connections {
             ends: (kind == DeviceKind::Browser)
                 .then(|| now.saturating_add(BROWSER_CONNECTION_TIME)),
             is_replaced: false,
+            is_leaving: false,
         };
         self.open.insert(id, connection);
     }
@@ -106,6 +111,21 @@ impl Connections {
         theirs.map(|(id, _)| *id).collect()
     }
 
+    /// This one stays only for its call for help, and is looked at again until that has ended.
+    pub fn stays_for_help(&mut self, now: Duration, id: u64) {
+        if let Some(it) = self.open.get_mut(&id) {
+            it.is_leaving = true;
+            let soon = now.saturating_add(CONNECTION_LOOKED_AT_AGAIN);
+            self.look_at = Some(self.look_at.map_or(soon, |at| at.min(soon)));
+        }
+    }
+
+    /// Whether whoever is there may begin something, or only go on with a call that it has.
+    pub fn only_goes_on(&self, path: Path) -> bool {
+        self.get(path)
+            .is_some_and(|it| it.is_replaced || it.is_leaving)
+    }
+
     /// Those that this device had before this one. A later one has a higher number.
     pub fn older(&self, device: &DeviceId, id: u64) -> Vec<u64> {
         let older = self.open.range(..id).filter(|(_, it)| it.device == *device);
@@ -135,6 +155,7 @@ impl Connections {
             it.ends = it.ends.filter(|ends| *ends > now && !it.is_replaced);
             let why = match it.is_replaced {
                 true => Closing::Replaced,
+                false if it.is_leaving => Closing::Over,
                 false if it.kind == DeviceKind::Browser && it.ends.is_none() => Closing::Over,
                 false => continue,
             };

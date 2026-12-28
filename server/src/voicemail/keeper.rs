@@ -154,6 +154,9 @@ pub enum NotDone {
     Unreachable,
     #[error("the call engine cannot do that")]
     Impossible,
+    /// Not with what the engine goes by now. The next thing may well be done.
+    #[error("the call engine does not have the newest settings")]
+    Waits,
     #[error("the call engine has failed: {0}")]
     Failed(Box<str>),
 }
@@ -245,6 +248,12 @@ impl Keeper {
                 let problem = "messages have changed or are gone, and nobody has asked for that";
                 memory.complaints.add(problem);
             }
+            if followed.unknown > 0 {
+                let problem = "there are messages on the disk that belong to no extension here. \
+                               Nobody can hear them, and they are erased when messages of their \
+                               age are";
+                memory.complaints.add(problem);
+            }
             again = Again::Sometime;
         }
         // Also when the files cannot be read here. The engine may well reach them.
@@ -317,6 +326,7 @@ impl Keeper {
                     let problem = format!("messages were not changed or deleted: {error}");
                     memory.complaints.add(&problem);
                 }
+                Err(NotDone::Waits) => {}
                 // The others would only fail in the same way.
                 Err(NotDone::Unreachable | NotDone::Impossible) => break,
             }
