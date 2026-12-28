@@ -965,6 +965,65 @@ fn behind_the_handshake_pages_give_way_to_a_new_one() {
     assert_eq!(front.all_ended().len(), 1);
 }
 
+/// The engine has places of its own for them, and decides there who stays.
+#[test]
+fn behind_the_handshake_no_page_takes_the_place_of_an_app() {
+    many_files();
+    let site = Site::new("web");
+    let engine = Behind::for_apps(&site);
+    let kept = Behind::new(&site).takes_all();
+    let front = Running::start(&site);
+    let places = WEB.places;
+    let client = Client::of(&site);
+    let config = client.config();
+    // Three apps come first, from the address that then holds the most pages as well.
+    let mut apps: Vec<_> = (0..3)
+        .map(|_| {
+            let mut client = client.clone();
+            client.from = address(1);
+            let mut app = client.connect(front.at);
+            app.send(AS_AN_APP.as_bytes());
+            let passed = engine.next_asks().hears(Answer::ComeIn);
+            assert_eq!(app.receive(COME_IN.len()), COME_IN.as_bytes());
+            (app, passed)
+        })
+        .collect();
+    let pages: Vec<Tried> = (3..places)
+        .map(|number| {
+            let mut client = client.clone();
+            let others = u16::try_from(number.saturating_sub(63) / 49).unwrap();
+            client.from = if number < 63 {
+                address(1)
+            } else {
+                address(2 + others)
+            };
+            let mut page = client.try_with(Arc::clone(&config), front.at);
+            assert!(page.failed.is_none(), "{:?}", page.failed);
+            page.send(ASKED);
+            page
+        })
+        .collect();
+    until("the server has all pages", || {
+        (kept.count() == places - 3).then_some(())
+    });
+    assert!(front.all_ended().is_empty());
+
+    // All places are taken. The next one gets that of the page that was silent for longest,
+    // though the apps have been there for longer and have said nothing since.
+    let mut new = client.clone();
+    new.from = address(100);
+    let mut new = new.connect(front.at);
+    new.send(ASKED);
+    let mut newest = kept.take(new.local);
+    assert_eq!(newest.receive(ASKED.len()), ASKED);
+    assert_eq!(line(&front.end_of(pages[0].local)), ("1.3", "pushed_out"));
+    assert_eq!(front.all_ended().len(), 1);
+    for (app, passed) in &mut apps {
+        app.send(ASKED);
+        assert_eq!(passed.receive(ASKED.len()), ASKED);
+    }
+}
+
 #[test]
 fn a_new_certificate_is_shown_to_whoever_connects_next() {
     let site = Site::new("phones");
