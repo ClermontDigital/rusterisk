@@ -648,8 +648,11 @@ mod tests {
                 secret: secret.clone(),
                 hears_messages: false,
             };
-            let mut connection = db.pool.acquire().await.unwrap();
-            let still = still_works(&mut *connection, &asking, at(seconds)).await;
+            // The pool has one connection, and it goes back before the next question.
+            let still = {
+                let mut connection = db.pool.acquire().await.unwrap();
+                still_works(&mut connection, &asking, at(seconds)).await
+            };
             assert_eq!(still.unwrap(), works, "at {seconds}");
             let let_in = db.connection_with_secret(secret, at(seconds)).await;
             assert_eq!(let_in.unwrap().is_some(), works, "at {seconds}");

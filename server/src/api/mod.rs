@@ -632,8 +632,10 @@ impl Service {
     /// Where those would be one step too many, the engine is not told of them, and this change
     /// is not in use.
     async fn tell_engine_of_messages(&self, number: &ExtensionNumber) -> Json<Outcome> {
+        // Where an engine has refused the `then`, the messages do not take its place.
         let rows = [
             format!("extension {number}"),
+            format!("then of extension {number}"),
             format!("{}{number}", crate::site::MESSAGES_OF),
         ];
         let applied = self.engine.apply_with(&rows).await;

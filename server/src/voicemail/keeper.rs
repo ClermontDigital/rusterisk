@@ -346,7 +346,9 @@ impl Keeper {
         if has_failed {
             memory.failed = memory.failed.saturating_add(1);
         }
-        let again = match memory.failed >= GIVES_UP_AFTER {
+        // Only a look that has failed itself. One that found the engine away has nothing to do
+        // with what cannot be done, and comes again as soon as any other.
+        let again = match has_failed && memory.failed >= GIVES_UP_AFTER {
             true => Again::Sometime,
             false => Again::Later,
         };

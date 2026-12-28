@@ -55,6 +55,22 @@ fn all_four(number: &str, message: &Message) -> [(&'static str, String); 4] {
     ]
 }
 
+/// The token of the first hour is an administrator's for as long as there is no account, and it
+/// opens these ways no more than an administrator does.
+#[tokio::test]
+async fn the_token_of_the_first_hour_opens_no_messages_for_another_system() {
+    let test = TestServer::start().await;
+    test.create("201").await;
+    let first_hour = test.admin_token();
+    for (method, path) in all_four("201", &Message::new(1, 5)) {
+        let nobody = test.call(method, &path, &first_hour, Value::Null).await;
+        assert_eq!(nobody.status, 401, "{method} {path}");
+    }
+    // It is one that works.
+    let all = test.call("GET", EXTENSIONS, &first_hour, Value::Null).await;
+    assert_eq!(all.status, 200);
+}
+
 /// Makes an extension with this secret, and lets its person call with a page.
 async fn person(test: &TestServer, secret: &str, number: &str) {
     let new = json!({"number": number, "name": "Kim"});
@@ -372,8 +388,8 @@ async fn it_hears_only_its_own_people_and_each_only_their_own() {
     assert_eq!(shown(&test, &of_other, "301").await.len(), 1);
 
     // Nobody else comes in here: no administrator, nobody without a secret, no phone of the
-    // person with its own token, no token of the first hour, no secret together with a session,
-    // and no secret from somewhere else.
+    // person with its own token, no secret together with a session, and no secret from somewhere
+    // else.
     let pairing = format!("{EXTENSIONS}/201/pairing");
     let offered = alice.call(&test, "POST", &pairing, Value::Null).await;
     let code = offered.json()["code"].as_str().unwrap().to_owned();
@@ -381,11 +397,10 @@ async fn it_hears_only_its_own_people_and_each_only_their_own() {
     let phone = phone["device_token"].as_str().unwrap();
     let own = test.call("GET", "/api/v1/device/voicemail", phone, Value::Null);
     assert_eq!(own.await.status, 200, "its own way is another");
-    let first_hour = test.admin_token();
     for (method, path) in all_four("201", &kim) {
         let signed_in = alice.call(&test, method, &path, Value::Null).await;
         assert_eq!(signed_in.status, 401, "{method} {path}");
-        for token in ["", phone, &first_hour] {
+        for token in ["", phone] {
             let nobody = test.call(method, &path, token, Value::Null).await;
             assert_eq!(nobody.status, 401, "{method} {path} with {token:?}");
         }

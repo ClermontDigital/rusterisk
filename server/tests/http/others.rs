@@ -519,7 +519,13 @@ async fn where_calls_go_next_names_nothing_that_is_not_its_own() {
     let hand_over = |number: &str| format!("{EXTENSIONS}/{number}/connection");
     let handed = confirmed(&test, &mut alice, "PUT", &hand_over("101"), &to_it).await;
     assert_eq!(handed.status, 200);
-    let sales = json!({"name": "Sales", "number": "200", "members": ["102"], "seconds": 20});
+    let sales = json!({
+        "name": "Sales",
+        "number": "200",
+        "members": ["102"],
+        "seconds": 20,
+        "next": null,
+    });
     let added = alice.call(&test, "POST", "/api/v1/groups", sales).await;
     assert_eq!(added.status, 201, "{added:?}");
     let group = json!({"kind": "group", "group": added.json()["id"]});

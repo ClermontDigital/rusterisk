@@ -286,8 +286,9 @@ async fn whoever_has_the_mail_hears_that_another_system_can_fetch_the_messages()
     };
 
     // What is only tried is told to nobody.
-    let tried = db.try_out(&Caller::admin(), &hand("101", Some(hears)));
-    assert!(tried.await.unwrap().needs_confirmation);
+    let (by, to_it) = (Caller::admin(), hand("101", Some(hears)));
+    let tried = db.try_out(&by, &to_it).await;
+    assert!(tried.unwrap().needs_confirmation);
     assert!(waiting(&db).await.is_empty());
     for (extension, to) in [("101", Some(calls)), ("101", None), ("102", Some(hears))] {
         let changed = make(&db, &hand(extension, to)).await.unwrap();
