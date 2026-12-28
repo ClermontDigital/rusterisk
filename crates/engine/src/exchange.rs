@@ -249,7 +249,12 @@ impl<R: Rules> ExchangeThread<R> {
     fn carry_out(&mut self, out: &mut Vec<Output>, lost: &mut Complaints) {
         while !out.is_empty() {
             let orders = out.drain(..);
-            let losses: Vec<_> = orders.filter_map(|order| self.pass_on(order)).collect();
+            let losses: Vec<_> = orders
+                .filter_map(|order| match self.pass_on(order) {
+                    Went::Through => None,
+                    Went::Lost(loss) => Some(loss),
+                })
+                .collect();
             for loss in losses {
                 if let Some(unsaid) = lost.add(self.clock.now().since_start) {
                     error!(
@@ -258,38 +263,53 @@ impl<R: Rules> ExchangeThread<R> {
                         "a queue had no room for an order of the exchange"
                     );
                 }
-                self.rules.handle(self.clock.now(), loss, out);
+                // One that is about no leg is said again by the rules now and then.
+                if let Some(loss) = loss {
+                    self.rules.handle(self.clock.now(), *loss, out);
+                }
             }
         }
     }
 
     /// If something about a leg gets lost, the others would not agree about it any more, so it
-    /// ends. Gives what the rules have to hear then. For an end there is always room.
-    fn pass_on(&self, output: Output) -> Option<Input> {
+    /// ends. `Lost`: the order found no room, with what the rules have to hear then, if it was
+    /// about a leg. For an end there is always room.
+    fn pass_on(&self, output: Output) -> Went {
         match output {
             Output::Signal(order) => {
                 // Of a leg that does not exist yet, there is nothing to end.
                 let is_new = matches!(order, SignalOrder::Call { .. });
                 let order = network::Order::Signal(order);
-                let Full(order) = self.to_network.send(order).err()?;
-                let leg = leg_to_end(&order)?;
+                let Err(Full(order)) = self.to_network.send(order) else {
+                    return Went::Through;
+                };
+                let Some(leg) = leg_to_end(&order) else {
+                    return Went::Lost(None);
+                };
                 if !is_new {
                     let why = Cause::Broken;
                     let end = network::Order::Signal(SignalOrder::End { leg, why });
                     let _ = self.to_network.send(end);
                 }
                 let why = Gone::Broken;
-                Some(Input::Signal(SignalEvent::Gone { leg, why }))
+                Went::Lost(Some(Box::new(Input::Signal(SignalEvent::Gone {
+                    leg,
+                    why,
+                }))))
             }
             Output::Sound(order) => {
-                let Full(order) = self.to_sound.send(order).err()?;
-                let leg = leg_to_end(&order)?;
+                let Err(Full(order)) = self.to_sound.send(order) else {
+                    return Went::Through;
+                };
+                let Some(leg) = leg_to_end(&order) else {
+                    return Went::Lost(None);
+                };
                 // To this, the rules answer with the end for both others.
-                Some(Input::Sound(SoundEvent::Failed { leg }))
+                Went::Lost(Some(Box::new(Input::Sound(SoundEvent::Failed { leg }))))
             }
             Output::Message(order) => {
                 self.voicemail.order(order);
-                None
+                Went::Through
             }
             Output::Journal(store, entry) => {
                 if !tell_of_help(&entry) {
@@ -297,15 +317,22 @@ impl<R: Rules> ExchangeThread<R> {
                     debug!(?store, entry = ?Discreet(&entry), "for the journal");
                 }
                 self.journal.add(store, entry, self.clock.now().wall);
-                None
+                Went::Through
             }
             Output::Tell(event) => {
                 debug!(event = ?Discreet(&event), "for the server");
                 self.wakes.add(event);
-                None
+                Went::Through
             }
         }
     }
+}
+
+/// What became of an order of the exchange.
+enum Went {
+    Through,
+    /// It found no room. With it comes what the rules have to hear, if it was about a leg.
+    Lost(Option<Box<Input>>),
 }
 
 /// What the log says of a call for help: each entry about one has a line there, and room for it also
@@ -1102,11 +1129,19 @@ mod tests {
                 Output::Sound(SoundOrder::Silence { leg: silenced }),
                 Output::Signal(end.clone()),
                 Output::Sound(close.clone()),
+                // About no leg, so nothing ends with it.
+                Output::Signal(SignalOrder::Check {
+                    lane,
+                    legs: Vec::new(),
+                }),
             ];
             // What the rules want then is carried out as well.
             let more = SoundOrder::Close { leg: answered };
             bench.thread.rules.answers = vec![Output::Sound(more.clone())];
-            bench.thread.carry_out(&mut out, &mut Complaints::default());
+            let mut lost = Complaints::default();
+            bench.thread.carry_out(&mut out, &mut lost);
+            // The log hears of the first of the four that found no room, and counts the others.
+            assert_eq!(lost.add(std::time::Duration::MAX), Some(3));
 
             let why = Gone::Broken;
             let told = bench.thread.rules.told.take();
