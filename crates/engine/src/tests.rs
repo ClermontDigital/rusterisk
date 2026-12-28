@@ -279,6 +279,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             is_hidden: false,
             local: Vec::new(),
             calls: calls::Settings::default(),
+            last_ends: crate::link::LAST_ENDS,
         },
         apps: Entrance {
             path: folder.path().join("ws.sock"),

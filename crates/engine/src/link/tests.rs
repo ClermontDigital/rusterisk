@@ -82,6 +82,7 @@ fn link_at(path: PathBuf, user: u32, site: Option<Arc<Site>>) -> Link {
         is_hidden: false,
         local: vec!["192.168.0.0/16".parse().unwrap()],
         calls: without_limits(),
+        last_ends: LAST_ENDS,
     }
 }
 
@@ -396,24 +397,31 @@ fn the_next_connection_is_open_as_soon_as_the_last_one_has_ended() {
     }
 }
 
-/// It waits for 200 ms at most, and a busy machine can take longer to do anything at all. So one of
-/// a few tries has to go well.
+/// A busy machine can take longer than `LAST_ENDS` to do anything at all. So the door waits far
+/// longer here, and what is held is that it waits, and not how quick this machine is. That it
+/// does not wait for ever is held by `a_second_connection_is_closed_while_the_first_one_lives`.
 #[test]
 fn a_server_that_comes_back_waits_for_the_end_of_its_last_question() {
-    let goes_well = |_| {
-        let bench = bench(own_user(), None);
-        let mut server = bench.server();
-        server.say(&Order::Status);
-        let Task::Look(say) = bench.task() else {
-            panic!("not a question");
-        };
-        drop(server);
-        let mut next = Server::connect(&bench.path);
-        thread::sleep(Duration::from_millis(50));
-        say.send(Seen::default()).unwrap();
-        matches!(next.hear(), Some(Event::Hello { .. }))
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let files = MadeUp::default();
+    let kept = Kept::open_somewhere(files.clone());
+    let link = Link {
+        last_ends: LONG,
+        ..link_at(path, own_user(), None)
     };
-    assert!((0..5).any(goes_well));
+    let bench = bench_of(folder, link, (files, kept), Clock::start());
+    let mut server = bench.server();
+    server.say(&Order::Status);
+    let Task::Look(say) = bench.task() else {
+        panic!("not a question");
+    };
+    drop(server);
+    let mut next = Server::connect(&bench.path);
+    // By then the door has seen the next one, and the question is still open.
+    thread::sleep(Duration::from_millis(50));
+    say.send(Seen::default()).unwrap();
+    assert!(matches!(next.hear(), Some(Event::Hello { .. })));
 }
 
 #[test]
