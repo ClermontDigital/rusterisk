@@ -219,6 +219,9 @@ async fn a_mailbox_that_cannot_be_erased_is_tried_until_it_is() {
     assert_eq!(office.names(old), files(1));
 
     office.hands.keeps_mailboxes.store(false, Ordering::Relaxed);
+    // After five tries it is asked for again when the next look is due, or when somebody wants
+    // something. Here somebody does, however many tries there were until now.
+    office.voicemail.look_soon();
     office.until_nothing_is_wanted().await;
     assert!(!office.folder(old).exists());
     assert!(lock(&office.hands.done).contains(&Task::Erase(old)));
