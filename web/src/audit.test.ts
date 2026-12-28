@@ -96,6 +96,12 @@ test("a refused sign-in is not blamed on the account that was tried", () => {
   );
 });
 
+test("a right secret from somewhere else names its connection", () => {
+  const who = { kind: "connection", name: "Platform" };
+  const entry = { action: "connection_elsewhere", refused: true, who, extension: null };
+  assert.match(text(entry), /^The right secret of Platform came from an address that is in none/);
+});
+
 test("an emergency call says whether it was answered", () => {
   const call = { who: { kind: "device", name: "d1" }, number: "000", address: null };
   assert.equal(

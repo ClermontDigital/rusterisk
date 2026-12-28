@@ -321,17 +321,22 @@ async fn connection(
     let found = state
         .db
         .connection_with_secret(presented, SystemTime::now());
-    // One that comes from somewhere else hears no more than one that is wrong.
-    let found = found.await?.filter(|connection| {
-        let networks = &connection.networks;
-        // Messages are never to be had with the secret alone, whatever the data says.
-        let from_anywhere = networks.is_empty() && access != Access::Messages;
-        from_anywhere || networks.iter().any(|network| network.contains(address))
-    });
-    let Some(found) = found else {
+    let Some(found) = found.await? else {
         state.record_refusal(Refusal::ConnectionSignIn, address);
         return Err(ApiError::UNAUTHORIZED);
     };
+    let networks = &found.networks;
+    // Messages are never to be had with the secret alone, whatever the data says.
+    let from_anywhere = networks.is_empty() && access != Access::Messages;
+    if !from_anywhere && !networks.iter().any(|network| network.contains(address)) {
+        // One that comes from somewhere else hears no more than one that is wrong. The record
+        // says whose secret it was: that is how one shows that somebody else has.
+        match networks.is_empty() {
+            true => state.record_refusal(Refusal::ConnectionSignIn, address),
+            false => state.secret_from_elsewhere(found.id, found.name, address),
+        }
+        return Err(ApiError::UNAUTHORIZED);
+    }
     let rights = found.rights;
     if !rights.people || (access == Access::Messages && !rights.messages) {
         return Err(ApiError::NO_RIGHT);

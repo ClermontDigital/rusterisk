@@ -327,6 +327,29 @@ async fn it_comes_only_from_its_networks_and_does_only_what_it_may() {
     // Reading calls is no right to see people.
     let refused = from("127.0.0.1", &of_reports).await;
     assert_eq!(refused.refusal(), (403, json!({"code": "no_right"})));
+    // The record says whose secret came from somewhere else, once for each address, and what
+    // strangers try is not among it.
+    let wrong = format!("rsk_{}", "0".repeat(64));
+    assert_eq!(from("198.51.100.200", &wrong).await.status, 401);
+    // They are written after the answer, so they may come a moment later.
+    let mut elsewhere = Vec::new();
+    for _ in 0..2_000 {
+        let record = alice.call(&test, "GET", "/api/v1/audit", Value::Null).await;
+        let record = record.json();
+        let entries = record["entries"].as_array().unwrap().iter();
+        let found = entries.filter(|it| it["action"] == "connection_elsewhere");
+        elsewhere = found.cloned().collect::<Vec<Value>>();
+        if elsewhere.len() >= 3 {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(elsewhere.len(), 3, "{elsewhere:?}");
+    for entry in elsewhere {
+        assert_eq!(entry["refused"], true, "{entry}");
+        let platform = json!({"kind": "connection", "name": "Platform"});
+        assert_eq!(entry["who"], platform, "{entry}");
+    }
 
     for (body, field, code) in [
         (

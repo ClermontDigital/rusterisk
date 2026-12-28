@@ -52,15 +52,15 @@ use self::{
 };
 use crate::{
     calls::{self, Answer},
-    db::{Db, DeskPhone, NewDevice, Refusal},
+    db::{ConnectionId, Db, DeskPhone, NewDevice, Refusal},
     engine::Engine,
     mail::{Caretaker, Mailer},
     push::Pusher,
     shut::Gate,
     signin::{Checks, SignIn, site::SiteUrl},
     types::{
-        AccountName, DeviceId, ExtensionNumber, MessageId, Secret, SipDigest, new_device_id,
-        new_password,
+        AccountName, DeviceId, DisplayName, ExtensionNumber, MessageId, Secret, SipDigest,
+        new_device_id, new_password,
     },
     voicemail::Voicemail,
     wake::Calls,
@@ -645,6 +645,41 @@ impl Service {
         });
     }
 
+    /// The right secret of a connection has come from outside its networks. Like every refusal,
+    /// this holds up no answer.
+    fn secret_from_elsewhere(
+        self: &Arc<Self>,
+        connection: ConnectionId,
+        name: DisplayName,
+        address: IpAddr,
+    ) {
+        let refusal = Refusal::ConnectionElsewhere;
+        let now = Instant::now();
+        if !self.refusal_limit.is_worth_recording(refusal, address, now) {
+            return;
+        }
+        let service = self.clone();
+        tokio::spawn(async move {
+            let recorded = service.db.record_secret_elsewhere(&name, address);
+            if let Err(error) = recorded.await {
+                error!(%error, ?refusal, "a refusal is missing from the audit record");
+            }
+            let caretaker = service.caretaker.as_ref();
+            let mail = caretaker.map(|to| (&to.address, to.secret_elsewhere(&name, address)));
+            match service.db.warn_of_elsewhere(connection, mail).await {
+                Ok(true) => {
+                    warn!(
+                        connection = %name, %address,
+                        "the secret of another system was used from outside its networks"
+                    );
+                    service.mailer.look_soon();
+                }
+                Ok(false) => {}
+                Err(error) => error!(%error, "a warning about a secret is missing"),
+            }
+        });
+    }
+
     async fn warn_of_guesses(&self, account: &AccountName) {
         let caretaker = self.caretaker.as_ref();
         let mail = caretaker.map(|to| (&to.address, to.password_known(account)));
@@ -982,6 +1017,46 @@ mod tests {
         assert_eq!(mail.address.expose(), "sam@office.example");
         assert_eq!(mail.subject, "Somebody else may know a password");
         assert!(mail.text.contains("the account alice many times"));
+    }
+
+    /// From outside its networks, a right secret is how a stolen one shows. Every network that it
+    /// comes from is in the record, and the mail comes once.
+    #[tokio::test]
+    async fn the_caretaker_hears_once_that_a_secret_came_from_somewhere_else() {
+        let (dir, state) = state().await;
+        let name = DisplayName::parse("Platform").unwrap();
+        for address in [[198, 51, 100, 1], [203, 0, 113, 9], [198, 51, 100, 2]] {
+            state.secret_from_elsewhere(ConnectionId(7), name.clone(), IpAddr::from(address));
+        }
+        let options = SqliteConnectOptions::new().filename(dir.path().join("test.db"));
+        let recorded = "SELECT count(*) FROM audit WHERE kind = 'serious-refusal' \
+                        AND action = 'connection_elsewhere' AND who_kind = 'connection' \
+                        AND who_name = 'Platform'";
+        let mails = "SELECT count(*) FROM mail_notices";
+        let both = until(|| async {
+            let mut database = options.clone().connect().await.unwrap();
+            let mut count = async |sql| -> i64 {
+                let count = sqlx::query_scalar(sql).fetch_one(&mut database);
+                count.await.unwrap()
+            };
+            let both = (count(recorded).await, count(mails).await);
+            (both.0 == 2).then_some(both)
+        });
+        // The third came from the network of the first, within the hour.
+        assert_eq!(both.await, (2, 1));
+        let patience = Patience {
+            tries: 1,
+            timeouts: 1,
+            longest_wait: Duration::from_secs(60),
+        };
+        let due = state.db.due_notices(SystemTime::now(), patience).await;
+        let mail = due.unwrap().pop().unwrap();
+        assert_eq!(mail.address.expose(), "sam@office.example");
+        let subject = "The secret of another system came from somewhere else";
+        assert_eq!(mail.subject, subject);
+        assert!(mail.text.contains("the connection \"Platform\""));
+        let from = mail.text.contains("198.51.100.1") || mail.text.contains("203.0.113.9");
+        assert!(from, "{}", mail.text);
     }
 
     /// When a connection closes, its request is dropped wherever it was. Here that is while the
