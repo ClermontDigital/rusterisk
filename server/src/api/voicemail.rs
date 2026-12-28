@@ -1022,20 +1022,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_is_shown_with_the_day_on_which_it_goes() {
-        let site = Site::new().await;
-        site.pair("101").await;
-        site.leave(1).await;
-        let left_at = site.office.messages("101").await[0].left_at;
-        let goes = Timestamp::try_from(left_at + rules().keep_for).unwrap();
-        let day = goes.to_zoned(TimeZone::UTC).date().to_string();
+        // The clocks of these two are 26 hours apart, so they never show the same day.
+        let mut days = Vec::new();
+        for hours in [14, -12] {
+            let zone = TimeZone::fixed(jiff::tz::offset(hours));
+            let site = Site::with(VoicemailRules {
+                zone: zone.clone(),
+                ..rules()
+            })
+            .await;
+            site.pair("101").await;
+            site.leave(1).await;
+            let left_at = site.office.messages("101").await[0].left_at;
+            let goes = Timestamp::try_from(left_at + rules().keep_for).unwrap();
+            let day = goes.to_zoned(zone).date().to_string();
 
-        let shown = site
-            .get(&format!("{EXTENSION}/voicemail"), "admin")
-            .await
-            .json();
-        assert_eq!(shown["messages"][0]["delete_on"], day);
-        let own = site.get("/api/v1/device/voicemail", "101").await.json();
-        assert_eq!(own["messages"][0]["delete_on"], day);
+            let shown = site
+                .get(&format!("{EXTENSION}/voicemail"), "admin")
+                .await
+                .json();
+            assert_eq!(shown["messages"][0]["delete_on"], day);
+            let own = site.get("/api/v1/device/voicemail", "101").await.json();
+            assert_eq!(own["messages"][0]["delete_on"], day);
+            days.push(day);
+        }
+        assert_ne!(days[0], days[1]);
     }
 
     #[tokio::test]
