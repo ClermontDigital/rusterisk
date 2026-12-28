@@ -4,7 +4,9 @@
 //! Whoever asks has the socket, the time and the random numbers. Here are only bytes. They come from
 //! outside, so whatever is in them, reading ends soon and gives at most [`MOST`] results.
 //!
-//! The question is one without EDNS, so its answer has at most [`LONGEST`] bytes.
+//! The question says that there is room for [`LONGEST`] bytes (EDNS, RFC 6891), because the
+//! answer of a provider with several machines does not fit into the 512 of a plain one. For a
+//! name server that does not know this, there is the plain question.
 
 use std::{
     cmp::Reverse,
@@ -15,8 +17,18 @@ use std::{
 };
 
 /// So many bytes has an answer at most. Whoever takes it from a socket needs room for one more, or a
-/// longer one looks as if it was whole.
-pub const LONGEST: usize = 512;
+/// longer one looks as if it was whole. What is longer than this can be cut into pieces on its way.
+pub const LONGEST: usize = 1232;
+/// The same for a question that does not say how much room there is (RFC 1035).
+const LONGEST_PLAIN: usize = 512;
+/// A record at the end of a question that says only how much room there is: for no name, of the
+/// kind 41, and with the room where other records have their class.
+const ROOM: [u8; 11] = {
+    let [high, low] = (LONGEST as u16).to_be_bytes();
+    [0, 0, 41, high, low, 0, 0, 0, 0, 0, 0]
+};
+/// The code with which a name server says that it cannot read a question.
+const UNREADABLE: u8 = 1;
 /// So many results of one answer count.
 pub const MOST: usize = 8;
 
@@ -158,18 +170,46 @@ pub struct Question {
     kind: Kind,
     name: WholeName,
     bytes: Vec<u8>,
+    /// Whether it says how much room there is.
+    has_room: bool,
 }
 
 impl Question {
     /// `number` has to be one that nobody can guess, and another one each time.
     pub fn new(kind: Kind, name: &WholeName, number: [u8; 2]) -> Self {
-        // One question, and the name server has to find out what it does not know itself.
-        let head = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        // One question, and the name server has to find out what it does not know itself. One
+        // record more, behind everything else.
+        let head = [1, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+        let asked = [name.0.as_slice(), &kind.code()].concat();
         Self {
             kind,
             name: name.clone(),
-            bytes: [number.as_slice(), &head, name.0.as_slice(), &kind.code()].concat(),
+            bytes: [number.as_slice(), &head, &asked, &ROOM].concat(),
+            has_room: true,
         }
+    }
+
+    /// The same question for a name server that has said that it cannot read this one, if that
+    /// can be because it is from before there was a word for room. `None`: it is plain already,
+    /// or the code says something else.
+    pub fn plain(&self, why: &NoAnswer, number: [u8; 2]) -> Option<Self> {
+        let is_too_new = *why == NoAnswer::Refused(UNREADABLE);
+        self.without_room(number).filter(|_| is_too_new)
+    }
+
+    /// The same question without the word for room, for a name server that has said nothing to
+    /// this one: it, or something in front of it, may drop what it cannot read. `None`: it is
+    /// plain already.
+    pub fn without_room(&self, number: [u8; 2]) -> Option<Self> {
+        self.has_room.then(|| {
+            let head = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            Self {
+                kind: self.kind,
+                name: self.name.clone(),
+                bytes: [number.as_slice(), &head, self.asked()].concat(),
+                has_room: false,
+            }
+        })
     }
 
     /// What is sent.
@@ -177,9 +217,21 @@ impl Question {
         &self.bytes
     }
 
+    /// The name and the kind, as they stand in what is sent and in every answer to it.
+    pub fn asked(&self) -> &[u8] {
+        let room = if self.has_room { ROOM.len() } else { 0 };
+        let end = self.bytes.len().saturating_sub(room);
+        self.bytes.get(HEADER..end).unwrap_or_default()
+    }
+
     /// `packet`: what came back, and nothing else.
     pub fn read(&self, packet: &[u8]) -> Result<Answer, NoAnswer> {
-        let asked = self.bytes.get(HEADER..).unwrap_or_default();
+        let asked = self.asked();
+        let longest = if self.has_room {
+            LONGEST
+        } else {
+            LONGEST_PLAIN
+        };
         let behind = HEADER.saturating_add(asked.len());
         let Some(head) = packet.first_chunk::<HEADER>() else {
             return Err(NoAnswer::NotThis);
@@ -191,10 +243,21 @@ impl Question {
             && [q1, q2] == [0, 1]
             // Letters are the only bytes in it that have a small form and a large one.
             && packet.get(HEADER..behind).is_some_and(|it| it.eq_ignore_ascii_case(asked));
+        // One that cannot read a question does not always repeat it. The head alone, with our
+        // number and that code, says the same, and all that follows from it is a plain question.
+        let is_unread = self.has_room
+            && self.bytes.starts_with(&[n1, n2])
+            && flags & 0b1111_1000 == 0b1000_0000
+            && code & 0b1111 == UNREADABLE
+            && [q1, q2] == [0, 0]
+            && packet.len() == HEADER;
+        if is_unread {
+            return Err(NoAnswer::Refused(UNREADABLE));
+        }
         if !is_this {
             return Err(NoAnswer::NotThis);
         }
-        if flags & 0b10 != 0 || packet.len() > LONGEST {
+        if flags & 0b10 != 0 || packet.len() > longest {
             return Err(NoAnswer::CutOff);
         }
         match code & 0b1111 {
@@ -389,9 +452,11 @@ mod tests {
     }
 
     fn answer(question: &Question, flags: [u8; 2], records: &[Vec<u8>]) -> Vec<u8> {
-        let mut packet = question.bytes().to_vec();
+        let mut packet = [&question.bytes()[..HEADER], question.asked()].concat();
         packet[2..4].copy_from_slice(&flags);
         packet[7] = records.len().try_into().unwrap();
+        // The room that the name server has is not looked at, so the answer says nothing of it.
+        packet[11] = 0;
         packet.extend(records.concat());
         packet
     }
@@ -416,8 +481,10 @@ mod tests {
 
     #[test]
     fn a_question_has_the_whole_name_and_nothing_else() {
-        let head = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00";
-        let bytes = [head.as_slice(), b"\x03sip\x07example\x03com\x00", &ADDRESS].concat();
+        // One question, and one record behind it that says how much room there is.
+        let head = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01";
+        let name = b"\x03sip\x07example\x03com\x00";
+        let bytes = [head.as_slice(), name, &ADDRESS, &ROOM].concat();
         assert_eq!(question(Kind::Address).bytes(), bytes);
         let name = whole("Example.COM.").for_calls().unwrap();
         assert_eq!(name.to_string(), "_sip._udp.example.com");
@@ -425,6 +492,7 @@ mod tests {
             head.as_slice(),
             b"\x04_sip\x04_udp\x07example\x03com\x00",
             &SERVICE,
+            &ROOM,
         ]
         .concat();
         let question = Question::new(Kind::Service, &name, [0x12, 0x34]);
@@ -486,6 +554,79 @@ mod tests {
         assert!(whole(&of(51)).for_calls().is_some());
     }
 
+    /// A provider with several machines in several places has more to say than 512 bytes.
+    #[test]
+    fn the_question_says_how_much_room_there_is() {
+        let question = question(Kind::Address);
+        let bytes = question.bytes();
+        // One record more than the question, at the end: room for 1232 bytes.
+        assert_eq!(bytes[4..HEADER], [0, 1, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            bytes[bytes.len() - 11..],
+            [0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(question.asked().len(), bytes.len() - HEADER - 11);
+        // The name server says in the same way how much room it has, behind its records.
+        let mut packet = answer(&question, GOOD, &[address(ASKED, FIRST)]);
+        packet[11] = 1;
+        packet.extend([0, 0, 41, 16, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(question.read(&packet), addresses(&[FIRST]));
+        let many: Vec<_> = (0..30)
+            .map(|n| address(ASKED, [192, 0, 2, n].into()))
+            .collect();
+        let packet = answer(&question, GOOD, &many);
+        assert!((513..=LONGEST).contains(&packet.len()), "{}", packet.len());
+        let Ok(Answer::Addresses(found)) = question.read(&packet) else {
+            panic!("no addresses");
+        };
+        assert_eq!(found.len(), MOST);
+    }
+
+    /// A name server that cannot read that is asked as before there was such a word.
+    #[test]
+    fn a_plain_question_is_for_a_name_server_that_knows_no_other() {
+        let question = question(Kind::Service);
+        let number = [0x56, 0x78];
+        assert!(question.plain(&NoAnswer::Refused(2), number).is_none());
+        assert!(question.plain(&NoAnswer::CutOff, number).is_none());
+        let plain = question.plain(&NoAnswer::Refused(1), number).unwrap();
+        let bytes = plain.bytes();
+        assert_eq!(bytes[..HEADER], [0x56, 0x78, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(bytes[HEADER..], *question.asked());
+        assert_eq!(plain.asked(), question.asked());
+        // It is plain already.
+        assert!(plain.plain(&NoAnswer::Refused(1), number).is_none());
+        // Its answer has the room of old.
+        let mut packet = answer(&plain, GOOD, &[]);
+        packet.resize(512, 0);
+        assert_eq!(plain.read(&packet), Ok(Answer::Nothing));
+        packet.push(0);
+        assert_eq!(plain.read(&packet), Err(NoAnswer::CutOff));
+        // And an answer to the one is none to the other.
+        let other = answer(&question, GOOD, &[]);
+        assert_eq!(plain.read(&other), Err(NoAnswer::NotThis));
+    }
+
+    /// Not every name server that cannot read a question repeats it.
+    #[test]
+    fn a_refusal_without_the_question_is_one_for_a_question_with_room() {
+        let question = question(Kind::Address);
+        let unread = [0x12, 0x34, 0x80, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(question.read(&unread), Err(NoAnswer::Refused(1)));
+        // Another number, another code, and one that is no answer.
+        for (at, byte) in [(1, 0x35), (3, 0x02), (2, 0x00)] {
+            let mut other = unread;
+            other[at] = byte;
+            assert_eq!(question.read(&other), Err(NoAnswer::NotThis), "{at}");
+        }
+        // Something behind the head.
+        let longer = [unread.as_slice(), &[0]].concat();
+        assert_eq!(question.read(&longer), Err(NoAnswer::NotThis));
+        // Whoever has asked plainly has nothing plainer to ask.
+        let plain = question.without_room([0x12, 0x34]).unwrap();
+        assert_eq!(plain.read(&unread), Err(NoAnswer::NotThis));
+    }
+
     #[test]
     fn addresses_are_read_in_their_order() {
         let both = [address(ASKED, OTHER), address(ASKED, FIRST)];
@@ -504,7 +645,8 @@ mod tests {
         let question = question(Kind::Address);
         let good = answer(&question, GOOD, &[address(ASKED, FIRST)]);
         assert_eq!(question.read(&good), addresses(&[FIRST]));
-        let asked = question.bytes().len();
+        // Where the question ends in an answer: behind the name, the kind and the class.
+        let asked = HEADER + question.asked().len();
         for (what, at, byte) in [
             ("the first half of the number", 0, 0x13),
             ("the second half of the number", 1, 0x35),
@@ -674,7 +816,7 @@ mod tests {
     #[test]
     fn a_name_goes_on_only_further_in_front() {
         let question = question(Kind::Address);
-        let here = u8::try_from(question.bytes().len()).unwrap();
+        let here = u8::try_from(HEADER + question.asked().len()).unwrap();
         // To itself, and to the name behind the record.
         for place in [here, here + 16] {
             let mut packet = answer(&question, GOOD, &[address(&[0xc0, place], FIRST)]);
@@ -701,7 +843,7 @@ mod tests {
         let question = question(Kind::Address);
         let part = "a".repeat(LONGEST_PART);
         let first = address(&wire(&format!("{part}.{part}.{part}")), OTHER);
-        let place = u8::try_from(question.bytes().len()).unwrap();
+        let place = u8::try_from(HEADER + question.asked().len()).unwrap();
         for (length, expected) in [(61, addresses(&[FIRST])), (62, Err(NoAnswer::NotThis))] {
             let owner = [&[length][..], &vec![b'a'; length.into()], &[0xc0, place]].concat();
             let own = address(ASKED, FIRST);

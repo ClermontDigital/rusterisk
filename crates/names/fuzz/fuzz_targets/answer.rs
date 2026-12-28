@@ -28,7 +28,7 @@ fuzz_target!(|bytes: &[u8]| {
     let Some((head, records)) = bytes.split_at_checked(HEADER - 2) else {
         return;
     };
-    let (number, asked) = (&question.bytes()[..2], &question.bytes()[HEADER..]);
+    let (number, asked) = (&question.bytes()[..2], question.asked());
     let mut packet = [number, head, asked, records].concat();
     packet.truncate(LONGEST);
     try_answer(&question, &packet);
