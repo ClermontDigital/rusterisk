@@ -84,20 +84,26 @@ fn run(settings: Settings, begun: &Begun) -> Result<(), StartError> {
         clock: &Timestamp::now,
         say: &|line| begun.say(line),
     };
-    // What a program has left that was killed. Most of it has a key in it.
+    let runtime = runtime::Builder::new_current_thread().enable_all().build();
+    let listens = runtime.and_then(|runtime| {
+        let asked = {
+            let _inside = runtime.enter();
+            signal(SignalKind::terminate())
+                .and_then(|one| Ok((one, signal(SignalKind::interrupt())?)))
+        };
+        asked.map(|asked| (runtime, asked))
+    });
+    // Where it can listen, it does before anything on the disk changes: asked to end from here
+    // on, it ends well.
+
+    // What a program has left that was killed. Most of it has a key in it, so it goes even when
+    // this one cannot start.
     let folders = [&renewal.front, &renewal.account, &renewal.state];
     let left = folders.map(|folder| files::remove_new(folder));
     let left = left.into_iter().collect::<io::Result<()>>();
     left.and_then(|()| files::remove(&renewal.front.join(PROOF)))
         .map_err(StartError::System)?;
-
-    let runtime = runtime::Builder::new_current_thread().enable_all().build();
-    let runtime = runtime.map_err(StartError::System)?;
-    let asked = {
-        let _inside = runtime.enter();
-        signal(SignalKind::terminate()).and_then(|one| Ok((one, signal(SignalKind::interrupt())?)))
-    };
-    let (mut asked, mut interrupted) = asked.map_err(StartError::System)?;
+    let (runtime, (mut asked, mut interrupted)) = listens.map_err(StartError::System)?;
     begun.say(format_args!(
         "looks after the certificate for {}",
         renewal.name
@@ -107,6 +113,8 @@ fn run(settings: Settings, begun: &Begun) -> Result<(), StartError> {
     loop {
         let round = async {
             select! {
+                // Asked to end before a look begins, it begins none.
+                biased;
                 _ = asked.recv() => None,
                 _ = interrupted.recv() => None,
                 next = async { sleep(pause).await; renewal.look().await } => Some(next),

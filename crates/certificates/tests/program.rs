@@ -11,7 +11,7 @@
 mod stand_in;
 
 use std::{
-    fs,
+    fs, hint,
     io::Read,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
@@ -31,6 +31,8 @@ const FOLDERS: [&str; 3] = ["tls/web", "certificates", "certificates-state"];
 const CURRENT: &str = "tls/web/current.pem";
 const PROOF: &str = "tls/web/proof.pem";
 const STATE: &str = "certificates-state/state.json";
+/// The first that a program deletes of what a killed one has left.
+const LEFT: &str = "tls/web/new";
 
 struct Site {
     folder: TempDir,
@@ -79,6 +81,16 @@ impl Site {
 
     fn start(&self) -> Running {
         Running::of(self.command())
+    }
+
+    /// Starts it, and waits until it listens for being asked to end. What a killed one has left
+    /// goes only after that.
+    fn start_and_wait(&self) -> Running {
+        let left = self.path(LEFT);
+        fs::write(&left, "left by one that was killed").unwrap();
+        let running = self.start();
+        until("it listens", || !left.exists());
+        running
     }
 }
 
@@ -163,7 +175,7 @@ fn it_orders_a_certificate_and_ends_when_it_is_asked_to() {
     );
 
     // The next start finds everything as it has to be.
-    let running = site.start();
+    let running = site.start_and_wait();
     thread::sleep(Duration::from_secs(1));
     let said = running.stop();
     assert!(!said.contains("orders a certificate"), "{said}");
@@ -181,7 +193,7 @@ fn asked_to_end_in_the_middle_of_an_order_it_takes_the_proof_away() {
 
     // The order counts, so a program that is started again and again makes no other.
     assert_eq!(site.tries(), 1);
-    let running = site.start();
+    let running = site.start_and_wait();
     thread::sleep(Duration::from_secs(1));
     running.stop();
     assert_eq!(site.authority.seen().orders.len(), 1);
@@ -214,14 +226,23 @@ fn what_a_killed_one_has_left_is_deleted() {
     fs::write(site.path(STATE), serde_json::to_vec(&orders).unwrap()).unwrap();
     let left = FOLDERS.map(|folder| format!("{folder}/new"));
     let left = [left.as_slice(), &[PROOF.to_owned()]].concat();
+    assert_eq!(left[0], LEFT);
     for name in &left {
         fs::write(site.path(name), "with a key in it").unwrap();
     }
+    // Asked to end as early as it listens, it still deletes all of it and ends well. The test
+    // looks without a pause, so that it asks in the moment in which the first of them is gone.
     let running = site.start();
-    for name in &left {
-        until(name, || !site.path(name).exists());
+    let begun = Instant::now();
+    while site.path(LEFT).exists() {
+        assert!(begun.elapsed() < Duration::from_secs(30), "{LEFT} stays");
+        hint::spin_loop();
     }
-    running.stop();
+    let said = running.stop();
+    assert!(said.ends_with(" ends\n"), "{said}");
+    for name in &left {
+        assert!(!site.path(name).exists(), "{name}");
+    }
     assert!(site.authority.seen().doors.is_empty());
 }
 
