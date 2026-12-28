@@ -1055,6 +1055,8 @@ impl Call {
         }
         self.first = Some(phone);
         if let Reply::Offer(sdp) = mem::replace(&mut self.reply, Reply::Asked) {
+            // Sound is asked for nothing then, and whoever answers after a transfer is looked at.
+            self.reply = Reply::NotAsked;
             return self.connect(sdp, None, office);
         }
         self.ask_for_reply(Some(like), office);
