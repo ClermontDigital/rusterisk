@@ -773,7 +773,11 @@ async fn about_hours() -> Answers {
     let path = format!("{HOURS}/{}", added["id"]);
     let mut office = always("Office");
     office["special"] = never("Office")["special"].clone();
-    let changed = good(anna.call(&test, "PUT", &path, office.clone()).await);
+    // A change says which hours it has read.
+    let was = read(&test, &mut anna, "hours").await;
+    let mut as_read = office.clone();
+    as_read["version"] = was["items"][0]["version"].clone();
+    let changed = good(anna.call(&test, "PUT", &path, as_read.clone()).await);
     entries.push(newest_entry(&test, &mut anna).await);
     let all = read(&test, &mut anna, "hours").await;
 
@@ -785,10 +789,10 @@ async fn about_hours() -> Answers {
     entries.push(newest_entry(&test, &mut anna).await);
     let numbers = read(&test, &mut anna, "numbers").await;
 
-    let mut overlaps = office.clone();
+    let mut overlaps = as_read.clone();
     let again = json!({"day": "monday", "from": "08:00", "to": "09:00"});
     overlaps["week"].as_array_mut().unwrap().push(again);
-    let mut twice = office.clone();
+    let mut twice = as_read.clone();
     let day = office["special"][0].clone();
     twice["special"].as_array_mut().unwrap().push(day);
     let mut refused = Vec::new();
@@ -796,6 +800,8 @@ async fn about_hours() -> Answers {
         ("POST", HOURS, office),
         ("PUT", &path, overlaps),
         ("PUT", &path, twice),
+        // Read before the change above.
+        ("PUT", &path, as_read),
         ("DELETE", &path, Value::Null),
     ] {
         let answer = anna.call(&test, method, path, body).await;

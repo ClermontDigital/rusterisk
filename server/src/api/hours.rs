@@ -35,6 +35,8 @@ struct HoursView {
     zone: Option<String>,
     week: Vec<WeekOpening>,
     special: Vec<NamedDay>,
+    /// Whoever changes them sends this back, so that the server knows what they have read.
+    version: String,
     /// At this moment, as the engine sees it.
     is_open: bool,
 }
@@ -42,6 +44,7 @@ struct HoursView {
 impl HoursView {
     fn of(hours: Hours, site: &str, now: Timestamp) -> Self {
         let is_open = hours.plan.schedule(hours.id, site).is_open(now);
+        let version = hours.plan.version();
         let HoursPlan {
             name,
             zone,
@@ -54,6 +57,7 @@ impl HoursView {
             zone: zone.map(Into::into),
             week,
             special,
+            version,
             is_open,
         }
     }
@@ -94,6 +98,45 @@ impl HoursFields {
     }
 }
 
+/// The same, with the version that was read. A change takes the place of everything, so one that
+/// was made from an older reading would put back what somebody else has changed since.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoursChange {
+    name: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    zone: Option<String>,
+    week: Vec<WeekOpening>,
+    special: Vec<NamedDay>,
+    version: String,
+}
+
+impl HoursChange {
+    fn split(self) -> (HoursFields, String) {
+        let Self {
+            name,
+            zone,
+            week,
+            special,
+            version,
+        } = self;
+        let fields = HoursFields {
+            name,
+            zone,
+            week,
+            special,
+        };
+        (fields, version)
+    }
+}
+
+/// The version is the one to send with the next change.
+#[derive(Serialize)]
+pub struct ChangedHours {
+    applied: bool,
+    version: String,
+}
+
 #[derive(Serialize)]
 pub struct CreatedHours {
     id: u32,
@@ -121,14 +164,16 @@ pub async fn change(
     State(state): State<AppState>,
     caller: Caller,
     Path(id): Path<String>,
-    Body(body): Body<HoursFields>,
-) -> Result<Json<Outcome>, Detailed> {
+    Body(body): Body<HoursChange>,
+) -> Result<Json<ChangedHours>, Detailed> {
     let id = existing_hours(&id)?;
-    let plan = body.plan()?;
+    let (fields, read) = body.split();
+    let plan = fields.plan()?;
     to_the_end(async move {
-        state.db.change_hours(&caller, id, &plan).await?;
+        state.db.change_hours(&caller, id, (&plan, &read)).await?;
         let applied = applied(&state, &plan).await;
-        Ok(Json(Outcome { applied }))
+        let version = plan.version();
+        Ok(Json(ChangedHours { applied, version }))
     })
     .await
 }

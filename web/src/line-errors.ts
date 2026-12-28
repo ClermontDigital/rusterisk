@@ -69,6 +69,9 @@ const TEXTS: Record<string, string> = {
   too_many_openings: "Somebody can be there three times on one day at the most.",
   too_many_days: "There can be 50 days that differ at the most. Remove those that are over first.",
   day_twice: "This day is in there already. Remove it first if it has to change.",
+  changed_elsewhere:
+    "Somebody has changed these hours meanwhile, here or in another window. Nothing was saved. " +
+    "Look at them as they are now, and then make your change again.",
   invalid_line: "This line is not there any more. Load the page again and choose another.",
   invalid_name: "Use up to 40 letters, digits, spaces, dots, apostrophes and hyphens.",
   line_unanswered:

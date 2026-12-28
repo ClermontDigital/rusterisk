@@ -250,6 +250,12 @@ impl ApiError {
         "day_twice",
         "The request has this day more than once.",
     );
+    pub const HOURS_CHANGED: Self = Self::new(
+        StatusCode::CONFLICT,
+        "changed_elsewhere",
+        "These hours were changed somewhere else since they were read. Nothing was changed. \
+         Read them again first.",
+    );
     pub const INVALID_HOURS: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "invalid_hours",
@@ -1007,6 +1013,7 @@ fn refused_hours(error: HoursError) -> Detailed {
         }
         HoursError::DayTwice(place) => Detailed::from(ApiError::DAY_TWICE).at(place),
         HoursError::NotThere(place) => Detailed::from(ApiError::INVALID_HOURS).at(place),
+        HoursError::ChangedElsewhere => Detailed::from(ApiError::HOURS_CHANGED),
     }
 }
 

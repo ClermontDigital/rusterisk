@@ -435,9 +435,9 @@ A route must state who may call it. A route without a rule is refused.
 | `POST /api/v1/groups` | admin | Body as above without `id`, with every field. `201 {"id","applied":bool}` |
 | `PATCH /api/v1/groups/{id}` | admin | Body: any of these fields. What is not there stays as it is. `200 {"applied":bool}` |
 | `DELETE /api/v1/groups/{id}` | admin | `200 {"applied":bool}`, or `409 in_use` if a `next` or a number leads to it |
-| `GET /api/v1/hours` | admin | `{"zone","items":[{"id","name","zone","week","special","is_open":bool}]}`, in the order of their names. See "Hours" below |
+| `GET /api/v1/hours` | admin | `{"zone","items":[{"id","name","zone","week","special","version","is_open":bool}]}`, in the order of their names. See "Hours" below |
 | `POST /api/v1/hours` | admin | Body `{"name","zone","week","special"}`, all four. `201 {"id","applied":bool}` |
-| `PUT /api/v1/hours/{id}` | admin | Body as above: it takes the place of what was there. `200 {"applied":bool}` |
+| `PUT /api/v1/hours/{id}` | admin | Body as above with the `version` that was read: it takes the place of what was there. `200 {"applied":bool,"version"}`, with the version for the next change. `409 changed_elsewhere` if the hours are others by now than those that were read, so that nobody puts back unseen what somebody else has changed, or loses a day that was added meanwhile |
 | `DELETE /api/v1/hours/{id}` | admin | `200 {"applied":bool}`, or `409 in_use` if calls to a number go by them |
 | `GET /api/v1/offices` | admin | `[{"id","name","area_code","networks","lines":[ids],"desk_phones"}]`. `area_code` is null until somebody has set it, and `desk_phones` is how many name this office. See "Offices" |
 | `POST /api/v1/offices` | admin, confirmed | Body `{"name","area_code","networks"}`, all three. `201 {"id","applied","lines"}` |
@@ -511,7 +511,7 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 - `is_open` is how the engine sees it at this moment.
 - **Hours that the engine would refuse** are left out of the site, and `problems` in the status has the row `hours Office`. Calls then go as if it was open.
 - **The `id`** stays the same for as long as they exist, and no others ever get it.
-- **The codes,** with `field` and `at` as above: `400` with `invalid_name`, `invalid_zone`, `invalid_opening`, `too_many_openings`, `too_many_days` or `day_twice`. `404 not_found`. `409` with `name_exists`, `site_full` or `in_use`.
+- **The codes,** with `field` and `at` as above: `400` with `invalid_name`, `invalid_zone`, `invalid_opening`, `too_many_openings`, `too_many_days` or `day_twice`. `404 not_found`. `409` with `name_exists`, `site_full`, `in_use` or `changed_elsewhere`.
 
 **Offices.** A new site has one, and can have up to 10. Which office a phone is in decides which lines its calls take, and which address emergency services see. "Offices, lines and numbers" says how the call engine finds out.
 

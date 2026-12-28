@@ -37,10 +37,28 @@ pub fn never(name: &str) -> Value {
     })
 }
 
-/// As the list has it.
+/// As the list has it. Its version is another thing each time, and has tests of its own.
 fn listed(mut plan: Value, id: &Value, is_open: bool) -> Value {
     plan["id"] = id.clone();
     plan["is_open"] = json!(is_open);
+    plan
+}
+
+/// The list without the versions, and the versions.
+fn apart(mut list: Value) -> (Value, Vec<String>) {
+    let items = list["items"].as_array_mut().unwrap().iter_mut();
+    let version = |item: &mut Value| item.as_object_mut().unwrap().remove("version");
+    let versions = items.map(|item| version(item).unwrap().as_str().unwrap().to_owned());
+    let versions = versions.collect();
+    (list, versions)
+}
+
+/// A change of these hours, by somebody who has read them as they are now.
+pub async fn as_read(test: &TestServer, id: &Value, mut plan: Value) -> Value {
+    let list = test.admin("GET", HOURS, Value::Null).await.json();
+    let mut items = list["items"].as_array().unwrap().iter();
+    let item = items.find(|item| item["id"] == *id);
+    plan["version"] = item.map_or(json!("none"), |item| item["version"].clone());
     plan
 }
 
@@ -51,7 +69,11 @@ async fn hours_are_added_changed_and_removed() {
         let answer = test.admin(method, path, body).await;
         (answer.status, answer.json())
     };
-    let list = async || ask("GET", HOURS, Value::Null).await;
+    let list = async || {
+        let (status, list) = ask("GET", HOURS, Value::Null).await;
+        (status, apart(list).0)
+    };
+    let version = async || apart(ask("GET", HOURS, Value::Null).await.1).1.pop();
     let is = |items: Value| (200, json!({"zone": "UTC", "items": items}));
     assert_eq!(list().await, is(json!([])));
 
@@ -65,11 +87,32 @@ async fn hours_are_added_changed_and_removed() {
 
     let path = format!("{HOURS}/{office}");
     let done = (200, json!({"applied": true}));
-    assert_eq!(ask("PUT", &path, never("Shop")).await, done);
+    // A change says which hours it has read, and hears what to say the next time.
+    let first = version().await.unwrap();
+    let mut shop = never("Shop");
+    assert_eq!(ask("PUT", &path, shop.clone()).await.0, 400);
+    shop["version"] = json!(first);
+    let (status, changed) = ask("PUT", &path, shop.clone()).await;
+    let second = version().await.unwrap();
+    assert_eq!(
+        (status, changed),
+        (200, json!({"applied": true, "version": second}))
+    );
+    assert_ne!(first, second);
     assert_eq!(
         list().await,
         is(json!([listed(never("Shop"), &office, false)]))
     );
+    // Somebody who read them before that would put back what is gone, and takes a day away
+    // that they have never seen. Nothing of that happens.
+    let mut late = always("Office");
+    late["version"] = json!(first);
+    let refused = test.admin("PUT", &path, late).await;
+    assert_eq!(
+        refused.refusal(),
+        (409, json!({"code": "changed_elsewhere"}))
+    );
+    assert_eq!(version().await.unwrap(), second);
     assert_eq!(ask("DELETE", &path, Value::Null).await, done);
     assert_eq!(list().await, is(json!([])));
 
@@ -177,7 +220,8 @@ async fn whatever_is_wrong_with_hours_is_named() {
         let mut hours = always("Office");
         // Its own name is free for it, and nobody else can have it.
         hours[name] = value.clone();
-        let changed = test.admin("PUT", &path, hours.clone()).await;
+        let read = as_read(&test, &added["id"], hours.clone()).await;
+        let changed = test.admin("PUT", &path, read).await;
         let context = format!("{name} {value}");
         assert_eq!(
             changed.refusal(),
@@ -196,7 +240,9 @@ async fn whatever_is_wrong_with_hours_is_named() {
     assert_eq!(refused.refusal(), (400, body()));
     for path in ["7", "x"].map(|id| format!("{HOURS}/{id}")) {
         let not_found = (404, json!({"code": "not_found"}));
-        let changed = test.admin("PUT", &path, always("Another")).await;
+        let mut another = always("Another");
+        another["version"] = json!("0123456789abcdef");
+        let changed = test.admin("PUT", &path, another).await;
         assert_eq!(changed.refusal(), not_found);
         let gone = test.admin("DELETE", &path, Value::Null).await;
         assert_eq!(gone.refusal(), not_found);

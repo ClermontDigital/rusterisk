@@ -359,8 +359,15 @@ export interface HoursPlan {
 
 export interface Hours extends HoursPlan {
   id: number;
+  /** Goes back with a change, so that the server knows which hours were read. */
+  version: string;
   /** At the moment of the answer. */
   is_open: boolean;
+}
+
+/** The version is the one to send with the next change. */
+export interface ChangedHours extends Applied {
+  version: string;
 }
 
 export interface HoursList {
