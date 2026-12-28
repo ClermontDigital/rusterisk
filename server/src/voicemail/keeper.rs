@@ -314,6 +314,8 @@ impl Keeper {
     async fn carry_out(&self, memory: &mut Memory) -> Result<Option<Again>, DbError> {
         let tasks = self.db.tasks().await?;
         if tasks.is_empty() {
+            // What could not be done can go away by itself as well.
+            memory.failed = 0;
             return Ok(None);
         }
         let (mut done, mut has_failed) = (0, false);

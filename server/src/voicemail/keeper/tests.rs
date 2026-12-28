@@ -329,11 +329,28 @@ async fn what_fails_again_and_again_is_asked_for_less_often() {
     }
     assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Sometime);
     assert_eq!(engine.asked(), GIVES_UP_AFTER as usize);
+    // A look that finds the engine away says nothing about what cannot be done.
+    let away = office.keeper(Idle::says(Err(NotDone::Unreachable)), office::FAST);
+    assert_eq!(away.look(&mut memory).await.unwrap(), Again::Later);
+    assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Sometime);
     // Once something gets done, it counts from the beginning.
     let keeper = office.keeper(Idle::says(Ok(())), office::FAST);
     assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Soon);
     let keeper = office.keeper(engine, office::FAST);
     assert_eq!(keeper.look(&mut memory).await.unwrap(), Again::Later);
+}
+
+/// What could not be done can also go away by itself. Then nothing is left to count.
+#[tokio::test]
+async fn a_look_with_nothing_to_do_forgets_what_failed() {
+    let office = Office::new().await;
+    let keeper = office.keeper(Idle::says(Ok(())), office::FAST);
+    let mut memory = Memory {
+        failed: GIVES_UP_AFTER,
+        ..Memory::default()
+    };
+    keeper.look(&mut memory).await.unwrap();
+    assert_eq!(memory.failed, 0);
 }
 
 /// Until it has looked, it does not say that all is well.
