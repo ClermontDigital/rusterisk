@@ -649,23 +649,32 @@ impl Caretaker {
         }
     }
 
-    /// A connection of another system has done more in a day than an office does: changes, or
-    /// messages that it has played, marked or deleted.
-    pub fn does_much(&self, connection: &DisplayName, about_messages: bool) -> Letter {
+    /// A connection of another system has done more in a day than an office does, or more in a
+    /// week: changes, or messages that it has played, marked or deleted.
+    pub fn does_much(
+        &self,
+        connection: &DisplayName,
+        about_messages: bool,
+        in_a_week: bool,
+    ) -> Letter {
+        let (many, within) = match in_a_week {
+            true => ("5,000", "seven days"),
+            false => ("2,000", "24 hours"),
+        };
         let (subject, what, kept) = match about_messages {
             true => (
                 "Another system plays unusually many messages",
-                "played, marked or deleted more than 2,000 voicemail messages",
+                format!("played, marked or deleted more than {many} voicemail messages"),
                 "entries about messages",
             ),
             false => (
                 "Another system changes unusually much",
-                "made more than 2,000 changes",
+                format!("made more than {many} changes"),
                 "changes",
             ),
         };
         let mut text = format!(
-            "The connection \"{connection}\" has {what} within 24 hours. The page \"Activity\" \
+            "The connection \"{connection}\" has {what} within {within}. The page \"Activity\" \
              keeps the newest 10,000 {kept} of other systems, so if this goes on, the oldest ones \
              are no longer there.\n\n\
              Ask whoever runs that system whether that is right. If it is not, somebody else may \

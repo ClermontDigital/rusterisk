@@ -94,6 +94,10 @@ pub const NEW_PERSONS_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MUCH_PER_CONNECTION: usize = 2_000;
 pub const MUCH_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MUCH_SAID_EVERY: Duration = Duration::from_secs(60 * 60);
+/// The same for a week, so that it is also heard of one that stays just below that number day
+/// after day, before the record has lost what it did first.
+pub const MUCH_IN_A_WEEK_PER_CONNECTION: usize = 5_000;
+pub const A_WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// That a connection was used is written down this often.
 pub const CONNECTION_USED: Duration = Duration::from_secs(60);
 
@@ -158,6 +162,8 @@ pub struct Service {
     /// What each of them has changed in a day, and apart from that the messages that it has
     /// played or changed, and for which of the two somebody was told within the hour.
     pub much: Budget<(u32, bool)>,
+    /// The same in a week.
+    pub much_in_a_week: Budget<(u32, bool)>,
     pub much_said: Recent<(u32, bool)>,
 }
 
@@ -671,18 +677,28 @@ impl Service {
     /// The record keeps only the newest of each, so past a number that no office reaches,
     /// whoever looks after the site hears of it while the record still has the beginning.
     fn counts_for_the_day(self: &Arc<Self>, caller: &Caller, about_messages: bool) {
+        self.counts_at(caller, about_messages, Instant::now());
+    }
+
+    /// The same at a time that a test names.
+    fn counts_at(self: &Arc<Self>, caller: &Caller, about_messages: bool, now: Instant) {
         let Who::Connection(asking) = &caller.who else {
             return;
         };
-        let (key, now) = ((asking.id.0, about_messages), Instant::now());
-        if self.much.take(&key, now).is_ok() || self.much_said.has(&key, now) {
+        let key = (asking.id.0, about_messages);
+        // Both count each one, whatever the other says.
+        let much_today = self.much.take(&key, now).is_err();
+        let much_this_week = self.much_in_a_week.take(&key, now).is_err();
+        if !(much_today || much_this_week) || self.much_said.has(&key, now) {
             return;
         }
+        let in_a_week = !much_today;
         self.much_said.remember(key, now);
         let (service, connection, name) = (self.clone(), asking.id, asking.name.clone());
         tokio::spawn(async move {
             let caretaker = service.caretaker.as_ref();
-            let mail = caretaker.map(|to| (&to.address, to.does_much(&name, about_messages)));
+            let letter = |to: &Caretaker| to.does_much(&name, about_messages, in_a_week);
+            let mail = caretaker.map(|to| (&to.address, letter(to)));
             let word = if about_messages {
                 "many_messages"
             } else {
@@ -1067,6 +1083,7 @@ mod tests {
             recordings: AtOnce::new(RECORDINGS_PER_CONNECTION),
             new_persons: Budget::every(NEW_PERSONS_PER_CONNECTION, NEW_PERSONS_WITHIN),
             much: Budget::every(MUCH_PER_CONNECTION, MUCH_WITHIN),
+            much_in_a_week: Budget::every(MUCH_IN_A_WEEK_PER_CONNECTION, A_WEEK),
             much_said: Recent::new(MUCH_SAID_EVERY),
         })
     }
@@ -1167,27 +1184,10 @@ mod tests {
     #[tokio::test]
     async fn the_caretaker_hears_when_another_system_does_much_in_a_day() {
         let (_dir, state) = state().await;
-        let asking = Asking {
-            id: ConnectionId(7),
-            name: DisplayName::parse("Platform").unwrap(),
-            secret: SecretHash::of("its secret"),
-            hears_messages: true,
-        };
-        let caller = Caller {
-            who: Who::Connection(asking),
-            address: IpAddr::from([192, 0, 2, 7]),
-            session: None,
-        };
+        let caller = another_system();
         let subjects = || async {
-            let patience = Patience {
-                tries: 1,
-                timeouts: 1,
-                longest_wait: Duration::from_secs(60),
-            };
-            let due = state.db.due_notices(SystemTime::now(), patience).await;
-            let mut subjects: Vec<_> = due.unwrap().into_iter().map(|it| it.subject).collect();
-            subjects.sort();
-            subjects
+            let notices = notices(&state).await.into_iter();
+            notices.map(|(subject, _)| subject).collect::<Vec<_>>()
         };
         let about_messages = "Another system plays unusually many messages";
         let about_changes = "Another system changes unusually much";
@@ -1207,6 +1207,69 @@ mod tests {
         state.counts_for_the_day(&caller, false);
         let both = until(|| async { Some(subjects().await).filter(|it| it.len() > 1) });
         assert_eq!(both.await, [about_changes, about_messages]);
+    }
+
+    /// One that stays just below that number day after day is heard of as well, before the
+    /// record has lost what it did first.
+    #[tokio::test]
+    async fn the_caretaker_hears_of_another_system_that_does_much_day_after_day() {
+        let (_dir, state) = state().await;
+        let caller = another_system();
+        let start = Instant::now();
+        let a_day = MUCH_WITHIN + Duration::from_secs(1);
+        let below = MUCH_PER_CONNECTION - 1;
+        let rest = MUCH_IN_A_WEEK_PER_CONNECTION - 2 * below;
+        assert!(rest < below);
+        for (day, times) in [(0, below), (1, below), (2, rest)] {
+            for _ in 0..times {
+                state.counts_at(&caller, true, start + a_day * day);
+            }
+        }
+        tokio::task::yield_now().await;
+        assert!(notices(&state).await.is_empty());
+        state.counts_at(&caller, true, start + a_day * 2);
+        let one = until(|| async { Some(notices(&state).await).filter(|it| !it.is_empty()) });
+        let one = one.await;
+        let [(subject, text)] = one.as_slice() else {
+            panic!("{one:?}");
+        };
+        assert_eq!(subject, "Another system plays unusually many messages");
+        assert!(text.contains("more than 5,000 voicemail messages within seven days"));
+        // What it changes is counted apart, and a week later it begins anew.
+        state.counts_at(&caller, false, start + a_day * 2);
+        state.counts_at(&caller, true, start + a_day * 2 + A_WEEK);
+        tokio::task::yield_now().await;
+        assert_eq!(notices(&state).await.len(), 1);
+    }
+
+    /// A connection of another system that asks.
+    fn another_system() -> Caller {
+        let asking = Asking {
+            id: ConnectionId(7),
+            name: DisplayName::parse("Platform").unwrap(),
+            secret: SecretHash::of("its secret"),
+            hears_messages: true,
+        };
+        Caller {
+            who: Who::Connection(asking),
+            address: IpAddr::from([192, 0, 2, 7]),
+            session: None,
+        }
+    }
+
+    /// The subject and the text of each mail that waits for whoever looks after the site, in
+    /// the order of their subjects.
+    async fn notices(state: &AppState) -> Vec<(String, String)> {
+        let patience = Patience {
+            tries: 1,
+            timeouts: 1,
+            longest_wait: Duration::from_secs(60),
+        };
+        let due = state.db.due_notices(SystemTime::now(), patience).await;
+        let due = due.unwrap().into_iter();
+        let mut notices: Vec<_> = due.map(|it| (it.subject, it.text)).collect();
+        notices.sort();
+        notices
     }
 
     /// When a connection closes, its request is dropped wherever it was. Here that is while the
