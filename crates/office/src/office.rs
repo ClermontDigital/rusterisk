@@ -25,6 +25,7 @@ use crate::{
     line::{Line, Provider},
     mailbox::{Keeps, Mailbox},
     message::{Message, Start},
+    meter::{Part, work_of},
     network::{Network, Packet, Weather},
     page,
     phone::{Call, GIVE_UP, Login, Phone, State},
@@ -197,15 +198,21 @@ impl Engine {
     fn start(&mut self) -> (Sip, Exchange, Sound) {
         let mut random = || Box::new(Repeatable::new(next_seed(&mut self.seeds)));
         let site = &self.site;
-        let sip = Sip::new(self.sip.clone(), site.clone(), random());
-        let exchange = Exchange::new(MINUTES, site.clone(), random())
-            .with_sentence(true)
-            .with_messages(true);
-        let sound = Sound::new(self.sound.clone(), random());
-        let sound = match &self.identity {
-            Some(identity) => sound.with_apps(Arc::clone(identity)),
-            None => sound,
-        };
+        let sip = work_of(Part::Sip, || {
+            Sip::new(self.sip.clone(), site.clone(), random())
+        });
+        let exchange = work_of(Part::Exchange, || {
+            Exchange::new(MINUTES, site.clone(), random())
+                .with_sentence(true)
+                .with_messages(true)
+        });
+        let sound = work_of(Part::Sound, || {
+            let sound = Sound::new(self.sound.clone(), random());
+            match &self.identity {
+                Some(identity) => sound.with_apps(Arc::clone(identity)),
+                None => sound,
+            }
+        });
         (sip, exchange, sound)
     }
 }
@@ -1088,7 +1095,8 @@ impl Office {
                 },
                 wait: false,
             };
-            self.sound.order(self.moment(), order, &mut out);
+            let now = self.moment();
+            work_of(Part::Sound, || self.sound.order(now, order, &mut out));
         }
         if !out.events.is_empty() {
             let count = out.events.len();
@@ -1312,7 +1320,7 @@ impl Office {
 
     fn with_sip(&mut self, work: impl FnOnce(&mut Sip, Now, &mut sip::Out)) {
         let (now, mut out) = (self.moment(), sip::Out::default());
-        work(&mut self.sip, now, &mut out);
+        work_of(Part::Sip, || work(&mut self.sip, now, &mut out));
         for (path, bytes) in out.packets {
             match path {
                 Path::Udp { socket, remote } => {
@@ -1347,7 +1355,9 @@ impl Office {
         if matches!(input, Input::Stop) {
             self.referee.calls_stop();
         }
-        self.exchange.handle(now, input, &mut out);
+        work_of(Part::Exchange, || {
+            self.exchange.handle(now, input, &mut out)
+        });
         for output in out {
             match output {
                 Output::Signal(order) => {
@@ -1392,7 +1402,7 @@ impl Office {
 
     fn with_sound(&mut self, work: impl FnOnce(&mut Sound, Now, &mut sound::Out)) {
         let (now, mut out) = (self.moment(), sound::Out::default());
-        work(&mut self.sound, now, &mut out);
+        work_of(Part::Sound, || work(&mut self.sound, now, &mut out));
         for (port, to, bytes) in out.packets {
             let is_sealed = port == APP_SOUND_PORT && self.engine.identity.is_some();
             if !self.sound_ports.contains(&(port & !1)) && !is_sealed {

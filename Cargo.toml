@@ -1,12 +1,14 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "server"]
-# Fuzzing needs a nightly compiler, so each of those is a workspace of its own.
+# Fuzzing needs a nightly compiler, so each of those is a workspace of its own. So is the one that
+# counts memory, which needs unsafe code.
 exclude = [
     "crates/calls/fuzz",
     "crates/front/fuzz",
     "crates/link/fuzz",
     "crates/names/fuzz",
+    "crates/office/leaks",
     "crates/preface/fuzz",
     "crates/sip/fuzz",
     "crates/sound/fuzz",

@@ -33,8 +33,9 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 | The time that sound needs through the engine, with 100 calls at once | Less than 0.05 ms for half of it, less than 1 ms for 999 of 1,000 packets | 0.2 ms and 5 ms |
 | 200 phones sign in, 100 calls begin | 0.2 s each at most | 1 s each |
 | Memory of the engine's own with 100 calls | 4.2 MB | 5 MB |
+| What calls between desk phones leave behind in signalling, the exchange and sound, counted piece by piece in fake time | Nothing: they hold as little in the last third of 1,440 calls and 960 sign-ins as in the third before it. Signalling held 114 bytes more near the end, in no new piece | No piece, and 384 bytes in each of the three |
 | Work for one processor with 100 calls | 7 to 22 %, measured 21 times in ten runs | 50 % |
-| 100 calls at once, hung up and placed again for half an hour, which are 17,100 calls. This runs by itself and not on every change | Every call is written down and no packet is lost. 1 and 23 of 17 million packets were later than 5 ms. 9 and 14 % of one processor, 5.9 MB at most, and no more memory at the end than after seven minutes. Measured twice | 1 packet in 1,000 lost or late, 50 %, 8 MB, and 0.15 MB more at the end than in the middle |
+| 100 calls at once, hung up and placed again for half an hour, which are 17,100 calls. This runs by itself and not on every change | Every call is written down and no packet is lost. At most 23 of 17 million packets were later than 5 ms, with 9 to 16 % of one processor and 5.9 MB at most, measured three times. 0.02 and 0.05 MB more at the end than in the middle, measured twice. In 90 minutes, measured once, it was 0.16 MB, which is more than the test allows, and why is not known | 1 packet in 1,000 lost or late, 50 %, 8 MB, and 0.15 MB more at the end than in the middle |
 | Size of the engine's image, which has nothing in it but the program | 5.7 MB | 6 MB |
 | From its start until phones can call | 0.06 to 0.15 s | 0.5 s |
 | The time that a message needs through the program in front, with TLS | 0.01 to 0.04 ms for half of them, depending on the machine. That is 1.0 to 2.3 times what the same machine needs for it without TLS and without the program | 0.1 ms, and 3.4 times |
@@ -42,7 +43,7 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 
 Measured in December 2026 on the machines on which GitHub runs our tests, between desk phones, with G.711 and without encryption.
 
-**Secure:** on the port for desk phones, strangers from outside the office network get no answer and take no memory. On the port for pages they get a few places, each for a minute at the most while nothing passes. No container runs as root, and our own code has no `unsafe` in it. Programs send random messages to every parser of the engine and of the front on each change. [More about security](docs/architecture/security.md).
+**Secure:** on the port for desk phones, strangers from outside the office network get no answer and take no memory. On the port for pages they get a few places, each for a minute at the most while nothing passes. No container runs as root, and no program has `unsafe` code of our own in it. Programs send random messages to every parser of the engine and of the front on each change. [More about security](docs/architecture/security.md).
 
 **Without faults** is a goal that nobody can promise. So the engine is built to survive its own: tests break it on purpose while people talk, and one fault ends one call and no other. [What proves which rule](tests/README.md#what-proves-which-rule).
 
@@ -62,6 +63,7 @@ You need Rust 1.91 or later. The call tests need Docker as well.
 
 ```sh
 cargo test --workspace    # everything that needs no real phone, with a whole office in fake time
+cargo test --manifest-path crates/office/leaks/Cargo.toml    # what calls leave behind in memory
 tests/run.sh              # real calls between softphones, and what each side hears
 ```
 
@@ -83,7 +85,7 @@ This is the design. The table above says what works today.
 - **The server does everything else:** web pages, accounts, the database (SQLite), mail, and waking mobile phones.
 - **Emergency calls come first.** They have memory, ports and queues of their own, and will take a line from an ordinary call if they must.
 - **All call logic can be tested in fake time,** with a whole office in one process and a network that loses packets.
-- **No `unsafe` code of our own,** and every dependency has a licence that suits Apache-2.0.
+- **No `unsafe` code of our own in any program,** and every dependency has a licence that suits Apache-2.0. One test counts memory with an allocator of its own, which needs such code. It is kept apart from everything else and is in no program.
 
 Read more:
 

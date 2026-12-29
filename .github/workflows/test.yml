@@ -38,7 +38,21 @@ jobs:
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
+          cargo fmt --manifest-path crates/office/leaks/Cargo.toml --check || bad=1
           exit $bad
+      # The workspace forbids unsafe code. What is outside of it has no such rule, so this looks
+      # for the words that such code needs: the test that counts memory has an allocator, and no
+      # other file has any of them, not even in a comment.
+      - name: Our own unsafe code is in one place
+        run: |
+          kind='\bunsafe([^"a-zA-Z0-9_-]|$)|global_allocator|no_mangle|export_name|link_section'
+          found=$(git ls-files -z '*.rs' | xargs -0 grep -lE "$kind" | sort | tr '\n' ' ')
+          leaks=crates/office/leaks
+          expected="$leaks/src/lib.rs $leaks/tests/allocator.rs $leaks/tests/calls.rs "
+          if [ "$found" != "$expected" ]; then
+            echo "::error::unsafe code, an allocator or a word about them in: $found"
+            exit 1
+          fi
       # The first four have no sockets, no clock, no threads and no async, so that a whole office
       # can be tested in fake time. Whoever adds a name here has to know that it keeps to that. The
       # last four use nothing from outside: `webs`, `names` and `preface` read what a stranger has
@@ -158,12 +172,14 @@ jobs:
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
+          cargo clippy --locked --manifest-path crates/office/leaks/Cargo.toml --all-targets -- \
+            -D warnings || bad=1
           exit $bad
 
   engine:
     name: Engine tests
     runs-on: ubuntu-24.04
-    # Usually 5, but a slow machine of GitHub has needed 17 for the first of the three.
+    # Usually 5, but a slow machine of GitHub has needed 17 for the first of the four.
     timeout-minutes: 45
     env:
       # The oldest version that Cargo.toml allows.
@@ -199,6 +215,13 @@ jobs:
           office=(cargo test --locked --config .github/office.toml --package office)
           "${office[@]}" --no-run
           .github/quietly.sh 10 "${office[@]}" --no-fail-fast
+      # What the engine's own parts hold after calls, counted by an allocator. That needs unsafe
+      # code, which the workspace forbids, so this is a workspace of its own.
+      - if: ${{ !cancelled() }}
+        run: |
+          leaks=(cargo test --locked --manifest-path crates/office/leaks/Cargo.toml)
+          "${leaks[@]}" --no-run
+          .github/quietly.sh 10 "${leaks[@]}" -- --show-output
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
@@ -537,6 +560,10 @@ jobs:
       # A phone for the tests, made of a library by other people.
       - run: >-
           "$RUNNER_TEMP/cargo-deny" --manifest-path tests/stand_ins/rsip/Cargo.toml
+          --config "$PWD/deny.toml" --locked check
+      # The test that counts memory.
+      - run: >-
+          "$RUNNER_TEMP/cargo-deny" --manifest-path crates/office/leaks/Cargo.toml
           --config "$PWD/deny.toml" --locked check
 
   web:
