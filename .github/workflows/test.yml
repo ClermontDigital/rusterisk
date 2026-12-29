@@ -815,10 +815,11 @@ jobs:
             exit 1
           fi
 
-  # Each rule of those scripts is taken out once, in a copy, and a check has to notice. Seven
-  # jobs, so that none of them takes long: one for each file, two that share the rules of replace,
-  # one for the compose file of an installation with its list and the example of .env, and one for
-  # the files of the machine and the guide.
+  # Each rule of those scripts is taken out once, in a copy, and a check has to notice. Eight
+  # jobs, so that none of them takes long: one for each file, two each that share the rules of
+  # back-server and of replace, one for the compose file of an installation with its list and the
+  # example of .env, and one for the files of the machine and the guide. The rules of back-server
+  # took one job 10 to 15 minutes, and 15 is where a job is stopped.
   rules:
     name: Scripts for the host, each rule taken out
     runs-on: ubuntu-24.04
@@ -829,7 +830,8 @@ jobs:
       matrix:
         include:
           - { file: update-server, share: 1/1, breaks: 46 }
-          - { file: back-server, share: 1/1, breaks: 43 }
+          - { file: back-server, share: 1/2, breaks: 22 }
+          - { file: back-server, share: 2/2, breaks: 21 }
           - { file: replace, share: 1/2, breaks: 37 }
           - { file: replace, share: 2/2, breaks: 37 }
           - { file: real/run.sh, share: 1/1, breaks: 24 }
