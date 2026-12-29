@@ -47,7 +47,7 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use office::{
-    Office, Open, PhoneId, Setup, State, Way, Weather,
+    End, Office, Open, PhoneId, Setup, State, Way, Weather,
     message::Start,
     phone::{Change, Direction},
     talk::{ALAW, ULAW},
@@ -218,6 +218,29 @@ fn r5_nobody_ever_confirms() {
             close(office);
         }
     }
+}
+
+/// The `ACK` of the caller never arrives. Until the call ends it has its sound, and it ends 32
+/// seconds after it was taken (RFC 3261, 13.3.1.4), for both.
+#[test]
+fn r5_a_call_that_the_caller_never_confirms_has_its_sound_for_32_seconds() {
+    let mut office = office_with(1);
+    ring(&mut office);
+    let count = lose(&mut office, target(Way::From(0), "ACK"), u32::MAX);
+    office.answer(1);
+    office.wait("both to talk", SECOND, |o| both_talk(o, 0, 1));
+    for _ in 0..3 {
+        check_sound(&mut office, 0, 1, Weather::Fine);
+    }
+    office.run(SECOND);
+    assert!(both_talk(&office, 0, 1), "it has ended too early");
+    office.run(2 * SECOND);
+    for phone in PHONES {
+        let end = office.state(phone);
+        assert_eq!(end, Some(State::Ended(End::HungUpThere)), "{phone}");
+    }
+    assert!(count.get() > 3, "lost {} times", count.get());
+    close(office);
 }
 
 /// Our 200 to a change is lost, and the phone hangs up. Its `INVITE` still needs that reply (15.1.2),

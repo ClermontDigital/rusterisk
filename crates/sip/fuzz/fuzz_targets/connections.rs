@@ -58,12 +58,17 @@ const ANOTHER_DIGEST: &str = "ffeeddccbbaa99887766554433221100";
 const SDP: &str = "v=0\r\n";
 /// Longer than a page may stay without coming in anew.
 const LONG: Duration = Duration::from_secs(13 * 60 * 60);
+/// How often the clock of one input may strike before its end. While a connection that only goes
+/// on has a call, signalling looks once a second, and one of the waits is 50,000 seconds long.
+/// One such wait has room, and many of them in one input took more time than a run gives one.
+/// With none left the input is over: its wait stops where it is and no step follows.
+const TURNS: u32 = 60_000;
 
 fuzz_target!(|bytes: &[u8]| {
     let mut world = World::new();
     let mut input = Unstructured::new(bytes);
     // An error says that the input has ended in the middle of a step.
-    while !input.is_empty() && world.step(&mut input).is_ok() {}
+    while !input.is_empty() && world.turns_left > 0 && world.step(&mut input).is_ok() {}
     world.finish();
 });
 
@@ -253,6 +258,8 @@ struct World {
     said_in_office: BTreeSet<(&'static str, String)>,
     /// The number of the step, so that nothing comes twice by accident.
     n: u32,
+    /// How often the clock may still strike, see `TURNS`.
+    turns_left: u32,
 }
 
 impl World {
@@ -277,6 +284,7 @@ impl World {
             office_was_named: BTreeSet::new(),
             said_in_office: BTreeSet::new(),
             n: 0,
+            turns_left: TURNS,
         };
         world.begin();
         world.restore(vec![Registration {
@@ -584,6 +592,11 @@ impl World {
     fn wait(&mut self, time: Duration) {
         let end = self.now + time;
         while let Some(next) = self.sip.next_due().filter(|next| *next <= end) {
+            // A wait that is cut short is a shorter wait, and nothing is skipped.
+            let Some(left) = self.turns_left.checked_sub(1) else {
+                return;
+            };
+            self.turns_left = left;
             self.now = next;
             self.act(|sip, now, out| sip.due(now, out));
         }
@@ -983,6 +996,8 @@ impl World {
         }
         // A phone that replies would only stay longer, and take most of the time that a run has.
         self.phone_says_yes = false;
+        // The end is not cut short: it has to see that nothing stays.
+        self.turns_left = u32::MAX;
         self.wait(LONG);
         let is_page = |it: &Open| self.kind(it.device) == Some(DeviceKind::Browser);
         let pages = self.open.values().filter(|it| is_page(it)).count();
