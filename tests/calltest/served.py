@@ -501,12 +501,16 @@ COMPARED = 5  # rounds in the middle and at the end whose memory is compared
 FEWEST = 15  # rounds, so that the ones that are compared do not begin before the engine has settled
 SIGN_IN_EVERY = 3  # rounds, because a sign-in lasts a minute
 # With all calls, and with the ended ones that the engine still keeps: three rounds of them.
-LONG_MEMORY_KB = 8192  # Measured: 5,884 and 5,904 in two runs of half an hour
-# More between the calls at the end than in the middle of the time. Measured: 23, and single rounds
-# were up to 72 above their neighbours
+LONG_MEMORY_KB = 8192  # Measured: 5,872, 5,884 and 5,904 in three runs of half an hour
+# More between the calls at the end than in the middle of the time. Measured: 23 and 51, and single
+# rounds were up to 72 above their neighbours
 GROWTH_KB = 150
-# Memory settles first: it rose for 40 rounds, which are seven minutes, and not after that. So a
-# shorter time than this says nothing about growth.
+# Memory settles first: it rose for 40 rounds, which are seven minutes, and far less after that. So
+# a shorter time than this says nothing about growth. Run once for 90 minutes, it went on rising by
+# 0.5 to 0.7 KB a round and ended 155 above the middle, which is over this limit. Why is not
+# known. This is what the kernel counts for the whole program. crates/office/leaks counts what
+# signalling, the exchange and sound hold, and calls and sign-ins between desk phones leave nothing
+# there. The rest of the engine has no such test.
 GROWTH_AFTER = 15  # minutes
 
 

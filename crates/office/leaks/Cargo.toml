@@ -1,0 +1,40 @@
+# Counts what the engine's own parts hold after calls, byte for byte. An allocator that counts needs
+# unsafe code, which the workspace forbids. So this is a workspace of its own, and nothing of it is
+# in what we ship: cargo test --manifest-path crates/office/leaks/Cargo.toml
+[package]
+name = "office-leaks"
+description = "What Sip, Exchange and Sound hold after calls, byte for byte"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Not a part of the workspace above it.
+[workspace]
+
+[dependencies]
+office = { path = ".." }
+
+# What the workspace asks of its crates, but for the unsafe code, which has rules of its own here.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# As in .github/office.toml: the time goes into our own code.
+[profile.dev.package]
+types = { opt-level = 2 }
+link = { opt-level = 2 }
+sip = { opt-level = 2 }
+sound = { opt-level = 2 }
+calls = { opt-level = 2 }
+office = { opt-level = 2 }

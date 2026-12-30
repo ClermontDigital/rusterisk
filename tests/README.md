@@ -48,7 +48,9 @@ lid closed. Keep any other computer awake yourself.
 What the engine promises so far, each with the tests that fail when it does not
 keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 `cargo test`. The names of those begin with the crate, or with the file in
-`crates/office/tests`.
+`crates/office/tests`. `leaks` is [`crates/office/leaks`](../crates/office/leaks),
+which is not in the workspace:
+`cargo test --manifest-path crates/office/leaks/Cargo.toml`.
 
 | | Rule | Tests |
 |---|---|---|
@@ -81,6 +83,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | P3 | Room for the end of every call is kept free, and a leg that only one part knows is found and ended | engine: `the_end_of_every_possible_leg_still_fits`, `what_does_not_fit_ends_its_leg`, `a_leg_that_only_one_side_knows_does_not_stay` |
 | M1 | 100 calls at once need at most 5 MB, and half of one processor. They leave at most 2 MB behind, and after 300 calls that the engine has forgotten, 300 more cost at most 0.3 MB. Half of their sound is through the engine within 0.2 ms, and 999 of 1,000 packets within 5 ms. Placed again and again for half an hour, they need at most 8 MB with the calls that have just ended, every call is in the journal, and memory is no more than 0.15 MB larger at the end than in the middle of that time | `s6`. Once a week: `l1` |
 | M2 | The image has at most 6 MB, and the engine is ready for calls half a second after its start, with a site and without one | `0r`, `s7` |
+| M3 | Calls between desk phones and their sign-ins leave not one piece of memory behind in signalling, in the exchange and in sound: an allocator marks each piece with the part that took it, and the last third of 1,440 calls is compared with the third before it. A text or a list that a phone has may reach its size, 64 bytes for each phone in each of the three. Lines, pages, apps, messages and what strangers send are not counted yet, and neither is the rest of the engine | leaks: `calls_leave_nothing_behind` |
 | R1 | An offer may come late, in the first `INVITE` and in every other one | `t3`. office: `a_late_offer_in_the_first_invite`, `a_late_offer_during_a_call` |
 | R2 | Both sides want something at the same moment, and both get it | office: `both_want_something_at_once`, `both_have_their_answers_soon` |
 | R3 | An answer that crosses our `CANCEL` leaves no call behind | office: `a2f_the_caller_gives_up_as_the_phone_answers`, `a2g_the_answer_comes_as_the_time_runs_out` |

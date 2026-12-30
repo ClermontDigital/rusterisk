@@ -14,6 +14,7 @@
 pub mod line;
 pub mod mailbox;
 pub mod message;
+pub mod meter;
 pub mod network;
 mod office;
 pub mod page;
