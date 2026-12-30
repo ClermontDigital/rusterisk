@@ -10,11 +10,11 @@ Rusterisk is in early development and is not for real calls yet. There is no rel
 
 **Do not say what the hole is in an issue, in a pull request or anywhere else in public before it is repaired.**
 
-Open an issue that says only that you have found a hole, and nothing about what it is or where. One of us will then open a private page for it on GitHub and invite you. Only you and the people who look after Rusterisk can read what is written there.
+Report it in private on GitHub, with "Report a vulnerability". GitHub offers that for this repository where it shows its security advisories. Only you and the people who look after Rusterisk can read what you write there.
 
-If this repository offers "Report a vulnerability" on GitHub, use that, and no issue is needed.
+If that does not work for you, open an issue that says only that you have found a hole, and nothing about what it is or where. One of us will then open a private page for it on GitHub and invite you. Both ways need a GitHub account.
 
-On the private page, please say:
+In the report, please say:
 
 - what somebody can do who should not be able to, and what they need for it: a place on the office network, the password of a phone, an account, or nothing at all
 - which part it is in, and the commit that you looked at
