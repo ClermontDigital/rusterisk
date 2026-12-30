@@ -67,6 +67,8 @@ cargo test --manifest-path crates/office/leaks/Cargo.toml    # what calls leave 
 tests/run.sh              # real calls between softphones, and what each side hears
 ```
 
+[CONTRIBUTING.md](CONTRIBUTING.md) says what a change has to pass, and how to send one. A hole that somebody could use is reported in private, as [SECURITY.md](SECURITY.md) says.
+
 Whoever tries the program in front by hand: it takes the connection of a page as ended, both ways, as soon as the client says that it sends nothing more. A browser says that when it has its answer. A tool that reads a question from a pipe says it when the pipe is empty, and then gets no answer, so keep the pipe open until the answer has come. And the program asks itself from 127.0.0.1 whether it is well, and passes nothing on that comes from there. So it must not run where its clients seem to come from that address, as with the network of the host or behind a proxy on the same machine. Its log says so when that happens.
 
 | Folder | Contents |
